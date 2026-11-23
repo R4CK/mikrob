@@ -746,6 +746,7 @@ window._i18n.en = {
   'localLlm.offload.saved':      'Saved: {value}',
   'localLlm.offload.save_error': 'Save failed, please retry.',
   'localLlm.offload.load_error': 'Could not load the setting.',
+  'localLlm.offload.chain_summary': 'Measured ({window}): {local} LOCAL / {online} ONLINE',
   'localLlm.offload.ramp.source_auto': 'Automatic (tied to the weekly quota)',
   'localLlm.offload.ramp.source_manual': 'Manual override',
   'localLlm.offload.ramp.numbers': 'Weekly quota: {weekly}% (threshold {threshold}%) · target: {target} · current: {current}',
@@ -2668,6 +2669,7 @@ window._i18n.en = {
   'overview.llmToday.gpu_line':     'GPU: {label} ({util}) · VRAM {vram}',
   'overview.llmToday.no_gpu':       'No GPU detected',
   'overview.llmToday.calls_today':  '{n} local call(s) today',
+  'overview.llmToday.chain_calls':  '{local} local / {online} online today',
   'overview.llmToday.error':        'Could not load.',
 
   'overview.spectrum.title':      'Local LLM utilization',

@@ -263,6 +263,7 @@ async function loadLocalLlm() {
   llmSetupFirstDraft()
   llmSetupOffload()
   llmSetupQueueFilter()
+  void loadLlmOffloadChainSummary() // card 133a9ec2, no-ops/hides until /api/llm/chain (954a6a93) is live
   stopLocalLlmPoll()
   // Live refresh of status + terminal + usage + queue while the page is open. The queue is the
   // fastest-changing of these (pending -> running -> done can happen within seconds), so it shares

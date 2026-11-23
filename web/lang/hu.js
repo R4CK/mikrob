@@ -1001,6 +1001,7 @@ window._i18n.hu = {
   'localLlm.offload.saved':      'Mentve: {value}',
   'localLlm.offload.save_error': 'A mentés nem sikerült, próbáld újra.',
   'localLlm.offload.load_error': 'A beállítás nem tölthető be.',
+  'localLlm.offload.chain_summary': 'Mérve ({window}): {local} LOCAL / {online} ONLINE',
   'localLlm.offload.ramp.source_auto': 'Automatikus (heti kvótához kötve)',
   'localLlm.offload.ramp.source_manual': 'Kézi beállítás',
   'localLlm.offload.ramp.numbers': 'Heti kvóta: {weekly}% (küszöb {threshold}%) · cél: {target} · jelenlegi: {current}',
@@ -2671,6 +2672,7 @@ window._i18n.hu = {
   'overview.llmToday.gpu_line':     'GPU: {label} ({util}) · VRAM {vram}',
   'overview.llmToday.no_gpu':       'Nincs GPU',
   'overview.llmToday.calls_today':  '{n} helyi hívás ma',
+  'overview.llmToday.chain_calls':  '{local} helyi / {online} online hívás ma',
   'overview.llmToday.error':        'Nem sikerült betölteni.',
 
   'overview.spectrum.title':      'Helyi LLM kihasználtság',
