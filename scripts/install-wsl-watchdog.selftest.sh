@@ -461,6 +461,55 @@ if [ -f "$PS1_PATH" ]; then
   check_line "X5: a healthy read resets the restart-count state" '  Set-Content -Path $RestartCountFile -Value "0"' "$PS1_CODE_X"
 fi
 
+# --- card b736f51a: CreateInstance-timeout escalation + out-of-VM Telegram
+#     alert (incident 2026-11-25, VM-level wedge that 'wsl --terminate' never
+#     recovered). ---------------------------------------------------------
+if [ -f "$PS1_PATH" ]; then
+  PS1_CODE_B=${PS1_CODE_X:-$(strip_ps1_comments < "$PS1_PATH")}
+  PS1_RAW_B="$(cat "$PS1_PATH")"
+
+  check "b736f51a: probe call now captures stderr in the same native invocation" \
+    '$raw = & wsl.exe -d $Distro -u $WslUser -- $Probe 2>&1' "$PS1_RAW_B"
+  check "b736f51a: CreateInstance/timeout detector declared" '$createInstanceTimeout' "$PS1_RAW_B"
+  check_line "b736f51a: detector matches the measured error code" \
+    "\$createInstanceTimeout = (\$probeErr -match '(?i)CreateInstance') -or (\$probeErr -match '0x800705b4')" \
+    "$PS1_RAW_B"
+  check "b736f51a: a detected timeout escalates to wsl --shutdown" '& wsl.exe --shutdown 2>$null' "$PS1_RAW_B"
+  check "b736f51a: tier 2 escalation restarts the WslService" 'Restart-Service -Name "WslService" -Force -ErrorAction Stop' "$PS1_RAW_B"
+  check "b736f51a: escalation tier state persists across ticks" '$EscalationTierFile' "$PS1_RAW_B"
+  check_line "b736f51a: a healthy read resets the escalation tier too" \
+    '  Set-Content -Path $EscalationTierFile -Value "0"' "$PS1_CODE_B"
+
+  # Ordering: the CreateInstance check must run BEFORE the $MaxFails/$restarts
+  # counting logic (it is a stronger, more specific signal and must not wait
+  # through a full MaxFails cycle before acting).
+  CI_LINE="$(grep -n 'createInstanceTimeout = ' "$PS1_PATH" | head -1 | cut -d: -f1)"
+  MAXFAILS_LINE="$(grep -n 'if (\$fails -ge \$MaxFails)' "$PS1_PATH" | head -1 | cut -d: -f1)"
+  if [ -n "$CI_LINE" ] && [ -n "$MAXFAILS_LINE" ] && [ "$CI_LINE" -lt "$MAXFAILS_LINE" ]; then
+    echo "  ok   b736f51a: CreateInstance-timeout check precedes the MaxFails counting branch"
+  else
+    echo "  FAIL b736f51a: CreateInstance-timeout check (line $CI_LINE) does not precede MaxFails counting (line $MAXFAILS_LINE)"
+    fail=1
+  fi
+
+  # Telegram alert function: must never pass the bot token (or the assembled
+  # URI containing it) to Log() -- only $text (a fixed, hardcoded alert
+  # string) ever reaches Log inside Send-WindowsTelegramAlert.
+  ALERT_FN="$(printf '%s\n' "$PS1_CODE_B" | sed -n '/function Send-WindowsTelegramAlert/,/^}/p')"
+  check "b736f51a: alert function reads token from a Windows-side config file, not an argument" \
+    'Get-Content $TelegramConfigFile -Raw | ConvertFrom-Json' "$ALERT_FN"
+  check_absent "b736f51a: alert function never logs \$uri (which embeds the token)" 'Log $uri' "$ALERT_FN"
+  check_absent "b736f51a: alert function never logs \$cfg (which embeds the token)" 'Log $cfg' "$ALERT_FN"
+  check "b736f51a: a missing config logs and returns instead of failing hard" 'return' "$ALERT_FN"
+
+  # One alert call per escalation action (tier 1, tier 2, give-up) -- not a
+  # flood. Count call sites, not log lines, since each is reached at most once
+  # per tick by construction (mutually exclusive if/elseif/else branches).
+  ALERT_CALLS="$(printf '%s\n' "$PS1_CODE_B" | grep -c 'Send-WindowsTelegramAlert "MikroB WSL watchdog')"
+  [ "$ALERT_CALLS" -ge 5 ] && echo "  ok   b736f51a: an alert is wired into every escalation branch ($ALERT_CALLS call sites)" \
+    || { echo "  FAIL b736f51a: expected >=5 Send-WindowsTelegramAlert call sites (immediate CI-timeout tier1/tier2/giveup + exhausted-restarts tier1/tier2/giveup), found $ALERT_CALLS"; fail=1; }
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "PASS"
   exit 0

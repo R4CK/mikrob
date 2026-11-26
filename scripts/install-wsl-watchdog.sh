@@ -194,6 +194,14 @@ cat > "$WATCHDOG_WSL" <<PS1EOF
 \$WslUser     = "$WSL_USER"
 \$Probe       = "$INSTALL_DIR/scripts/wsl-liveness-probe.sh"
 \$RollbackCmd = "$INSTALL_DIR/scripts/wsl-watchdog-rollback-notify.sh"
+# Card b736f51a (incident 2026-11-25, 15:07-19:11): the VM-level wedge made
+# EVERY wsl.exe call fail with Wsl/Service/CreateInstance/0x800705b4 (timeout)
+# from 15:43 onward -- 'wsl --terminate' cannot free a host-side vCPU wedge,
+# only 'wsl --shutdown' (tears down the whole WSL2 VM) or a WslService restart
+# can. \$TelegramConfigFile is read PURELY from Windows (never through wsl.exe),
+# so the out-of-VM alert still works even when the VM cannot be entered at all
+# -- the exact condition that left Peti with no alert for 4h.
+\$TelegramConfigFile = "\$env:LOCALAPPDATA\\MikroB\\telegram-windows-alert.json"
 \$MaxFails    = 3   # consecutive fails (~15 min @ 5-min cadence) before a restart
 # Peti 2026-08-05: "if you can't start on the first try, try 2 more times, then
 # restore yourself to the last working backup -- I shouldn't have to start WSL
@@ -218,14 +226,41 @@ cat > "$WATCHDOG_WSL" <<PS1EOF
 \$StateFile   = "\$StateDir\\wsl-watchdog-fails.txt"
 \$RestartCountFile = "\$StateDir\\wsl-watchdog-restart-count.txt"
 \$FreshSkipCountFile = "\$StateDir\\wsl-watchdog-freshskip-count.txt"
+\$EscalationTierFile = "\$StateDir\\wsl-watchdog-escalation-tier.txt"
 \$LogFile     = "\$StateDir\\wsl-watchdog.log"
 New-Item -ItemType Directory -Force -Path \$StateDir | Out-Null
 function Log(\$m){ "\$(Get-Date -Format o) \$m" | Out-File -Append -Encoding utf8 \$LogFile }
 
+# Card b736f51a: out-of-VM Telegram alert. Reads the bot token/chat id from a
+# Windows-native JSON file (never passed as an argument, never written to
+# \$LogFile) and calls the Telegram API directly from PowerShell -- no wsl.exe,
+# so this still works when the distro cannot be entered at all. Missing config
+# or a send failure is logged and swallowed (best-effort, never blocks the
+# watchdog's own recovery actions).
+function Send-WindowsTelegramAlert(\$text) {
+  if (-not (Test-Path \$TelegramConfigFile)) {
+    Log "out-of-VM Telegram alert SKIPPED: config missing (\$TelegramConfigFile) -- provision token+chat_id there"
+    return
+  }
+  try {
+    \$cfg = Get-Content \$TelegramConfigFile -Raw | ConvertFrom-Json
+    \$uri = "https://api.telegram.org/bot\$(\$cfg.token)/sendMessage"
+    Invoke-RestMethod -Uri \$uri -Method Post -Body @{ chat_id = \$cfg.chat_id; text = \$text } -TimeoutSec 10 | Out-Null
+    Log "out-of-VM Telegram alert sent"
+  } catch {
+    Log "out-of-VM Telegram alert FAILED: \$(\$_.Exception.Message)"
+  }
+}
+
 # Probe INSIDE wsl. If the VM/systemd is wedged, wsl.exe can't run it and
-# \$LASTEXITCODE != 0 -> that IS the total-wedge signal.
-\$out = & wsl.exe -d \$Distro -u \$WslUser -- \$Probe 2>\$null
+# \$LASTEXITCODE != 0 -> that IS the total-wedge signal. 2>&1 keeps stderr in
+# the same native call (card b736f51a needs it to detect a CreateInstance
+# timeout) instead of a second wsl.exe invocation, which would double every
+# side effect the probe has and could itself hang on a wedged VM.
+\$raw = & wsl.exe -d \$Distro -u \$WslUser -- \$Probe 2>&1
 \$probeExit = \$LASTEXITCODE
+\$out = (\$raw | Where-Object { \$_ -isnot [System.Management.Automation.ErrorRecord] }) -join "\`n"
+\$probeErr = (\$raw | Where-Object { \$_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { \$_.ToString() }) -join "\`n"
 # Card 035d02fc (OK-match fail-open): -match is case-INSENSITIVE and
 # unanchored, so the UNHEALTHY line's own "channel_ok=0"/"channel_ok=1" text
 # contains "ok" and used to satisfy this condition regardless of \$out's real
@@ -240,6 +275,45 @@ if (\$healthy) {
   Set-Content -Path \$StateFile -Value "0"
   Set-Content -Path \$RestartCountFile -Value "0"
   Set-Content -Path \$FreshSkipCountFile -Value "0"
+  Set-Content -Path \$EscalationTierFile -Value "0"
+  exit 0
+}
+
+# Card b736f51a (incident 2026-11-25): a CreateInstance/timeout error means
+# wsl.exe itself could not even launch into the distro -- a stronger signal
+# than a mere probe-UNHEALTHY read, and one 'wsl --terminate' already proved
+# (9x that night) it cannot fix. Escalate immediately instead of waiting
+# through \$MaxFails/\$MaxRestarts cycles that would just repeat the same
+# ineffective action.
+\$createInstanceTimeout = (\$probeErr -match '(?i)CreateInstance') -or (\$probeErr -match '0x800705b4')
+if (\$createInstanceTimeout) {
+  \$tier = 0
+  if (Test-Path \$EscalationTierFile) { \$tier = [int](Get-Content \$EscalationTierFile -ErrorAction SilentlyContinue) }
+  Log "probe call failed with a CreateInstance/timeout error (wsl.exe cannot launch into the distro, tier=\$tier, err='\$probeErr')"
+  if (\$tier -lt 1) {
+    & wsl.exe --shutdown 2>\$null
+    Start-Sleep -Seconds 5
+    Start-Process -WindowStyle Hidden -FilePath "wsl.exe" -ArgumentList @("-d", \$Distro, "--exec", "/bin/sleep", "infinity")
+    Set-Content -Path \$EscalationTierFile -Value "1"
+    Log "wsl --shutdown issued (escalation tier 1, triggered by CreateInstance timeout)"
+    Send-WindowsTelegramAlert "MikroB WSL watchdog: distro \$Distro probe failed with a CreateInstance timeout -- escalated to 'wsl --shutdown'."
+  } elseif (\$tier -lt 2) {
+    try {
+      Restart-Service -Name "WslService" -Force -ErrorAction Stop
+      Log "WslService restarted (escalation tier 2, triggered by CreateInstance timeout)"
+    } catch {
+      Log "WslService restart FAILED: \$(\$_.Exception.Message) -- may need elevation"
+    }
+    Start-Sleep -Seconds 5
+    Start-Process -WindowStyle Hidden -FilePath "wsl.exe" -ArgumentList @("-d", \$Distro, "--exec", "/bin/sleep", "infinity")
+    Set-Content -Path \$EscalationTierFile -Value "2"
+    Log "escalation tier 2 action issued (triggered by CreateInstance timeout)"
+    Send-WindowsTelegramAlert "MikroB WSL watchdog: distro \$Distro still failing with a CreateInstance timeout after 'wsl --shutdown' -- attempted a WslService restart."
+  } else {
+    Log "GIVING UP: CreateInstance timeout persists after shutdown + WslService restart escalation -- nothing left to try automatically."
+    Send-WindowsTelegramAlert "MikroB WSL watchdog: distro \$Distro still unreachable (CreateInstance timeout) after shutdown + WslService restart escalation. Manual intervention needed."
+  }
+  Set-Content -Path \$StateFile -Value "0"
   exit 0
 }
 
@@ -309,11 +383,43 @@ if (\$fails -ge \$MaxFails) {
     Set-Content -Path \$StateFile -Value "0"
     Log "WSL restart issued (holding process launched via Start-Process)"
   } else {
-    Log "GIVING UP after \$MaxRestarts restart attempts -- triggering in-WSL auto-rollback"
-    & wsl.exe -d \$Distro -u \$WslUser -e bash -lc \$RollbackCmd 2>\$null
+    # Card b736f51a: 'wsl --terminate' exhausting \$MaxRestarts without the
+    # probe ever going healthy is itself the same "terminate doesn't work"
+    # signal as a CreateInstance timeout -- escalate through the same tiers
+    # instead of rolling back immediately (rollback needs to ENTER the distro
+    # too, so it is the LAST resort, not the first).
+    \$tier = 0
+    if (Test-Path \$EscalationTierFile) { \$tier = [int](Get-Content \$EscalationTierFile -ErrorAction SilentlyContinue) }
+    if (\$tier -lt 1) {
+      Log "GIVING UP after \$MaxRestarts terminate-based restarts -- escalating to 'wsl --shutdown'"
+      & wsl.exe --shutdown 2>\$null
+      Start-Sleep -Seconds 5
+      Start-Process -WindowStyle Hidden -FilePath "wsl.exe" -ArgumentList @("-d", \$Distro, "--exec", "/bin/sleep", "infinity")
+      Set-Content -Path \$EscalationTierFile -Value "1"
+      Log "wsl --shutdown issued (escalation tier 1)"
+      Send-WindowsTelegramAlert "MikroB WSL watchdog: distro \$Distro would not recover via terminate -- escalated to 'wsl --shutdown'."
+    } elseif (\$tier -lt 2) {
+      Log "GIVING UP after shutdown escalation also failed to recover -- escalating to a WslService restart"
+      try {
+        Restart-Service -Name "WslService" -Force -ErrorAction Stop
+        Log "WslService restarted (escalation tier 2)"
+      } catch {
+        Log "WslService restart FAILED: \$(\$_.Exception.Message) -- may need elevation"
+      }
+      Start-Sleep -Seconds 5
+      Start-Process -WindowStyle Hidden -FilePath "wsl.exe" -ArgumentList @("-d", \$Distro, "--exec", "/bin/sleep", "infinity")
+      Set-Content -Path \$EscalationTierFile -Value "2"
+      Log "escalation tier 2 action issued"
+      Send-WindowsTelegramAlert "MikroB WSL watchdog: distro \$Distro still not recovering after 'wsl --shutdown' -- attempted a WslService restart."
+    } else {
+      Log "GIVING UP after terminate + shutdown + WslService restart all failed -- triggering in-WSL auto-rollback (best-effort, may also fail if the VM is still unreachable)"
+      & wsl.exe -d \$Distro -u \$WslUser -e bash -lc \$RollbackCmd 2>\$null
+      Set-Content -Path \$EscalationTierFile -Value "0"
+      Log "auto-rollback command issued"
+      Send-WindowsTelegramAlert "MikroB WSL watchdog: distro \$Distro did not recover after terminate + shutdown + WslService restart -- triggered in-WSL auto-rollback (best-effort)."
+    }
     Set-Content -Path \$RestartCountFile -Value "0"
     Set-Content -Path \$StateFile -Value "0"
-    Log "auto-rollback command issued"
   }
 }
 exit 0
