@@ -820,6 +820,21 @@ make_holder_cmdline() { # <file> <argv...>
   printf '%s\0' "$@" > "$file"
 }
 
+# Card d037b970: a synthetic /proc/<pid>/stat with field 22 (starttime) set
+# to $2, matching the EXACT field layout holder_starttime() parses (comm is
+# parenthesised, "starttime" is the 20th field after it) -- same format the
+# real kernel's /proc/<pid>/stat uses, so this is the same parser either way.
+make_holder_stat() { # <pid-dir> <starttime>
+  printf '%s (sleep) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %s\n' "$(basename "$1")" "$2" > "$1/stat"
+}
+
+# A full fixture holder: cmdline + stat, so it is both counted AND ordered.
+make_holder() { # <root> <pid> <starttime>
+  mkdir -p "$1/$2"
+  make_holder_cmdline "$1/$2/cmdline" sleep infinity
+  make_holder_stat "$1/$2" "$3"
+}
+
 reset_holder_fixture() {
   rm -rf "$HOLDER_FIXTURE_ROOT"
   mkdir -p "$HOLDER_FIXTURE_ROOT"
@@ -828,6 +843,43 @@ reset_holder_fixture() {
 run_holder_fixture() { # sets HOLDER_OUT / HOLDER_RC
   HOLDER_OUT="$(WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" bash "$HOLDER_SCRIPT")"
   HOLDER_RC=$?
+}
+
+# Card d037b970 (self-heal): a fake kill(1) that NEVER touches a real PID --
+# it only "kills" by deleting the matching entry under a fixture root it is
+# explicitly told about via FAKEKILL_PROC_ROOT. Any invocation with an empty
+# pid, or whose pid is in FAKEKILL_FAIL_PIDS (space-separated), fails instead
+# of deleting anything, so EPERM/already-gone is reproducible without a real
+# privilege boundary. This is the ONLY kill binary any self-heal test here
+# ever points the script at -- the real `kill` default is never exercised
+# in this selftest, by construction (see the incident-1 lesson at the top of
+# this file: a fixture must not be able to reach a real destructive call).
+FAKEKILL_BIN="$TMP/fakekill-holder"
+cat > "$FAKEKILL_BIN" <<'FAKEKILLEOF'
+#!/bin/bash
+pid="$2"
+log="${FAKEKILL_LOG:-/dev/null}"
+printf 'kill pid=%s\n' "$pid" >> "$log"
+[ -n "$pid" ] || exit 1
+for fail in ${FAKEKILL_FAIL_PIDS:-}; do
+  [ "$fail" = "$pid" ] && exit 1
+done
+rm -rf "${FAKEKILL_PROC_ROOT:?}/$pid"
+exit 0
+FAKEKILLEOF
+chmod +x "$FAKEKILL_BIN"
+
+run_holder_fixture_selfheal() { # sets HOLDER_OUT / HOLDER_RC / HOLDER_KILL_LOG ; $1=fail-pids (optional)
+  local kill_log="$TMP/fakekill-holder.log"
+  : > "$kill_log"
+  HOLDER_OUT="$(WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                WSL_WATCHDOG_HOLDER_KILL_BIN="$FAKEKILL_BIN" \
+                FAKEKILL_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                FAKEKILL_LOG="$kill_log" \
+                FAKEKILL_FAIL_PIDS="${1:-}" \
+                bash "$HOLDER_SCRIPT")"
+  HOLDER_RC=$?
+  HOLDER_KILL_LOG="$(cat "$kill_log")"
 }
 
 assert_holder() { # <want_rc> <want_marker_exact_line> <description>
@@ -871,16 +923,123 @@ if [ -x "$HOLDER_SCRIPT" ]; then
   run_holder_fixture
   assert_holder 0 'HOLDER_OK count=2' "two holders -> OK, exit 0"
 
-  # Three or more holders -> ambiguous / too many; never relaunch on top of
-  # an already-odd state (same fail-closed rule as the old 1-target design,
-  # just re-pointed at the new threshold).
+  # Card d037b970 (d97659cb L-3): three or more holders now SELF-HEALS down
+  # to TARGET_HOLDERS instead of only alerting -- the old AMBIGUOUS-forever
+  # state (MikroB 25494: "the alert-only AMBIGUOUS branch never settles")
+  # never occurs from this script's own actions alone. Every case below
+  # routes `kill` through FAKEKILL_BIN (see above) -- never the real kill(1)
+  # -- even though these fixture "pids" (1, 2, 3, ...) look low-numbered and
+  # harmless; sending a real signal to a real PID 1/2/3 on the host that
+  # runs this suite would be the exact class of incident "incident 1" at
+  # the top of this file already warns about.
+
+  # Three holders -> kill exactly the NEWEST one (highest starttime),
+  # settle at target. Kills a mutant that kills oldest-first or kills
+  # without ordering.
   reset_holder_fixture
-  mkdir -p "$HOLDER_FIXTURE_ROOT/1" "$HOLDER_FIXTURE_ROOT/2" "$HOLDER_FIXTURE_ROOT/3"
-  make_holder_cmdline "$HOLDER_FIXTURE_ROOT/1/cmdline" sleep infinity
-  make_holder_cmdline "$HOLDER_FIXTURE_ROOT/2/cmdline" sleep infinity
-  make_holder_cmdline "$HOLDER_FIXTURE_ROOT/3/cmdline" sleep infinity
-  run_holder_fixture
-  assert_holder 2 'HOLDER_AMBIGUOUS count=3' "three holders -> AMBIGUOUS, no launch, exit 2"
+  make_holder "$HOLDER_FIXTURE_ROOT" 1 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 2 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 3 300
+  run_holder_fixture_selfheal
+  assert_holder 0 'HOLDER_OK count=2' "three holders -> self-heals to OK, exit 0"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=3") echo "  ok   holder-ensure (self-heal): killed exactly the newest (pid=3, start=300), nothing else" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected exactly one kill of pid=3, got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+  [ -d "$HOLDER_FIXTURE_ROOT/1" ] && [ -d "$HOLDER_FIXTURE_ROOT/2" ] && [ ! -d "$HOLDER_FIXTURE_ROOT/3" ] \
+    && echo "  ok   holder-ensure (self-heal): the two older holders (1,2) survive untouched" \
+    || { echo "  FAIL holder-ensure (self-heal): wrong survivors after self-heal"; fail=1; }
+
+  # Five holders -> three kills (newest-first), settle at exactly target --
+  # never below it.
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 11 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 12 150
+  make_holder "$HOLDER_FIXTURE_ROOT" 13 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 14 250
+  make_holder "$HOLDER_FIXTURE_ROOT" 15 300
+  run_holder_fixture_selfheal
+  assert_holder 0 'HOLDER_OK count=2' "five holders -> self-heals to OK, exit 0"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=15"$'\n'"kill pid=14"$'\n'"kill pid=13") echo "  ok   holder-ensure (self-heal): killed the 3 newest, in newest-first order" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected pids 15,14,13 killed in that order, got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+
+  # A non-holder ("sleep 5", wrong second arg) among genuine holders must
+  # never be a kill target, even though it is the fixture with the highest
+  # starttime -- identification (argv shape) is checked before ordering.
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 21 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 22 200
+  mkdir -p "$HOLDER_FIXTURE_ROOT/23"
+  make_holder_cmdline "$HOLDER_FIXTURE_ROOT/23/cmdline" sleep 5
+  make_holder_stat "$HOLDER_FIXTURE_ROOT/23" 999
+  make_holder "$HOLDER_FIXTURE_ROOT" 24 300
+  run_holder_fixture_selfheal
+  assert_holder 0 'HOLDER_OK count=2' "non-holder among holders -> still self-heals to OK"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=24") echo "  ok   holder-ensure (self-heal): the non-holder (pid=23, highest starttime) was never targeted" ;;
+    *) echo "  FAIL holder-ensure (self-heal): non-holder must never be a kill target, got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+  [ -d "$HOLDER_FIXTURE_ROOT/23" ] \
+    && echo "  ok   holder-ensure (self-heal): non-holder fixture entry physically survives" \
+    || { echo "  FAIL holder-ensure (self-heal): non-holder fixture entry was removed"; fail=1; }
+
+  # The newest holder's kill fails (EPERM / already gone) -- must fall
+  # through to the next-newest instead of retrying, looping, or crashing.
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 31 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 32 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 33 300
+  run_holder_fixture_selfheal "33"
+  assert_holder 0 'HOLDER_OK count=2' "newest kill fails -> falls through to next-newest, still reaches OK"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=33"$'\n'"kill pid=32") echo "  ok   holder-ensure (self-heal): failed kill(pid=33) did not retry; moved on to pid=32" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected exactly [33 (fail), 32 (ok)], got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+  [ -d "$HOLDER_FIXTURE_ROOT/33" ] \
+    && echo "  ok   holder-ensure (self-heal): the holder whose kill failed is still there (never assumed dead)" \
+    || { echo "  FAIL holder-ensure (self-heal): a failed kill's target vanished anyway"; fail=1; }
+
+  # Every candidate's kill fails -> bounded (no infinite loop, finite
+  # candidate list), and the ultimate fail-closed contract is preserved:
+  # still reports AMBIGUOUS, never relaunches, never crashes.
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 41 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 42 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 43 300
+  run_holder_fixture_selfheal "41 42 43"
+  assert_holder 2 'HOLDER_AMBIGUOUS count=3' "all kills fail -> still AMBIGUOUS, exit 2 (fail-closed preserved)"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=43"$'\n'"kill pid=42"$'\n'"kill pid=41") echo "  ok   holder-ensure (self-heal): tried every candidate exactly once, in order, then stopped" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected exactly 3 tries (43,42,41), got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+
+  # Mutation check (guards-that-pin-behaviour point 7): deleting the floor
+  # guard from the kill loop's own condition must turn a passing case red --
+  # proves the guard, not its comment, is what keeps the result at target.
+  # Run against an UNMODIFIED fixture, through the real production script
+  # with the floor-guard clause mechanically stripped out of a throwaway
+  # copy -- never the live install, never a real kill target.
+  HOLDER_MUTANT="$TMP/wsl-watchdog-holder-ensure.floor-mutant.sh"
+  sed 's/ && \[ "\$COUNT" -gt "\$TARGET_HOLDERS" \]; do$/; do/' "$HOLDER_SCRIPT" > "$HOLDER_MUTANT"
+  if ! diff -q "$HOLDER_SCRIPT" "$HOLDER_MUTANT" >/dev/null 2>&1; then
+    reset_holder_fixture
+    make_holder "$HOLDER_FIXTURE_ROOT" 51 100
+    make_holder "$HOLDER_FIXTURE_ROOT" 52 200
+    make_holder "$HOLDER_FIXTURE_ROOT" 53 300
+    MUTANT_OUT="$(WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                  WSL_WATCHDOG_HOLDER_KILL_BIN="$FAKEKILL_BIN" \
+                  FAKEKILL_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                  bash "$HOLDER_MUTANT")"
+    case "$MUTANT_OUT" in
+      *'HOLDER_OK count=2'*) echo "  FAIL holder-ensure floor-guard mutant: removing the floor guard did NOT change the three-holder outcome -- the guard may be dead code"; fail=1 ;;
+      *) echo "  ok   holder-ensure floor-guard mutant: removing the floor guard changes the three-holder outcome (got '$MUTANT_OUT'), proving the guard is load-bearing" ;;
+    esac
+  else
+    echo "  FAIL holder-ensure floor-guard mutant: sed did not match anything -- the guard's source line moved/changed, update the mutant pattern"
+    fail=1
+  fi
 
   # Extra-arg shape ("sleep infinity 5", 3 argv elements) must NOT count --
   # kills H2 (argv length check loosened from -eq 2 to -ge 2).

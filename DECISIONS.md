@@ -34184,3 +34184,59 @@ hagyása). CYBERSEC (39190, a 4 lelet forrása). backend3 (implementáció, tesz
 Hivatkozás: kártya cd872e72; CYBERSEC GO 39190; CYBERED GO 39176 (F-1/F-3 eredeti
 felvetője); QA PASS 39182; `scripts/install-wsl-watchdog.sh`,
 `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-11-27 -- Kártya d037b970 (d97659cb L-3): WSL keepalive holder AMBIGUOUS self-heal
+
+**Kontextus:** d97659cb gate finding L-3 (CYBERSEC, 2026-11-26): a Startup-folder
+`Keepalive.vbs` launcher (ettől a repótól független, régebbi autostart-mechanizmus) és a
+watchdog saját 1 perces tickje bootkor versenyezhet (race) -- mindegyik önállóan indíthat
+egy holdert, mielőtt látná a másikét -- és 3 holderre futhat ki. A régi AMBIGUOUS ág csak
+naplózott, sosem cselekedett, így ez az állapot örökre megmaradt (log-only, ~5x
+naplónövekedés).
+
+**Döntés:** `scripts/wsl-watchdog-holder-ensure.sh` SELF-HEAL ágat kapott AMBIGUOUS-ra
+(count > TARGET_HOLDERS): a felesleget leöli pontosan TARGET_HOLDERS-ig, a kártya 2 listázott
+opciója (VBS-holder "adoptálása" a számlálóba / VBS leépítése) helyett egy harmadik útként,
+MikroB jóváhagyásával (üzenet 25494), mert a számláló ÚGYIS minden "sleep infinity" alakú
+processzt számol eredettől függetlenül -- a self-heal ettől függetlenül mindig pontosan a
+cél-létszámra áll vissza, bármi okozta is a túllövést.
+
+Korlátok (mind MikroB 25494-ből): (1) csak pozitívan azonosított holdert (pontos argv
+"sleep"+"infinity", MINT a számláló) ÉS saját uid-ön futót öl meg -- más folyamat
+érintetlen marad, naplózva `HOLDER_KILL_SKIP`-ként. (2) sosem megy TARGET_HOLDERS alá -- ezt
+a kill-ciklus feltételében lévő padló-őr egyedül biztosítja, mutáció-teszttel bizonyítva (a
+feltétel kivétele a 3-holderes esetet HOLDER_MISSING count=0-ra futtatja, nem HOLDER_OK
+count=2-re). (3) a LEGÚJABB holdert öli előbb (legnagyobb `/proc/<pid>/stat` 22. mező,
+starttime) -- a legrégebbi az, ami már tartja a VM-et, egy friss a valószínűbb boot-race
+túllövés. (4) minden kill-próba naplózva pid+starttime+eredménnyel. (5) minden kill UTÁN
+valódi újraszámolás (nem feltételezett siker), így egy sikertelen kill (EPERM / már eltűnt)
+egyszerűen kimarad, sosem ismétlődik, sosem okoz végtelen ciklust (a kill-ciklus egy rögzített,
+véges jelölt-listán fut, a próbálkozások száma ettől függetlenül korlátos).
+
+**Mérés (read-only, MikroB kérésére, a self-heal ÉLŐ reboot-mérése helyett):** a host ma
+~06:26-kor újraindult; 06:38:32-kor (11 perc uptime) a RÉGI kóddal mérve:
+`wsl-watchdog-holder-ensure.sh` -> `HOLDER_OK count=2`, nincs AMBIGUOUS ezen a boot-on (a
+boot-race lehetséges, nem garantált túllövés). Ez a pre-fix bázisérték; a post-fix
+after-reboot mérés a következő természetes rebootra marad (MikroB szólt Petinek előtte).
+
+**Teszt (TDD, fixture-alapú, a már meglévő `PROC_ROOT` override-ot bővítve egy szintetikus
+`/proc/<pid>/stat`-tal starttime-hoz, és egy `WSL_WATCHDOG_HOLDER_KILL_BIN` override-dal a
+kill(1)-hez -- SOHA a valódi kill, a fixture "pid"-jei (1,2,3...) alacsony számok, egy valódi
+kill rájuk katasztrofális lenne, lásd a selftest saját incidens-1 bekezdését): 3->2 (legújabb
+hal meg), 5->2 (3 kill, sorrendhelyes), nem-holder túlél még legmagasabb starttime-mal is,
+sikertelen kill nem ismétlődik és a következő jelöltre lép, MINDEN kill sikertelen esetén
+visszaesik a régi fail-closed AMBIGUOUS-ra (sosem relaunch, sosem crash). Mutáció: a
+padló-őr (`&& [ "$COUNT" -gt "$TARGET_HOLDERS" ]`) kivétele a 3-holderes esetet
+HOLDER_MISSING count=0-ra futtatja (mind a 3-at megöli) -- a teszt ezt a mutánst élesben
+futtatva (fixture-ön, fake kill-bin-nel) bizonyítja, nem csak a forráskódot olvasva.
+`install-wsl-watchdog.selftest.sh` teljes futása: 155/155 zöld, 0 FAIL.
+
+**Ami kimaradt / ismeretlen:** a uid-eltérés ág (más tulajdonosú folyamat sosem kerül
+megölésre) csak kódolvasással ellenőrzött, nem fixture-tesztelt -- egy valódi más-uid
+folyamat létrehozása root nélkül nem volt elvégezhető ebben a sandboxban; ez egy mért rés, nem
+állított lefedettség. A post-fix after-reboot élő mérés a következő természetes rebootig vár.
+
+Ki döntött: MikroB (self-heal jóváhagyása + korlátok, üzenet 25494; a 2 listázott opció
+helyetti 3. út elfogadása). backend3 (implementáció, teszt, mérés).
+Hivatkozás: kártya d037b970 (szülő b736f51a); d97659cb L-3 (CYBERSEC);
+`scripts/wsl-watchdog-holder-ensure.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
