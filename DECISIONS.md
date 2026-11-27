@@ -34231,12 +34231,38 @@ HOLDER_MISSING count=0-ra futtatja (mind a 3-at megöli) -- a teszt ezt a mután
 futtatva (fixture-ön, fake kill-bin-nel) bizonyítja, nem csak a forráskódot olvasva.
 `install-wsl-watchdog.selftest.sh` teljes futása: 155/155 zöld, 0 FAIL.
 
-**Ami kimaradt / ismeretlen:** a uid-eltérés ág (más tulajdonosú folyamat sosem kerül
-megölésre) csak kódolvasással ellenőrzött, nem fixture-tesztelt -- egy valódi más-uid
-folyamat létrehozása root nélkül nem volt elvégezhető ebben a sandboxban; ez egy mért rés, nem
-állított lefedettség. A post-fix after-reboot élő mérés a következő természetes rebootig vár.
+**Ami kimaradt / ismeretlen (frissítve a delta-körben, lásd lent):** a post-fix after-reboot
+élő mérés a következő természetes rebootig vár.
+
+**Delta-kör (MikroB üzenet 25517, CYBERSEC GO 39403 L-1 + L-3 leletei alapján, QA PASS 39400,
+CYBERSEC GO 39403, land HOLD a delta-kör idejére):**
+- **L-1 (CYBERSEC, LOW) javítva:** a selftest F-1 lookalike-ellenőrzése (két `bash
+  "$HOLDER_SCRIPT"` hívás, szándékosan a VALÓDI `/proc` ellen, `PROC_ROOT` override nélkül)
+  korábban a VALÓDI `kill` binárist hagyta alapértéken is -- a fix előtt ez ártalmatlan volt
+  (a régi AMBIGUOUS ág csak logolt), a fix UTÁN viszont, ha a hoszton épp >2 valódi holder van,
+  ez a selftest-sor egy VALÓDI `kill -TERM`-et küldött volna egy VALÓDI élő holdernek. Mindkét
+  hívás most `WSL_WATCHDOG_HOLDER_KILL_BIN=/bin/true`-val megy, és a hamis "a valódi kill
+  default sosem fut le ebben a selftestben" komment javítva lett a tényleges hatókörre
+  (fixture-tesztek only).
+- **L-3 (CYBERSEC, LOW/dokumentáció) javítva:** a uid-eltérés ág mostantól FIXTURE-tesztelt,
+  nem csak kódolvasással ellenőrzött -- egy `stat` shim a PATH-on egyetlen fixture-pid-re
+  (`STATSHIM_FAKE_UID_PATH`) rögzített, a valóditól eltérő uid-et ad vissza, minden más hívásra
+  a valódi `stat`-ra delegál. Mért: a más-uid holder (pid=63) `HOLDER_KILL_SKIP ...
+  reason=uid-mismatch`-ként kimarad, fizikailag túléli, a self-heal a következő (azonos-uid)
+  jelöltet (pid=62) öli meg helyette, és a végállapot így is `HOLDER_OK count=2`. CYBERSEC
+  saját "mutant C"-je (a uid-ellenőrzés `if true`-ra rövidzárolva) ezzel a shimmel most pirosra
+  fordul (a más-uid holdert megöli), bizonyítva, hogy a valódi ellenőrzés hordozza a terhet.
+  A fenti "Ami kimaradt" tétel ezért törölve: a gap zárva, root nélkül.
+- L-2 (re-ellenőrizni a jelölt argv-jét/starttime-ját minden kill előtt) és L-4
+  (argv-only azonosítás, nem parent-alapú) külön LOW follow-up kártyára ment (f2565b76,
+  backend3), nem ebben a körben.
+- Teszt: `install-wsl-watchdog.selftest.sh` teljes futása 160/160 zöld, 0 FAIL (korábbi
+  155/155 + 5 új: uid-skip assert x4, mutant-C assert x1). Nincs `fleet-test.sh` futás (land
+  queue elsőbbség, MikroB 25506/25511); a selftest fájl önállóan futtatva, sosem a valódi
+  `/proc` ellen valódi kill-lel.
 
 Ki döntött: MikroB (self-heal jóváhagyása + korlátok, üzenet 25494; a 2 listázott opció
-helyetti 3. út elfogadása). backend3 (implementáció, teszt, mérés).
-Hivatkozás: kártya d037b970 (szülő b736f51a); d97659cb L-3 (CYBERSEC);
-`scripts/wsl-watchdog-holder-ensure.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+helyetti 3. út elfogadása; delta-kör a L-1/L-3 javítására, üzenet 25517). backend3
+(implementáció, teszt, mérés, delta-javítás).
+Hivatkozás: kártya d037b970 (szülő b736f51a); d97659cb L-3 (CYBERSEC); CYBERSEC GO 39403;
+QA PASS 39400; `scripts/wsl-watchdog-holder-ensure.sh`, `scripts/install-wsl-watchdog.selftest.sh`.

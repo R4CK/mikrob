@@ -850,10 +850,12 @@ run_holder_fixture() { # sets HOLDER_OUT / HOLDER_RC
 # explicitly told about via FAKEKILL_PROC_ROOT. Any invocation with an empty
 # pid, or whose pid is in FAKEKILL_FAIL_PIDS (space-separated), fails instead
 # of deleting anything, so EPERM/already-gone is reproducible without a real
-# privilege boundary. This is the ONLY kill binary any self-heal test here
-# ever points the script at -- the real `kill` default is never exercised
-# in this selftest, by construction (see the incident-1 lesson at the top of
-# this file: a fixture must not be able to reach a real destructive call).
+# privilege boundary. This is the kill binary every FIXTURE-rooted self-heal
+# test below points the script at -- but the two F-1 lookalike checks further
+# down run against the REAL /proc with no WSL_WATCHDOG_HOLDER_PROC_ROOT
+# override, so they ALSO pin WSL_WATCHDOG_HOLDER_KILL_BIN to a no-op binary
+# (CYBERSEC 39403 L-1: without that, a live host with >2 real holders at that
+# instant would receive a REAL kill -TERM from this selftest).
 FAKEKILL_BIN="$TMP/fakekill-holder"
 cat > "$FAKEKILL_BIN" <<'FAKEKILLEOF'
 #!/bin/bash
@@ -1015,6 +1017,84 @@ if [ -x "$HOLDER_SCRIPT" ]; then
     *) echo "  FAIL holder-ensure (self-heal): expected exactly 3 tries (43,42,41), got log='$HOLDER_KILL_LOG'"; fail=1 ;;
   esac
 
+  # Card d037b970 L-3 (CYBERSEC 39403 P1): a different-uid same-shape holder
+  # must be SKIPPED (HOLDER_KILL_SKIP ... reason=uid-mismatch), never killed,
+  # even though its argv and starttime both qualify it as a kill target.
+  # Exercised via a `stat` shim on PATH (reports a fixed, different uid for
+  # ONE fixture pid, delegates to the real stat for everything else) --
+  # never a real different-uid process, no root needed.
+  STATSHIM_DIR="$TMP/statshim-holder-bin"
+  mkdir -p "$STATSHIM_DIR"
+  cat > "$STATSHIM_DIR/stat" <<'STATSHIMEOF'
+#!/bin/bash
+if [ "$3" = "$STATSHIM_FAKE_UID_PATH" ]; then
+  echo "${STATSHIM_FAKE_UID:-0}"
+  exit 0
+fi
+exec /usr/bin/stat "$@"
+STATSHIMEOF
+  chmod +x "$STATSHIM_DIR/stat"
+
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 61 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 62 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 63 300
+  SKIP_LOG="$TMP/holder-uidskip.log"
+  kill_log="$TMP/fakekill-holder.log"
+  : > "$kill_log"
+  HOLDER_OUT="$(PATH="$STATSHIM_DIR:$PATH" \
+                WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                WSL_WATCHDOG_HOLDER_KILL_BIN="$FAKEKILL_BIN" \
+                FAKEKILL_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                FAKEKILL_LOG="$kill_log" \
+                STATSHIM_FAKE_UID_PATH="$HOLDER_FIXTURE_ROOT/63" \
+                STATSHIM_FAKE_UID=0 \
+                bash "$HOLDER_SCRIPT" 2>"$SKIP_LOG")"
+  HOLDER_RC=$?
+  HOLDER_KILL_LOG="$(cat "$kill_log")"
+  assert_holder 0 'HOLDER_OK count=2' "different-uid holder (pid=63) present -> still self-heals to OK by killing the next-newest same-uid candidate"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=62") echo "  ok   holder-ensure (self-heal): different-uid pid=63 was skipped, pid=62 (next-newest same-uid) killed instead" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected only pid=62 killed (pid=63 is a different uid), got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+  [ -d "$HOLDER_FIXTURE_ROOT/63" ] \
+    && echo "  ok   holder-ensure (self-heal): different-uid holder (pid=63) physically survives, never signalled" \
+    || { echo "  FAIL holder-ensure (self-heal): different-uid holder (pid=63) was removed -- uid check did not protect it"; fail=1; }
+  grep -qx 'HOLDER_KILL_SKIP pid=63 reason=uid-mismatch' "$SKIP_LOG" \
+    && echo "  ok   holder-ensure (self-heal): HOLDER_KILL_SKIP logged for pid=63 with reason=uid-mismatch" \
+    || { echo "  FAIL holder-ensure (self-heal): expected 'HOLDER_KILL_SKIP pid=63 reason=uid-mismatch' on stderr, got '$(cat "$SKIP_LOG")'"; fail=1; }
+
+  # Mutant C (CYBERSEC 39403): short-circuit the uid check to always-true --
+  # must turn the case above red (the different-uid holder gets killed
+  # instead of skipped), proving the real check is load-bearing.
+  HOLDER_MUTANT_UID="$TMP/wsl-watchdog-holder-ensure.uid-mutant.sh"
+  sed 's/if \[ "\$(holder_owner_uid "\$pid")" = "\$self_uid" \]; then/if true; then/' "$HOLDER_SCRIPT" > "$HOLDER_MUTANT_UID"
+  if ! diff -q "$HOLDER_SCRIPT" "$HOLDER_MUTANT_UID" >/dev/null 2>&1; then
+    reset_holder_fixture
+    make_holder "$HOLDER_FIXTURE_ROOT" 71 100
+    make_holder "$HOLDER_FIXTURE_ROOT" 72 200
+    make_holder "$HOLDER_FIXTURE_ROOT" 73 300
+    kill_log2="$TMP/fakekill-holder-mutant.log"
+    : > "$kill_log2"
+    MUTANT_UID_OUT="$(PATH="$STATSHIM_DIR:$PATH" \
+                  WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                  WSL_WATCHDOG_HOLDER_KILL_BIN="$FAKEKILL_BIN" \
+                  FAKEKILL_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                  FAKEKILL_LOG="$kill_log2" \
+                  STATSHIM_FAKE_UID_PATH="$HOLDER_FIXTURE_ROOT/73" \
+                  STATSHIM_FAKE_UID=0 \
+                  bash "$HOLDER_MUTANT_UID" 2>/dev/null)"
+    MUTANT_UID_KILL_LOG="$(cat "$kill_log2")"
+    case "$MUTANT_UID_KILL_LOG" in
+      "kill pid=73") echo "  ok   holder-ensure uid-check mutant: short-circuiting the uid check kills the different-uid holder (pid=73), proving the real check is load-bearing" ;;
+      *) echo "  FAIL holder-ensure uid-check mutant: short-circuited uid check did NOT kill the different-uid holder -- the guard may be dead code (got log='$MUTANT_UID_KILL_LOG')"; fail=1 ;;
+    esac
+  else
+    echo "  FAIL holder-ensure uid-check mutant: sed did not match anything -- the guard's source line moved/changed, update the mutant pattern"
+    fail=1
+  fi
+  rm -rf "$STATSHIM_DIR"
+
   # Mutation check (guards-that-pin-behaviour point 7): deleting the floor
   # guard from the kill loop's own condition must turn a passing case red --
   # proves the guard, not its comment, is what keeps the result at target.
@@ -1069,15 +1149,20 @@ if [ -x "$HOLDER_SCRIPT" ]; then
   # argv, never argv=["sleep","infinity"]) must not be counted either -- run
   # against the real /proc this time (read-only check, no process started
   # by this test), confirming the fixture semantics match live reality.
+  # CYBERSEC 39403 L-1: this runs against the REAL /proc (no PROC_ROOT
+  # override), so the real COUNT on this host governs whether the script's
+  # self-heal branch would fire -- pin WSL_WATCHDOG_HOLDER_KILL_BIN to a
+  # no-op binary so a live host with >2 real holders never gets a real
+  # kill -TERM from this selftest.
   LOOKALIKE_PATH="$TMP/sleep infinity"
   printf '#!/bin/bash\nsleep 5\n' > "$LOOKALIKE_PATH"
   chmod +x "$LOOKALIKE_PATH"
   bash "$LOOKALIKE_PATH" &
   LOOKALIKE_PID=$!
   sleep 0.3
-  HOLDER_OUT_LIVE_BEFORE="$(bash "$HOLDER_SCRIPT")"
+  HOLDER_OUT_LIVE_BEFORE="$(WSL_WATCHDOG_HOLDER_KILL_BIN=/bin/true bash "$HOLDER_SCRIPT")"
   kill "$LOOKALIKE_PID" 2>/dev/null; wait "$LOOKALIKE_PID" 2>/dev/null
-  HOLDER_OUT_LIVE_AFTER="$(bash "$HOLDER_SCRIPT")"
+  HOLDER_OUT_LIVE_AFTER="$(WSL_WATCHDOG_HOLDER_KILL_BIN=/bin/true bash "$HOLDER_SCRIPT")"
   [ "$HOLDER_OUT_LIVE_BEFORE" = "$HOLDER_OUT_LIVE_AFTER" ] \
     && echo "  ok   holder-ensure F-1 fix: a file literally named 'sleep infinity' on the live distro does not change the verdict (unchanged: '$HOLDER_OUT_LIVE_AFTER')" \
     || { echo "  FAIL holder-ensure F-1 regression: a lookalike-named process on the live distro changed the verdict (with='$HOLDER_OUT_LIVE_BEFORE' without='$HOLDER_OUT_LIVE_AFTER')"; fail=1; }
