@@ -35686,3 +35686,149 @@ indoklás ehhez a körhöz tartozik, a korábbi cherry-pick/vendorolás-döntés
 agent-skills) MikroB/Peti korábbi köreiből valók (lásd watched-repos.json history).
 Hivatkozás: kártya 5f522ec7; `store/watched-repos.json` (ponytail, caveman, agent-skills,
 token-optimizer-mcp bejegyzések).
+## 2026-11-26 -- 0aba66b8 -- token header tempfiles never touch disk any more
+
+WhiteHat2 Cybersec GO on 7dde8ebc M1: kilenc helyen (`fleet-concurrency-checks.sh`,
+`gate-dispatch-check.sh`, `redispatch-guard.sh` x3, `gemini-agy-call.sh` x2, `mopsion-preland.sh`
+x2, `pre-dispatch-check.sh`, `fleet-test.sh`) a dashboard Bearer token egy 0600-as mktemp fájlba
+íródott, amit csak a happy-path törölt -- egy megölt futás (SIGTERM/SIGINT) a valódi tokent a
+diszken hagyta. Mérve (`grep -rln 'mktemp' store/*.sh | xargs grep -l 'Authorization'`, majd
+osztályozva, hogy a talált változó valóban a tokent tartja-e, és van-e rá már EXIT trap): a
+`gate-pretriage-card.sh` és `weekly-usage-panel-read.sh` már helyes `cleanup()` EXIT trappel
+rendelkezett (a nyers grep féligaz találatai), a maradék 7 fájl valódi sebezhetőség volt.
+
+Javítás: 6 fájlnál a flotta-szabvány stdin-header minta
+(`printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @-`), ahol a curl saját stdinje szabad
+volt -- nincs tempfile, nincs mit egy kill otthagyjon. A `fleet-test.sh` `fleet_test_notify_finish`
+az egyetlen kivétel (a stdinje már a POST body-t viszi, `--data-binary @-`): ott
+`-H @<(printf ...)` (process substitution, egy anonim pipe fd, sosem diszk-útvonal).
+
+Új önteszt: `store/token-header-no-tempfile.selftest.sh` -- egy fekete lyuk cél (192.0.2.1,
+TEST-NET-1) hagy időt a SIGTERM-re futás közben. Kontroll eset (a régi mktemp-minta) igazolja,
+hogy a token TÉNYLEG kiszivárog megöléskor (a teszt-mechanizmus valóban fogja a hibát); a valódi,
+javított `redispatch-guard.sh` `_curl_get` igazolja, hogy nem szivárog.
+
+Ki döntött: fullstack (önálló, self-advance a fleet-nudger után, WhiteHat2 eredeti GO-ja alapján).
+Hivatkozás: kártya 0aba66b8; WhiteHat2 Cybersec GO msg 15339 (2026-10-29); Gate-SHA
+c1ff5413c8f8e69b7ea2fddce96d90b608b53e3a; `store/token-header-no-tempfile.selftest.sh`.
+
+## 2026-11-26 -- 0aba66b8 -- token header tempfiles, kör 2: scripts/ is a valódi hatókör volt
+
+CYBERED NO-GO 8c291307-en: a kör 1 klasszifikátora `store/*.sh`-ra volt szűkítve, és kihagyta a
+kártyán megnevezett `scripts/doctor.sh`-t -- ugyanaz a mktemp-header-mint-EXIT-trap-nélkül minta
+(a "Dashboard API" blokk), élő SIGTERM-mel reprodukálva. Javítva a flotta-szabvány stdin mintával
+(`printf ... | curl -H @-`).
+
+Teljes repó-újraellenőrzés (nem csak `scripts/doctor.sh`): egy `mktemp`-változót kerestünk, amibe
+`Authorization:` fejléc íródik és ami egy `curl -H @...`-ban landol, MINDEN `store/*.sh` +
+`scripts/*.sh` fájlban (27 valódi jelölt), majd mindegyiknél megnézve, van-e rá VALÓDI `trap ...
+EXIT` takarítás (direkt vagy egy nevesített cleanup-függvényen át) -- a bash az EXIT trapet egy
+csapdázatlan SIGTERM-nél is lefuttatja, ez az alapja a repó többi, már helyes mintájának
+(`freellm-call.sh`, `fleet-nudger.sh`, `quota-check.sh` stb., mind `trap cleanup EXIT`-tel). A 27
+jelöltből 25 már helyesen takarított (hamis pozitív a kör 1 nyers regex-éhez képest); a 2 valódi
+új sebezhetőség mindkettő `scripts/channels.sh`-ban volt (két azonos alakú `_hdr_file` call-site, a
+fájl saját EXIT trapje csak logol, nem takarít) -- ugyanazzal a stdin mintával javítva.
+
+Új önteszt-ág (`store/token-header-no-tempfile.selftest.sh`, 3-4. eset) + statikus
+`store/token-header-no-tempfile-scan.py`: a scan a fenti osztályozást futtatja le `store/` +
+`scripts/` ellen, mutáció-tesztelve (a kör 1 kontroll-mintáját egy ideiglenes fába másolva
+bizonyítja, hogy a scan TÉNYLEG fogja a hibás alakot), és a saját jelölt-számát (`scanned: N`)
+állítja, hogy egy inert/üres scan ne tudjon csendben zöldet adni.
+
+Ki döntött: MikroB (CYBERED NO-GO felvétele, msg 25282); fullstack (hatókör-bővítés,
+implementáció, teszt).
+Hivatkozás: kártya 0aba66b8; CYBERED NO-GO 8c2913071bf377a0a38aee8d318a3861462a8c11 (komment,
+msg 25282); `scripts/doctor.sh`, `scripts/channels.sh`,
+`store/token-header-no-tempfile.selftest.sh`, `store/token-header-no-tempfile-scan.py`.
+
+## 2026-11-26 -- 0aba66b8 -- token header tempfiles, kör 3: 3 új lelet + per-call-site header-drop pin
+
+CYBERSEC NO-GO a kör 2 sháján (8c291307, MikroB msg 25287): négy újabb hely, ahol egy titok
+mktemp fájlba íródik EXIT trap nélkül a sajátjára. Három valódi, a kártya hatókörébe eső
+(`scripts/channels.sh` a kör 2-ben már javítva; `store/git-object-integrity-monitor.sh:335`
+dashboard token; `store/local-llm.sh:729` freellm gateway token, a meglévő EXIT trap csak
+`QUEUE_HDR_FILE`-t takarítja; `store/gemini-offload-call.sh:338` Gemini API key, a meglévő trap
+csak `_REDACT_PY`/`TMPOUT`/`TMPERR`/`API_HDR`/`REQ_FILE`-t sorolja). Mindhárom javítva: stdin
+free esetén közvetlen `printf ... | curl -H @-`, egyébként (`git-object-integrity-monitor.sh`,
+`fleet-test.sh` mintájára, mivel a stdin már a POST body-t viszi) `-H @<(printf ...)`.
+
+A második, nagyobb rész MikroB konkrét kérése: "a REVIEW grep file-szintű volt (van-e trap
+BÁRHOL a fájlban) -- a selftest hitelesítő-változónként/curl-hívásonként nézze, és pinneld le mind
+a 11 hívási helyet, hogy a 6 túlélő revert-mutáns és a header-drop mutánsok elhaljanak." Mérve: a
+"revert mutáns" osztályt (egy fájl visszaállítása a régi mktemp-trap-nélküli mintára) a kör 2-ben
+épített `store/token-header-no-tempfile-scan.py` MÁR lefedi STRUKTURÁLISAN -- egy revert
+visszahozza pont azt az alakot, amit a scan keres. Ellenőrizve: egy kézzel visszaállított
+`gate-dispatch-check.sh`-mintájú fájlt a scratch fába helyezve a scan azonnal jelezte. A
+"header-drop mutáns" osztály (a stdin/procsub ALAK megmarad, de a valódi hitelesítő adat sosem
+jut el a curl-hoz) viszont VALÓBAN nincs lefedve semmivel -- ez egy futásidejű tény, nem a
+forrás alakjából olvasható ki.
+
+Új önteszt: `store/token-header-drop-pin.selftest.sh`. Mechanizmus: `curl` egy shell
+FÜGGVÉNNYÉ felülírva (nem igazi hálózati hívás), amely minden `@...` argumentumot elkap
+(`-H @-` stdin, `-H @<(...)` processz-helyettesítés -- bash már valós `/dev/fd/N` útra oldja fel
+mire a curl látja --, `-H @fájl`) és a tartalmát egy capture-fájlba másolja; az állítás az, hogy a
+valódi (hamis, teszt-) hitelesítő adat TÉNYLEG odaért. Mind a 11 eredeti hívási hely (
+`fleet-concurrency-checks.sh`, `gate-dispatch-check.sh`, `redispatch-guard.sh` x3,
+`gemini-agy-call.sh` x2, `mopsion-preland.sh` x2, `pre-dispatch-check.sh`, `fleet-test.sh`) +
+6 e kártya saját javításai (`scripts/doctor.sh`, `scripts/channels.sh` x2,
+`store/git-object-integrity-monitor.sh`, `store/gemini-offload-call.sh`) pinnelve: 16 zöld +
+1 mutáció-kontroll (szándékosan üres stdin, igazolja, hogy a mechanizmus TÉNYLEG buktatja a
+hiányzó fejlécet). Mindegyik a valódi fájl `sed`-del kivágott forrását futtatja, nem egy kézzel
+másolt variánst.
+
+**Nyitva hagyott, kimondott rés (nem csendes kihagyás):** `store/local-llm.sh` gateway-ágának
+curl-hívását `flock -w ... "$GPU_LOCK" curl ...` csomagolja; a `flock` a saját argumentumát
+`execvp`-vel futtatja, ami SOHA nem néz bele a futó shell függvény-táblájába -- a `curl()`
+felülírásos mechanizmus itt strukturálisan nem tud közbeavatkozni. Ezt a helyet csak kódolvasással
+ellenőriztem (a `GATEWAY_AUTH_HDR` változóra nulla további hivatkozás, és a `-H @<(printf ...)`
+sor maga), nem futtatott bizonyítékkal. Egy valódi, hálózatot elfogó listener kellene a dinamikus
+pin-hez -- ez a kör ezt nem vállalta be.
+
+Ki döntött: MikroB (a hatókör-bővítés és a per-call-site pin konkrét kérése, msg 25287);
+fullstack (implementáció, mérés, teszt, a local-llm.sh rés kimondása).
+Hivatkozás: kártya 0aba66b8; CYBERSEC NO-GO 8c2913071bf377a0a38aee8d318a3861462a8c11 (komment
+39272, F-2/F-3); `store/git-object-integrity-monitor.sh`, `store/local-llm.sh`,
+`store/gemini-offload-call.sh`, `store/token-header-drop-pin.selftest.sh`.
+
+## 2026-11-26 -- 0aba66b8 -- token header tempfiles, kör 4: local-llm.sh vissza, hatókör szűkítve
+
+CYBERSEC NO-GO 39297 a kör 3 sháján (f024b180): két lelet. F-1 (MEDIUM, regresszió): a
+`store/local-llm.sh` gateway-hívása egy ARRAY-ben tartotta a process substitution-t
+(`-H @<(printf ... GATEWAY_AUTH_TOKEN)`), és az array-t később, külön parancsban futtatta
+timeout+flock alatt. Bash-ben a process substitution `/dev/fd/N`-je lezárul, amint az azt
+létrehozó hozzárendelés-utasítás véget ér -- mire a curl a `flock`/`timeout` láncon át
+lefutott, az fd már halott volt. Mért: közvetlen inline process substitution rc 0 (headerrel
+megérkezik); array-ben tartva, akár timeout/flock alatt is, rc 26 ("Failed to open
+/dev/fd/63"), semmi nem éri el a szervert. A gateway-kapcsoló (`local-llm-gateway-enabled.json`)
+ma nem létezik az élő alapértelmezett helyen, tehát ma senki nem futtatja ezt az ágat -- de
+amint valaki bekapcsolja, minden gateway-hívás rc 26-tal elhasal, és a hívó félrevezető "timeout
+or server error" üzenetet kap.
+
+F-2 (MEDIUM, a kör 3 REVIEW 39276 téves állítása): a REVIEW azt állította, hogy egy
+konvertált fájl visszaállítását (revert) a kör 2 statikus scannere ("store/
+token-header-no-tempfile-scan.py") már szerkezetileg elkapja MINDEN store/+scripts/ fájlra.
+CYBERSEC megmérte: a scan fejléc-használat regexe nem illeszkedik az idézett `-H "@$HDR"`
+alakra, amit a `git-object-integrity-monitor.sh` eredetileg használt -- ennek és a
+`local-llm.sh`-nak a visszaállítása is ÁTMENT a scanen észrevétlenül. Az állítás hamis volt.
+
+MikroB döntése (39309, a 39279 szabály alapján): a kártya csak a zöld részt landolja. A
+`store/local-llm.sh` VISSZA a develop-verziójára (a kör 3 array+procsub változása törölve ebből
+az ágból) -- a fájl eredeti `GATEWAY_AUTH_HDR` mktemp-mintája (a kártya eredeti sebezhetősége)
+ezen a fájlon MARAD, konvertálatlanul. A helyes javítás (stdin-forma a flock/timeout láncon
+belül, CYBERSEC mért V6 javaslata szerint), a scanner regex-javítása (F-2) és a 34
+trap-reliant fájl egy ÚJ kártyára (16822e2f) megy, később.
+
+Ebben a körben landoló, valóban zöld rész: `store/git-object-integrity-monitor.sh` és
+`store/gemini-offload-call.sh` (mindkettő CYBERSEC által hermetikusan, élő próbával
+ellenőrzött, header-drop és revert-mutáns ellen is pinnelt a `token-header-drop-pin.selftest.sh`
+17 helyén), a `token-header-no-tempfile.selftest.sh` scripts/-kiterjesztése (kör 2). A
+`token-header-drop-pin.selftest.sh` fejléce és a local-llm.sh-ról szóló "STATED GAP" sora
+frissült: nem állítja többé, hogy a revert szerkezetileg el van kapva, és nem állítja, hogy
+local-llm.sh konvertálva van csak dinamikusan nem pinnelve -- a fájl ebben a körben
+egyszerűen változatlan (develop-állapot), a hiány és a javítás egyaránt 16822e2f-é.
+
+Ki döntött: CYBERSEC (NO-GO 39297, a mérés és a hamis állítás kimondása); MikroB (a szétválasztás
+szabálya és konkrét döntése, 39279/39309); fullstack (a revert végrehajtása, a REVIEW és a
+selftest szövegének helyreállítása).
+Hivatkozás: kártya 0aba66b8; CYBERSEC NO-GO 39297 (f024b1802579735ec5fde163bbd04520dde5659f sha-n);
+MikroB 39309; follow-up kártya 16822e2f; `store/local-llm.sh`, `store/token-header-drop-pin.selftest.sh`.
