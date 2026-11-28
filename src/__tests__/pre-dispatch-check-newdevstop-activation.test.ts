@@ -72,6 +72,15 @@ function backdateDeactivation(secondsAgo: number) {
   writeFileSync(join(dir, 'weekly-hard-stop.json'), JSON.stringify(flag))
 }
 
+/** Push newDevStopActivatedAt itself into the past, so a bridged resume can be told apart from a
+ *  mutant that re-stamps the anchor to "now" at deactivation time (card 8b771ef6 / ab6f0aa7 F-1
+ *  M5): both would otherwise produce an indistinguishable second-resolution "now" value. */
+function backdateActivation(secondsAgo: number) {
+  const flag = readFlag()
+  flag.newDevStopActivatedAt = Math.floor(Date.now() / 1000) - secondsAgo
+  writeFileSync(join(dir, 'weekly-hard-stop.json'), JSON.stringify(flag))
+}
+
 /** Run the copied script once. spawnSync, not execFileSync: a HOLD exits 0 and execFileSync only
  *  surfaces stderr on a nonzero exit, which would hide the normal path entirely. */
 function run(extraEnv: NodeJS.ProcessEnv = {}): { stdout: string; stderr: string } {
@@ -259,4 +268,84 @@ describe('write_hard_stop(): short false->true blip bridges the episode (card ab
     expect(deactivated.newDevStopActivatedAt).toBeNull()
     expect(deactivated.inProgressAtActivation).toEqual([])
   })
+})
+
+describe('write_hard_stop(): F-1 follow-up (card 8b771ef6, CYBERSEC GO 39937 on ab6f0aa7) -- anchor identity, multi-tick carry-forward, invalid env', () => {
+  it('a bridged resume restores the EXACT original anchor timestamp, not a re-stamped "now" (kills the anchor-identity mutant)', () => {
+    seedCards([{ id: 'anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+    // Backdate the anchor itself so it cannot be confused with a mutant that re-stamps it to
+    // "now" at deactivation time -- without this, the test runs in well under a second and a
+    // real anchor and a re-stamped one are the same int(time.time()) value.
+    backdateActivation(600)
+    const backdated = readFlag().newDevStopActivatedAt
+
+    writePercent(10)
+    run()
+    seedCards([{ id: 'during-blip', status: 'in_progress' }])
+    writePercent(95)
+    run()
+    const resumed = readFlag()
+
+    expect(resumed.newDevStopActivatedAt).toBe(backdated)
+    expect(resumed.inProgressAtActivation).toEqual(['anchor'])
+    // Bridge-state bookkeeping fields must be cleared once the bridge has been consumed.
+    expect(resumed.newDevStopLastDeactivatedAt).toBeNull()
+    expect(resumed.newDevStopLastEpisodeActivatedAt).toBeNull()
+    expect(resumed.newDevStopLastEpisodeSnapshot).toEqual([])
+  })
+
+  it('multiple inactive dispatcher ticks do not restamp the saved deactivation time or drop the saved anchor/snapshot (multi-tick carry-forward)', () => {
+    seedCards([{ id: 'anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+    backdateActivation(600)
+    const backdated = readFlag().newDevStopActivatedAt
+
+    writePercent(10)
+    run() // tick 1: the real deactivation
+    // Simulate real elapsed time since the deactivation -- if a later inactive tick restamps
+    // this, the backdate is silently undone and the window never closes while the stop stays off.
+    backdateDeactivation(100)
+    const afterTick1 = readFlag()
+
+    run() // tick 2: still inactive, dispatcher runs again
+    run() // tick 3: still inactive
+    const afterTick3 = readFlag()
+
+    expect(afterTick3.newDevStopLastDeactivatedAt).toBe(afterTick1.newDevStopLastDeactivatedAt)
+    expect(afterTick3.newDevStopLastEpisodeActivatedAt).toBe(backdated)
+    expect(afterTick3.newDevStopLastEpisodeSnapshot).toEqual(['anchor'])
+
+    // A card appearing during the inactive ticks must not leak into a later bridge.
+    seedCards([{ id: 'during-ticks', status: 'in_progress' }])
+    writePercent(95)
+    run() // 100s gap is within the default 120s window -> bridged
+    const resumed = readFlag()
+    expect(resumed.newDevStopActivatedAt).toBe(backdated)
+    expect(resumed.inProgressAtActivation).toEqual(['anchor'])
+  })
+
+  it.each(['abc', '-5'])(
+    'an invalid NEW_DEV_STOP_HYSTERESIS_SEC value (%s) falls back to the 120s default, not an unbounded window',
+    (invalidEnv) => {
+      seedCards([{ id: 'anchor', status: 'in_progress' }])
+      writePercent(95)
+      run()
+
+      writePercent(10)
+      run()
+      backdateDeactivation(200) // older than the 120s default fallback
+
+      seedCards([{ id: 'during-gap', status: 'in_progress' }])
+      writePercent(95)
+      run({ NEW_DEV_STOP_HYSTERESIS_SEC: invalidEnv })
+      const second = readFlag()
+
+      // A fallback-to-default (not ~unbounded) window means 200s is NOT bridged: fresh, re-queried
+      // snapshot covering both cards.
+      expect(second.inProgressAtActivation).toEqual(['anchor', 'during-gap'])
+    }
+  )
 })

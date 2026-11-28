@@ -36009,3 +36009,33 @@ selftest fail-closed-öljön, ha az útvonal-változó üres).
 Hivatkozás: kártya 9ed32347; MikroB msg 26024; Gate-SHA 9b6f4b431859dd02287936e02576eb6db4740591;
 `store/unlazy-stop-hook-cutover.selftest.sh`. A kártya delta re-gate-re megy QA + CYBERED elé,
 nem landolva ezen a körön.
+
+## 2026-11-28 -- Kártya 8b771ef6: ab6f0aa7 F-1 follow-up -- anchor-identity, multi-tick, invalid-env tesztek
+
+**Döntés:** CYBERSEC GO 39937 (ab6f0aa7, Gate-SHA 5e10a656) LOW F-1 lelete szerint a kártya saját
+tesztje nem öli meg az anchor-identity mutánst (M5: a mentett horgony a leállás PILLANATÁRA
+bélyegződik, nem az eredeti aktiválás időpontjára -- egy másodperc-felbontású futásban ez a két
+érték megkülönböztethetetlen "most"), a multi-tick carry-forward ágakat (M6/M7/M7b/M7c: a stop
+inaktív maradása alatt ismételt futások ne bélyegezzék újra / ne dobják el a mentett bridge-állapotot),
+és az érvénytelen `NEW_DEV_STOP_HYSTERESIS_SEC` env-eset (M9/M10: hibás/negatív érték a
+120 másodperces alapértékre essen vissza, ne egy gyakorlatilag végtelen ablakra).
+
+Négy új teszt került a `src/__tests__/pre-dispatch-check-newdevstop-activation.test.ts`-be:
+- anchor-identity: a horgonyt `backdateActivation(600)`-zal 600 másodperccel a múltba tesszük, a
+  blip utáni resume-nál az ÉRTÉK-egyezést ellenőrizzük (nem csak a mezők típusát); a resume után a
+  három bridge-bookkeeping mező (`newDevStopLast*`) nullázódását is.
+- multi-tick carry-forward: a leállás után 3 egymást követő inaktív futás, köztük
+  `backdateDeactivation(100)`-zal szimulált valós eltelt idő; a mentett leállás-időpont, horgony és
+  snapshot a 2. és 3. futás UTÁN is azonos az 1. futás utánival.
+- `it.each(['abc', '-5'])`: érvénytelen env-érték + 200s (a 120s alapértéknél hosszabb) visszadátumozott
+  leállás esetén a reaktiváció FRISS (nem bridgelt) legyen.
+
+Mind a 4 mutáns (M5, M6, M9/M10) pontosan a hozzá tervezett teszte(ke)t pirosította (M5: a blip-teszt +
+mindkét új F-1 teszt; M6: a multi-tick teszt; M9/M10: mindkét `it.each` eset), a script visszaállítása
+után mind a 14 teszt (10 eredeti + 4 új) zöld, a 7 regressziós fájl (116 teszt összesen a
+cél-fájllal együtt) is zöld. A `store/pre-dispatch-check.sh` NEM módosult -- a kártya tiszta
+teszt-lefedettség-bővítés, nem viselkedés-javítás (a viselkedés már helyes volt az ab6f0aa7
+landolása óta).
+
+**Ki döntött:** fullstack (CYBERSEC F-1 lelet végrehajtása, kártya 8b771ef6, MikroB msg 26048).
+**Hivatkozás:** kártya ab6f0aa7 komment 39937 (CYBERSEC GO, F-1 részletek); kártya 8b771ef6.
