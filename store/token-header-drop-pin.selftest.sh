@@ -26,6 +26,17 @@
 # why the local-llm.sh gateway site (its curl call is wrapped in `flock ... curl ...`, and flock
 # execs its argument, bypassing shell functions entirely) is NOT covered here and is called out as
 # a stated gap instead of a silently-skipped one.
+#
+# Sync-merge fix (MikroB msg 25990, after origin/develop's card 08de93d5 landed
+# fleet_test_redact_log() and wired it into fleet_test_notify_finish()): the
+# "fleet-test.sh fleet_test_notify_finish" site below sed-extracts the function bodies it needs
+# to run that one function standalone. It did not yet know about fleet_test_redact_log, so after
+# merging develop in, fleet_test_notify_finish's call to it hit "command not found" and returned
+# early via its own `|| return 0` -- never reaching curl at all, which this site's check_site
+# correctly reported as "credential did NOT reach curl". Fixed by sed-extracting
+# fleet_test_redact_log alongside the other two functions, so the site runs the real call path
+# again; the header-drop mutant class itself is still caught the same way it always was (see the
+# control case above).
 set -uo pipefail
 
 SELF_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -170,6 +181,7 @@ FLEET_TEST_LOG_DIR=\"$WORK/ft-logs\"; mkdir -p \"\$FLEET_TEST_LOG_DIR\"
 SUMMARY_CHAR_CAP=2000
 WEB_PORT=9
 echo 'Tests  3 passed' > \"$WORK/src.log\"
+$(sed -n '/^fleet_test_redact_log() {/,/^}/p' "$REPO_ROOT/store/fleet-test.sh")
 $(sed -n '/^fleet_test_safe_summary() {/,/^}/p' "$REPO_ROOT/store/fleet-test.sh")
 $(sed -n '/^fleet_test_notify_finish() {/,/^}/p' "$REPO_ROOT/store/fleet-test.sh")
 fleet_test_notify_finish agent1 0 \"$WORK/src.log\"
