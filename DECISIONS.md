@@ -36009,3 +36009,26 @@ selftest fail-closed-öljön, ha az útvonal-változó üres).
 Hivatkozás: kártya 9ed32347; MikroB msg 26024; Gate-SHA 9b6f4b431859dd02287936e02576eb6db4740591;
 `store/unlazy-stop-hook-cutover.selftest.sh`. A kártya delta re-gate-re megy QA + CYBERED elé,
 nem landolva ezen a körön.
+
+## 2026-11-28 -- Kártya f2ea28e9: rea-bwrap-sandbox csomagfa-hash `sort` lépése LC_ALL=C alá rögzítve
+
+Mi: a `store/rea-bwrap-sandbox.sh` csomagfa-hash csővezetékének `sort` lépése a HÍVÓ
+locale-ja szerint rendezett, a pin viszont C locale alatt készült, ezért `en_US`/`hu_HU.UTF-8`
+alatt ugyanaz az érintetlen fa más hasht adott és a wrapper fail-closed visszautasította az
+indulást (hamis piros; a 50199d79 incidensben mérve, Cybersec 26031 6. pont). A `sort` most
+`LC_ALL=C`-vel fut, a pin érintetlen (`323ab07b...`). Selftest: egy próba-másolat a `SORT_BIN`-t
+egy rögzítő burkolóra cseréli (az utolsó exec sor nélkül), és hu_HU.UTF-8 / en_US.UTF-8 hívó
+mellett `C`-t vár; a pin nélküli mutáns-másolat pirosat kell hogy adjon.
+
+Miért így: ezen a hoszton csak C/C.utf8/POSIX locale van telepítve, ezért egy valódi
+kollációs eltérésre építő teszt nem futna; a rögzítő burkoló a környezetet méri, nem a
+rendezés eredményét. Csak a `sort`-ot rögzítettem (a kártya szövege szerint), a `find`/`sed`
+lépések változatlanok.
+
+Ellenőrzés: `store/rea-bwrap-sandbox.selftest.sh` 61/61 PASS (57 korábbi + 4 új: 2 locale x
+{pin, mutáns}); egy korábbi, rossz alakú próba (a valódi exec-et is lefuttatta) elakadt, a
+folyamatot leállítottam, maradék nem volt.
+
+Ki döntött: cybersec (WhiteHat), MikroB msg 26066 kártya-hozzárendelése alapján. Mivel a
+módosítás a saját munkám, a CYBERSEC gate-et nem én adhatom (cybersec2 / a kijelölt másik gate).
+Hivatkozás: kártya f2ea28e9; 50199d79; Cybersec 26031.
