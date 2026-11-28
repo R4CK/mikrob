@@ -444,6 +444,51 @@ fi
 # the same process -- not required for this file's own exit code, but keeps the fixture tidy.
 printf '{"repo": "%s", "base_branch": "develop", "land_script": "notes.txt", "on_create_script": null}\n' "$MAIN" > "$MAIN/store/projects/marveen.json"
 
+n=$((n + 1))
+# F-4 (card 64d9aa19, CYBERSEC NO-GO 39802): the F-3 case above widens the create-or-reuse window
+# with a slow hook, but that natural-timing widening is too weak to reliably hit the
+# identity-config-write / node_modules races this card fixes -- CYBERSEC's own unshimmed probe
+# admits the same (0/15 both sides, "too rare to tell the two apart"), which is exactly why the
+# round-1 regression (flock -u 9 left in its original place, only the surrounding comment moved)
+# passed F-3 cleanly while still being broken 10/10 under a widened probe. Pin it the same way
+# CYBERSEC did: a PATH-shimmed `git` that, on `git config --worktree`, repeats the real write 150
+# times, so two concurrent same-card callers reliably collide on git's own config.worktree lock
+# file if the identity-config writes (or anything after them, up to the unlock) are not actually
+# serialized.
+shim_bin="$WORK/shim-bin"
+mkdir -p "$shim_bin"
+real_git="$(command -v git)"
+cat > "$shim_bin/git" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = "-C" ] && [ "\$3" = "config" ] && [ "\$4" = "--worktree" ]; then
+  dir="\$2"; shift 4
+  for _i in \$(seq 1 150); do
+    "$real_git" -C "\$dir" config --worktree "\$@" || exit \$?
+  done
+  exit 0
+fi
+exec "$real_git" "\$@"
+EOF
+chmod +x "$shim_bin/git"
+run_shimmed() { PATH="$shim_bin:$PATH" MARVEEN_MAIN="$MAIN" MARVEEN_WORKTREES="$ROOT" bash "$SCRIPT" "$@"; }
+
+out_a="$WORK/shim-a.out"; out_b="$WORK/shim-b.out"
+rm -rf "$ROOT/card/c0fed0002"
+( run_shimmed backend --card c0fed0002 > "$out_a" 2>&1; echo "$?" >> "$out_a.rc" ) &
+pid_a=$!
+( run_shimmed backend --card c0fed0002 > "$out_b" 2>&1; echo "$?" >> "$out_b.rc" ) &
+pid_b=$!
+wait "$pid_a"
+wait "$pid_b"
+rc_a="$(cat "$out_a.rc")"
+rc_b="$(cat "$out_b.rc")"
+if [ "$rc_a" = 0 ] && [ "$rc_b" = 0 ]; then
+  echo "  ok   two concurrent same-card callers survive the widened git-config--worktree write (shimmed probe, card 64d9aa19)"
+else
+  echo "  FAIL expected 2x rc=0 under the widened config--worktree write -> rc_a=$rc_a rc_b=$rc_b out_a=$(cat "$out_a") out_b=$(cat "$out_b")"; fail=1
+fi
+rm -rf "$ROOT/card/c0fed0002"
+
 rm -rf "$WORK"
 
 echo ""
