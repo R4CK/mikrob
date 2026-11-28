@@ -35273,3 +35273,42 @@ Mutation-proof (true A/B, not a synthetic mutant): unmodified script (lock relea
 
 Hivatkozás: kártya 64d9aa19; kártya 44803250 (CYBERED GO 39460 on c16cd98e, komment 740857cc);
 kártya 3adca529 (identity isolation, the writes being raced); `store/agent-worktree-marveen.sh`.
+
+## 2026-11-28 -- 64d9aa19 -- CORRECTION: the adb25cc49 round did not actually move the unlock; real fix extends the lock over node_modules too
+
+MEGFIGYELES (CYBERSEC NO-GO 39802 + QA FAIL 39806 on Gate-SHA adb25cc49): the first round's diff
+moved the "GIT IDENTITY ISOLATION" comment block up, but left `flock -u 9` at its ORIGINAL
+position (still line 247, BEFORE the three identity-config writes at lines 248-250). The REVIEW's
+central claim ("move flock -u 9 to AFTER the identity-config writes") was false -- confirmed by
+reading the gate-sha file directly, exactly one `flock -u 9` in the script, unchanged position.
+The 0/90 measurement in the prior entry was real but did not prove serialization: moving the
+comment block changed the TIMING of when the two callers reach the unprotected writes (relative to
+the node_modules block that used to run between them), which lowered the flake rate without
+closing the race. CYBERSEC's own deterministic probe (6 concurrent same-card callers, `git config
+--worktree` widened 150x via a PATH shim so any gap shows up every time) proved this: 10/10 runs
+failed on adb25cc49 with the exact card error, identical to the unfixed parent 92907270e; a control
+with the unlock actually moved to after the three writes: 0/10 failed.
+
+QA separately found a SIBLING race the first round exposed instead of closing: once the
+config.worktree race stops aborting the losing caller early (set -e), both callers now routinely
+reach the node_modules symlink check-and-create block (`if [ -L ... ]; elif [ -d ... ]; else ln -s
+...`) together -- a classic check-then-act TOCTOU, also outside the lock in both the old and the
+adb25cc49 code. QA measured 2/185 runs failing with "ln: failed to create symbolic link
+'.../node_modules': Already exists", zero occurrences on 120 baseline (unfixed) runs in the same
+session -- the first race was masking the second one.
+
+LEVEZETES / fix (this round): `flock -u 9` moved to AFTER both blocks -- the three identity-config
+writes AND the node_modules check-and-create block -- instead of only moving a comment. Verified
+with my own run of CYBERSEC's exact shimmed probe, reproduced on both sides: BROKEN
+(adb25cc49, their gate-sha) 10/10 shimmed runs failed; FIXED (this round) 0/10 shimmed runs failed,
+using the same shim script and fixture shape. Also reran the card's own criterion 3: 30 standalone
++ 20 parallel real selftest runs on the corrected script, 0 failures (unshimmed, as before).
+
+Nincs benne: the node_modules race was not independently shim-reproduced this round (QA's own
+185-run real-corpus measurement already pins it; the fix structurally closes it by construction --
+the whole block is now inside the held lock span, so two same-$BRANCH callers cannot both reach it
+concurrently). The different-card race CYBERSEC flagged (F-3, pre-existing, `git worktree add`
+itself under high concurrent load across different cards) is explicitly OUT of this card's scope,
+per CYBERSEC's own note -- not fixed here, not claimed fixed.
+
+Hivatkozás: kártya 64d9aa19; CYBERSEC NO-GO 39802; QA FAIL 39806; `store/agent-worktree-marveen.sh`.

@@ -236,15 +236,20 @@ fi
 # since-when measurement. Idempotent: re-running this on an existing worktree just re-asserts the
 # same two keys, matching the top-up shape of every other block in this script.
 #
-# Card 64d9aa19: the identity-config writes below (`git config --worktree`) run unconditionally on
-# EVERY call, including the "already present" reuse branch above -- they used to run AFTER the
-# unlock, so two concurrent callers for the SAME card both raced `git config --worktree` on the
-# SAME $TREE/.git/worktrees/<card>/config.worktree file. Git's own config write takes a lock file
-# next to it; the loser's `git config --worktree` failed with "could not lock config file ...:
-# File exists" and (set -e) aborted the whole script (measured: rc=255, 2/15 standalone runs).
-# Keeping the lock held through these writes serializes them exactly like the create-or-reuse
-# decision above -- same per-$BRANCH (per-card) lock, no new lock needed.
-flock -u 9
+# Card 64d9aa19: the identity-config writes below (`git config --worktree`) and the node_modules
+# symlink check-and-create block right after them run unconditionally on EVERY call, including the
+# "already present" reuse branch above -- they used to run AFTER the unlock, so two concurrent
+# callers for the SAME card both raced `git config --worktree` on the SAME
+# $TREE/.git/worktrees/<card>/config.worktree file (git's own config write takes a lock file next
+# to it; the loser failed with "could not lock config file ...: File exists", set -e aborted the
+# whole script, measured rc=255, 2/15 then 4/40 standalone runs) -- and, once that race is closed,
+# both callers reach the node_modules block together and race its own check-then-act `ln -s`
+# instead (TOCTOU: both see "not a symlink yet", the loser's `ln -s` gets "Already exists", QA
+# gate finding on this card's first round, 2/185 runs). The REAL fix is keeping the lock held
+# through BOTH blocks, not just the config writes -- moving the unlock up without covering
+# node_modules only swaps which of the two races fires, exactly what the first round of this fix
+# did by mistake (unlock was left at its original position, CYBERSEC NO-GO on this card). Same
+# per-$BRANCH (per-card) lock extended over both blocks, no new lock needed.
 git -C "$MAIN" config extensions.worktreeConfig true
 git -C "$TREE" config --worktree user.name "$AGENT"
 git -C "$TREE" config --worktree user.email "${AGENT}@marveen.local"
@@ -285,6 +290,8 @@ else
     echo "node_modules: linked from $MAIN/node_modules (shared; run \`bash store/agent-worktree-deps.sh $AGENT\` to make it a real directory)"
   fi
 fi
+
+flock -u 9
 
 echo "path:   $TREE"
 echo "branch: $(git -C "$TREE" rev-parse --abbrev-ref HEAD) @ $(git -C "$TREE" rev-parse --short HEAD)"
