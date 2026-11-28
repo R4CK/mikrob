@@ -33913,7 +33913,7 @@ Hivatkozás: kártya d97659cb; QA PASS 39117, CYBERED GO 39119, CYBERSEC GO 3912
 F-1/F-2/L-2..L-5 leletek); `scripts/wsl-watchdog-holder-ensure.sh`, `scripts/install-wsl-watchdog.sh`,
 `scripts/install-wsl-watchdog.selftest.sh`.
 
-## 2026-11-26 -- token header tempfiles never touch disk any more (kártya 0aba66b8)
+## 2026-11-26 -- 0aba66b8 -- token header tempfiles never touch disk any more
 
 WhiteHat2 Cybersec GO on 7dde8ebc M1: kilenc helyen (`fleet-concurrency-checks.sh`,
 `gate-dispatch-check.sh`, `redispatch-guard.sh` x3, `gemini-agy-call.sh` x2, `mopsion-preland.sh`
@@ -33939,7 +33939,7 @@ Ki döntött: fullstack (önálló, self-advance a fleet-nudger után, WhiteHat2
 Hivatkozás: kártya 0aba66b8; WhiteHat2 Cybersec GO msg 15339 (2026-10-29); Gate-SHA
 c1ff5413c8f8e69b7ea2fddce96d90b608b53e3a; `store/token-header-no-tempfile.selftest.sh`.
 
-## 2026-11-26 -- token header tempfiles, kör 2: scripts/ is a valódi hatókör volt (kártya 0aba66b8)
+## 2026-11-26 -- 0aba66b8 -- token header tempfiles, kör 2: scripts/ is a valódi hatókör volt
 
 CYBERED NO-GO 8c291307-en: a kör 1 klasszifikátora `store/*.sh`-ra volt szűkítve, és kihagyta a
 kártyán megnevezett `scripts/doctor.sh`-t -- ugyanaz a mktemp-header-mint-EXIT-trap-nélkül minta
@@ -33968,7 +33968,7 @@ Hivatkozás: kártya 0aba66b8; CYBERED NO-GO 8c2913071bf377a0a38aee8d318a3861462
 msg 25282); `scripts/doctor.sh`, `scripts/channels.sh`,
 `store/token-header-no-tempfile.selftest.sh`, `store/token-header-no-tempfile-scan.py`.
 
-## 2026-11-26 -- token header tempfiles, kör 3: 3 új lelet + per-call-site header-drop pin (kártya 0aba66b8)
+## 2026-11-26 -- 0aba66b8 -- token header tempfiles, kör 3: 3 új lelet + per-call-site header-drop pin
 
 CYBERSEC NO-GO a kör 2 sháján (8c291307, MikroB msg 25287): négy újabb hely, ahol egy titok
 mktemp fájlba íródik EXIT trap nélkül a sajátjára. Három valódi, a kártya hatókörébe eső
@@ -34017,7 +34017,7 @@ Hivatkozás: kártya 0aba66b8; CYBERSEC NO-GO 8c2913071bf377a0a38aee8d318a386146
 39272, F-2/F-3); `store/git-object-integrity-monitor.sh`, `store/local-llm.sh`,
 `store/gemini-offload-call.sh`, `store/token-header-drop-pin.selftest.sh`.
 
-## 2026-11-26 -- token header tempfiles, kör 4: local-llm.sh vissza, hatókör szűkítve (kártya 0aba66b8)
+## 2026-11-26 -- 0aba66b8 -- token header tempfiles, kör 4: local-llm.sh vissza, hatókör szűkítve
 
 CYBERSEC NO-GO 39297 a kör 3 sháján (f024b180): két lelet. F-1 (MEDIUM, regresszió): a
 `store/local-llm.sh` gateway-hívása egy ARRAY-ben tartotta a process substitution-t
