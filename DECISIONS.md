@@ -35343,3 +35343,106 @@ korábbi + 1 új, a scratch-dir-függő minta igazolására).
 **Ki döntött:** MikroB (a három követő kérés); fullstack (fix, selftest, mérés).
 **Hivatkozás:** kártya 9918f78d; store/wsl-cleanup.sh, store/wsl-cleanup.selftest.sh,
 store/wsl-home-cleanup.sh, store/wsl-home-cleanup.selftest.sh.
+
+## 2026-11-28 -- 64d9aa19 -- agent-worktree-marveen.sh: per-branch flock released before identity-config writes, two concurrent same-card callers race git's own config lock
+
+MEGFIGYELES (MikroB, 2026-11-28 11:4x): store/agent-worktree-marveen.selftest.sh failed 1 of 3
+standalone runs on origin/develop (after c16cd98e), case "expected 2x rc=0 + exactly 1 hook call",
+with "error: could not lock config file <main>/.git/worktrees/<card>/config.worktree: File
+exists". Also red-failed the 9918f78d land (fullstack msg 25898).
+
+LEVEZETES. agent-worktree-marveen.sh's per-$BRANCH flock (scoped to the create-or-reuse decision)
+was released (`flock -u 9`) right after the create/reuse if/else block, but the identity-config
+writes (`git -C "$MAIN" config extensions.worktreeConfig true` + two `git -C "$TREE" config
+--worktree ...` calls, card 3adca529) ran AFTER that release, unconditionally on EVERY call
+including the "already present" reuse path. Two concurrent callers for the SAME card both reach
+these git-config writes on the SAME $TREE at roughly the same time (the first right after its
+hook finishes, the second right after it sees "already present"), racing git's own config-write
+lock (a `.lock` file next to config.worktree). The loser's `git config --worktree` call fails
+with "could not lock config file ...: File exists"; `set -e` aborts the whole script (rc=255).
+Measured directly: 4 of 40 standalone selftest runs failed with this exact error on the
+unmodified script; 20/20 parallel runs also showed it at a similar rate.
+
+Same root cause and fix as card 44803250 (CYBERED GO 39460 on c16cd98e, assignee fullstack,
+status planned, LOW) -- that card's own measurement (3/30) and Kész-ha criteria match this one
+exactly. Recommending to MikroB that 44803250 be closed/dedup'd as resolved by this card, to
+avoid fullstack duplicating the same fix.
+
+Fix (surgical): move `flock -u 9` to AFTER the identity-config writes instead of before them, so
+the same per-card lock that already serializes create-or-reuse also serializes the config writes.
+No new lock, no behaviour change for a single caller.
+
+Mutation-proof (true A/B, not a synthetic mutant): unmodified script (lock released early) failed
+4/40 standalone runs with the exact "could not lock config file" error; the fix applied: 0/30 +
+0/40 standalone, 0/20 parallel (90 total runs, 0 failures).
+
+Hivatkozás: kártya 64d9aa19; kártya 44803250 (CYBERED GO 39460 on c16cd98e, komment 740857cc);
+kártya 3adca529 (identity isolation, the writes being raced); `store/agent-worktree-marveen.sh`.
+
+## 2026-11-28 -- 64d9aa19 -- CORRECTION: the adb25cc49 round did not actually move the unlock; real fix extends the lock over node_modules too
+
+MEGFIGYELES (CYBERSEC NO-GO 39802 + QA FAIL 39806 on Gate-SHA adb25cc49): the first round's diff
+moved the "GIT IDENTITY ISOLATION" comment block up, but left `flock -u 9` at its ORIGINAL
+position (still line 247, BEFORE the three identity-config writes at lines 248-250). The REVIEW's
+central claim ("move flock -u 9 to AFTER the identity-config writes") was false -- confirmed by
+reading the gate-sha file directly, exactly one `flock -u 9` in the script, unchanged position.
+The 0/90 measurement in the prior entry was real but did not prove serialization: moving the
+comment block changed the TIMING of when the two callers reach the unprotected writes (relative to
+the node_modules block that used to run between them), which lowered the flake rate without
+closing the race. CYBERSEC's own deterministic probe (6 concurrent same-card callers, `git config
+--worktree` widened 150x via a PATH shim so any gap shows up every time) proved this: 10/10 runs
+failed on adb25cc49 with the exact card error, identical to the unfixed parent 92907270e; a control
+with the unlock actually moved to after the three writes: 0/10 failed.
+
+QA separately found a SIBLING race the first round exposed instead of closing: once the
+config.worktree race stops aborting the losing caller early (set -e), both callers now routinely
+reach the node_modules symlink check-and-create block (`if [ -L ... ]; elif [ -d ... ]; else ln -s
+...`) together -- a classic check-then-act TOCTOU, also outside the lock in both the old and the
+adb25cc49 code. QA measured 2/185 runs failing with "ln: failed to create symbolic link
+'.../node_modules': Already exists", zero occurrences on 120 baseline (unfixed) runs in the same
+session -- the first race was masking the second one.
+
+LEVEZETES / fix (this round): `flock -u 9` moved to AFTER both blocks -- the three identity-config
+writes AND the node_modules check-and-create block -- instead of only moving a comment. Verified
+with my own run of CYBERSEC's exact shimmed probe, reproduced on both sides: BROKEN
+(adb25cc49, their gate-sha) 10/10 shimmed runs failed; FIXED (this round) 0/10 shimmed runs failed,
+using the same shim script and fixture shape. Also reran the card's own criterion 3: 30 standalone
++ 20 parallel real selftest runs on the corrected script, 0 failures (unshimmed, as before).
+
+Nincs benne: the node_modules race was not independently shim-reproduced this round (QA's own
+185-run real-corpus measurement already pins it; the fix structurally closes it by construction --
+the whole block is now inside the held lock span, so two same-$BRANCH callers cannot both reach it
+concurrently). The different-card race CYBERSEC flagged (F-3, pre-existing, `git worktree add`
+itself under high concurrent load across different cards) is explicitly OUT of this card's scope,
+per CYBERSEC's own note -- not fixed here, not claimed fixed.
+
+Hivatkozás: kártya 64d9aa19; CYBERSEC NO-GO 39802; QA FAIL 39806; `store/agent-worktree-marveen.sh`.
+
+## 2026-11-28 -- 64d9aa19 -- land REFUSED post-gate: F-4's own cleanup mutated the shared tree
+
+MEGFIGYELES: the first land attempt on Gate-SHA fcae5dc49 REFUSED (exit 4), not from the race this
+card fixes, but from an unrelated fleet-test guard,
+`src/__tests__/selftests-do-not-mutate-the-shared-tree.test.ts` (card 9b224eec): "this moves/removes
+a file inside the shared tree ... rm -rf \"$ROOT/card/c0fed0002\" rm -rf \"$ROOT/card/c0fed0002\"".
+Both hits trace to this round's own F-4 case (`store/agent-worktree-marveen.selftest.sh`): the setup
+and teardown lines used a bare `rm -rf "$ROOT/card/c0fed0002"` to clear the shimmed probe's fixture
+worktree, and $ROOT is the shared `MARVEEN_WORKTREES` tree every other vitest worker reads while the
+fleet-test suite runs -- exactly the hazard card 9b224eec's guard exists to catch (the guard flags
+bare `mv|rm|ln|truncate|chmod` on a `$ROOT`/`$HERE`/`$SCRIPT_DIR`-rooted path; `git worktree remove`
+is not flagged, since it is the sanctioned bookkeeping-correct removal already used elsewhere in this
+same file).
+
+LEVEZETES / fix: both `rm -rf "$ROOT/card/c0fed0002"` lines replaced with
+`git -C "$MAIN" worktree remove --force "$ROOT/card/c0fed0002" >/dev/null 2>&1 || true`, matching the
+pattern already used by the earlier cases in this same file (e.g. the abcdef1912/51a1e099/f2e50088
+setup/teardown pairs). No change to the race logic F-4 pins. Verified: the guard test
+(`selftests-do-not-mutate-the-shared-tree.test.ts`) now 133/133 green on this file; the full selftest
+suite re-run, 27/27 cases PASS including F-4 itself ("two concurrent same-card callers survive the
+widened git-config--worktree write").
+
+Nincs benne: nothing landed by the refused attempt; `card/64d9aa19` and develop were both untouched
+per the script's own refusal message. This entry documents a test-infrastructure-only fix (cleanup
+mechanism), not a change to the production script or to what F-4 verifies.
+
+Hivatkozás: kártya 64d9aa19; kártya 9b224eec; `store/agent-worktree-marveen.selftest.sh`;
+`src/__tests__/selftests-do-not-mutate-the-shared-tree.test.ts`.
