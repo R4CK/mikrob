@@ -35832,3 +35832,50 @@ szabálya és konkrét döntése, 39279/39309); fullstack (a revert végrehajtá
 selftest szövegének helyreállítása).
 Hivatkozás: kártya 0aba66b8; CYBERSEC NO-GO 39297 (f024b1802579735ec5fde163bbd04520dde5659f sha-n);
 MikroB 39309; follow-up kártya 16822e2f; `store/local-llm.sh`, `store/token-header-drop-pin.selftest.sh`.
+
+## 2026-11-28 -- Kártya ab6f0aa7: newDevStop horgony nem ugrik előre rövid false->true blipnél (WhiteHat2 CYBERSEC GO F3, b73722e1)
+
+**Hiba:** a `store/pre-dispatch-check.sh` `write_hard_stop()`-ja (b73722e1 F1/F2 javítás óta) a
+newDevStop aktiválás horgonyát (`newDevStopActivatedAt`) és a kapcsolt-kártya pillanatképét
+(`inProgressAtActivation`) csak akkor tartotta FOLYTONOSNAK, ha `newDevStopActive` SOHA nem ment
+false-ra közben. Egy rövid, átmeneti false (rossz %-olvasat egyetlen tick-en, vagy egy kézi
+ki-be kapcsolás) ezért MINDIG friss aktiválásnak számított: a horgony előreugrott, a pillanatkép
+kiürült -- és az ELSŐ epizód alatt írt, kapcsolt-kártya éleket a horgonynál régebbinek minősítette,
+elvéve tőlük a megkerülés-ellenőrzés kivételét, holott a stop a valóságban sosem ért véget.
+
+**Javítás:** két ÚJ, script-belső mező a flag-fájlban (`newDevStopLastDeactivatedAt`,
+`newDevStopLastEpisodeActivatedAt`, `newDevStopLastEpisodeSnapshot`) a true->false átmenet
+pillanatát és az épp lezárt epizód valódi horgony+pillanatkép-értékét FAGYASZTVA tárolja, amíg a
+stop inaktív marad. Egy következő false->true átmenetnél, ha ez a rés `NEW_DEV_STOP_HYSTERESIS_SEC`
+(alapérték 120s, env-felülírható) alatt van, a RÉGI epizód folytatódik (horgony+pillanatkép
+visszaállítva), nem egy friss. A nyilvánosan olvasott mezők (`newDevStopActivatedAt`,
+`inProgressAtActivation`) VÁLTOZATLANUL azonnal null/üres lesznek inaktívvá váláskor -- külső
+olvasóknak semmi nem változik, amíg a stop tényleg inaktív.
+
+**120s-es alapérték választása:** a kártya nem adott pontos számot ("egy hiszterézis-ablakon belül
+összefüggő epizód"), a script maga nem fut fix ütemezővel (dispatch-időben hívják) -- egy rövid,
+egy-tick-es %-leolvasási hibát kell áthidalnia, nem egy valódi, üzletileg értelmes
+visszaállást/újra-indulást. 120s elég bő egy átmeneti hibás olvasáshoz, de nem elég hosszú ahhoz,
+hogy egy VALÓDI leállás-majd-újraindulás (amikor a kvóta tényleg visszaesik, majd később ismét
+felmegy) hamisan a régi epizódhoz ragadjon.
+
+**Teszt:** `src/__tests__/pre-dispatch-check-newdevstop-activation.test.ts`-be 3 új eset: rövid
+(alapértelmezett ablakon belüli) blip után a horgony+pillanatkép AZONOS marad; egy ablaknál
+régebbi (direkt visszadátumozott `newDevStopLastDeactivatedAt`-tal szimulált) leállás után friss,
+újra-lekérdezett pillanatképet kap; `NEW_DEV_STOP_HYSTERESIS_SEC` felülírás működik. A régi
+"reactivating after a full lift-and-reset" teszt (b73722e1) a két hívás közötti visszadátumozással
+frissült, mert a két hívás valós idő szerint ugyanazon a másodpercen futna le, amit az új híd
+különben (helyesen) összefüggő epizódnak látna -- ez a teszt mostantól explicit egy VALÓDI, az
+ablaknál régebbi leállást szimulál, nem egy véletlenül rövid tesztfutási rést. TDD: a 2 új eset
+pirosra bukott a régi kódon (azonos horgony-időbélyeg mindkét hívásnál, mert a régi kód mindig
+frissen bélyegzett), zöldre fordult a javítás után; a `b73722e1` meglévő 7 tesztje változatlanul
+zöld (10/10 a fájlban). Regresszió: `weekly-hard-stop.test.ts`, `kanban-new-dev-stop-linked-
+card.test.ts`, `kanban-new-dev-stop-route-wiring.test.ts`, `pre-dispatch-warnings.test.ts`,
+`kanban-dependencies.test.ts`, `fleet-nudger-newdevstop-park.test.ts`, `apply-offload-ramp.test.ts`
+(102 teszt összesen) zöld. `tsc --noEmit` tiszta.
+
+Ki döntött: fullstack (önálló self-advance pickup, kártya ab6f0aa7, a 120s ablak-alapérték saját
+mérnöki döntés, QA+Cybersec gate-re várva).
+Hivatkozás: kártya ab6f0aa7; WhiteHat2 CYBERSEC GO F3 (b73722e1 gate komment 19097); kártya b73722e1
+(F1/F2 előzmény); `store/pre-dispatch-check.sh`;
+`src/__tests__/pre-dispatch-check-newdevstop-activation.test.ts`.
