@@ -35563,3 +35563,39 @@ kulon jelezte a SAJAT, ettol fuggetlen flake-jet.
 backend3-tol.
 **Hivatkozás:** kártya 531ffca2 (elozmeny 0fb941e2, bd60ea87), store/offload-dispatch.selftest.sh,
 store/card-build-route.sh, store/route-classify.sh.
+
+## 2026-11-28 -- 9aa41834 -- land-time flaky test fixes (3 files)
+
+Three separately-caused land-time flakes fixed on one card: (1)
+kg-graph-activity-route.test.ts now mocks db.js's generateEmbedding, so the file never reaches the
+live Ollama embedding backend (previously a ~5000ms fetch raced vitest's own 5000ms default
+timeout; a fetch-spy afterAll pins this structurally); (2)
+self-pace-wrapper-and-keyword-positions.test.ts's round 7/8 now asserts a CPU-time GROWTH RATIO
+(n vs 4n, bound 8) instead of an absolute ms budget, so a constant-factor slowdown from land-time
+concurrent load cancels out while a real O(n^2) blowup still trips it (verified against synthetic
+linear/quadratic workloads); (3) token-in-argv-guard.test.ts's scanTree() excludes a `drafts`
+directory by name (same shape as the existing .worktrees exclusion) -- store/drafts is gitignored
+runtime state that gemini-orchestrator-draft-review.test.ts creates/removes real files under while
+this suite runs, and the collection-time snapshot raced that churn (ENOENT). All three
+mutation-tested (reverting each fix reproduces the exact original failure). 10 consecutive runs of
+the three files together: 10/10 green, 26754/26754 tests each.
+
+Follow-up (same day): QA2 FAIL 39589 on e5c1d9f5a reproduced live the SAME flake class against a
+DIFFERENT live-churning path: token-in-argv-guard.test.ts's scanTree() also enumerates the live
+`agents/` tree (INSTALLED_AGENTS_DIR) at collection time, and a later readFileSync() in several
+it.each cases raced a live agent session creating/removing its own runtime cache file
+(agents/backend2/.claude-config/mcp-needs-auth-cache.json) -- 2/6 solo and 2/4 combined runs
+failed with ENOENT. Per the Fix-Direction in that comment, a name-based exclusion does not
+generalize (the set of live-churning paths under agents/ is open-ended, not one fixed name), so
+added `readLiveFile(dir, file)`, a readFileSync wrapper that returns null (treated as
+skip-this-case) on ENOENT and rethrows any other error, used in all 5 it.each bodies that read
+from the live-scanned corpus. Mutation-tested: reverting the helper to a bare readFileSync
+reproduces the exact ENOENT QA2 measured. Reproduced QA2's own repeat-run check: 6/6 solo runs
+green, 10/10 combined runs green (3/3 files, 26717/26717 tests each), under current live fleet
+activity.
+
+Ki döntött: MikroB (kártya felvétele, komment 1795811127, harmadik flake hozzáadása); QA2 (FAIL
+39589, fix direction for the agents/ tree race); backend (implementation, tests, mutation proof).
+Hivatkozás: kártya 9aa41834; `src/__tests__/kg-graph-activity-route.test.ts`;
+`src/__tests__/self-pace-wrapper-and-keyword-positions.test.ts`;
+`src/__tests__/token-in-argv-guard.test.ts`.
