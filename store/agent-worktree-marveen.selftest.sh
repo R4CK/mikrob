@@ -473,7 +473,11 @@ chmod +x "$shim_bin/git"
 run_shimmed() { PATH="$shim_bin:$PATH" MARVEEN_MAIN="$MAIN" MARVEEN_WORKTREES="$ROOT" bash "$SCRIPT" "$@"; }
 
 out_a="$WORK/shim-a.out"; out_b="$WORK/shim-b.out"
-rm -rf "$ROOT/card/c0fed0002"
+# Removal goes through `git worktree remove`, never a bare `rm -rf $ROOT/...` (card 9b224eec,
+# enforced by selftests-do-not-mutate-the-shared-tree.test.ts): $ROOT is the shared tree every
+# other vitest worker reads, and a bare rm/mv/ln/truncate/chmod on it is exactly the hazard that
+# guard exists to catch.
+git -C "$MAIN" worktree remove --force "$ROOT/card/c0fed0002" >/dev/null 2>&1 || true
 ( run_shimmed backend --card c0fed0002 > "$out_a" 2>&1; echo "$?" >> "$out_a.rc" ) &
 pid_a=$!
 ( run_shimmed backend --card c0fed0002 > "$out_b" 2>&1; echo "$?" >> "$out_b.rc" ) &
@@ -487,7 +491,7 @@ if [ "$rc_a" = 0 ] && [ "$rc_b" = 0 ]; then
 else
   echo "  FAIL expected 2x rc=0 under the widened config--worktree write -> rc_a=$rc_a rc_b=$rc_b out_a=$(cat "$out_a") out_b=$(cat "$out_b")"; fail=1
 fi
-rm -rf "$ROOT/card/c0fed0002"
+git -C "$MAIN" worktree remove --force "$ROOT/card/c0fed0002" >/dev/null 2>&1 || true
 
 rm -rf "$WORK"
 

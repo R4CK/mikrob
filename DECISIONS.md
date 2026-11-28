@@ -35312,3 +35312,32 @@ itself under high concurrent load across different cards) is explicitly OUT of t
 per CYBERSEC's own note -- not fixed here, not claimed fixed.
 
 Hivatkozás: kártya 64d9aa19; CYBERSEC NO-GO 39802; QA FAIL 39806; `store/agent-worktree-marveen.sh`.
+
+## 2026-11-28 -- 64d9aa19 -- land REFUSED post-gate: F-4's own cleanup mutated the shared tree
+
+MEGFIGYELES: the first land attempt on Gate-SHA fcae5dc49 REFUSED (exit 4), not from the race this
+card fixes, but from an unrelated fleet-test guard,
+`src/__tests__/selftests-do-not-mutate-the-shared-tree.test.ts` (card 9b224eec): "this moves/removes
+a file inside the shared tree ... rm -rf \"$ROOT/card/c0fed0002\" rm -rf \"$ROOT/card/c0fed0002\"".
+Both hits trace to this round's own F-4 case (`store/agent-worktree-marveen.selftest.sh`): the setup
+and teardown lines used a bare `rm -rf "$ROOT/card/c0fed0002"` to clear the shimmed probe's fixture
+worktree, and $ROOT is the shared `MARVEEN_WORKTREES` tree every other vitest worker reads while the
+fleet-test suite runs -- exactly the hazard card 9b224eec's guard exists to catch (the guard flags
+bare `mv|rm|ln|truncate|chmod` on a `$ROOT`/`$HERE`/`$SCRIPT_DIR`-rooted path; `git worktree remove`
+is not flagged, since it is the sanctioned bookkeeping-correct removal already used elsewhere in this
+same file).
+
+LEVEZETES / fix: both `rm -rf "$ROOT/card/c0fed0002"` lines replaced with
+`git -C "$MAIN" worktree remove --force "$ROOT/card/c0fed0002" >/dev/null 2>&1 || true`, matching the
+pattern already used by the earlier cases in this same file (e.g. the abcdef1912/51a1e099/f2e50088
+setup/teardown pairs). No change to the race logic F-4 pins. Verified: the guard test
+(`selftests-do-not-mutate-the-shared-tree.test.ts`) now 133/133 green on this file; the full selftest
+suite re-run, 27/27 cases PASS including F-4 itself ("two concurrent same-card callers survive the
+widened git-config--worktree write").
+
+Nincs benne: nothing landed by the refused attempt; `card/64d9aa19` and develop were both untouched
+per the script's own refusal message. This entry documents a test-infrastructure-only fix (cleanup
+mechanism), not a change to the production script or to what F-4 verifies.
+
+Hivatkozás: kártya 64d9aa19; kártya 9b224eec; `store/agent-worktree-marveen.selftest.sh`;
+`src/__tests__/selftests-do-not-mutate-the-shared-tree.test.ts`.
