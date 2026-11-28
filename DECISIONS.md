@@ -35879,3 +35879,133 @@ mérnöki döntés, QA+Cybersec gate-re várva).
 Hivatkozás: kártya ab6f0aa7; WhiteHat2 CYBERSEC GO F3 (b73722e1 gate komment 19097); kártya b73722e1
 (F1/F2 előzmény); `store/pre-dispatch-check.sh`;
 `src/__tests__/pre-dispatch-check-newdevstop-activation.test.ts`.
+
+## 2026-11-27 18:05 -- Kártya 9ed32347: unlazy Stop hook -- pinnelt hash-ellenőrző wrapper a detektív-only kontroll helyett (v1 NO-GO, v2 NO-GO, v3 javítás)
+
+MIT: WhiteHat F2 MEDIUM lelete (e060a794, 2026-10-25): az unlazy Stop hook 15 flotta-session
+settings.json-jában (backend, backend2, cybered, cybersec, fron-ted, fron-teddy, fullstack,
+jogasz, marketing, penzugy, qa, qa2, teszter, videooo, ~/.claude/settings.json) közvetlenül a
+`~/.claude/skills/unlazy/scripts/stop-hook.mjs`-t futtatta -- ez a könyvtár MINDEN ügynök (azonos
+uid) által írható, tehát egy jogosulatlan módosítás ott minden session végén kódfutássá válna, és
+csak egy periodikus, utólagos integritás-ellenőrzés (vendored-skill-integrity.py) venné észre,
+nem előzné meg.
+
+ELSŐ KÖR (f5b8b136, QA FAIL 39488 + CYBERED NO-GO 39489): egy sha256-ellenőrző wrapper, ami a
+futtatás ELŐTT hash-eli a két végrehajtás-kritikus fájlt (`scripts/stop-hook.mjs` +
+`scripts/lib/gates.mjs`), majd a LIVE `~/.claude/skills/unlazy`-t exec-eli egyezésnél. Mindkét
+gate ugyanazt a TOCTOU-t demonstrálta élőben (QA 22/120, CYBERED 50/120 nyertes verseny): a hash a
+LIVE fájlt ellenőrizte, az exec ÚJRA beolvasta ugyanazt a live útvonalat -- egy egyidejű író
+(ugyanaz az uid, amely ellen a kártya készült) a két lépés közti ablakban kicserélhette a tartalmat.
+CYBERED három további hibát tett hozzá: a sha256sum/cut/node PATH-on keresztül futott (egy
+ügynök-írható `~/.bun/bin` megelőzte a `/usr/bin`-t); a selftest marker-oracle-je üres volt (a
+tamper-fájl a markert a VALÓDI script `process.exit(0)`-ja UTÁN írta, sosem futott le, M2 mutáns
+élve maradt); egy pin-eltérés örökre blokkolná az ÖSSZES Stop-ot minden drótozott ágensen
+(`stop_hook_active` figyelmen kívül hagyva); és penzugy KÜLÖN `.claude-config/settings.json`
+rétege kimaradt a drótozásból.
+
+ÖNOKOZOTT ÜZEMI INCIDENS (msg 25615): az élő drótozás (mind a 15 settings.json) MEGELŐZTE a
+`store/unlazy-stop-hook-verified.sh` landolását -- a fájl nem létezett a fő checkout-ban, minden
+ágens Stop hook-ja "command not found" lett egy ablakban, amíg egy azonnali élő stopgap-másolás
+(ellenőrzött sha256-tal) helyre nem állította. MikroB döntése (39490, msg 25620): TELJES
+visszaállítás a korábbi közvetlen exec-re, MIELŐTT bármilyen javítás indulna, és egy ÚJ szabály
+minden jövőbeli kártyára: élő config/hook-változás SOHA a gate+landolás ELŐTT, a live lépés mindig
+KÜLÖN, EXPLICIT lépés UTÁNA. A visszaállítás (komment 39491): mind a 15 fájl vissza a pontos régi
+parancsra a mentésekből, JSON-validálva, `grep` 0 találat minden settings-rétegen (beleértve a
+`.claude-config`-ot is) az élő wrapper-fájl törlése ELŐTT.
+
+MÁSODIK KÖR (f5b8b136 -> 47b72ccf, QA PASS 39498 + CYBERED NO-GO 39499 -- a "nincs TOCTOU-ablak"
+állítás itt alább TÚLZÁS volt, lásd a HARMADIK KÖR-t): a wrapper (v2) a PINNELT fájlokat egy
+FRISS, privát, 0700 temp könyvtárba MÁSOLJA ELŐSZÖR, és a MÁSOLATOT hash-eli és exec-eli -- a
+skill-dir race-t ez TELJESEN lezárta (QA 0/300, CYBERED 0/120 független mérés), de CYBERED egy
+MÁSIK, a saját temp-másolat ELLEN futó race-t demonstrált (naiv poller, 2/240 nyertes verseny) --
+a privát másolat ugyanazon uid alatt ÍRHATÓ marad, tehát ez NEM zárt ablak, csak SZŰKEBB. `PATH=/usr/bin:/bin` és
+`NODE_OPTIONS` törlése a szkript ELSŐ sora, abszolút bináris útvonalak (élő teszt: hamis
+sha256sum/cut/node a PATH elején sosem fut, hamis NODE_OPTIONS --require sosem fut). stdin egyszeri
+beolvasása + `stop_hook_active` ellenőrzés: pin-eltérésnél, ha már `stop_hook_active=true`, a
+wrapper FELOLDÓDIK (systemMessage, nincs "decision":"block") ahelyett, hogy örökre blokkolna --
+sosem futtat ellenőrizetlen kódot, csak nem ismétel egy olyan ellenőrzést, amit az ágens
+újrapróbálással nem tud megoldani. A selftest marker-oracle javítva (a tamper-fájl a markert a
+fájl ELEJÉRE írja, egy közvetlen-futtatásos kontroll bizonyítja, hogy a marker elérhető), plusz
+egy M2-stílusú mutáns (a `fail()` saját `exit`-je kiütve) él marad, mert minden hívási hely SAJÁT,
+redundáns `exit`-et is tartalmaz. `store/vendor-skill.sh` mostantól hangos emlékeztetőt ír ki, ha
+egy újra-vendorolt skillt egy `*-verified.sh` wrapper pinnel. Új script,
+`store/unlazy-stop-hook-cutover.sh` (+selftest, 9/9 PASS, scratch `--root` alatt, SOHA nem élő
+fájlon): `--dry-run`/`--apply`/`--rollback`, mind a 16 réteget fedi (a 15 + penzugy
+`.claude-config`-ja), ez a kártya ÍRT ÉS TESZTELT rollback-útja (CYBERED F-6), és ez futtatja majd
+az élő átállást is -- de KÜLÖN, EXPLICIT lépésként, csak LANDOLÁS UTÁN, sosem ebben a körben.
+
+HARMADIK KÖR (ez a landolás, 47b72ccf -> jelen Gate-SHA, CYBERED NO-GO 39499 négy MEDIUM lelete):
+(F-1) a claim javítva őszintére -- a privát másolat NEM zár le minden ablakot, csak SZŰKÍTI
+(a fejkomment és ez a bejegyzés most ezt mondja ki), plusz olcsó keményítés: a másolt fájlok
+`chmod 400`, a könyvtárak `chmod 500` a hash ELŐTT (élő teszt igazolja a 400-as módot), ami a
+támadónak egy extra chmod-lépést ad hozzá, de nem zárja ki a same-uid írást -- a valódi lezárás a
+85a668aa. (F-2) a `stop_hook_active` kiolvasása mostantól egy shell-VÁLTOZÓBA kerül, MINDEN
+`mktemp` hívás ELŐTT (v2 ezt egy ideiglenes fájlba `cat`-elte, ami `mktemp`-től függött) -- egy
+törött `TMPDIR` (csak-olvasható, teli, hiányzó) így mostantól FELOLDÓDIK, nem blokkol örökre, ha
+`stop_hook_active=true` (élő teszt: csak-olvasható TMPDIR + active=true -> systemMessage, nincs
+block; active=false -> normál block, a feloldás nem szivárog át). (F-3) a `hash-eli a MÁSOLATOT`
+tulajdonság mostantól egy DETERMINISZTIKUS (nem véletlenszerű) oracle-lel van rögzítve: a
+selftest a másolási kör UTÁN, a hash-elés ELŐTT módosítja az EREDETI fájlt egy teszt-seam
+horgonyponton át -- a valódi wrapper (hash-eli a másolatot) ettől érintetlen marad, a "hash-eli
+az eredetit" mutáns (a 17-mutánsos CYBERED-sweep egyetlen túlélője) ezzel elbukik, determinisztikusan,
+nem statisztikailag. (F-4) `store/unlazy-stop-hook-cutover.sh --apply` mostantól ELŐFELTÉTELT
+ellenőriz, MIELŐTT bármit átír: a wrapper létezik, futtatható, ÉS átmegy a SAJÁT pin-ellenőrzésén
+a live skill ellen -- ellenkező esetben REFUSING és semmi nem változik (ez pontosan az a hiba-
+osztály, ami a kártyát egyszer már visszapattintotta: settings.json egy nem létező útvonalra
+drótozása). A `--apply` írás mostantól `mv`-vel (azonos könyvtárban `mktemp`-elt ideiglenes fájl
++ atomi átnevezés) megy, nem `cp`+`rm`-mel -- egy olvasó sosem lát félig-írt fájlt. 18/18 (wrapper)
++ 13/13 (cutover) selftest-eset PASS, kétszer lefuttatva stabilitásért.
+
+MIÉRT: ma nincs OS-szintű, ügynökönkénti felhasználó-szétválasztás (az a 85a668aa terve), ezért a
+tényleges, ELÉRHETŐ megelőzés nem egy nem-írható útvonal, hanem egy futtatás előtti
+hash-ellenőrzés + a másolat-majd-futtatás minta, ami a git-követett, review-n átmenő forráskódban
+él, nem az ügynök-írható skills-könyvtárban, és ami a bájtokat, nem csak egy korábbi mérést
+futtatja.
+
+MI MARADT: a wrapper SAJÁT fájljának (store/unlazy-stop-hook-verified.sh) integritása a
+settings.json-on és a marveen repo git-fegyelmén nyugszik, nem egy újabb hash-rétegen -- ez
+tudatosan elfogadott kör, mert a wrapper maga git-követett és landoláson/gate-en megy át. A re-pin
+(unlazy re-vendorolásakor) deliberált lépés, a script fejkommentje írja le, és a vendor-skill.sh
+most emlékeztet rá. A valódi, teljes megoldás a 85a668aa (per-ágens OS-felhasználó) kártya.
+
+Ki döntött: fullstack (DevO), self-advance (11. szabály) pickup az elsőre; a visszaállítás és
+mindkét javítási kör MikroB dispatch-ei (39490/msg 25620, msg 25632, msg 25634) és QA (39488,
+39498) + CYBERED (39489, 39499) leletei alapján. A gate (QA + CYBERED) ezen a körön még nincs
+lefuttatva.
+Hivatkozás: kártya 9ed32347; WhiteHat F2 (e060a794 komment 24537); kártya 27db86f4 (komment
+39477); QA FAIL 39488, QA PASS 39498; CYBERED NO-GO 39489, CYBERED NO-GO 39499; MikroB record
+39487 + decision 39490;
+`store/unlazy-stop-hook-verified.sh`, `store/unlazy-stop-hook-verified.selftest.sh`,
+`store/unlazy-stop-hook-cutover.sh`, `store/unlazy-stop-hook-cutover.selftest.sh`,
+`store/vendor-skill.sh`; mind a 16 settings-réteg (agents/*/.claude/settings.json +
+~/.claude/settings.json, utóbbi a marveen repón kívül él, nem git-követett, +
+agents/penzugy/.claude-config/settings.json).
+
+2026-11-28: `store/unlazy-stop-hook-cutover.selftest.sh` landolási kísérlete (kártya 9ed32347)
+elbukott a shared-tree guardon (`selftests-do-not-mutate-the-shared-tree.test.ts`): a selftest
+saját scratch-sandbox változója `ROOT` névre volt keresztelve, ami ütközik a guard FENNTARTOTT
+self-location-anchor nevekkel (HERE/SCRIPT_DIR/ROOT/SCRIPT/G). Egy lejjebbi hozzárendelés
+(`WRAPPER_PATH="$ROOT/..."`) ettől "tree-variable" státuszt kapott, és mind az 5 destruktív
+hívás (mv/rm/chmod a WRAPPER_PATH-on) hamisan megjelölve lett -- valójában csak egy `mktemp -d`
+sandboxot érintenek, sosem a megosztott checkoutot.
+
+JAVÍTÁS: `ROOT` -> `SANDBOX_ROOT` átnevezés mindenhol (megszünteti a statikus szkenner
+false-positive-ját) + egy `require_sandboxed()` fail-closed ellenőrzés minden destruktív hívás
+előtt (üres útvonal vagy sandboxon-kívüli útvonal esetén `exit 2`) + a `mktemp -d` tényleges
+sikerének ellenőrzése a sandbox-gyökér képzése előtt ÉS a végső takarítás előtt -- ez nem csak
+a statikus szkenner megkerülése, hanem a MikroB által jelzett valódi védelmi hiányosság
+(egy üres útvonal-változó destruktív parancsba kerülése) tényleges lezárása.
+
+Ellenőrzés: `bash -n` szintaxis OK; a selftest közvetlen futtatása 13/13 PASS (azonos esetszám,
+nincs viselkedésváltozás); a testvér-selftest (`unlazy-stop-hook-verified.selftest.sh`) 18/18
+PASS; a `selftests-do-not-mutate-the-shared-tree.test.ts` guard izoláltan futtatva 133/133 PASS
+(korábban 1 bukás ezen a fájlon, most megoldva); a teljes `script-tests-runner.test.ts` suite
+152/152 PASS, exit 0 (lefedi a `credential-gate.test.py`-t is, amit MikroB külön flake-ként
+igazolt, 3x zöld origin/develop-en).
+
+Ki döntött: fullstack (DevO), MikroB msg 26024 explicit fix-irányítása alapján (a hiba valós és
+az enyém, a javítás iránya: minden destruktív hívás a scratch --root másolatot célozza, és a
+selftest fail-closed-öljön, ha az útvonal-változó üres).
+Hivatkozás: kártya 9ed32347; MikroB msg 26024; Gate-SHA 9b6f4b431859dd02287936e02576eb6db4740591;
+`store/unlazy-stop-hook-cutover.selftest.sh`. A kártya delta re-gate-re megy QA + CYBERED elé,
+nem landolva ezen a körön.
