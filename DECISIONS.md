@@ -34375,3 +34375,32 @@ Hivatkozás: kártya 9ed32347; WhiteHat F2 (e060a794 komment 24537); kártya 27d
 `store/vendor-skill.sh`; mind a 16 settings-réteg (agents/*/.claude/settings.json +
 ~/.claude/settings.json, utóbbi a marveen repón kívül él, nem git-követett, +
 agents/penzugy/.claude-config/settings.json).
+
+2026-11-28: `store/unlazy-stop-hook-cutover.selftest.sh` landolási kísérlete (kártya 9ed32347)
+elbukott a shared-tree guardon (`selftests-do-not-mutate-the-shared-tree.test.ts`): a selftest
+saját scratch-sandbox változója `ROOT` névre volt keresztelve, ami ütközik a guard FENNTARTOTT
+self-location-anchor nevekkel (HERE/SCRIPT_DIR/ROOT/SCRIPT/G). Egy lejjebbi hozzárendelés
+(`WRAPPER_PATH="$ROOT/..."`) ettől "tree-variable" státuszt kapott, és mind az 5 destruktív
+hívás (mv/rm/chmod a WRAPPER_PATH-on) hamisan megjelölve lett -- valójában csak egy `mktemp -d`
+sandboxot érintenek, sosem a megosztott checkoutot.
+
+JAVÍTÁS: `ROOT` -> `SANDBOX_ROOT` átnevezés mindenhol (megszünteti a statikus szkenner
+false-positive-ját) + egy `require_sandboxed()` fail-closed ellenőrzés minden destruktív hívás
+előtt (üres útvonal vagy sandboxon-kívüli útvonal esetén `exit 2`) + a `mktemp -d` tényleges
+sikerének ellenőrzése a sandbox-gyökér képzése előtt ÉS a végső takarítás előtt -- ez nem csak
+a statikus szkenner megkerülése, hanem a MikroB által jelzett valódi védelmi hiányosság
+(egy üres útvonal-változó destruktív parancsba kerülése) tényleges lezárása.
+
+Ellenőrzés: `bash -n` szintaxis OK; a selftest közvetlen futtatása 13/13 PASS (azonos esetszám,
+nincs viselkedésváltozás); a testvér-selftest (`unlazy-stop-hook-verified.selftest.sh`) 18/18
+PASS; a `selftests-do-not-mutate-the-shared-tree.test.ts` guard izoláltan futtatva 133/133 PASS
+(korábban 1 bukás ezen a fájlon, most megoldva); a teljes `script-tests-runner.test.ts` suite
+152/152 PASS, exit 0 (lefedi a `credential-gate.test.py`-t is, amit MikroB külön flake-ként
+igazolt, 3x zöld origin/develop-en).
+
+Ki döntött: fullstack (DevO), MikroB msg 26024 explicit fix-irányítása alapján (a hiba valós és
+az enyém, a javítás iránya: minden destruktív hívás a scratch --root másolatot célozza, és a
+selftest fail-closed-öljön, ha az útvonal-változó üres).
+Hivatkozás: kártya 9ed32347; MikroB msg 26024; Gate-SHA 9b6f4b431859dd02287936e02576eb6db4740591;
+`store/unlazy-stop-hook-cutover.selftest.sh`. A kártya delta re-gate-re megy QA + CYBERED elé,
+nem landolva ezen a körön.
