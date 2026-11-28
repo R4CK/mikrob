@@ -12,7 +12,24 @@ OLD_CMD="'/usr/bin/node' '/home/neon/.claude/skills/unlazy/scripts/stop-hook.mjs
 NEW_CMD="'/usr/bin/bash' '/home/neon/marveen/store/unlazy-stop-hook-verified.sh' --unlazy"
 
 WORK="$(mktemp -d)"
-ROOT="$WORK/root"
+[ -n "$WORK" ] && [ -d "$WORK" ] || { echo "selftest BUG: mktemp -d failed, refusing to continue" >&2; exit 2; }
+SANDBOX_ROOT="$WORK/root"
+
+# Fail-closed containment check (card 9ed32347 land-time guard hit, src/__tests__/
+# selftests-do-not-mutate-the-shared-tree.test.ts): every destructive call in this file targets
+# WRAPPER_PATH, which is only safe to mv/rm/chmod because it lives under $SANDBOX_ROOT (a
+# mktemp -d sandbox, not the shared checkout). Guard it explicitly rather than trusting that
+# $SANDBOX_ROOT/$WORK can never be empty -- if mktemp ever silently returned "" (set -u would
+# catch an unset var, not an empty one), an unguarded chmod/rm on a path built from it could land
+# on the real filesystem instead of the sandbox.
+require_sandboxed() {
+  local p="$1"
+  [ -n "$p" ] || { echo "selftest BUG: empty path passed to a destructive op" >&2; exit 2; }
+  case "$p" in
+    "$SANDBOX_ROOT"/*) ;;
+    *) echo "selftest BUG: refusing destructive op outside the sandbox: $p" >&2; exit 2 ;;
+  esac
+}
 
 make_settings() {
   local path="$1" cmd="$2"
@@ -43,12 +60,13 @@ seed_fixture() {
   make_settings "$root/home/neon/marveen/agents/penzugy/.claude-config/settings.json" "$OLD_CMD"
 }
 
-WRAPPER_PATH="$ROOT/home/neon/marveen/store/unlazy-stop-hook-verified.sh"
+WRAPPER_PATH="$SANDBOX_ROOT/home/neon/marveen/store/unlazy-stop-hook-verified.sh"
 
 # CYBERED 39499 F-4: --apply now REFUSES unless a wrapper is present, executable, and passes its
 # own pin check -- every --apply call in this selftest needs a passing dummy wrapper seeded first,
 # EXCEPT the cases that specifically test the refusal (those seed something else on purpose).
 seed_passing_wrapper() {
+  require_sandboxed "$WRAPPER_PATH"
   mkdir -p "$(dirname "$WRAPPER_PATH")"
   cat > "$WRAPPER_PATH" <<'EOF'
 #!/usr/bin/env bash
@@ -65,8 +83,8 @@ count_old() { find "$1" -name settings.json -exec grep -lF "$OLD_CMD" {} + 2>/de
 count_new() { find "$1" -name settings.json -exec grep -lF "$NEW_CMD" {} + 2>/dev/null | wc -l; }
 
 n=$((n + 1))
-seed_fixture "$ROOT"
-before_old=$(count_old "$ROOT"); before_new=$(count_new "$ROOT")
+seed_fixture "$SANDBOX_ROOT"
+before_old=$(count_old "$SANDBOX_ROOT"); before_new=$(count_new "$SANDBOX_ROOT")
 if [ "$before_old" -eq 16 ] && [ "$before_new" -eq 0 ]; then
   echo "  ok   fixture seeded with 16 files on the old command, 0 on the new one"
 else
@@ -74,8 +92,8 @@ else
 fi
 
 n=$((n + 1))
-dry_out="$("$SCRIPT" --dry-run --root "$ROOT" 2>&1)"
-after_old=$(count_old "$ROOT"); after_new=$(count_new "$ROOT")
+dry_out="$("$SCRIPT" --dry-run --root "$SANDBOX_ROOT" 2>&1)"
+after_old=$(count_old "$SANDBOX_ROOT"); after_new=$(count_new "$SANDBOX_ROOT")
 if [ "$after_old" -eq 16 ] && [ "$after_new" -eq 0 ] && printf '%s' "$dry_out" | grep -q "changed=16 fail=0"; then
   echo "  ok   --dry-run reports 16 would-change, touches nothing"
 else
@@ -84,8 +102,8 @@ fi
 
 n=$((n + 1))
 seed_passing_wrapper
-apply_out="$("$SCRIPT" --apply --root "$ROOT" 2>&1)"
-after_apply_old=$(count_old "$ROOT"); after_apply_new=$(count_new "$ROOT")
+apply_out="$("$SCRIPT" --apply --root "$SANDBOX_ROOT" 2>&1)"
+after_apply_old=$(count_old "$SANDBOX_ROOT"); after_apply_new=$(count_new "$SANDBOX_ROOT")
 if [ "$after_apply_old" -eq 0 ] && [ "$after_apply_new" -eq 16 ] && printf '%s' "$apply_out" | grep -q "changed=16 fail=0"; then
   echo "  ok   --apply flips all 16 files from the old command to the new one"
 else
@@ -96,7 +114,7 @@ n=$((n + 1))
 all_valid=1
 while IFS= read -r f; do
   python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f" >/dev/null 2>&1 || all_valid=0
-done < <(find "$ROOT" -name settings.json)
+done < <(find "$SANDBOX_ROOT" -name settings.json)
 if [ "$all_valid" -eq 1 ]; then
   echo "  ok   all 16 files are still valid JSON after --apply"
 else
@@ -104,7 +122,7 @@ else
 fi
 
 n=$((n + 1))
-backup_count=$(find "$ROOT/home/neon/.claude/unlazy-stop-hook-cutover-backups" -name '*.bak' 2>/dev/null | wc -l)
+backup_count=$(find "$SANDBOX_ROOT/home/neon/.claude/unlazy-stop-hook-cutover-backups" -name '*.bak' 2>/dev/null | wc -l)
 if [ "$backup_count" -eq 16 ]; then
   echo "  ok   --apply wrote 16 pre-edit backups"
 else
@@ -114,8 +132,8 @@ fi
 n=$((n + 1))
 # idempotency: running --apply again on an already-applied tree must report already-apply for
 # every file and change nothing, not error or double-wrap the command.
-reapply_out="$("$SCRIPT" --apply --root "$ROOT" 2>&1)"
-reapply_old=$(count_old "$ROOT"); reapply_new=$(count_new "$ROOT")
+reapply_out="$("$SCRIPT" --apply --root "$SANDBOX_ROOT" 2>&1)"
+reapply_old=$(count_old "$SANDBOX_ROOT"); reapply_new=$(count_new "$SANDBOX_ROOT")
 if [ "$reapply_old" -eq 0 ] && [ "$reapply_new" -eq 16 ] && printf '%s' "$reapply_out" | grep -q "changed=0 fail=0"; then
   echo "  ok   --apply is idempotent: re-running on an already-applied tree changes nothing"
 else
@@ -124,8 +142,8 @@ fi
 
 n=$((n + 1))
 # THE ROLLBACK, tested: --rollback must restore every file to the exact old command.
-rollback_out="$("$SCRIPT" --rollback --root "$ROOT" 2>&1)"
-after_rb_old=$(count_old "$ROOT"); after_rb_new=$(count_new "$ROOT")
+rollback_out="$("$SCRIPT" --rollback --root "$SANDBOX_ROOT" 2>&1)"
+after_rb_old=$(count_old "$SANDBOX_ROOT"); after_rb_new=$(count_new "$SANDBOX_ROOT")
 if [ "$after_rb_old" -eq 16 ] && [ "$after_rb_new" -eq 0 ] && printf '%s' "$rollback_out" | grep -q "changed=16 fail=0"; then
   echo "  ok   --rollback restores all 16 files to the exact old direct-exec command"
 else
@@ -136,7 +154,7 @@ n=$((n + 1))
 all_valid_rb=1
 while IFS= read -r f; do
   python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f" >/dev/null 2>&1 || all_valid_rb=0
-done < <(find "$ROOT" -name settings.json)
+done < <(find "$SANDBOX_ROOT" -name settings.json)
 if [ "$all_valid_rb" -eq 1 ]; then
   echo "  ok   all 16 files are still valid JSON after --rollback"
 else
@@ -145,9 +163,9 @@ fi
 
 n=$((n + 1))
 # A file with more than one occurrence of the source command must be REFUSED, never guessed at.
-seed_fixture "$ROOT"
+seed_fixture "$SANDBOX_ROOT"
 seed_passing_wrapper
-dup_file="$ROOT/home/neon/marveen/agents/backend/.claude/settings.json"
+dup_file="$SANDBOX_ROOT/home/neon/marveen/agents/backend/.claude/settings.json"
 python3 -c "
 import json, sys
 cmd = sys.argv[1]
@@ -157,7 +175,7 @@ doc = {'hooks': {'Stop': [
 ]}}
 json.dump(doc, open(sys.argv[2], 'w'), indent=2)
 " "$OLD_CMD" "$dup_file"
-dup_out="$("$SCRIPT" --apply --root "$ROOT" 2>&1)"
+dup_out="$("$SCRIPT" --apply --root "$SANDBOX_ROOT" 2>&1)"
 if printf '%s' "$dup_out" | grep -q "REFUSING $dup_file" && printf '%s' "$dup_out" | grep -q "fail=1"; then
   echo "  ok   a file with 2 occurrences of the source command is refused, not silently rewritten"
 else
@@ -167,10 +185,11 @@ fi
 n=$((n + 1))
 # CYBERED NO-GO 39499 F-4: --apply must REFUSE when the wrapper is missing -- this is exactly the
 # incident class that bounced this card once already (msg 25615).
-seed_fixture "$ROOT"
+seed_fixture "$SANDBOX_ROOT"
+require_sandboxed "$WRAPPER_PATH"
 rm -f "$WRAPPER_PATH"
-missing_wrapper_out="$("$SCRIPT" --apply --root "$ROOT" 2>&1)"
-missing_wrapper_old=$(count_old "$ROOT"); missing_wrapper_new=$(count_new "$ROOT")
+missing_wrapper_out="$("$SCRIPT" --apply --root "$SANDBOX_ROOT" 2>&1)"
+missing_wrapper_old=$(count_old "$SANDBOX_ROOT"); missing_wrapper_new=$(count_new "$SANDBOX_ROOT")
 if printf '%s' "$missing_wrapper_out" | grep -q "REFUSING apply: wrapper not found" \
   && [ "$missing_wrapper_old" -eq 16 ] && [ "$missing_wrapper_new" -eq 0 ]; then
   echo "  ok   F-4 closed: --apply refuses when the wrapper file does not exist, touches nothing"
@@ -180,12 +199,13 @@ fi
 
 n=$((n + 1))
 # --apply must REFUSE when the wrapper exists but is not executable.
-seed_fixture "$ROOT"
+seed_fixture "$SANDBOX_ROOT"
+require_sandboxed "$WRAPPER_PATH"
 mkdir -p "$(dirname "$WRAPPER_PATH")"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WRAPPER_PATH"
 chmod -x "$WRAPPER_PATH"
-noexec_out="$("$SCRIPT" --apply --root "$ROOT" 2>&1)"
-noexec_old=$(count_old "$ROOT"); noexec_new=$(count_new "$ROOT")
+noexec_out="$("$SCRIPT" --apply --root "$SANDBOX_ROOT" 2>&1)"
+noexec_old=$(count_old "$SANDBOX_ROOT"); noexec_new=$(count_new "$SANDBOX_ROOT")
 if printf '%s' "$noexec_out" | grep -q "REFUSING apply: wrapper at .* exists but is not executable" \
   && [ "$noexec_old" -eq 16 ] && [ "$noexec_new" -eq 0 ]; then
   echo "  ok   F-4 closed: --apply refuses when the wrapper exists but is not executable"
@@ -196,7 +216,8 @@ fi
 n=$((n + 1))
 # --apply must REFUSE when the wrapper exists, is executable, but fails its OWN pin check (i.e.
 # it would immediately block every Stop of every wired agent).
-seed_fixture "$ROOT"
+seed_fixture "$SANDBOX_ROOT"
+require_sandboxed "$WRAPPER_PATH"
 mkdir -p "$(dirname "$WRAPPER_PATH")"
 cat > "$WRAPPER_PATH" <<'EOF'
 #!/usr/bin/env bash
@@ -205,8 +226,8 @@ printf '{"decision": "block", "reason": "unlazy-stop-hook-verified: simulated pi
 exit 0
 EOF
 chmod +x "$WRAPPER_PATH"
-failing_out="$("$SCRIPT" --apply --root "$ROOT" 2>&1)"
-failing_old=$(count_old "$ROOT"); failing_new=$(count_new "$ROOT")
+failing_out="$("$SCRIPT" --apply --root "$SANDBOX_ROOT" 2>&1)"
+failing_old=$(count_old "$SANDBOX_ROOT"); failing_new=$(count_new "$SANDBOX_ROOT")
 if printf '%s' "$failing_out" | grep -q "REFUSING apply: wrapper at .* did not pass its own pin check" \
   && [ "$failing_old" -eq 16 ] && [ "$failing_new" -eq 0 ]; then
   echo "  ok   F-4 closed: --apply refuses when the wrapper fails its own pin check against the live skill"
@@ -216,18 +237,20 @@ fi
 
 n=$((n + 1))
 # --rollback must NOT require the wrapper at all (it only removes a reference to it).
-seed_fixture "$ROOT"
+seed_fixture "$SANDBOX_ROOT"
 seed_passing_wrapper
-"$SCRIPT" --apply --root "$ROOT" >/dev/null 2>&1
+"$SCRIPT" --apply --root "$SANDBOX_ROOT" >/dev/null 2>&1
+require_sandboxed "$WRAPPER_PATH"
 rm -f "$WRAPPER_PATH"
-rollback_no_wrapper_out="$("$SCRIPT" --rollback --root "$ROOT" 2>&1)"
-rb_nw_old=$(count_old "$ROOT"); rb_nw_new=$(count_new "$ROOT")
+rollback_no_wrapper_out="$("$SCRIPT" --rollback --root "$SANDBOX_ROOT" 2>&1)"
+rb_nw_old=$(count_old "$SANDBOX_ROOT"); rb_nw_new=$(count_new "$SANDBOX_ROOT")
 if [ "$rb_nw_old" -eq 16 ] && [ "$rb_nw_new" -eq 0 ] && printf '%s' "$rollback_no_wrapper_out" | grep -q "changed=16 fail=0"; then
   echo "  ok   --rollback works even when the wrapper file is absent (no precondition on rollback)"
 else
   echo "  FAIL --rollback should not depend on the wrapper's presence -> old=$rb_nw_old new=$rb_nw_new out=$rollback_no_wrapper_out"; fail=1
 fi
 
+[ -n "$WORK" ] && [ -d "$WORK" ] || { echo "selftest BUG: refusing final cleanup, WORK is empty or gone" >&2; exit 2; }
 rm -rf "$WORK"
 
 echo ""
