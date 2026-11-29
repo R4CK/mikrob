@@ -36863,3 +36863,31 @@ a `--selftest` saját, elkülönített `TEST_MAIN`/`TEST_ROOT` fáival.
 **Ki döntött:** fullstack, gate: QA + Cybered delta re-gate (ugyanaz a kártya, NO-GO 40327 utáni kör).
 **Hivatkozás:** kártya f3dc1e58; CYBERED NO-GO 40327 (Gate-SHA `b28d8db7e337f93c6e7a0a3395ab62155708476a`);
 CYBERED GO 40028 (LOW-1/LOW-2, a mostani kör előzménye).
+
+## 2026-11-29 -- Kártya f3dc1e58: post-review.selftest.sh fixture-javítás (backend3 két azonos marveen-land.sh refúziója után)
+
+backend3 kétszer, azonosan kapott refúziót a merge-eredményen (post-review.sh selftest, a
+store-selftests-all-run.test.ts-en át): "real checkpoint did not record the card worktree's
+HEAD" + "checkpoint commit does not match the recorded head_sha's own tree". Gyökérok:
+EZ a kártya korábban (CYBERED NO-GO 40327, LOW-2) agent-checkpoint.sh-t úgy javította, hogy
+MINDEN olyan útvonalat elutasít (exit 3), amelynek git-dir-je egyenlő a git-common-dir-jével
+(a megosztott klón maga, annak alkönyvtára, vagy bármilyen standalone repó). A
+post-review.selftest.sh saját "valódi card worktree" fixture-je (a CYBERED C2/NO-GO 32965
+feltétel 1-hez adva) egy sima `git init`-es standalone repót használt -- amit ez a saját
+refúzió most helyesen elutasít; a checkpoint-hívás ekkor csendben no-op-ol (szándékosan
+nem-fatális), és nincs ref/sor, amit a selftest megtalálna. Nem flake, nem élesben
+regresszió: standalone repón direktben reprodukálva (ugyanaz az exit 3 + üzenet), és
+mutáció-ellenőrizve (a fixture visszaállítása `git init`-re pontosan visszahozza mindkét
+eredeti FAIL sort; a javítás visszaállítása után 44/44 zöld).
+
+Javítás: a fixture-t valódi `git worktree add`-dal építjük a default fixture-repó alól, azt
+utánozva, amit agent-worktree-marveen.sh tényleg ad az éles kódnak (store/post-review.selftest.sh,
+7 sor hozzáadva / 3 törölve).
+
+**Ellenőrzés:** `bash store/post-review.selftest.sh` 44/44 "ok" ("selftest: PASS"). Teljes
+suite a szemafor-szkripten át (17. munkavégzési szabály): `bash store/fleet-test.sh --ref
+<ez a commit> src/__tests__/store-selftests-all-run.test.ts` -> 1 fájl, 188/188 teszt, exit 0.
+
+**Ki döntött:** fullstack, MikroB dispatch (comment 40502) alapján.
+**Hivatkozás:** kártya f3dc1e58; backend3 land-refúziói (msg 26537, 26568); CYBERED NO-GO 40327
+(a jelen fixture-bug gyökeroka); CYBERED GO 40028/40339 (a megelőző LOW-1/LOW-2 kör).
