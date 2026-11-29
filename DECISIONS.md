@@ -36632,3 +36632,45 @@ scratch HOME-on futó `install-guard-timers.sh`-másolaton keresztül.
 
 **Hivatkozás:** kártya 77f70f8f; CYBERSEC NO-GO 40342 (Gate-SHA `db30fa727c20ef7476fed27740798a6c89af5f84`);
 QA PASS 40335; `scripts/install-guard-timers.sh`; `src/game-mode.ts`; Pair-FE: b0c42cb2.
+
+## 2026-11-29 -- Kártya 77f70f8f: ON-after-interrupted-OFF regresszió (CYBERSEC NO-GO 40413, round 4)
+
+**Context:** QA PASS 40397 + CYBERSEC NO-GO 40413 a round 3 fix shá-ján (`d4304b03a`). Egy
+MEDIUM: a round 3 fix (F-2a, `disable --now` + `ollamaWasEnabled` olvasás-visszaírás) csak a
+VISSZATÉRŐ (retried) OFF esetét fedte -- egy ON-t, ami egy megszakított OFF UTÁN jön (nem egy
+ismételt OFF), a régi `already_active`-ra épülő feltétel átengedett: `state_is_active()` az
+OFF saját, steps-előtti intent-írása miatt már `active=false`-t mutat, úgyhogy az ON a
+már-félig-visszaállított ÉLŐ switch/ollama-állapotot (mindkettő `false`) olvasta vissza újra,
+mint ha az lenne az eredeti, pre-game-mode érték. A rákövetkező OFF ezt a hamis "false" eredetit
+állította vissza -> `ollama.service` örökre letiltva, a local-first-draft switch örökre `false`.
+
+**Fix (`store/game-mode.sh`, `game_mode_on_locked`):** az `already_active` mellé bevezetve
+`in_progress="$(state_in_progress)"`; a feltétel mostantól `already_active = true` VAGY
+`in_progress = true` -- tehát bármilyen nem-"tiszta inaktív" állapotban (már ON, VAGY egy
+megszakított ON/OFF közepén) az ON a TÁROLT `prevFirstDraftEnabled`/`ollamaWasEnabled` értéket
+tartja meg, nem olvassa újra az élő, félig-visszaállított állapotot. Egy sornyi módosítás,
+pontosan a Cybersec 40413 javaslata szerint (observation 5).
+
+**Új selftest eset (S2, CYBERSEC NO-GO 40413):** ON -> OFF megszakítva a `start_ollama_service`
+lépés közben (ugyanaz a marker+SIGTERM technika, mint az F-1 round 3 tesztnél) -> második ON ->
+végső OFF. Elvárt: a második ON a `true`/`true` eredeti értékeket tartja (nem `false`/`false`),
+a végső OFF visszaállítja a switch-et `true`-ra és újra engedélyezi az `ollama.service`-t.
+
+**Mutáció-ellenőrzés:** a fix visszavonása (a `|| [ "$in_progress" = "true" ]` ág eltávolítása,
+csak `already_active` marad) pirosra viszi a két döntő S2-assertiont ("keeps the ORIGINAL
+prev/ollamaWasEnabled" és "final OFF restores the switch to true") -- mérve, nem csak levezetve.
+A negyedik S2-assertion (ollama re-enable) a mutánson VÉLETLENÜL zöld maradt (az ON disable
+lépése és a kapcsolódó state-írás egy másik útvonalon is helyesen fut ezen a konkrét scratch
+stub-on); ez dokumentált, nem elfedett rés -- a két mutáció-pozitív assertion önmagában elég a
+non-vacuity bizonyításához (`guards-that-pin-behaviour` skill).
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` PASS (minden korábbi + 4 új S2 assertion).
+`scripts/install-guard-timers.sh --selftest` PASS, érintetlen (más fájl). `npx tsc --noEmit`
+tiszta. Nincs valódi systemctl/kill/Ollama-hívás -- minden a script saját scratch/stub
+szerkezetén keresztül futott.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec delta re-gate (ugyanaz a kártya, NO-GO
+40413 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f; CYBERSEC NO-GO 40413 (Gate-SHA `d4304b03a047670f17a4f16fe52a615a4300840d`);
+QA PASS 40397; MikroB dispatch 40416; `store/game-mode.sh`.

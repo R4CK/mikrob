@@ -436,13 +436,17 @@ except Exception:
 # ---- ON: free the GPU -------------------------------------------------------------------------
 game_mode_on_locked() {
   local by="${1:-unknown}" reason="${2:-}"
-  local prev ollama_enabled already_active
+  local prev ollama_enabled already_active in_progress
   already_active="$(state_is_active)"
+  in_progress="$(state_in_progress)"
 
-  if [ "$already_active" = "true" ]; then
-    # F-2: already ON -- keep whatever prevFirstDraftEnabled/ollamaWasEnabled the FIRST
-    # activation stored. The live switch/unit state now holds game mode's OWN flip, not the real
-    # pre-game-mode value; reading it again here would stomp the saved original with that.
+  if [ "$already_active" = "true" ] || [ "$in_progress" = "true" ]; then
+    # F-2/F-1 round 3 (CYBERSEC NO-GO 40413): keep whatever prevFirstDraftEnabled/ollamaWasEnabled
+    # is ALREADY stored whenever the state isn't a clean "inactive, nothing in flight" -- that
+    # covers a second ON while already ON (F-2) AND an ON issued after an OFF was killed mid-run
+    # (inProgress=true, active=false): the live switch/unit at that point is OFF's own half-applied
+    # restore, not the real pre-game-mode value, so re-reading it here would stomp the saved
+    # original with that half-restored state and leave it unrecoverable after the next OFF.
     prev="$(state_prev_first_draft)"
     ollama_enabled="$(state_ollama_was_enabled)"
   else
@@ -1091,6 +1095,52 @@ sys.exit(0 if on_disable_idx is not None and off_start_idx is not None and on_di
   [ "$rc_race_on" -eq 0 ] && [ "$rc_race_off" -eq 0 ] \
     && ok "L-3: both the racing ON and the racing OFF exited 0 (no lock-timeout, no crash)" \
     || no "L-3: racing on/off exit codes: on=$rc_race_on off=$rc_race_off"
+
+  # 16. S2 (CYBERSEC NO-GO 40413, round 3's own regression): ON, then OFF killed mid-run BEFORE
+  #     it restores anything (inProgress=true, active=false, switch/ollama still game-mode's OWN
+  #     flip), then ON AGAIN -- the second ON must keep the FIRST activation's stored
+  #     prev/ollamaWasEnabled (both true) instead of re-reading the live, half-restored switch/
+  #     unit state (both false) and treating that as the real pre-game-mode value. A final OFF
+  #     must then actually restore to true/enabled, not leave them stuck at false/disabled.
+  echo '{"enabled": true, "note": "s2 pre-existing"}' > "$LOCAL_FIRST_DRAFT_FLAG_FILE"
+  export FAKE_OLLAMA_ENABLED_STATE=enabled
+  : > "$CALL_LOG"
+  bash "$0" on --by tester --reason "s2 setup" >/dev/null 2>&1
+  s2_marker="$tmp/s2-off-started.marker"
+  rm -f "$s2_marker"
+  export GAME_MODE_OLLAMA_START_CMD_OVERRIDE="touch '$s2_marker'; sleep 5"
+  bash "$0" off --by tester >"$tmp/s2-off.out" 2>&1 &
+  s2_off_pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -f "$s2_marker" ] && break
+    sleep 0.2
+  done
+  s2_descendants="$(pgrep -P "$s2_off_pid" 2>/dev/null)"
+  [ -n "$s2_descendants" ] && kill -TERM $s2_descendants 2>/dev/null
+  kill -TERM "$s2_off_pid" 2>/dev/null
+  wait "$s2_off_pid" 2>/dev/null
+  sleep 0.3
+  s2_descendants="$(pgrep -P "$s2_off_pid" 2>/dev/null)"
+  [ -n "$s2_descendants" ] && kill -KILL $s2_descendants 2>/dev/null
+  unset GAME_MODE_OLLAMA_START_CMD_OVERRIDE
+  s2_killed_off_state="$(cat "$tmp/game-mode.json" 2>/dev/null)"
+  echo "$s2_killed_off_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("active") is False and d.get("inProgress") is True else 1)' \
+    && ok "S2 setup: killed OFF leaves active=false, inProgress=true (before ON #2)" \
+    || no "S2 setup: killed-OFF state wrong: $s2_killed_off_state"
+  bash "$0" on --by tester --reason "s2 retry on" >/dev/null 2>&1
+  s2_after_on2_state="$(cat "$tmp/game-mode.json" 2>/dev/null)"
+  echo "$s2_after_on2_state" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("prevFirstDraftEnabled") is True and d.get("ollamaWasEnabled") is True else 1)' \
+    && ok "S2: ON after a killed OFF keeps the ORIGINAL prev/ollamaWasEnabled (true/true), does not recapture the half-restored live state" \
+    || no "S2: ON after a killed OFF recaptured the wrong originals: $s2_after_on2_state"
+  bash "$0" off --by tester >/dev/null 2>&1
+  s2_final_switch="$(cat "$LOCAL_FIRST_DRAFT_FLAG_FILE")"
+  echo "$s2_final_switch" | grep -q '"enabled": true' \
+    && ok "S2: the final OFF restores the switch to true (not stuck at false forever)" \
+    || no "S2: final OFF should have restored true, got: $s2_final_switch"
+  grep -q -- "--user enable $OLLAMA_UNIT$" "$CALL_LOG" \
+    && ok "S2: the final OFF re-enables ollama.service (not left disabled for good)" \
+    || no "S2: final OFF never re-enabled ollama.service: $(cat "$CALL_LOG")"
+  unset FAKE_OLLAMA_ENABLED_STATE
 
   if [ "$fail" -eq 0 ]; then echo "selftest: PASS"; else echo "selftest: FAIL"; fi
   exit "$fail"
