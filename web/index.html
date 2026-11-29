@@ -1321,6 +1321,9 @@
                  gets (LOCAL = lighter check, ONLINE = mandatory full review) -- see localLlm.offload.desc
                  for the operator-facing wording. A measured LOCAL-vs-ONLINE count beside the slider is
                  planned once R1 (954a6a93, /api/llm/chain) lands -- blocked, still `planned`. -->
+            <!-- Card 133a9ec2: contract-first client in app-llm-chain.js. Hidden by default and
+                 stays hidden until /api/llm/chain (954a6a93) actually responds -- no demo number. -->
+            <p id="llmOffloadChainSummary" class="llm-hint" role="status" aria-live="polite" hidden></p>
           </div>
 
           <!-- Task routing (card e5fc1fb4, Peti 2026-09-06). This section REPLACES the former
@@ -4741,6 +4744,7 @@
   <script src="/app-modals.js"></script>
   <script src="/app-conversation.js"></script>
   <script src="/app-local-llm.js"></script>
+  <script src="/app-llm-chain.js"></script>  <!-- card 133a9ec2: contract-first client for /api/llm/chain (Pair-BE 954a6a93, not live yet) -->
   <script src="/app-freellm.js"></script>
   <script src="/app-token-usage.js"></script>
   <script src="/app-ideas.js"></script>
