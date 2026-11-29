@@ -36297,3 +36297,57 @@ F-1-eset mind pirosra váltott az előző (51ef2fc9) kódon, majd zöldre a jav�
 **Ki döntött:** backend3, Cybersec2 NO-GO 40068 lelete alapján (fix round, nem új termékdöntés).
 **Hivatkozás:** kártya f3ecb2a7; komment 40068 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
 `scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (3. kör): a kapu csak a VÉGIG elolvasott `raw` levélre mondhat "tiszta"-t
+
+MikroB kötött elve ehhez a körhöz: a kapu KIZÁRÓLAG olyan `raw` levélre válaszolhat "tiszta"-val,
+amit VÉGIG el tudott olvasni; amit nem tudott végig elolvasni, azt TILTANI kell, sosem átengedni.
+Cybersec2 CYBERSEC NO-GO 40103 a 2. kör javítását (fent) 3 ponton törte: F-1, F-2, F-3 (mind
+MEDIUM, blokkoló).
+
+**F-1 -- JAVÍTVA:** a Gmail `drafts.create` saját, dokumentált `{"message": {"raw": ...}}`
+alakja még nem volt dekódolva -- a 2. kör csak a `requestBody.message.raw` alakot találta meg,
+a sima `message` mezőt pedig, ha dict volt, szó szerint szöveggé (`str(dict)`) alakította, ami
+base64-zajt auditált tiszta szövegként, és SOHA nem jutott el a benne lévő `raw` kereséséhez.
+Új `_find_raw_rfc822()` mindhárom alakot megkeresi (`raw`, `message.raw`,
+`requestBody.message.raw`); a `collect_mcp_body()` dict-értékű mezőt mostantól nem szöveggé
+alakítja.
+
+**F-2 -- JAVÍTVA (regresszió a 2. körhöz):** egy kézzel épített `raw`, amelynek fejsora (Subject,
+To megjelenítendő név) NYERS 8-bites UTF-8 bájtokat hordoz (nem RFC 2047 encoded-word), a 2. kör
+`compat32` elemzőjén összezavarodott szöveggé (surrogate-escape) dekódolt -- a valódi szöveg
+(benne az em dash-sel) elveszett. Az alap (javítás előtti) kapu ezt az "üres szöveg"
+fail-closed ágon TILTOTTA, a 2. kör ÁTENGEDTE. A `email.policy.default` policy-val futó elemzés
+mind az RFC 2047, mind a nyers 8-bites UTF-8 fejsort valós szöveggé dekódolja magától;
+`_decode_header_text()` csak akkor tilt, ha az eredmény U+FFFD (nem-dekódolható bájt jele)
+csere-karaktert tartalmaz.
+
+**F-3 -- JAVÍTVA:** három alak, ahol a kapu "tiszta"-t válaszolt, anélkül, hogy valóban VÉGIG
+elolvasta volna a levelet: (a) base64 testrész hossz-hibával (pár eltévedt karakter a padding
+után, vagy egy base64-négyes közepén megszakított `raw`) -- a `get_payload(decode=True)`
+csendben megtartja a dekódolhatatlan maradékot nyers bájtként, nem dob hibát; mostantól
+`base64.b64decode(..., validate=True)`-dal előre ellenőrzött; (b) `multipart/*` boundary
+paraméter nélkül -- ez nem `text/*`, tehát semmilyen rész nem auditálódott, a Subject viszont
+életben tartotta az "üres szöveg" fail-closed ágat, így átengedte; mostantól a `msg.defects`
+VAGY bármelyik rész saját `.defects`-je önmagában tilt; (c) egy rész hiba nélkül dekódolódik egy
+deklarált karakterkészlet (iso-8859-1/-2) szerint, de pont a C1-vezérlő-tartományba (U+0080-
+U+009F) esik -- ide esik a cp1252 em dash/idézőjel blokkja is; a dekódolás technikailag valódi,
+csak nem biztos, hogy a küldő ezt akarta, és ezt a kapu nem tudja eldönteni, tehát tilt. Egy
+ISMERETLEN Content-Transfer-Encoding is önmagában tilt (a `get_payload(decode=True)` egy
+ismeretlen CTE testét dekódolás NÉLKÜL adja vissza, nem hibával).
+
+Minden eset VALÓDI `email.mime.text.MIMEText`-tel vagy kézzel épített RFC822-bájtokkal épült
+teszt, plusz egy-egy mutáns a Cybersec2 által megnevezett három kódhelyre (`raw_ok` halottá
+téve, fejsor-audit ciklus kiürítve, rész-szintű olvashatatlan-jelzés figyelmen kívül hagyva) --
+mindegyik egy megnevezett tesztet pirosra vált. RED->GREEN igazolva a 93a18536-on minden új
+F-1/F-2/F-3 esetre, a "veszélyes Subject, tiszta body" kontroll kivételével (az már a 2. körön
+is zöld volt -- az RFC 2047 dekódolás ott is működött -- ez a teszt a fejsor-audit ÖNÁLLÓ
+ellenőrzését rögzíti, nem egy regressziót).
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 361/361 (volt 346, +15 új eset + mutáns-
+ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS --
+mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO 40103 lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; komment 40103 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
