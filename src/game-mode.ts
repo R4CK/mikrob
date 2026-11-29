@@ -33,6 +33,13 @@ export interface GameModeStatus {
   by: string | null
   reason: string | null
   errors: GameModeStep[]
+  // F-3 (card 77f70f8f fix round, CYBERSEC NO-GO 40290): whether the last recorded ON/OFF
+  // transition finished (false) or was left mid-run, e.g. killed by the route's 60s execFile
+  // timeout (true) -- so a status read after a killed transition reports what is actually known
+  // instead of looking identical to a clean finish. Optional: an older state file (written before
+  // this fix) simply omits it, which getGameModeStatus() must not treat as an error.
+  inProgress?: boolean
+  action?: 'on' | 'off' | null
   measured: {
     vram: { present: boolean; usedMiB?: number; totalMiB?: number; error?: string }
     ollamaUp: boolean

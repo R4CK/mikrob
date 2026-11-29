@@ -36472,3 +36472,92 @@ Ollama-leállítás a tesztelés során -- minden `execFile` mockolva.
 
 **Hivatkozás:** kártya 77f70f8f (Peti Telegram 14912/14914), Pair-FE: b0c42cb2 (kanban komment
 40271/40272), Gate-SHA 6a335bcda.
+
+---
+
+## 2026-11-29 -- Kártya 77f70f8f: "Jatek mod" GPU free/restore -- CYBERSEC NO-GO 40290 javítás
+
+A CYBERSEC NO-GO 40290 (commit `d15925281`) öt érdemi leletet adott `store/game-mode.sh`-ra és
+`src/game-mode.ts`-re; az auth-oldalt (dashboard POST ember-hitelesítés, CSRF-kapu, Telegram
+owner-kapu) nem érintette.
+
+**F-1 (korlátlan kill, a legsúlyosabb lelet):** az ON lépés alap kill-parancsa `pgrep -f
+"local-llm\.sh"`-val dolgozott, ami BÁRMELY folyamatot kiválasztja, aminek a parancssorában
+CSAK SZEREPEL ez a részszöveg -- cybersec ezzel ölt meg egy saját, teljesen független shellt és
+egy telepített csali-folyamatot. JAVÍTÁS: a pgrep-jelöltek közül csak azok maradnak, amelyek
+`/proc/<pid>/cmdline`-jában (NUL-elválasztott argv) van egy PONTOSAN EGYEZŐ bejegyzés a
+local-llm.sh abszolút útjával -- nem részszöveg-egyezés, és nem argv[0]-ra hagyatkozás (az csak
+az interpreter neve, pl. "bash"). A `local-llm.sh` fájlt NEM módosítottam (más kártya területe,
+bizonytalanság esetén az (a) opció -- /proc-parse -- a biztonságosabb választás, nem a (b) --
+pidfile a local-llm.sh oldalán). `/proc` hiányára (nem minden sandbox ad procfs-t) a kód
+fail-closed: olvashatatlan `/proc/<pid>/cmdline` = NEM egyezés, sosem vak kill.
+
+**F-2 (dupla-ON/dupla-OFF elveszíti a valódi megelőző értéket):** az ON mindig újraolvasta és
+felülírta a mentett `prevFirstDraftEnabled`-et, akkor is, ha a játék mód MÁR aktív volt (a
+MÁSODIK olvasás a SAJÁT korábbi flip utáni, már hamis értéket mentette el az eredeti helyére); az
+OFF mindig lefuttatta a teljes helyreállítást, akkor is, ha már inaktív volt. JAVÍTÁS: ON csak az
+ELSŐ aktiváláskor olvassa a live kapcsolót (ellenőrzi az állapot-fájl `active` mezőjét), minden
+további ON a MÁR mentett `prevFirstDraftEnabled`-et tartja meg; OFF már-inaktív állapotban valódi
+no-op (nincs systemctl-hívás, nincs lépés, nincs állapot-újraírás, exit 0).
+
+**F-3 (timeout nem hagy nyomot):** `write_state()` korábban EGYSZER futott, a lépések VÉGÉN --
+egy időtúllépés által félbeszakított futás (a route 60s execFile timeout-ja) SEMMIT nem hagyott
+a diszken, holott néhány lépés valóban lefutott. JAVÍTÁS: az ON/OFF az ELSŐ lépés előtt ír egy
+"szándék" rekordot (`inProgress:true`, `action:"on"/"off"`), és a `run_step()` MINDEN lépés után
+frissíti az állapot-fájlt a már lefutott lépésekkel -- egy félbeszakított futás a diszken hagyja,
+melyik lépések készültek el. A `status_json` (és a TS `GameModeStatus` interfész, `src/game-mode.ts`)
+kiterjesztve `inProgress`/`action` mezőkkel; `GET /api/game-mode` ettől függetlenül mindig a
+LIVE állapot-fájlt olvassa újra (külön script-hívás), tehát egy megszakadt ON/OFF után is a mért
+állapotot adja vissza, nem egy "a script nem futott le" hibát.
+
+**F-4 (írhatatlan állapot-könyvtár hamis sikert mutat):** `write_state()` saját kilépési kódját
+semelyik hívó nem ellenőrizte -- egy írhatatlan STATE_DIR (mkdir/open hiba) csendben átment, ha a
+systemctl/kill/unload lépések véletlenül mind sikeresek voltak. JAVÍTÁS: a végső `write_state`
+hívás kilépési kódját mindkét irány (ON/OFF) explicit ellenőrzi, és hibát egy önálló
+`persist_state` lépésként rögzíti, ami a teljes futás kilépési kódját nem-nullára viszi.
+
+**F-5 (reboot ON közben visszaindíthatná az Ollamát/riaszthatna):** az ON eddig csak `systemctl
+--user stop`-ot futtatott az ollama-down-guard timeren -- egy sima stop nem éli túl a reboot-ot
+úgy, mint egy disable, tehát egy engedélyezett timer-egység reboot után újra felébredhetett volna
+"játék mód közben" is. DÖNTÉS: a down-guard TIMER esetében a (b) opciót választottam (`disable
+--now` ON-on, `enable --now` OFF-on) a (a) opció (a down-guard maga olvassa a game-mode
+állapot-fájlt) helyett, mert a `game-mode.sh` MÁR ÍGY IS a timer teljes életciklusát birtokolja
+(stop/start) -- a disable/enable csere ugyanazon a ponton, minimális, sebészi változás, szemben
+egy második script logikájának bővítésével. Az `ollama.service` oldalán NEM volt szükség
+hasonló változtatásra: `scripts/ollama-boot-restore.sh` Guard 5-je (már a card f67ce51e óta)
+megtagadja az Ollama visszaindítását, amíg a `local-first-draft.json` `enabled:false`-ot mutat --
+ezt az ON lépés mindig beállítja --, és az `ollama.service` egységet SEMMI más nem indítja
+automatikusan boot/login-kor ebben a telepítésben (csak ez a script és az ollama-boot-restore.sh
+indítja/állítja le, sosem `enable`lve системd szinten), tehát a meglévő mechanizmus már lefedi a
+"semmi nem indítja újra az Ollamát" követelményt az ollama.service oldalán.
+
+**LOW-1 (valódi kill-szelektor tesztje):** lásd F-1 fenti tesztje (ugyanaz a selftest-blokk
+fedezi).
+**LOW-2 (unload-models valódi célzása):** a selftest egy helyi, perc alatt elindított Python
+HTTP-stand-in-t futtat `/api/ps` és `/api/generate` végpontokkal, és a POST-testeket naplózva
+igazolja, hogy a lépés a TÉNYLEGESEN betöltött modellneveket (nem csak "valami lefutott") célozza
+meg.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` 27/27 zöld (a meglévő eseteken felül: F-1 valós
+kill-szelektor valós, FIFO-val háttérben futtatott folyamatokkal -- egy valódi local-llm.sh-utat
+futtató és egy csak részszövegben említő csali-folyamat --, F-2 dupla-ON/dupla-OFF, F-3 köztes
+állapot-pillanatkép egy felülírt lépés-parancson át, F-4 írhatatlan STATE_DIR egy chmod 555
+könyvtárral, F-5 disable/enable sorrend). MINDEN F-tételhez külön mutáns-futás igazolja, hogy a
+teszt nem vakon zöld: F-1 (visszaállítva a bare `pgrep -f` szelektorra) a csali-tesztet pirosra
+viszi; F-2a (az aktív-ellenőrzés eltávolítva ON-ban) a dupla-ON tesztet pirosra viszi; F-2b (a
+már-inaktív korai-return eltávolítva OFF-ban) a no-op tesztet pirosra viszi; F-3 (az inkrementális
+`write_state`-hívás eltávolítva `run_step`-ből) a köztes-pillanatkép tesztet pirosra viszi; F-4
+(a `write_state` kilépési kód ellenőrzése eltávolítva) a tesztet rc=0-ra viszi, piros; F-5 (a
+`disable --now`/`enable --now` visszaállítva `stop`/`start`-ra) három assertet pirosra visz.
+`tsc --noEmit` tiszta (a `GameModeStatus` interfész opcionális `inProgress`/`action` mezőkkel
+bővült). `src/__tests__/game-mode-route.test.ts` a `fleet-test.sh` szemafor alatt futott (lásd a
+kártya REVIEW-komment a tényleges zöld/piros darabszámért -- MIND KONKRÉT MÉRÉS). SOHA nem futott
+valódi `systemctl`, valódi process-kill vagy valódi Ollama-leállítás/indítás a javítás és a
+tesztelés során -- minden a script saját `--selftest` módjába épített stub-szeámjain (fake
+systemctl bináris, env-override kill/unload/guard-parancsok, FIFO-alapú fake folyamatok, lokális
+Python HTTP stand-in) keresztül futott.
+
+**Ki döntött:** fullstack (DevO), gate: Cybersec delta re-gate (folyamatban, ugyanaz a kártya,
+NO-GO 40290 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f, CYBERSEC NO-GO 40290 (commit `d15925281`), Pair-FE: b0c42cb2.
