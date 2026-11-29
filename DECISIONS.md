@@ -36403,3 +36403,36 @@ mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
 **Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
 **Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
 `scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (5. kör): a beágyazott-szöveg bejárás mélység-korlátja is tiltson, ne üresen térjen vissza
+
+Cybersec2 NO-GO a 4. kör Gate-SHA-ján (dcc24052): mindegyik 40163-tétel zárva, teljes
+kétirányú regressziós söpréssel minden kör mentén (0 engedélyezett->tiltott eset; 240 tiszta
+magyar `raw` levél, 0 hamis tiltás) -- egyetlen tétel maradt.
+
+**F-1 (REGRESSZIÓ) -- JAVÍTVA:** a `_collect_nested_strings()` a mélység-korlát elérésekor
+ÜRES listát (`[]`) adott vissza, így egy dict vagy list, amely egy sima mező (body/text/
+message/...) alatt 4 vagy több szinttel ágyazott be, némán eltűnt -- pontosan az a hiba, amit
+a 3. kör saját dict-kihagyása okozott, csak egy határral odébb. A kötött szabály (MikroB
+40106) szerint a kapu csak a VÉGIG elolvasott tartalomra mondhat "tiszta"-t; egy a korlát alatt
+olvasatlanul maradt ág ugyanaz a "nem tudtam végig elolvasni" eset, amire a `raw`-ág már
+tiltással válaszol, nem egy néma átengedés. A korlát-elérés ágát `[str(value)]`-re
+cseréltük (Cybersec2 saját mért változata, amely minden sort tilt, 377/377 zöld): Python saját
+`str()`/`repr()`-je a visszamaradó dict/list-et úgy írja ki, hogy a benne ágyazott veszélyes
+szöveg részszövegként megmarad -- a felismerés tehát nem attól függ, pontosan hol ér a korlát.
+
+4 új viselkedési teszt (dict/list 5 szinttel ágyazva, veszélyes és tiszta kontroll), plusz a
+korlát tényleges feloldott ÉRTÉKÉNEK közvetlen rögzítése (4, nem szélesítve) -- ez utóbbi a
+"kérdezd meg a feloldott értéket" elvet követi (guards-that-pin-behaviour 1. lépés), mert a
+korlát-elérés fail-closed `str(value)` ága miatt egy SZÉLESEBB korlát önmagában nem nyit újra
+hamis-engedélyt (a részszöveg-megőrzés bármely korlátnál megmarad), de visszanyitja a
+korlátlan-rekurzió kockázatát, amit a korlát éppen hivatott zárni. 2 új mutáns: egyik a
+korlát-elérés ágát visszaállítja `[]`-re (az 5-szintű beágyazás-teszteket pirosra váltja), a
+másik a korlátot 4-ről 40-re szélesíti (a közvetlen érték-rögzítő tesztet pirosra váltja).
+RED->GREEN igazolva az előző (dcc24052) kódon mind a dict, mind a list regresszió-reprodukcióra.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 385/385 (volt 377, +8 új eset), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS -- mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
