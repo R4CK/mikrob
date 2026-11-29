@@ -5,10 +5,23 @@
 // JSON shape -- by mocking execFile so the real script never runs under vitest.
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { Readable } from 'node:stream'
+import { promisify } from 'node:util'
 import type http from 'node:http'
 import type { RouteContext } from '../web/routes/types.js'
 
-const execFileSpy = vi.fn()
+// The module under test does `promisify(execFile)`. Node's REAL execFile carries a
+// `util.promisify.custom` implementation that resolves {stdout, stderr} from the callback's 2nd
+// and 3rd args; a plain vi.fn() mock lacks that symbol, so generic promisify would resolve the
+// bare stdout VALUE instead (dropping stderr) -- the mock needs the same symbol, or every
+// "success" case silently resolves to `undefined.stdout` and gets misread as a failure.
+const execFileSpy: any = vi.fn()
+;(execFileSpy as any)[promisify.custom] = (...args: unknown[]) =>
+  new Promise((resolve, reject) => {
+    execFileSpy(...args, (err: unknown, stdout: string, stderr: string) => {
+      if (err) reject(Object.assign(err as Error, { stdout, stderr }))
+      else resolve({ stdout, stderr })
+    })
+  })
 vi.mock('node:child_process', async orig => {
   const actual = await orig<typeof import('node:child_process')>()
   return { ...actual, execFile: execFileSpy }
