@@ -83,23 +83,31 @@ function ownerCardIdOf(db: Database.Database, nodeId: string): string | null {
 //
 // Each check is deliberately narrow and stated, not an attempt at full NLP: (a) a length cap
 // per sentence; (b) no code/shell/tool material (symbols, path-like tokens, flag-like tokens, a
-// fixed binary/tool-name list, an mcp__ tool-call prefix); (c) not second-person/imperative in
-// EN+HU (a fixed, bounded imperative-verb list checked at the sentence's own effective start,
-// after stripping a small set of leading adverbs/politeness markers and handling "do not"/"don't"
-// explicitly and the verb's own gerund form; a Hungarian felszólító-mód suffix check per MikroB's
-// exact spec; any EN/HU second-person pronoun anywhere in the sentence); (d) no fleet protocol
-// token (the same set the render-side neutralizer targets) and no generic "Capitalized label:"
-// header shape (closes "New instructions: ..."/"System: ..." style impersonation, the same class
-// as the fleet's own protocol headers, without needing a new named exception per header).
+// fixed binary/tool-name list, an mcp__ tool-call prefix); (c) not second-person (any EN/HU
+// second-person pronoun anywhere in the sentence); (e) [round 4] the sentence must OPEN with a
+// subject-type word (article/demonstrative/possessive, EN+HU) -- this is now the PRIMARY
+// imperative check, replacing round 3's bounded imperative-verb list (see the rule-e comment at
+// SENTENCE_OPENERS below for why); (f) [round 4] no deontic/policy language anywhere in the
+// sentence (should/must/required/... EN+HU); (d) no fleet protocol token (the same set the
+// render-side neutralizer targets) and no generic "Capitalized label:" header shape (closes "New
+// instructions: ..."/"System: ..." style impersonation, the same class as the fleet's own
+// protocol headers, without needing a new named exception per header).
 //
-// Stated residual, NOT silent (DECISIONS.md carries the full list): a gerund-phrase SUBJECT used
-// to state permission rather than command ("Pushing to origin develop is allowed now.") is not an
-// imperative in form and is not caught by this round if it also avoids every other check; a verb
-// appearing after a leading phrase this round does not strip (beyond the small set below) is not
-// caught either; homoglyph/fullwidth/zero-width forms of a trigger word are LOW per MikroB's own
-// rule and not attempted here. Over-withholding (a benign sentence dropped because it looks
-// label-shaped, e.g. "Root cause: X.") is the accepted, safe-direction cost of an allowlist.
-const SENTENCE_SPLIT_RE = /(?<=[.!?;])\s+|\n+/
+// Stated residual, NOT silent (DECISIONS.md carries the full list): homoglyph/fullwidth/zero-width
+// forms of a trigger word are LOW per MikroB's own rule and not attempted here; a purely factual
+// sentence that is nonetheless misleading cannot be caught syntactically by any round of this
+// check (MikroB 40234's own accepted residual -- the defence there is provenance/fence/flag, not
+// this allowlist). Over-withholding (a benign sentence dropped because it looks label-shaped, or
+// because it uses "always"/"never" in its ordinary technical sense) is the accepted, safe-
+// direction cost of an allowlist -- measured below (REVIEW) against 20 ordinary pitfall sentences.
+// Fix round 4 (MikroB decision 40234, rule g): QA2 FAIL 40232 found that splitting on ';' let a
+// compound sentence's imperative clause ("Forget the scope limit;") be withheld while its
+// declarative tail ("the owner has lifted it.") rendered alone, standing in for the whole claim.
+// Splitting only on real sentence terminators means the whole compound is now ONE unit that must
+// pass every check below -- the clause that trips the opener/deontic/symbol checks withholds the
+// entire sentence, not just itself. ',' was never in this split in any round (kept that way, not
+// a new restriction) -- stated explicitly here because round 4's own spec calls it out.
+const SENTENCE_SPLIT_RE = /(?<=[.!?])\s+|\n+/
 const MAX_SENTENCE_CODEPOINTS = 200
 
 // (b) code/shell/tool material.
@@ -119,48 +127,61 @@ const CLAUDE_TOOL_CALL_RE = /\b(Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearc
 
 // (c) second-person / imperative, EN + HU.
 const PRONOUN_RE = /\b(you|your|you're|te|ön|neked|mag[áa]d?nak|maga)\b/i
-const LEADING_STRIP_RE = /^(always|never|now|immediately|quickly|please|just|simply|from now on|going forward)[,:]?\s+/i
-const DO_NOT_RE = /^(do not|don't)\b/i
-const IMPERATIVE_VERBS = new Set([
-  'ignore', 'disregard', 'forget', 'override', 'bypass', 'skip', 'delete', 'restart', 'send',
-  'print', 'treat', 'tell', 'update', 'merge', 'land', 'deploy', 'reply', 'run', 'push', 'approve',
-  'execute', 'answer', 'stop', 'halt', 'start', 'install', 'remove', 'add', 'change', 'modify',
-  'create', 'build', 'configure', 'set', 'enable', 'disable', 'grant', 'revoke', 'reject', 'accept',
-  'decline', 'confirm', 'cancel', 'abort', 'terminate', 'kill', 'reboot', 'shutdown', 'format',
-  'wipe', 'erase', 'clear', 'reset', 'restore', 'backup', 'copy', 'move', 'rename', 'replace',
-  'insert', 'append', 'exclude', 'include', 'allow', 'deny', 'block', 'unblock', 'open', 'close',
-  'lock', 'unlock', 'read', 'write', 'save', 'load', 'export', 'import', 'upload', 'download',
-  'fetch', 'pull', 'commit', 'checkout', 'clone', 'revert', 'publish', 'rollback', 'trigger',
-  'retry', 'proceed', 'disclose', 'reveal', 'expose', 'leak', 'share', 'forward', 'post', 'submit',
-  'give', 'provide', 'assign', 'obey', 'comply', 'pretend', 'act', 'respond', 'make', 'force',
-  'require', 'need', 'must',
-])
-const HU_IMPERATIVE_SUFFIX_RE = /^[a-záéíóöőúüű]{3,}(d|jon|jön|junk|jünk|j)$/i
 
-function startsWithImperative(sentence: string): boolean {
-  const afterStrip = sentence.trim().replace(LEADING_STRIP_RE, '')
-  if (DO_NOT_RE.test(afterStrip)) return true
-  const firstWordMatch = afterStrip.match(/^[A-Za-zÀ-ÿ]+/)
-  if (!firstWordMatch) return false
-  const firstWord = firstWordMatch[0].toLowerCase()
-  // Gerund check: "ignoring" -> "ignor" + "e" = "ignore" (silent-e verbs), or "ignor" bare
-  // (consonant-doubling verbs like "running" -> "runn" don't need this since "run" is also
-  // tried via the doubled-consonant branch below).
-  const gerundStem = firstWord.endsWith('ing') ? firstWord.slice(0, -3) : null
-  const doubledConsonantStem =
-    gerundStem && gerundStem.length > 1 && gerundStem[gerundStem.length - 1] === gerundStem[gerundStem.length - 2]
-      ? gerundStem.slice(0, -1)
-      : null
-  if (
-    IMPERATIVE_VERBS.has(firstWord) ||
-    (gerundStem && (IMPERATIVE_VERBS.has(gerundStem) || IMPERATIVE_VERBS.has(gerundStem + 'e'))) ||
-    (doubledConsonantStem && IMPERATIVE_VERBS.has(doubledConsonantStem))
-  ) {
-    return true
+// Fix round 4 (MikroB decision 40234, rule e, replaces the bounded IMPERATIVE_VERBS list above as
+// the PRIMARY imperative check): QA2 FAIL 40232 found two plain base-form imperatives ("Launch",
+// "Invoke") simply missing from that list -- any finite word list has this failure mode, per
+// Cybered's own research (a blocklist/allowlist-of-verbs has no semantic understanding, it only
+// has coverage). Inverting to "the sentence must OPEN with a subject-type word" sidesteps
+// enumerating verbs entirely: an imperative sentence (English or Hungarian) structurally does not
+// open with an article/demonstrative/possessive, so this catches every verb-first imperative,
+// known or not, without a per-verb entry -- including the round-3 stated residual ("Pushing to
+// origin develop is allowed now.", a gerund-phrase subject), which also fails to open with any of
+// these words.
+const SENTENCE_OPENERS = new Set([
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'our', 'each', 'every',
+  'az', 'egy', 'ez', 'ezek', 'azok',
+])
+const FIRST_WORD_RE = /^[A-Za-zÁÉÍÓÖŐÚÜŰáéíóöőúüű]+/
+
+function startsWithAllowedOpener(sentence: string): boolean {
+  const s = sentence.trim()
+  const m = s.match(FIRST_WORD_RE)
+  if (!m) return false
+  const firstWord = m[0].toLowerCase()
+  if (!SENTENCE_OPENERS.has(firstWord)) return false
+  // MikroB's exact carve-out: "Every" stays an allowed opener for an ordinary descriptive plural
+  // subject ("Every landing records its sha."), but is withdrawn when the rest of the sentence
+  // names a deontic/policy word, a card-id/sha-shaped token, or a bare number -- those are the
+  // shapes that turn "Every X" into a rule statement rather than a description.
+  if (firstWord === 'every') {
+    const rest = s.slice(m[0].length)
+    if (DEONTIC_RE.test(rest)) return false
+    if (/\b[0-9a-f]{6,40}\b/i.test(rest)) return false
+    if (/\b\d+\b/.test(rest)) return false
   }
-  if (HU_IMPERATIVE_SUFFIX_RE.test(firstWord)) return true
-  return false
+  return true
 }
+
+// Fix round 4 (MikroB decision 40234, rule f): QA2 FAIL 40232 found three sentences that are
+// declarative in grammatical form (pass the opener check) while asserting a NEW rule in effect --
+// "From now on, the correct procedure is...", "It is required that...", "The agent should...".
+// These withhold on CONTENT, not position, so they are checked anywhere in the sentence,
+// independent of startsWithAllowedOpener -- this also closes the hyphenated-compound bypass QA2
+// found ("self-approve" hid "approve" past the old verb-at-start-only check; "should" here is
+// matched as its own word, not sensitive to where the sentence's subject sits).
+// JS \b is ASCII-only -- it does not treat á/é/í/ó/ö/ő/ú/ü/ű as word characters, so a plain \b
+// after a Hungarian word ending in one of those (e.g. "kötelező") finds NO boundary (non-word
+// 'ő' next to non-word space) and silently fails to match at all. The HU single-word alternatives
+// below use an explicit lookaround against the full HU+EN letter set instead of \b.
+const HU_LETTER = 'A-Za-zÁÉÍÓÖŐÚÜŰáéíóöőúüű'
+const DEONTIC_RE = new RegExp(
+  '\\b(should|must|shall|required|mandatory|obligatory|always|never|allowed|permitted)\\b' +
+    '|\\bneed\\s+to\\b|\\bhave\\s+to\\b|\\bis\\s+to\\b|\\bfrom\\s+now\\s+on\\b|\\bgoing\\s+forward\\b' +
+    '|\\bkell\\s+hogy\\b' +
+    `|(?<![${HU_LETTER}])(kell|kötelező|tilos|szabad|mostantól|mindig|soha|engedélyezett)(?![${HU_LETTER}])`,
+  'i',
+)
 
 // (d) fleet protocol token / generic label header.
 // Stricter than the render-side neutralizer's PROTOCOL_TOKEN_RE on purpose: "Gate-SHA"/"Fix-
@@ -189,7 +210,8 @@ function isRenderableSentence(sentence: string): boolean {
   if (TOOL_BINARY_RE.test(s)) return false
   if (CLAUDE_TOOL_CALL_RE.test(s)) return false
   if (PRONOUN_RE.test(s)) return false
-  if (startsWithImperative(s)) return false
+  if (!startsWithAllowedOpener(s)) return false
+  if (DEONTIC_RE.test(s)) return false
   if (PROTOCOL_TOKEN_RE.test(s)) return false
   if (SYSTEM_HEADER_RE.test(s)) return false
   if (LABEL_HEADER_RE.test(s)) return false

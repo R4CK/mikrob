@@ -436,4 +436,29 @@ RC_F17=$?
 printf '%s' "$OUT_F17" | grep -q 'before' || fail "F17: expected the benign lead-in to still be visible, got: $OUT_F17"
 pass "F17: a lone surrogate in text does not crash the renderer, the block still emits (print fallback)"
 
+# --- F18 (fix round 4, MikroB decision 40234 rule h; cybersec2 F-7 at 40172/40209, INFO both
+#     rounds): KG_INJECT_MAX_CHARS now reaches the Python renderer too, not just for-card.ts's own
+#     TS-side cap -- a configured value above the old hardcoded 500 must no longer be cut at 500
+#     on the render side, and a configured value below 500 must still shrink the output. ---
+F18_PAYLOAD="$(python3 -c "
+import json
+text = 'z' * 2000
+print(json.dumps({'card_id': 'cardA', 'solutions': [{'card_id': 'sol:1', 'error_class': None,
+  'anchor': None, 'why': 'ugyanazt erinti', 'verdict': None, 'gate_sha': None,
+  'date': '2026-10-30', 'source_ref': 'kanban_comments:1', 'text': text}],
+  'known_pitfalls': [], 'decisions': [], 'cross_project_refs': [],
+  'meta': {'scope': 'marveen', 'chars': 10, 'truncated': False}}))
+")"
+OUT_F18_DEFAULT="$(printf '%s' "$F18_PAYLOAD" | python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py")"
+TEXT_LEN_DEFAULT=$(printf '%s' "$OUT_F18_DEFAULT" | grep -o '(text: "[^"]*")' | awk '{print length}')
+[ "$TEXT_LEN_DEFAULT" -le 520 ] || fail "F18 (default): expected the unconfigured 500-char cap to still apply, text span was $TEXT_LEN_DEFAULT chars"
+OUT_F18_WIDE="$(printf '%s' "$F18_PAYLOAD" | KG_INJECT_MAX_CHARS=1500 python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py")"
+TEXT_LEN_WIDE=$(printf '%s' "$OUT_F18_WIDE" | grep -o '(text: "[^"]*")' | awk '{print length}')
+[ "$TEXT_LEN_WIDE" -gt 520 ] || fail "F18 (widened): expected KG_INJECT_MAX_CHARS=1500 to widen the text span past the old 500-char cap, got $TEXT_LEN_WIDE chars"
+[ "$TEXT_LEN_WIDE" -le 1520 ] || fail "F18 (widened): expected the span to still respect the configured 1500-char cap, got $TEXT_LEN_WIDE chars"
+OUT_F18_NARROW="$(printf '%s' "$F18_PAYLOAD" | KG_INJECT_MAX_CHARS=20 python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py")"
+TEXT_LEN_NARROW=$(printf '%s' "$OUT_F18_NARROW" | grep -o '(text: "[^"]*")' | awk '{print length}')
+[ "$TEXT_LEN_NARROW" -le 60 ] || fail "F18 (narrow, clamped to 50 floor): expected a tiny configured cap to shrink the text span, got $TEXT_LEN_NARROW chars"
+pass "F18: KG_INJECT_MAX_CHARS now reaches the Python renderer (default 500, widens, narrows, each measured)"
+
 echo "selftest: $PASS_COUNT passed, 0 failed"

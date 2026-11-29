@@ -46,7 +46,23 @@ ANCHOR_PATH_MAX_CHARS = 200
 # field on an entry (a node's own body/snippet, gated by status=active + landed gate_sha + the
 # KG_INJECT_TEXT flag -- see that file's own header). Capped independently, same reasoning as
 # WHY_MAX_CHARS/TITLE_MAX_CHARS -- one long entry must not eat the whole block budget.
+#
+# Fix round 4 (MikroB decision 40234, rule h; cybersec2 F-7 at 40172/40209, INFO both rounds): the
+# TS side has read KG_INJECT_MAX_CHARS since round 2 (for-card.ts's textMaxChars()), but this
+# constant stayed hardcoded here -- a configured value above 500 was still cut at 500 on the
+# render side. text_max_chars() below mirrors the exact same env var and the exact same clamp
+# [50, 4000] (for-card.ts's own comment explains the clamp bounds), so the two layers can never
+# disagree about the budget.
 TEXT_MAX_CHARS = 500
+
+
+def text_max_chars():
+    raw = os.environ.get("KG_INJECT_MAX_CHARS")
+    try:
+        value = int(raw) if raw is not None else TEXT_MAX_CHARS
+    except ValueError:
+        return TEXT_MAX_CHARS
+    return max(50, min(value, 4000))
 
 # Neutralizes a literal fleet protocol-verdict token if it shows up INSIDE a node's own text --
 # the actual risk this card closes (a poisoned-REVIEW-shaped body pasting what looks like a real
@@ -101,7 +117,7 @@ def fmt_text(text):
     t = escape_frame(t)
     t = t.replace('"', "'")
     t = PROTOCOL_TOKEN_RE.sub(_neutralize_protocol_token, t)
-    return cap_text(t, TEXT_MAX_CHARS)
+    return cap_text(t, text_max_chars())
 
 
 def cap_text(text, max_len):
