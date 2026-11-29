@@ -36443,3 +36443,32 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+
+---
+
+**Döntés:** "Jatek mod" (game mode) GPU free/restore funkció -- `store/game-mode.sh` (status/on/off,
+systemd --user egységek stop/start-ja, modell-lepakolás, master switch), `src/game-mode.ts`
+(egyetlen forrás az ON/OFF átmenetre, dashboard és Telegram parancsok közös belépési pontja),
+`src/web/routes/game-mode.ts` (GET /api/game-mode bármely authhal, POST /on és /off CSAK
+ember-hitelesítéssel -- owner session vagy nem-agent eszközkulcs), `/gpufree` és `/gpuback`
+Telegram parancsok.
+
+**Miért:** mindkét irány valódi szolgáltatás-vezérlést futtat (systemctl stop/start, folyamat-
+kill), tehát nincs "biztonságos alapértelmezett" irány a megosztott flotta-tokenre hagyva -- egy
+hamisított ON leállítaná az infrastruktúrát futó ágensek alól, egy hamisított OFF visszaindítana
+egy szolgáltatást, amit a tulajdonos szándékosan állított le. Ugyanez a minta, mint a
+`local-llm.ts` első-draft kapcsolójának visszakapcsolás-iránya.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` zöld (mind a négy alparancs, a step-runner, egy
+mutáló irány bizonyítva terhelő). `tsc --noEmit` tiszta. `src/__tests__/game-mode-route.test.ts`
+12/12 zöld a `fleet-test.sh`-n (Gate-SHA alatt, friss build, nem a stale háttér-futásból, amely egy
+korábbi commit-on queue-zott és 4 hamis pirosat adott vissza). A teszt lefedi: GET státusz siker/
+500 hiba; POST on/off 403 token/none/federation/agent-eszközkulcs authhal (mindkét irányra); 200
+siker session és ember-eszközkulcs authhal; `reason` továbbítása a scripthez; 502 részleges hiba a
+hibás lépés nevével a válasz-üzenetben (12. szabály). SOHA nem futott `systemctl` vagy valódi
+Ollama-leállítás a tesztelés során -- minden `execFile` mockolva.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec (folyamatban).
+
+**Hivatkozás:** kártya 77f70f8f (Peti Telegram 14912/14914), Pair-FE: b0c42cb2 (kanban komment
+40271/40272), Gate-SHA 6a335bcda.
