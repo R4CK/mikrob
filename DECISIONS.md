@@ -36221,3 +36221,27 @@ outbound messaging surface).
 (`https://github.com/Szotasz/marveen` remote `upstream`, `scripts/recipient-ledger.mjs`,
 `scripts/email-send-gate.mjs`); fork files `scripts/hooks/email-approval-gate.py`,
 `scripts/hooks/outgoing-copy-gate.py`.
+
+## 2026-11-29 -- Kártya f5616577: caveman v5.0.0 upstream-frissítés felmérése -- NO-OP
+
+A git-repo-watcher jelezte a `caveman` (JuliusBrussee/caveman, vendorolt skill,
+`store/adopted/JuliusBrussee__caveman`) `e74a11cc..dff9016e` (v5.0.0) ugrását: 91 fájl, Go
+proxy v5 max-savings runtime, HarnessAdapter CLI-refaktor, `gobwas/ws` GO-2026-6940 javítás.
+
+ELLENŐRZÉS: a teljes, utolsó ellenőrzési ponttól (`b4ee71d5`, 2026-11-14) mért tartomány
+(`b4ee71d5..dff9016e`, 379 fájl, a kártya 91 fájlos szelete ennek a legújabb része) a mi
+vendorolt körünkre (`skills/caveman` almappa KIZÁRÓLAG) **0 commitot** tartalmaz
+(`git log --oneline b4ee71d5..dff9016e -- skills/caveman` üres, a fa változatlan). A módosult
+felső szintű mappák (proxy/, packages/, engine/, mcp/ stb.) a Go CLI/proxy terméket érintik,
+amit NEM futtatunk. A `LICENSING.md` diffje csak egy `engine/trim2/` harmadik-feles licenc-
+jegyzetet ad hozzá (BSL-hatókörű Go kód, nem vendorolt); a `skills/` MIT-hatóköre érintetlen. A
+`go.mod`/`go.sum` (`gobwas/ws` GO-2026-6940) az upstream saját Go-binárisának függősége,
+számunkra irreleváns (csak a skill-szöveget vendoroljuk, binárist sosem futtatunk).
+
+DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` almappa, MIT licenc).
+`store/watched-repos.json` `last_sha` mezője frissítve `dff9016e4fad7e65712d724a89ac1c674cbe8723`-ra
+(az ellenőrzött pontig), a note mező egy új sorral bővült (a korábbi bejegyzések mind megmaradtak).
+
+**Ki döntött:** fullstack, gate: QA + Cybersec.
+**Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
+`b4ee71d5`..`dff9016e`.
