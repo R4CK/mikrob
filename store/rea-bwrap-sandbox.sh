@@ -214,8 +214,12 @@ REA_PKG_MANIFEST_SHA256_ACTUAL="$(
   {
     "$FIND_BIN" "$NPX_HASH_DIR" -type f -exec "$SHA256SUM_BIN" {} + | "$SED_BIN" "s#$NPX_HASH_DIR/##"
     "$FIND_BIN" "$NPX_HASH_DIR" -type l -printf '%p -> %l\n' | "$SED_BIN" "s#$NPX_HASH_DIR/##"
-  } | "$SORT_BIN" | "$SHA256SUM_BIN" | "$CUT_BIN" -d' ' -f1
+  } | LC_ALL=C "$SORT_BIN" | "$SHA256SUM_BIN" | "$CUT_BIN" -d' ' -f1
 )"
+# LC_ALL=C on the sort above (card f2ea28e9, Cybersec 26031 item 6): sort collates by the CALLER's
+# locale, and the pin was computed under C, so under en_US/hu_HU.UTF-8 the same untouched tree
+# hashed differently and the check refused to start (fail-closed, but a false red). Measured on
+# 50199d79: the pin only matched under C/C.UTF-8.
 if [ "$REA_PKG_MANIFEST_SHA256_ACTUAL" != "$REA_PKG_MANIFEST_SHA256_PIN" ]; then
   echo "rea-bwrap-sandbox: $NPX_HASH_DIR package-tree hash mismatch (expected $REA_PKG_MANIFEST_SHA256_PIN, got $REA_PKG_MANIFEST_SHA256_ACTUAL) -- refusing to start (fail-closed)" >&2
   exit 1

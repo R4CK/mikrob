@@ -104,6 +104,23 @@ echo "\${FAKE_WSLPATH_OUT:-$TMP/winroot-view}"
 EOF
 chmod +x "$FAKEBIN/schtasks.sh" "$FAKEBIN/powershell.sh" "$FAKEBIN/wsl.sh" "$FAKEBIN/wslpath.sh"
 
+run_isolated_stderr_only() { # like run_isolated, but does NOT merge stderr into stdout.
+  # cd872e72: run_isolated's own `bash "$BIN" "$@" 2>&1` merges $BIN's real
+  # stderr into ITS stdout before any caller-side `2>file` redirect can see
+  # it -- a caller doing `run_isolated >/dev/null 2>"$DRYRUN_STDERR"` only
+  # ever captures run_isolated's OWN (always-empty) stderr, so a "stderr
+  # must be empty" check built that way passes VACUOUSLY regardless of what
+  # $BIN actually wrote. Measured: the heredoc backtick bug this guard was
+  # meant to catch (card d97659cb round, comment 39144) produced 686 bytes of
+  # real stderr, and the old check still reported "ok".
+  INSTALL_WSL_WATCHDOG_DISABLE_FLAG="${INSTALL_WSL_WATCHDOG_DISABLE_FLAG:-$TMP/.wsl-watchdog-disabled-absent-by-default}" \
+  INSTALL_WSL_WATCHDOG_SCHTASKS_BIN="$FAKEBIN/schtasks.sh" \
+  INSTALL_WSL_WATCHDOG_POWERSHELL_BIN="$FAKEBIN/powershell.sh" \
+  INSTALL_WSL_WATCHDOG_WSLEXE_BIN="$FAKEBIN/wsl.sh" \
+  INSTALL_WSL_WATCHDOG_WSLPATH_BIN="$FAKEBIN/wslpath.sh" \
+  bash "$BIN" "$@"
+}
+
 run_isolated() { # runs $BIN with the fake-bin overrides ALWAYS set, regardless of DRY_RUN
   # Hermetic-selftest fix (card 035d02fc): without an explicit override,
   # install-wsl-watchdog.sh's own default DISABLE_FLAG resolves to
@@ -308,16 +325,42 @@ else
   # UNQUOTED <<PS1EOF heredoc get command-substituted at render time, since a
   # heredoc body is not shell-comment-aware regardless of a leading '#').
   # A clean render must produce ZERO stderr; this would have caught it.
+  # cd872e72: uses run_isolated_stderr_only, not run_isolated -- see its
+  # comment for why run_isolated's own internal 2>&1 made this vacuous.
   DRYRUN_STDERR="$TMP/render-stderr.txt"
   mkdir -p "$TMP/run-stderr-check"
   : > "$CALL_LOG"
   INSTALL_WSL_WATCHDOG_DRY_RUN=1 INSTALL_WSL_WATCHDOG_DRYRUN_WSL_DIR="$TMP/run-stderr-check" \
-    run_isolated >/dev/null 2>"$DRYRUN_STDERR"
+    run_isolated_stderr_only >/dev/null 2>"$DRYRUN_STDERR"
   if [ -s "$DRYRUN_STDERR" ]; then
     echo "  FAIL heredoc-safety: dry-run produced stderr output (a backtick or \$(...) inside the PS1EOF heredoc body gets command-substituted at render time, since heredoc bodies ignore a leading '#'): $(cat "$DRYRUN_STDERR")"
     fail=1
   else
     echo "  ok   heredoc-safety: dry-run render produced zero stderr (guards against backtick/\$(...) command substitution inside the unquoted PS1EOF heredoc)"
+  fi
+
+  # cd872e72 round 2 (CYBERSEC GO 39190 L-4): a CONTROL for the heredoc-safety
+  # check above. Zero stderr on a clean render is only meaningful evidence if
+  # the capture path can also report NON-zero stderr when $BIN actually
+  # writes to it -- otherwise a regression of run_isolated_stderr_only() back
+  # to the vacuous `2>&1` form (which merges $BIN's stderr into ITS stdout
+  # before any caller redirect sees it) would make the check above pass
+  # silently again, with no test noticing. Point BIN at a stub that writes a
+  # known string to stderr and assert the capture is non-empty.
+  STUB_STDERR_BIN="$TMP/stub-forces-stderr.sh"
+  cat > "$STUB_STDERR_BIN" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "cd872e72 L-4 control: forced stderr" >&2
+exit 0
+STUBEOF
+  chmod +x "$STUB_STDERR_BIN"
+  CONTROL_STDERR="$TMP/control-stderr.txt"
+  ( BIN="$STUB_STDERR_BIN"; run_isolated_stderr_only >/dev/null 2>"$CONTROL_STDERR" )
+  if [ -s "$CONTROL_STDERR" ]; then
+    echo "  ok   cd872e72 L-4: run_isolated_stderr_only() DOES capture real stderr from \$BIN (control -- proves the capture path works, not just that it stayed silent on a clean render)"
+  else
+    echo "  FAIL cd872e72 L-4: run_isolated_stderr_only() reported empty stderr even though the stub wrote to stderr -- the helper may be regressed back to the vacuous 2>&1 form"
+    fail=1
   fi
 
   # --- CYBERSEC NO-GO F-2 / QA FAIL: relaunch cap + give-up alert -----------
@@ -331,6 +374,17 @@ else
   check_line "F-2 fix: holder relaunch cap variable declared (re-expressed for the 1-min cadence + per-process charging, was 6)" '$MaxHolderRelaunchesPerWindow = 30' "$PS1_CONTENT"
   check_line "F-2 fix: holder relaunch window variable declared" '$HolderRelaunchWindowSec = 3600' "$PS1_CONTENT"
   check "F-2 fix: cap-notify command declared" '$HolderCapNotifyCmd' "$PS1_CONTENT"
+  # cd872e72: the backtick-quoted doc fragments in these three comment lines
+  # must survive rendering byte-for-byte -- the vacuous "zero stderr" check
+  # above is an indirect proxy (a backtick wrapping a silent, zero-output
+  # command would corrupt the text without ever producing stderr); pin the
+  # actual resolved VALUE directly, per guards-that-pin-behaviour.
+  check_line "cd872e72: backtick-quoted need=<n> survives in the exit-code doc comment" \
+    '# TARGET_HOLDERS present, 1 = fewer (relaunch the `need=<n>` from the' "$PS1_CONTENT"
+  check_line "cd872e72: backtick-quoted need=<n> survives in the holderNeeded doc comment" \
+    '# own `need=<n>` field (the single source of truth already enforced by' "$PS1_CONTENT"
+  check_line "cd872e72: backtick-quoted -match survives in the array-join doc comment" \
+    '# a PowerShell ARRAY -- `-match` against an array returns the matching' "$PS1_CONTENT"
   # CYBERED GO 39119 F-1 / CYBERSEC GO 39120 L-5: the need= parse now joins
   # $holderOut to a plain string FIRST (PowerShell -match on an array does
   # not populate $matches), so the pin follows the real two-line shape
@@ -488,6 +542,103 @@ classify() { INSTALL_WSL_WATCHDOG_CLASSIFY_SELFTEST=1 bash "$BIN" "$1" <<< "$2";
 [ "$(classify 0 '')" = "unknown" ] \
   && echo "  ok   H1'-classify: rc=0 but empty output (e.g. 'query empty -> ready' mutant target) -> unknown, not ready" \
   || { echo "  FAIL H1'-classify: rc=0 empty output did not classify as unknown"; fail=1; }
+
+# --- cd872e72 (blocks d97659cb live install, backend3 msg 25088): the live
+#     MikroB-WSL-Watchdog task's real XML has NO <Enabled> tag at all --
+#     Task Scheduler's schema default for Settings/Enabled is true, and
+#     Windows omits the element when it was never explicitly toggled. The
+#     classifier must treat an ABSENT <Enabled> as "ready" when the rest of
+#     the document is well-formed (closed <Settings> and root <Task>), but
+#     keep failing closed on anything that is not demonstrably well-formed. -
+WELLFORMED_NO_ENABLED='<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo></RegistrationInfo>
+  <Principals></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+  </Settings>
+  <Triggers></Triggers>
+  <Actions Context="Author"></Actions>
+</Task>'
+[ "$(classify 0 "$WELLFORMED_NO_ENABLED")" = "ready" ] \
+  && echo "  ok   cd872e72-classify: well-formed XML with NO <Enabled> tag at all -> ready (schema default true, measured live on MikroB-WSL-Watchdog)" \
+  || { echo "  FAIL cd872e72-classify: well-formed XML with absent <Enabled> did not classify as ready"; fail=1; }
+
+TRUNCATED_NO_ENABLED='<?xml version="1.0"?><Task><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>'
+[ "$(classify 0 "$TRUNCATED_NO_ENABLED")" = "unknown" ] \
+  && echo "  ok   cd872e72-classify: truncated XML (Settings/Task never closed), no <Enabled> tag -> unknown, never ready" \
+  || { echo "  FAIL cd872e72-classify: truncated XML with absent <Enabled> incorrectly classified (expected unknown)"; fail=1; }
+
+MINIMAL_TRUNCATED='<?xml version="1.0"?><Task><Settings>'
+[ "$(classify 0 "$MINIMAL_TRUNCATED")" = "unknown" ] \
+  && echo "  ok   cd872e72-classify: minimally truncated XML (Settings opened, nothing closed) -> unknown" \
+  || { echo "  FAIL cd872e72-classify: minimally truncated XML incorrectly classified (expected unknown)"; fail=1; }
+
+GARBLED_ENABLED='<?xml version="1.0"?><Task><Settings><Enabled>maybe</Enabled></Settings></Task>'
+[ "$(classify 0 "$GARBLED_ENABLED")" = "unknown" ] \
+  && echo "  ok   cd872e72-classify: <Enabled> tag present with a non-true/false value -> unknown, never defaults to ready" \
+  || { echo "  FAIL cd872e72-classify: garbled <Enabled> value did not classify as unknown"; fail=1; }
+
+[ "$(classify 1 "$WELLFORMED_NO_ENABLED")" = "unknown" ] \
+  && echo "  ok   cd872e72-classify: rc!=0 even with well-formed absent-Enabled XML -> unknown, never ready (matches the existing Enabled=true rc-gate)" \
+  || { echo "  FAIL cd872e72-classify: rc!=0 well-formed absent-Enabled XML did not classify as unknown"; fail=1; }
+
+# --- cd872e72 round 2 (MikroB 25151, CYBERSEC GO 39190 L-1): "absent" must
+#     mean the WORD Enabled does not occur ANYWHERE, in any spelling -- the
+#     round-1 fix only rejected the one literal substring <Enabled>, so a
+#     differently-spelled tag that still means the same thing fell through
+#     to ready. Each of these mentions "Enabled" but is neither the exact
+#     <Enabled>true</Enabled> nor <Enabled>false</Enabled> -- must stay
+#     unknown, never ready. ---------------------------------------------
+SPACED_ENABLED='<?xml version="1.0"?><Task><Settings><Enabled >false</Enabled></Settings></Task>'
+[ "$(classify 0 "$SPACED_ENABLED")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-1: '<Enabled >false</Enabled>' (space before '>') -> unknown, not ready" \
+  || { echo "  FAIL cd872e72 L-1: spaced Enabled tag did not classify as unknown"; fail=1; }
+
+SELFCLOSING_ENABLED='<?xml version="1.0"?><Task><Settings><Enabled/></Settings></Task>'
+[ "$(classify 0 "$SELFCLOSING_ENABLED")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-1: self-closing '<Enabled/>' -> unknown, not ready" \
+  || { echo "  FAIL cd872e72 L-1: self-closing Enabled tag did not classify as unknown"; fail=1; }
+
+PREFIXED_ENABLED='<?xml version="1.0"?><Task><Settings><t:Enabled>false</t:Enabled></Settings></Task>'
+[ "$(classify 0 "$PREFIXED_ENABLED")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-1: namespaced '<t:Enabled>' -> unknown, not ready" \
+  || { echo "  FAIL cd872e72 L-1: namespaced Enabled tag did not classify as unknown"; fail=1; }
+
+ATTR_ENABLED='<?xml version="1.0"?><Task><Settings><Enabled xml:space="preserve">false</Enabled></Settings></Task>'
+[ "$(classify 0 "$ATTR_ENABLED")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-1: attribute-bearing Enabled tag -> unknown, not ready" \
+  || { echo "  FAIL cd872e72 L-1: attribute-bearing Enabled tag did not classify as unknown"; fail=1; }
+
+# --- cd872e72 round 2 (CYBERSEC GO 39190 L-3): the four well-formedness
+#     clauses pinned INDIVIDUALLY. The round-1 truncation fixtures dropped
+#     BOTH closers together, so removing any ONE clause from the AND chain
+#     left the other masking it (K4-K7 survived mutation testing). Each
+#     fixture here holds exactly 3 of the 4 clauses true and 1 false. ------
+NO_SETTINGS_OPEN='</Settings><Task></Task>'
+[ "$(classify 0 "$NO_SETTINGS_OPEN")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-3: missing '<Settings>' opener alone (other 3 clauses true) -> unknown" \
+  || { echo "  FAIL cd872e72 L-3: missing <Settings> opener did not classify as unknown"; fail=1; }
+
+NO_SETTINGS_CLOSE='<Settings><Task></Task>'
+[ "$(classify 0 "$NO_SETTINGS_CLOSE")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-3: missing '</Settings>' closer alone (other 3 clauses true) -> unknown" \
+  || { echo "  FAIL cd872e72 L-3: missing </Settings> closer did not classify as unknown"; fail=1; }
+
+NO_TASK_OPEN='<Settings></Settings></Task>'
+[ "$(classify 0 "$NO_TASK_OPEN")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-3: missing '<Task' opener alone (other 3 clauses true) -> unknown" \
+  || { echo "  FAIL cd872e72 L-3: missing <Task opener did not classify as unknown"; fail=1; }
+
+NO_TASK_CLOSE='<Settings></Settings><Task>'
+[ "$(classify 0 "$NO_TASK_CLOSE")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-3: missing '</Task>' closer alone (other 3 clauses true) -> unknown" \
+  || { echo "  FAIL cd872e72 L-3: missing </Task> closer did not classify as unknown"; fail=1; }
+
+TRUE_RC_NONZERO='<?xml version="1.0"?><Task><Settings><Enabled>true</Enabled></Settings></Task>'
+[ "$(classify 1 "$TRUE_RC_NONZERO")" = "unknown" ] \
+  && echo "  ok   cd872e72 L-3: <Enabled>true</Enabled> with rc!=0 -> unknown, not ready (rc gate on the true branch pinned)" \
+  || { echo "  FAIL cd872e72 L-3: Enabled=true with nonzero rc did not classify as unknown"; fail=1; }
 
 # --- B2 (MikroB 17774 + cybered 17782): a persistent, version-controlled
 #     disable flag must win over ANY query result, including a mocked
@@ -669,6 +820,21 @@ make_holder_cmdline() { # <file> <argv...>
   printf '%s\0' "$@" > "$file"
 }
 
+# Card d037b970: a synthetic /proc/<pid>/stat with field 22 (starttime) set
+# to $2, matching the EXACT field layout holder_starttime() parses (comm is
+# parenthesised, "starttime" is the 20th field after it) -- same format the
+# real kernel's /proc/<pid>/stat uses, so this is the same parser either way.
+make_holder_stat() { # <pid-dir> <starttime>
+  printf '%s (sleep) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %s\n' "$(basename "$1")" "$2" > "$1/stat"
+}
+
+# A full fixture holder: cmdline + stat, so it is both counted AND ordered.
+make_holder() { # <root> <pid> <starttime>
+  mkdir -p "$1/$2"
+  make_holder_cmdline "$1/$2/cmdline" sleep infinity
+  make_holder_stat "$1/$2" "$3"
+}
+
 reset_holder_fixture() {
   rm -rf "$HOLDER_FIXTURE_ROOT"
   mkdir -p "$HOLDER_FIXTURE_ROOT"
@@ -677,6 +843,45 @@ reset_holder_fixture() {
 run_holder_fixture() { # sets HOLDER_OUT / HOLDER_RC
   HOLDER_OUT="$(WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" bash "$HOLDER_SCRIPT")"
   HOLDER_RC=$?
+}
+
+# Card d037b970 (self-heal): a fake kill(1) that NEVER touches a real PID --
+# it only "kills" by deleting the matching entry under a fixture root it is
+# explicitly told about via FAKEKILL_PROC_ROOT. Any invocation with an empty
+# pid, or whose pid is in FAKEKILL_FAIL_PIDS (space-separated), fails instead
+# of deleting anything, so EPERM/already-gone is reproducible without a real
+# privilege boundary. This is the kill binary every FIXTURE-rooted self-heal
+# test below points the script at -- but the two F-1 lookalike checks further
+# down run against the REAL /proc with no WSL_WATCHDOG_HOLDER_PROC_ROOT
+# override, so they ALSO pin WSL_WATCHDOG_HOLDER_KILL_BIN to a no-op binary
+# (CYBERSEC 39403 L-1: without that, a live host with >2 real holders at that
+# instant would receive a REAL kill -TERM from this selftest).
+FAKEKILL_BIN="$TMP/fakekill-holder"
+cat > "$FAKEKILL_BIN" <<'FAKEKILLEOF'
+#!/bin/bash
+pid="$2"
+log="${FAKEKILL_LOG:-/dev/null}"
+printf 'kill pid=%s\n' "$pid" >> "$log"
+[ -n "$pid" ] || exit 1
+for fail in ${FAKEKILL_FAIL_PIDS:-}; do
+  [ "$fail" = "$pid" ] && exit 1
+done
+rm -rf "${FAKEKILL_PROC_ROOT:?}/$pid"
+exit 0
+FAKEKILLEOF
+chmod +x "$FAKEKILL_BIN"
+
+run_holder_fixture_selfheal() { # sets HOLDER_OUT / HOLDER_RC / HOLDER_KILL_LOG ; $1=fail-pids (optional)
+  local kill_log="$TMP/fakekill-holder.log"
+  : > "$kill_log"
+  HOLDER_OUT="$(WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                WSL_WATCHDOG_HOLDER_KILL_BIN="$FAKEKILL_BIN" \
+                FAKEKILL_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                FAKEKILL_LOG="$kill_log" \
+                FAKEKILL_FAIL_PIDS="${1:-}" \
+                bash "$HOLDER_SCRIPT")"
+  HOLDER_RC=$?
+  HOLDER_KILL_LOG="$(cat "$kill_log")"
 }
 
 assert_holder() { # <want_rc> <want_marker_exact_line> <description>
@@ -720,16 +925,201 @@ if [ -x "$HOLDER_SCRIPT" ]; then
   run_holder_fixture
   assert_holder 0 'HOLDER_OK count=2' "two holders -> OK, exit 0"
 
-  # Three or more holders -> ambiguous / too many; never relaunch on top of
-  # an already-odd state (same fail-closed rule as the old 1-target design,
-  # just re-pointed at the new threshold).
+  # Card d037b970 (d97659cb L-3): three or more holders now SELF-HEALS down
+  # to TARGET_HOLDERS instead of only alerting -- the old AMBIGUOUS-forever
+  # state (MikroB 25494: "the alert-only AMBIGUOUS branch never settles")
+  # never occurs from this script's own actions alone. Every case below
+  # routes `kill` through FAKEKILL_BIN (see above) -- never the real kill(1)
+  # -- even though these fixture "pids" (1, 2, 3, ...) look low-numbered and
+  # harmless; sending a real signal to a real PID 1/2/3 on the host that
+  # runs this suite would be the exact class of incident "incident 1" at
+  # the top of this file already warns about.
+
+  # Three holders -> kill exactly the NEWEST one (highest starttime),
+  # settle at target. Kills a mutant that kills oldest-first or kills
+  # without ordering.
   reset_holder_fixture
-  mkdir -p "$HOLDER_FIXTURE_ROOT/1" "$HOLDER_FIXTURE_ROOT/2" "$HOLDER_FIXTURE_ROOT/3"
-  make_holder_cmdline "$HOLDER_FIXTURE_ROOT/1/cmdline" sleep infinity
-  make_holder_cmdline "$HOLDER_FIXTURE_ROOT/2/cmdline" sleep infinity
-  make_holder_cmdline "$HOLDER_FIXTURE_ROOT/3/cmdline" sleep infinity
-  run_holder_fixture
-  assert_holder 2 'HOLDER_AMBIGUOUS count=3' "three holders -> AMBIGUOUS, no launch, exit 2"
+  make_holder "$HOLDER_FIXTURE_ROOT" 1 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 2 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 3 300
+  run_holder_fixture_selfheal
+  assert_holder 0 'HOLDER_OK count=2' "three holders -> self-heals to OK, exit 0"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=3") echo "  ok   holder-ensure (self-heal): killed exactly the newest (pid=3, start=300), nothing else" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected exactly one kill of pid=3, got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+  [ -d "$HOLDER_FIXTURE_ROOT/1" ] && [ -d "$HOLDER_FIXTURE_ROOT/2" ] && [ ! -d "$HOLDER_FIXTURE_ROOT/3" ] \
+    && echo "  ok   holder-ensure (self-heal): the two older holders (1,2) survive untouched" \
+    || { echo "  FAIL holder-ensure (self-heal): wrong survivors after self-heal"; fail=1; }
+
+  # Five holders -> three kills (newest-first), settle at exactly target --
+  # never below it.
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 11 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 12 150
+  make_holder "$HOLDER_FIXTURE_ROOT" 13 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 14 250
+  make_holder "$HOLDER_FIXTURE_ROOT" 15 300
+  run_holder_fixture_selfheal
+  assert_holder 0 'HOLDER_OK count=2' "five holders -> self-heals to OK, exit 0"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=15"$'\n'"kill pid=14"$'\n'"kill pid=13") echo "  ok   holder-ensure (self-heal): killed the 3 newest, in newest-first order" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected pids 15,14,13 killed in that order, got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+
+  # A non-holder ("sleep 5", wrong second arg) among genuine holders must
+  # never be a kill target, even though it is the fixture with the highest
+  # starttime -- identification (argv shape) is checked before ordering.
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 21 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 22 200
+  mkdir -p "$HOLDER_FIXTURE_ROOT/23"
+  make_holder_cmdline "$HOLDER_FIXTURE_ROOT/23/cmdline" sleep 5
+  make_holder_stat "$HOLDER_FIXTURE_ROOT/23" 999
+  make_holder "$HOLDER_FIXTURE_ROOT" 24 300
+  run_holder_fixture_selfheal
+  assert_holder 0 'HOLDER_OK count=2' "non-holder among holders -> still self-heals to OK"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=24") echo "  ok   holder-ensure (self-heal): the non-holder (pid=23, highest starttime) was never targeted" ;;
+    *) echo "  FAIL holder-ensure (self-heal): non-holder must never be a kill target, got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+  [ -d "$HOLDER_FIXTURE_ROOT/23" ] \
+    && echo "  ok   holder-ensure (self-heal): non-holder fixture entry physically survives" \
+    || { echo "  FAIL holder-ensure (self-heal): non-holder fixture entry was removed"; fail=1; }
+
+  # The newest holder's kill fails (EPERM / already gone) -- must fall
+  # through to the next-newest instead of retrying, looping, or crashing.
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 31 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 32 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 33 300
+  run_holder_fixture_selfheal "33"
+  assert_holder 0 'HOLDER_OK count=2' "newest kill fails -> falls through to next-newest, still reaches OK"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=33"$'\n'"kill pid=32") echo "  ok   holder-ensure (self-heal): failed kill(pid=33) did not retry; moved on to pid=32" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected exactly [33 (fail), 32 (ok)], got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+  [ -d "$HOLDER_FIXTURE_ROOT/33" ] \
+    && echo "  ok   holder-ensure (self-heal): the holder whose kill failed is still there (never assumed dead)" \
+    || { echo "  FAIL holder-ensure (self-heal): a failed kill's target vanished anyway"; fail=1; }
+
+  # Every candidate's kill fails -> bounded (no infinite loop, finite
+  # candidate list), and the ultimate fail-closed contract is preserved:
+  # still reports AMBIGUOUS, never relaunches, never crashes.
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 41 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 42 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 43 300
+  run_holder_fixture_selfheal "41 42 43"
+  assert_holder 2 'HOLDER_AMBIGUOUS count=3' "all kills fail -> still AMBIGUOUS, exit 2 (fail-closed preserved)"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=43"$'\n'"kill pid=42"$'\n'"kill pid=41") echo "  ok   holder-ensure (self-heal): tried every candidate exactly once, in order, then stopped" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected exactly 3 tries (43,42,41), got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+
+  # Card d037b970 L-3 (CYBERSEC 39403 P1): a different-uid same-shape holder
+  # must be SKIPPED (HOLDER_KILL_SKIP ... reason=uid-mismatch), never killed,
+  # even though its argv and starttime both qualify it as a kill target.
+  # Exercised via a `stat` shim on PATH (reports a fixed, different uid for
+  # ONE fixture pid, delegates to the real stat for everything else) --
+  # never a real different-uid process, no root needed.
+  STATSHIM_DIR="$TMP/statshim-holder-bin"
+  mkdir -p "$STATSHIM_DIR"
+  cat > "$STATSHIM_DIR/stat" <<'STATSHIMEOF'
+#!/bin/bash
+if [ "$3" = "$STATSHIM_FAKE_UID_PATH" ]; then
+  echo "${STATSHIM_FAKE_UID:-0}"
+  exit 0
+fi
+exec /usr/bin/stat "$@"
+STATSHIMEOF
+  chmod +x "$STATSHIM_DIR/stat"
+
+  reset_holder_fixture
+  make_holder "$HOLDER_FIXTURE_ROOT" 61 100
+  make_holder "$HOLDER_FIXTURE_ROOT" 62 200
+  make_holder "$HOLDER_FIXTURE_ROOT" 63 300
+  SKIP_LOG="$TMP/holder-uidskip.log"
+  kill_log="$TMP/fakekill-holder.log"
+  : > "$kill_log"
+  HOLDER_OUT="$(PATH="$STATSHIM_DIR:$PATH" \
+                WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                WSL_WATCHDOG_HOLDER_KILL_BIN="$FAKEKILL_BIN" \
+                FAKEKILL_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                FAKEKILL_LOG="$kill_log" \
+                STATSHIM_FAKE_UID_PATH="$HOLDER_FIXTURE_ROOT/63" \
+                STATSHIM_FAKE_UID=0 \
+                bash "$HOLDER_SCRIPT" 2>"$SKIP_LOG")"
+  HOLDER_RC=$?
+  HOLDER_KILL_LOG="$(cat "$kill_log")"
+  assert_holder 0 'HOLDER_OK count=2' "different-uid holder (pid=63) present -> still self-heals to OK by killing the next-newest same-uid candidate"
+  case "$HOLDER_KILL_LOG" in
+    "kill pid=62") echo "  ok   holder-ensure (self-heal): different-uid pid=63 was skipped, pid=62 (next-newest same-uid) killed instead" ;;
+    *) echo "  FAIL holder-ensure (self-heal): expected only pid=62 killed (pid=63 is a different uid), got log='$HOLDER_KILL_LOG'"; fail=1 ;;
+  esac
+  [ -d "$HOLDER_FIXTURE_ROOT/63" ] \
+    && echo "  ok   holder-ensure (self-heal): different-uid holder (pid=63) physically survives, never signalled" \
+    || { echo "  FAIL holder-ensure (self-heal): different-uid holder (pid=63) was removed -- uid check did not protect it"; fail=1; }
+  grep -qx 'HOLDER_KILL_SKIP pid=63 reason=uid-mismatch' "$SKIP_LOG" \
+    && echo "  ok   holder-ensure (self-heal): HOLDER_KILL_SKIP logged for pid=63 with reason=uid-mismatch" \
+    || { echo "  FAIL holder-ensure (self-heal): expected 'HOLDER_KILL_SKIP pid=63 reason=uid-mismatch' on stderr, got '$(cat "$SKIP_LOG")'"; fail=1; }
+
+  # Mutant C (CYBERSEC 39403): short-circuit the uid check to always-true --
+  # must turn the case above red (the different-uid holder gets killed
+  # instead of skipped), proving the real check is load-bearing.
+  HOLDER_MUTANT_UID="$TMP/wsl-watchdog-holder-ensure.uid-mutant.sh"
+  sed 's/if \[ "\$(holder_owner_uid "\$pid")" = "\$self_uid" \]; then/if true; then/' "$HOLDER_SCRIPT" > "$HOLDER_MUTANT_UID"
+  if ! diff -q "$HOLDER_SCRIPT" "$HOLDER_MUTANT_UID" >/dev/null 2>&1; then
+    reset_holder_fixture
+    make_holder "$HOLDER_FIXTURE_ROOT" 71 100
+    make_holder "$HOLDER_FIXTURE_ROOT" 72 200
+    make_holder "$HOLDER_FIXTURE_ROOT" 73 300
+    kill_log2="$TMP/fakekill-holder-mutant.log"
+    : > "$kill_log2"
+    MUTANT_UID_OUT="$(PATH="$STATSHIM_DIR:$PATH" \
+                  WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                  WSL_WATCHDOG_HOLDER_KILL_BIN="$FAKEKILL_BIN" \
+                  FAKEKILL_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                  FAKEKILL_LOG="$kill_log2" \
+                  STATSHIM_FAKE_UID_PATH="$HOLDER_FIXTURE_ROOT/73" \
+                  STATSHIM_FAKE_UID=0 \
+                  bash "$HOLDER_MUTANT_UID" 2>/dev/null)"
+    MUTANT_UID_KILL_LOG="$(cat "$kill_log2")"
+    case "$MUTANT_UID_KILL_LOG" in
+      "kill pid=73") echo "  ok   holder-ensure uid-check mutant: short-circuiting the uid check kills the different-uid holder (pid=73), proving the real check is load-bearing" ;;
+      *) echo "  FAIL holder-ensure uid-check mutant: short-circuited uid check did NOT kill the different-uid holder -- the guard may be dead code (got log='$MUTANT_UID_KILL_LOG')"; fail=1 ;;
+    esac
+  else
+    echo "  FAIL holder-ensure uid-check mutant: sed did not match anything -- the guard's source line moved/changed, update the mutant pattern"
+    fail=1
+  fi
+  rm -rf "$STATSHIM_DIR"
+
+  # Mutation check (guards-that-pin-behaviour point 7): deleting the floor
+  # guard from the kill loop's own condition must turn a passing case red --
+  # proves the guard, not its comment, is what keeps the result at target.
+  # Run against an UNMODIFIED fixture, through the real production script
+  # with the floor-guard clause mechanically stripped out of a throwaway
+  # copy -- never the live install, never a real kill target.
+  HOLDER_MUTANT="$TMP/wsl-watchdog-holder-ensure.floor-mutant.sh"
+  sed 's/ && \[ "\$COUNT" -gt "\$TARGET_HOLDERS" \]; do$/; do/' "$HOLDER_SCRIPT" > "$HOLDER_MUTANT"
+  if ! diff -q "$HOLDER_SCRIPT" "$HOLDER_MUTANT" >/dev/null 2>&1; then
+    reset_holder_fixture
+    make_holder "$HOLDER_FIXTURE_ROOT" 51 100
+    make_holder "$HOLDER_FIXTURE_ROOT" 52 200
+    make_holder "$HOLDER_FIXTURE_ROOT" 53 300
+    MUTANT_OUT="$(WSL_WATCHDOG_HOLDER_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                  WSL_WATCHDOG_HOLDER_KILL_BIN="$FAKEKILL_BIN" \
+                  FAKEKILL_PROC_ROOT="$HOLDER_FIXTURE_ROOT" \
+                  bash "$HOLDER_MUTANT")"
+    case "$MUTANT_OUT" in
+      *'HOLDER_OK count=2'*) echo "  FAIL holder-ensure floor-guard mutant: removing the floor guard did NOT change the three-holder outcome -- the guard may be dead code"; fail=1 ;;
+      *) echo "  ok   holder-ensure floor-guard mutant: removing the floor guard changes the three-holder outcome (got '$MUTANT_OUT'), proving the guard is load-bearing" ;;
+    esac
+  else
+    echo "  FAIL holder-ensure floor-guard mutant: sed did not match anything -- the guard's source line moved/changed, update the mutant pattern"
+    fail=1
+  fi
 
   # Extra-arg shape ("sleep infinity 5", 3 argv elements) must NOT count --
   # kills H2 (argv length check loosened from -eq 2 to -ge 2).
@@ -759,15 +1149,20 @@ if [ -x "$HOLDER_SCRIPT" ]; then
   # argv, never argv=["sleep","infinity"]) must not be counted either -- run
   # against the real /proc this time (read-only check, no process started
   # by this test), confirming the fixture semantics match live reality.
+  # CYBERSEC 39403 L-1: this runs against the REAL /proc (no PROC_ROOT
+  # override), so the real COUNT on this host governs whether the script's
+  # self-heal branch would fire -- pin WSL_WATCHDOG_HOLDER_KILL_BIN to a
+  # no-op binary so a live host with >2 real holders never gets a real
+  # kill -TERM from this selftest.
   LOOKALIKE_PATH="$TMP/sleep infinity"
   printf '#!/bin/bash\nsleep 5\n' > "$LOOKALIKE_PATH"
   chmod +x "$LOOKALIKE_PATH"
   bash "$LOOKALIKE_PATH" &
   LOOKALIKE_PID=$!
   sleep 0.3
-  HOLDER_OUT_LIVE_BEFORE="$(bash "$HOLDER_SCRIPT")"
+  HOLDER_OUT_LIVE_BEFORE="$(WSL_WATCHDOG_HOLDER_KILL_BIN=/bin/true bash "$HOLDER_SCRIPT")"
   kill "$LOOKALIKE_PID" 2>/dev/null; wait "$LOOKALIKE_PID" 2>/dev/null
-  HOLDER_OUT_LIVE_AFTER="$(bash "$HOLDER_SCRIPT")"
+  HOLDER_OUT_LIVE_AFTER="$(WSL_WATCHDOG_HOLDER_KILL_BIN=/bin/true bash "$HOLDER_SCRIPT")"
   [ "$HOLDER_OUT_LIVE_BEFORE" = "$HOLDER_OUT_LIVE_AFTER" ] \
     && echo "  ok   holder-ensure F-1 fix: a file literally named 'sleep infinity' on the live distro does not change the verdict (unchanged: '$HOLDER_OUT_LIVE_AFTER')" \
     || { echo "  FAIL holder-ensure F-1 regression: a lookalike-named process on the live distro changed the verdict (with='$HOLDER_OUT_LIVE_BEFORE' without='$HOLDER_OUT_LIVE_AFTER')"; fail=1; }

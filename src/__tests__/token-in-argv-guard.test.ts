@@ -285,11 +285,39 @@ function scanTree(dir: string, base: string = dir): string[] {
       // name (the fleet's own convention, belt-and-suspenders); `isNestedWorktreeRoot` catches the
       // same shape structurally wherever it sits, including a gate worktree created at some other
       // path under agents/.
-      if (entry.name === '.worktrees' || isNestedWorktreeRoot(full)) continue
+      // Card 9aa41834: store/drafts is a GITIGNORED RUNTIME dir (.gitignore's `store/*` line) --
+      // never shipped, so out of scope for a guard over what we ship, and under active read/write
+      // churn from local-LLM draft reviews while this suite runs. Walking it raced with
+      // gemini-orchestrator-draft-review.test.ts's beforeEach/afterAll, which creates and removes a
+      // real file at store/drafts/ghostlocal1/1-leaf.md -- this scan snapshots that file's presence
+      // at collection time, and a later readFileSync() in this file's own tests threw ENOENT when
+      // the other file's afterAll had already removed it. Same exclusion shape as `.worktrees`
+      // above: a name, not a conditional on which root is being walked, since no shipped tree needs
+      // a directory named `drafts` and none currently has one (checked).
+      if (entry.name === '.worktrees' || entry.name === 'drafts' || isNestedWorktreeRoot(full)) continue
       out.push(...scanTree(full, base))
     } else if (TEXT_FILE.test(entry.name)) out.push(relative(base, full))
   }
   return out
+}
+
+// Card 9aa41834 (QA2 FAIL 39589, following up the `drafts` fix above): a directory-name exclusion
+// only covers ONE known live-churning path. INSTALLED_AGENTS_DIR (the live agents/ tree) is scanned
+// the same way, and the set of runtime-cache files a live agent session creates/removes under its
+// own agents/<agent>/.claude-config/ is open-ended -- e.g. agents/backend2/.claude-config/
+// mcp-needs-auth-cache.json existed at scanTree()'s collection-time snapshot and was gone by the
+// time an it.each case here called readFileSync() on it (reproduced live, 2/6 solo runs). A file
+// that vanished between scan and read was never a stable part of the shipped corpus to begin with,
+// so this treats that ENOENT as "skip this case", not a failure -- unlike the `drafts` fix, this
+// applies to ANY readFileSync over a scanTree() result, because the live-churning path is not
+// fixed to one name.
+function readLiveFile(dir: string, file: string): string | null {
+  try {
+    return readFileSync(join(dir, file), 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw err
+  }
 }
 
 // Card b8859278 (QA2 FAIL 8977 + Cybersec NO-GO on 971f7d4f): scanDir only read the DIRECT children
@@ -595,7 +623,8 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
   ]
 
   it.each(cases)('$file: every curl reads its auth header from a file, never argv', ({ dir, file }) => {
-    const source = readFileSync(join(dir, file), 'utf8')
+    const source = readLiveFile(dir, file)
+    if (source === null) return
     const isMarkdown = file.endsWith('.md')
     const isNarrative = dir === INSTALLED_AGENTS_DIR && isLiveNarrativeDocPath(file)
     const offenders = findCurlInvocations(source)
@@ -622,7 +651,8 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
   // rather than exempted here, because a hand-kept allowlist is the failure mode this card exists
   // to fix. The three CURL-shaped rules above DO run over src/ -- those inspect a command line.
   it.each(shellCases)('$file: no line builds a URL with a credential query parameter', ({ dir, file }) => {
-    const source = readFileSync(join(dir, file), 'utf8')
+    const source = readLiveFile(dir, file)
+    if (source === null) return
     const isMarkdown = file.endsWith('.md')
     const isNarrative = dir === INSTALLED_AGENTS_DIR && isLiveNarrativeDocPath(file)
     const offenders = credentialUrlLines(source).filter(
@@ -640,7 +670,8 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
   })
 
   it.each(cases)('$file: no curl -G builds a credential into the query string', ({ dir, file }) => {
-    const source = readFileSync(join(dir, file), 'utf8')
+    const source = readLiveFile(dir, file)
+    if (source === null) return
     const offenders = findCurlInvocations(source).filter((c) => leaksTokenInGetQuery(c.text))
     if (offenders.length > 0) {
       const detail = offenders.map((o) => `  line ${o.startLine}: ${o.text.trim().slice(0, 100)}`).join('\n')
@@ -828,7 +859,8 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
   })
 
   it.each(cases)('$file: a path-embedded bot token is read from a curl config, not argv', ({ dir, file }) => {
-    const source = readFileSync(join(dir, file), 'utf8')
+    const source = readLiveFile(dir, file)
+    if (source === null) return
     const offenders = findCurlInvocations(source).filter((c) => leaksTokenInUrlPath(c.text))
     if (offenders.length > 0) {
       const detail = offenders.map((o) => `  line ${o.startLine}: ${o.text.trim().slice(0, 100)}`).join('\n')
@@ -867,7 +899,8 @@ describe('no shipped script hands the dashboard Bearer token to python3 as a pos
   // "$TOKEN" here (no such property on {dir, file}) rendered as "undefined" in every test
   // name. Spelled without the leading $ so it reads as prose, not a second placeholder.
   it.each(corpus)('$file: no python3 positional-argument TOKEN shape', ({ dir, file }) => {
-    const source = readFileSync(join(dir, file), 'utf-8')
+    const source = readLiveFile(dir, file)
+    if (source === null) return
     // Only the text AFTER the `python3` token counts as ITS argv -- `"$TOKEN"` appearing BEFORE
     // it on the same line belongs to an earlier pipe segment (printf feeding curl, e.g. `printf
     // ... "$TOKEN" | curl -H @- ... | python3 -c "..."`, the SAFE pattern used everywhere else in
@@ -1320,5 +1353,55 @@ describe('scanTree excludes nested gate/QA worktrees under agents/ (card 7c72640
     mkdirSync(join(dir, '.git'), { recursive: true })
     writeFileSync(join(dir, 'CLAUDE.md'), 'hello\n')
     expect(scanTree(root)).toEqual([join('agent-x', 'CLAUDE.md')])
+  })
+})
+
+// Card 9aa41834: a `drafts` directory is gitignored runtime state (local-LLM draft files under
+// store/drafts/<cardId>/), never shipped, and under active create/remove churn from
+// gemini-orchestrator-draft-review.test.ts while this suite runs -- scanning it raced that
+// churn and threw ENOENT on a file the other test's afterAll had already deleted.
+describe('scanTree excludes a `drafts` directory (card 9aa41834)', () => {
+  let root: string
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'token-argv-guard-drafts-test-')) })
+  afterEach(() => { rmSync(root, { recursive: true, force: true }) })
+
+  it('a file under a `drafts` directory is NOT walked, even with a real leak shape', () => {
+    const draftDir = join(root, 'drafts', 'ghostlocal1')
+    mkdirSync(draftDir, { recursive: true })
+    writeFileSync(join(draftDir, '1-leaf.md'), 'curl -s -H "Authorization: Bearer $TOK" "$DASH/api/x"\n')
+    expect(scanTree(root)).toEqual([])
+  })
+
+  it('CONTROL: a sibling directory with a similar but different name is still walked', () => {
+    const dir = join(root, 'draft-notes')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'x.md'), 'hello\n')
+    expect(scanTree(root)).toEqual([join('draft-notes', 'x.md')])
+  })
+})
+
+describe('readLiveFile tolerates a file that vanishes between scan and read (card 9aa41834, QA2 FAIL 39589)', () => {
+  let root: string
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'token-argv-guard-vanish-test-')) })
+  afterEach(() => { rmSync(root, { recursive: true, force: true }) })
+
+  it('returns null, not a thrown ENOENT, for a file removed after scanTree listed it', () => {
+    const file = 'mcp-needs-auth-cache.json'
+    writeFileSync(join(root, file), '{}\n')
+    expect(scanTree(root)).toEqual([file]) // present at "collection time"
+    rmSync(join(root, file)) // a live session removes it before the "read time" below
+    expect(readLiveFile(root, file)).toBeNull()
+  })
+
+  it('CONTROL: a file that is still present reads normally', () => {
+    const file = 'still-here.json'
+    writeFileSync(join(root, file), '{"ok":true}\n')
+    expect(readLiveFile(root, file)).toBe('{"ok":true}\n')
+  })
+
+  it('CONTROL: a non-ENOENT read error (a directory, not a file) still throws', () => {
+    const dir = join(root, 'a-directory')
+    mkdirSync(dir)
+    expect(() => readLiveFile(root, 'a-directory')).toThrow()
   })
 })

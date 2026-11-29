@@ -10,7 +10,7 @@
 //      card asked for and would double-count in route-check-audit.sh's fresh-dispatch metric
 //   4. a parent/phase card is untouched by this file (route-check-audit.sh's own parent-exclusion,
 //      covered by its selftest) -- this file is only about WHEN the call fires, not who is exempt
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { Readable } from 'node:stream'
 import { EventEmitter } from 'node:events'
 import type http from 'node:http'
@@ -81,10 +81,34 @@ function routeCalls(): string[] {
     .map((c) => (c[1] as string[])[1]!)
 }
 
+// LOW-2 (card 562698d4 CYBERSEC GO 38028, this card e7e2d224 item 2): the two kanban.ts call
+// sites of fireCardWorktree (PUT path, /move path) were unpinned -- deleting either call left all
+// 20 tests in the dispatch + wiring files green. routeCalls() above only ever looked for
+// card-build-route.sh; this one looks for agent-worktree-marveen.sh instead, at the SAME real
+// route-handler level, so a removed call site (not just a removed/weakened flag/title check
+// inside fireCardWorktree itself, already pinned in kanban-route-dispatch.test.ts) turns red.
+function worktreeCalls(): Array<{ agent: string; cardId: string }> {
+  return mockSpawn.mock.calls
+    .filter((c) => (c[1] as string[]).some((a) => String(a).includes('agent-worktree-marveen.sh')))
+    .map((c) => {
+      const args = c[1] as string[]
+      const cardFlagIdx = args.indexOf('--card')
+      return { agent: args[1]!, cardId: args[cardFlagIdx + 1]! }
+    })
+}
+
+const ORIGINAL_MARVEEN_CARD_WORKTREE = process.env.MARVEEN_CARD_WORKTREE
+
 beforeEach(() => {
   mockSpawn.mockClear()
   initDatabase(':memory:')
   __resetRouteDispatchStateForTests()
+  delete process.env.MARVEEN_CARD_WORKTREE
+})
+
+afterEach(() => {
+  if (ORIGINAL_MARVEEN_CARD_WORKTREE === undefined) delete process.env.MARVEEN_CARD_WORKTREE
+  else process.env.MARVEEN_CARD_WORKTREE = ORIGINAL_MARVEEN_CARD_WORKTREE
 })
 
 describe('card-build-route.sh enforcement at the kanban write path (card 64f56f97)', () => {
@@ -136,5 +160,55 @@ describe('card-build-route.sh enforcement at the kanban write path (card 64f56f9
     })
     createKanbanCard({ id: 'routecard5', title: 'Script fails', assignee: 'dex' })
     expect(await put('routecard5', { status: 'in_progress' })).toBe(200)
+  })
+})
+
+// LOW-2 (card 562698d4 CYBERSEC GO 38028 -> this card e7e2d224 item 2): fireCardWorktree's own
+// flag/title gating is pinned at the unit level in kanban-route-dispatch.test.ts. What was NOT
+// pinned is that the two kanban.ts call sites (PUT path, /move path) actually invoke it at all --
+// cybersec measured both "remove the call from the PUT path" and "remove the call from the /move
+// path" leaving all 20 pre-existing tests green. These tests exercise the real route handler
+// (tryHandleKanban), not fireCardWorktree directly, so removing either call site turns one of them
+// red while leaving fireCardWorktree's own unit tests untouched.
+describe('fireCardWorktree wiring at the kanban write path (card 562698d4 L3, LOW-2 follow-up)', () => {
+  it('PUT to in_progress, flag ON, [MikroB] title, fresh planned card: fires agent-worktree-marveen.sh for the assignee', async () => {
+    process.env.MARVEEN_CARD_WORKTREE = '1'
+    createKanbanCard({ id: 'wtcard1', title: '[MikroB] fresh planned card', assignee: 'dex' })
+    expect(await put('wtcard1', { status: 'in_progress' })).toBe(200)
+    expect(worktreeCalls()).toContainEqual({ agent: 'dex', cardId: 'wtcard1' })
+  })
+
+  it('POST /move to in_progress, flag ON, [MikroB] title, fresh planned card: fires it too', async () => {
+    process.env.MARVEEN_CARD_WORKTREE = '1'
+    createKanbanCard({ id: 'wtcard2', title: '[MikroB] fresh planned card', assignee: 'dex' })
+    expect(await move('wtcard2', 'in_progress', 'dex')).toBe(200)
+    expect(worktreeCalls()).toContainEqual({ agent: 'dex', cardId: 'wtcard2' })
+  })
+
+  it('flag OFF (unset): neither path fires it, even with a [MikroB] title and an assignee', async () => {
+    createKanbanCard({ id: 'wtcard3', title: '[MikroB] fresh planned card', assignee: 'dex' })
+    expect(await put('wtcard3', { status: 'in_progress' })).toBe(200)
+    createKanbanCard({ id: 'wtcard4', title: '[MikroB] fresh planned card', assignee: 'dex' })
+    expect(await move('wtcard4', 'in_progress', 'dex')).toBe(200)
+    expect(worktreeCalls()).toHaveLength(0)
+  })
+
+  it('flag ON, title has no [MikroB] tag: neither path fires it', async () => {
+    process.env.MARVEEN_CARD_WORKTREE = '1'
+    createKanbanCard({ id: 'wtcard5', title: 'an ordinary mopsion card', assignee: 'dex' })
+    expect(await put('wtcard5', { status: 'in_progress' })).toBe(200)
+    createKanbanCard({ id: 'wtcard6', title: 'an ordinary mopsion card', assignee: 'dex' })
+    expect(await move('wtcard6', 'in_progress', 'dex')).toBe(200)
+    expect(worktreeCalls()).toHaveLength(0)
+  })
+
+  it('a gate-FAIL reopen (waiting -> in_progress) does NOT re-fire it (same fresh-dispatch-only scoping as card-build-route.sh)', async () => {
+    process.env.MARVEEN_CARD_WORKTREE = '1'
+    createKanbanCard({ id: 'wtcard7', title: '[MikroB] reopen case', assignee: 'dex' })
+    await move('wtcard7', 'in_progress', 'dex')
+    mockSpawn.mockClear()
+    getDb().prepare("UPDATE kanban_cards SET status = 'waiting' WHERE id = ?").run('wtcard7')
+    await move('wtcard7', 'in_progress', 'dex')
+    expect(worktreeCalls()).toHaveLength(0)
   })
 })
