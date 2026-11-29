@@ -25,11 +25,15 @@ store/outgoing-copy-gate-rules.json is never touched. Run:
   python3 scripts/__tests__/outgoing-copy-gate.test.py
 Exit 0 = all pass; non-zero = a failure (message on stderr).
 """
+import base64
 import json
 import os
+import re
 import sys
 import tempfile
 import subprocess
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(os.path.dirname(HERE), "hooks", "outgoing-copy-gate.py")
@@ -62,6 +66,65 @@ def run_hook(payload, rules_file=None, cwd=None, extra_env=None):
         capture_output=True, text=True, env=env, timeout=20, cwd=cwd,
     )
     return p.returncode, p.stdout, p.stderr
+
+
+def run_hook_at(hook_path, payload, rules_file=None, cwd=None, extra_env=None):
+    """Like run_hook, but against an arbitrary hook file -- used to drive the SAME L3 cases
+    against a mutant copy (F-3, card f3ecb2a7 round 2 / cybersec2 40068)."""
+    env = dict(os.environ)
+    env.update(extra_env or {})
+    if rules_file is not None:
+        env["OUTGOING_COPY_GATE_RULES"] = rules_file
+    else:
+        env.pop("OUTGOING_COPY_GATE_RULES", None)
+    p = subprocess.run(
+        [sys.executable, hook_path],
+        input=json.dumps(payload),
+        capture_output=True, text=True, env=env, timeout=20, cwd=cwd,
+    )
+    return p.returncode, p.stdout, p.stderr
+
+
+def mime_raw(body, subject="Teszt", multipart=False):
+    """Build a REAL base64url `raw` value (Gmail users.messages.send shape) with
+    Python's own email library -- non-ASCII forces MIMEText's default base64
+    Content-Transfer-Encoding, the exact shape F-1 (cybersec2 40068) measured as a
+    regression: the fix must decode THIS, not a hand-built plain-text blob."""
+    if multipart:
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg.attach(MIMEText(body, "plain", "utf-8"))
+    else:
+        msg = MIMEText(body, "plain", "utf-8")
+        msg["Subject"] = subject
+    return base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+
+
+def make_decode_disabled_hook(tmpdir):
+    """F-3 (cybersec2 40068): a copy of the hook with _decode_mime_part's body replaced by
+    a stub that always reports "nothing here" -- i.e. MIME-part decoding is OFF, the same
+    vacuous state the pre-fix _decode_raw_rfc822 was in. Every L3 case built from a real
+    MIMEText body must go RED (wrong exit code) against this copy, proving the real suite is
+    not vacuous. A regex anchored to the function's own `def` line, not a comment/text
+    search (guards-that-pin-behaviour)."""
+    with open(HOOK, "r", encoding="utf-8") as fh:
+        src = fh.read()
+    stub = (
+        "def _decode_mime_part(part):\n"
+        "    return \"\", True  # F-3 MUTANT: decoding disabled\n"
+    )
+    mutated, n = re.subn(
+        r"def _decode_mime_part\(part\):\n(?:[ \t].*\n)+?(?=\n\ndef )",
+        stub + "\n",
+        src,
+        count=1,
+    )
+    if n != 1:
+        raise AssertionError("F-3 mutant: could not locate _decode_mime_part to patch")
+    path = os.path.join(tmpdir, "outgoing-copy-gate-decode-disabled.py")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(mutated)
+    return path
 
 
 def email_payload(body):
@@ -618,23 +681,89 @@ def main():
         # Card f3ecb2a7 (Cybered GO 28421, L3): Gmail API's own send shape carries the whole
         # RFC822 message as base64url in `raw` (users.messages.send), instead of a separate
         # body/subject field -- a letter built this way skipped the audit entirely.
-        raw_dash = "U3ViamVjdDogVGVzenQKClN6aWEsIGV6IGVneSB0ZXN6dCDigJQgZW0gZGFzaCB2YW4gYmVubmUu"
-        raw_clean = "U3ViamVjdDogVGVzenQKClN6aWEsIGV6IGVneSB0ZXN6dCwgbmluY3MgYmVubmUgc2VtbWkgZ29uZC4"
+        #
+        # Cybersec2 NO-GO 40068 F-1: the first version only decoded the OUTER base64url layer
+        # and audited the raw bytes as one blob -- a text/* PART that itself carries its own
+        # Content-Transfer-Encoding (base64/quoted-printable, what MIMEText emits BY DEFAULT
+        # for any non-ASCII body -- i.e. the normal shape of a Hungarian letter) decoded to
+        # noise and slipped past unaudited. Every case below is built with Python's OWN
+        # email.mime.text.MIMEText/MIMEMultipart, not a hand-typed base64 blob, so the test
+        # proves the gate decodes what a real mail library actually produces.
+        raw_dash = mime_raw("Szia! Ez egy teszt — em dash van benne.")
+        raw_clean = mime_raw("Szia! Ez egy teszt, nincs benne semmi gond.")
         code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
                                    "tool_input": {"raw": raw_dash}}, rules_file=active)
-        check("L3: send_message raw= (base64, decoded em dash) blocks (exit 2)", code, 2)
+        check("L3: send_message raw= (real MIMEText, base64 CTE, em dash) blocks (exit 2)", code, 2)
         code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
                                    "tool_input": {"raw": raw_clean}}, rules_file=active)
-        check("L3: send_message raw= (base64, decoded clean) passes (exit 0)", code, 0)
-        # The nested requestBody.message.raw shape some vendor wrappers use.
+        check("L3: send_message raw= (real MIMEText, base64 CTE, clean) passes (exit 0)", code, 0)
+        # The nested requestBody.message.raw shape some vendor wrappers use (drafts.create too).
         code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
                                    "tool_input": {"requestBody": {"message": {"raw": raw_dash}}}},
                                   rules_file=active)
-        check("L3: send_message requestBody.message.raw (decoded em dash) blocks (exit 2)", code, 2)
+        check("L3: send_message requestBody.message.raw (real MIMEText, em dash) blocks (exit 2)",
+              code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__drafts_create",
+                                   "tool_input": {"requestBody": {"message": {"raw": raw_dash}}}},
+                                  rules_file=active)
+        check("L3: drafts.create requestBody.message.raw (real MIMEText, em dash) blocks (exit 2)",
+              code, 2)
         # An unreadable raw= (not valid base64) must fail closed like any other unreadable letter.
         code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
                                    "tool_input": {"raw": "%%% not base64 %%%"}}, rules_file=active)
-        check("L3: send_message raw= (undecodable) is fail-closed (exit 2)", code, 2)
+        check("L3: send_message raw= (undecodable base64) is fail-closed (exit 2)", code, 2)
+
+        # F-1 regression set (cybersec2 40068): the exact shapes measured as a fail-closed ->
+        # allow regression against the base (pre-fix) gate. Each must deny like the base did.
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": mime_raw(
+                                       "Koszonom szepen, holnap kuldom at a szamlat.")}},
+                                  rules_file=active)
+        check("L3 F-1: raw (real MIMEText, accent-less HU body) blocks (exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": mime_raw("Ket resz -- ez a masik.")}},
+                                  rules_file=active)
+        check("L3 F-1: raw (real MIMEText, double-hyphen body) blocks (exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": mime_raw(
+                                       "Szia! Ez egy teszt — em dash.", multipart=True)}},
+                                  rules_file=active)
+        check("L3 F-1: raw (real MIMEMultipart, em dash) blocks (exit 2)", code, 2)
+        # raw next to a clean literal body field: the STRICTER verdict wins (the dangerous raw
+        # must still deny, a clean sibling field does not vouch for it).
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": CLEAN_HU_OK, "raw": raw_dash}},
+                                  rules_file=active)
+        check("L3 F-1: raw (em dash) next to a clean body field still blocks (exit 2)", code, 2)
+        # An UNDECODABLE raw next to a clean body field must ALSO deny -- a clean sibling field
+        # does not vouch for a raw part we could not read at all.
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": CLEAN_HU_OK,
+                                                  "raw": "%%% not base64 %%%"}},
+                                  rules_file=active)
+        check("L3 F-1: undecodable raw next to a clean body field still blocks (exit 2)", code, 2)
+        # Control: a real MIMEText message with no raw at all (clean literal body only) still
+        # passes -- the fix must not have widened into denying every call.
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": CLEAN_HU_OK}}, rules_file=active)
+        check("L3 F-1 control: clean literal body, no raw field, still passes (exit 0)", code, 0)
+
+        # F-3 (cybersec2 40068): the L3 suite above must not be vacuous -- with MIME-part
+        # decoding disabled (a mutant copy of the hook), EVERY case that depends on reading
+        # inside a real MIMEText/MIMEMultipart body must flip to the wrong exit code.
+        mutant_hook = make_decode_disabled_hook(tmp)
+        f3_cases = [
+            ({"raw": raw_dash}, 2, "em dash in a MIMEText base64 body"),
+            ({"requestBody": {"message": {"raw": raw_dash}}}, 2, "nested requestBody.message.raw"),
+            ({"body": CLEAN_HU_OK, "raw": raw_dash}, 2, "raw next to a clean body field"),
+        ]
+        for tool_input, want_on_real, label in f3_cases:
+            code, out, err = run_hook_at(mutant_hook,
+                                         {"tool_name": "mcp__gmail__send_message",
+                                          "tool_input": tool_input},
+                                         rules_file=active)
+            check_true(f"L3 F-3 mutant: decoding disabled turns '{label}' red",
+                      code != want_on_real, f"mutant still gave {code}, same as the real fix")
 
         # F2: a send/reply/forward word sitting in the PREFIX (before the matched safe verb) must
         # still be audited -- the negative lookahead used to only scan what comes AFTER the verb.
