@@ -37793,3 +37793,27 @@ javító commit `babc852f38c11e86353ee104522da4f47888048d` (outgoing-copy-gate.p
 hívás-hely); upstream
 `085d4cf167341f639a49a5a342d175ee5b3fbf6e`, `5d68b7dce81b12783232c2c5c3d0bd16cd2160ef`, koteg 28
 (kártya `1535f7f9`).
+
+## 2026-11-29 -- f3ecb2a7 7. kör: tail-append javítás + re-szinkron origin/develop-pel
+
+A `marveen-land.sh` a 6. kör sháján (`b18ad21de`) REFUSED-dal (exit 4) dobta vissza: a
+`decisions-tail-append-guard.sh` szerint a kártya DECISIONS.md-je nem volt tiszta tail-append a
+base tartalmára. Ok: a 6. kör 3-utas merge-je a kártya saját 1-5. köri bejegyzéseit a `562698d4`
+bejegyzés UTÁN, de a `251ba892`/`c9404974`/`1535f7f9`/`f5616577` bejegyzések (amik a kártya-ág
+elágazása UTÁN landoltak a developre) ELÉ illesztette -- vagyis a kártya saját tartalma a base
+VÉGE elé, nem utána került.
+
+Javítás: a saját 1-5. köri blokk (tartalom változatlan, csak a fájlbeli pozíció) átkerült a már
+landolt bejegyzések UTÁNRA, közvetlenül a 6. köri bejegyzés elé -- ellenőrizve
+(`decisions-tail-append-guard.sh --check-branch`), hogy a módosított fájl a régi base
+(`20417e31e`) tartalmát byte-pontos prefixként tartalmazza. Mivel eközben a develop tovább ment
+(ddea2bb5, 9309c0f8, 1ce518d9, dbd2e272 landoltak, új tip `85d63f50b`), egy újabb re-szinkron is
+szükséges volt: `origin/develop` merge-elése, a DECISIONS.md ütközés feloldása a develop aktuális
+tartalma + a kártya saját (már helyes sorrendű) egyedi bejegyzései formában. Nem-DECISIONS fájlban
+nem volt átfedés (ellenőrizve: a develop által érintett fájlok -- kg/for-card, selftest-quarantine,
+card-fanout, node-modules-integrity-guard, stb. -- egyike sem metszi ezt a kártyát).
+
+**Ki döntött:** backend3 (mechanikus javítás, nincs termékdöntés -- a tartalom egyetlen betűje sem
+változott, csak a fájlbeli sorrend).
+**Hivatkozás:** kártya f3ecb2a7; merge commit `3fa4e55fb`; tail-append javító commit `dc25fa5ef`;
+régi base `20417e31e`, új base (origin/develop tip) `85d63f50b`.
