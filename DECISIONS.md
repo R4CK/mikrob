@@ -36443,3 +36443,165 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+## 2026-11-29 -- Kártya ddea2bb5: spelling-independens node_modules-ír-detektor (f39ce778 döntés 40112, "2. réteg")
+
+A f39ce778-on három kör (CYBERSEC 40090, 40091, 40108) mindig TALÁLT egy új írás-alakot, amit
+`npm-protect-guard.py` (sima Bash-parancs-regex) nem ismert fel: `bash -c` belső idézettel,
+heredoc, `bun`, csali `cd`-lánc, nem-Bash-eszközön át futó hívás. MikroB döntése (40112): a guard
+marad 1. rétegnek, de egy MÁSODIK, a parancs ALAKJÁTÓL FÜGGETLEN réteg kell, ami az EREDMÉNYT
+nézi, nem a parancsot.
+
+MECHANIZMUS-VÁLASZTÁS (GitHub-first, a kártya saját kérése): `inotify-tools` (inotifywait) olcsóbb
+lenne mint az időzített mintavétel, de nincs telepítve ezen a hoszton, és a telepítés root-lépés
+(apt-get), ami Peti jóváhagyását igényli (DevO saját infra-korlátja). Az időzített-mintavétel
+mechanizmus NEM igényel új csomagot, és pontosan a már élő guard-család (disk-space-guard,
+ollama-down-guard, build-freshness-guard) mintáját követi -- ugyanaz az `alert_owner` minta, ugyanaz
+a cooldown-bélyeg konvenció, ugyanaz a `scripts/install-guard-timers.sh` telepítési út. Ha az
+inotify-tools jóváhagyásra kerül, ennek a szkriptnek a pillanatkép/összehasonlítás-magja
+változatlanul újrahasználható egy inotifywait-hurok mögött -- ez egy KÖVETKEZŐ kártya, nem blokkolja
+ezt.
+
+MIT NÉZ (3 független jel, bármelyik eltérés riaszt):
+1. a `node_modules` KÖZVETLEN gyermekeinek halmaza (`name inode mtime`, nem rekurzív -- olcsó,
+   296 bejegyzés az élő telepítésen).
+2. a csomagkezelő állapotfájlja (pnpm `.modules.yaml` VAGY npm `.package-lock.json`, amelyik létezik).
+3. egy `better-sqlite3` füst-teszt (`new Database(':memory:')` + egy `SELECT 1`) -- ez a 2026-11-15
+   incidens KONKRÉT tünete, nem csak a fájlrendszer-állapot egy közvetett jele.
+
+SZANKCIONÁLT ÚT (3. követelmény): `store/.node-modules-sanctioned-write` jelölőfájl, legfeljebb
+`SANCTION_WINDOW_SEC` (30 perc) régi. Két író: `update.sh` (a saját eleje, feltétel nélkül, minden
+futáson -- alacsonyabb kockázat mint minden egyes `npm ci` hívási helyét külön követni egy már
+érzékeny szkriptben) és `scripts/sanction-node-modules-write.sh` (tudatos, kézi futás egy
+`MARVEEN_ALLOW_NPM_WRITE=1 npm ci` ELŐTT a fő klónban). A két guard (npm-protect-guard.py és ez)
+SZÁNDÉKOSAN független: az egyik módosítása sosem néma módosítása a másiknak. A jelölő FELHASZNÁLÁS
+UTÁN törlődik (nem marad nyitott ablak egy második, szankcionálatlan változásra ugyanabban az
+időablakban).
+
+RIASZTÁS: kettő, egymástól független (`scripts/agent-msg.sh` MikroB-nak, direkt Bot API Peti-nek,
+ugyanaz a minta mint `ollama-down-guard.sh`/`build-freshness-guard.sh`), cooldown-bélyeggel (1 óra)
+"egyszer-incidensenkét" jellegűen -- a bélyeg törlődik, amint az állapot megint egyezik a
+baseline-nal (vagy egy szankcionált újra-baseline-olás törli).
+
+TESZT (`scripts/__tests__/node-modules-integrity-guard.test.sh`, 18/18 zöld, mutáció-tesztelve):
+a `marker_is_fresh` kikapcsolása, a sqlite-ellenőrzés kivétele az egyezés-feltételből, és a jelölő
+nem-törlése mind PONTOSAN a hozzájuk tartozó eseteket viszi pirosra, semmi mást. A (j) eset VALÓDI
+`bash -c`, heredoc és `bun` paranccsal (nem csak `mkdir -p` proxyval) bizonyítja az
+alak-függetlenséget -- mind a három alak ugyanúgy riaszt, mert a detektor az EREDMÉNYT nézi.
+
+NYITOTT, EXPLICIT (nem ez a kártya dönt róluk): az inotify-tools-alapú, valós idejű változat (ha
+Peti jóváhagyja a telepítést); a csomagkezelő-állapotfájl listája bővíthető (pl. yarn saját
+state-fájlja, ha a fleet valaha yarn-ra vált).
+
+**Ki döntött:** fullstack, gate: QA + Cybersec + Cybered.
+**Hivatkozás:** kártya ddea2bb5; `scripts/node-modules-integrity-guard.sh`,
+`scripts/sanction-node-modules-write.sh`, `scripts/__tests__/node-modules-integrity-guard.test.sh`,
+`scripts/install-guard-timers.sh`, `update.sh`; f39ce778 MikroB döntés 40112.
+
+## 2026-11-29 -- Kártya ddea2bb5: 2. kör -- QA2 FAIL 40155 / CYBERED NO-GO 40157 / CYBERSEC NO-GO 40169, MikroB döntés 40160/40112
+
+Az első kör (sha 2b556c06) hármas NO-GO-t kapott egy gate-körben. MikroB döntése (40174): ez EGY
+javítási kör, nem három sikertelen próba. Fenyegetés-kör (40160): a detektor a 2026-11-15
+osztályt célozza (véletlen/csomagolt csomagkezelő-írás), nem egy szándékos, azonos-felhasználós
+támadó -- de az OLCSÓ manipulálás-jelek (hiányzó baseline, jövőbe-datált/elavult jelölő, leállt
+timer) KÖTELEZŐEN riasztanak, nem csendben nullázódnak.
+
+JAVÍTVA (mind a 6 MikroB-tétel, 26273+26285):
+
+1. **B-1 (hamis riasztások)**: `.vite`, `.vite-temp`, `.cache` kizárva a fa-ellenőrzésből
+   (bárhol a fában, `find -prune`-nal). Teszt: vite/vitest-szerű churn ezekben NEM riaszt; egy
+   VALÓS csomag-változás UGYANAKKOR melléjük téve továbbra is riaszt (nincs átfogó elnémítás).
+
+2. **B-2 / QA2 40155 (jelölő-hatókör)**: a régi EGY jelölő helyett START/END pár.
+   `update.sh` a START-ot a PREFLIGHT (verzió-/rollback-távolság ellenőrzés, a kötelező
+   checkpoint) UTÁN érinti (nem a szkript tetején -- ez volt a korábbi, feltétel nélküli
+   ablak-nyitás hibája), és az END-et MINDEN EXIT trap-jában (4 hely, mindegyik mód, success/
+   failure/korai kilépés). `scripts/sanction-node-modules-write.sh` most egy VALÓS parancsot
+   csomagol be: START, futtatás, END (a kilépési kódtól függetlenül). Amíg START friss és nincs
+   END, egy tick SEMMIT nem rögzít és SEMMIT nem riaszt (az install még fut); az END-nél a
+   PILLANATNYI fa lesz az új baseline. Egy jövőbe-datált VAGY elavult (SANCTION_WINDOW_SEC-nél
+   régebbi, END nélküli) START ÉRVÉNYTELEN: riaszt a hibás jelölőről ÉS továbbmegy a normál
+   (nem-szankcionált) ellenőrzésre is.
+
+3. **B-3 (csomagon-belüli írás)**: a direkt-gyermek-only hash helyett TELJES rekurzív
+   (útvonal, méret, mtime) hash MINDEN fájlra és könyvtárra a fában (a kizárt cache-mappák
+   nélkül). Mért költség az élő fán (16752 fájl): ~33-150ms/tick (a teljes szkript, beleértve a
+   sqlite füst-tesztet is) -- elhanyagolható a 60s tick-intervallumhoz képest, nincs szükség
+   olcsóbb, de gyengébb alternatívára.
+
+4. **Manipulálás-jelek, sosem csendben nullázva**: (a) a baseline eltűnése INICIALIZÁLÁS UTÁN
+   (külön, sosem-törölt init-bélyeg különbözteti meg az első futástól) -- riaszt, NEM írja
+   felül csendben. (b) egy jövőbe-datált cooldown-bélyeg nem fojtja el a riasztást (a `last -gt
+   now` eset explicit kezelve). (c) timer-kiesés: minden tick ír egy heartbeat-bélyeget
+   (függetlenül csendes/zajos tick-től -- ez a kártya saját "Kész, ha 3" pontja, "saját
+   heartbeat/log sor"), és a KÖVETKEZŐ futás észreveszi, ha `most - utolsó_heartbeat` > 2x az
+   elvárt intervallum, és riaszt a kiesésről. (Egy VALÓDI, mindig-futó külső watchdog ennél
+   erősebb lenne, de az ÚJ csomag-telepítés -- inotify-tools -- jóváhagyást igényel; ez a
+   legjobb, amit egyazon mechanizmuson belül, jóváhagyás nélkül el lehet érni.)
+
+5. **better-sqlite3 füst-teszt megtartva, indokolva**: a rekurzív hash (3. pont) már ÖNMAGÁBAN
+   észreveszi, HOGY valami változott a better-sqlite3 alatt is -- de nem mondja meg, hogy a
+   modul MŰKÖDIK-e még. A füst-teszt az EGYETLEN jel, ami egy olyan sérülést is elkap, ami a
+   fájl méretét/mtime-ját megőrzi (pl. `touch -r` trükkel), mert FUNKCIONÁLISAN teszteli, nem
+   csak metaadat-szinten. Mért költség: ~26ms, ugyanaz az elhanyagolható-a-60s-hoz-képest
+   indoklás mint a 3. pontnál.
+
+6. **F-4 (mutáns-lefedettség)**: `scripts/__tests__/node-modules-integrity-guard.test.sh`
+   33/33 zöld (volt 18). 10 mutáns futtatva, MINDEGYIK pontosan a saját esetét/eseteit viszi
+   pirosra, semmi mást (mutáns -> teszt tábla a REVIEW-ban). A state-fájl szignál saját sora is
+   megvan (nem redundáns a rekurzív hash-sel, mert most már a `write_baseline` hiba-eset is
+   külön tesztelt).
+
+NYITOTT, EXPLICIT (F-5, cybersec LOW): egy `touch -r`-rel pontosan visszaállított mtime/méret
+MELLETT módosított fájltartalom (nem a better-sqlite3-on) láthatatlan marad -- ez a rekurzív
+hash saját dokumentált korlátja (méret+mtime, nem tartalom-hash); a kártya által felkínált másik
+opció (tartalom-hash minden fájlra) sokkal drágább lenne a mért 16752 fájlos élő fán, és ezt a
+kört MikroB nem kérte explicit. Egy valódi, mindig-futó inotify-alapú verzió (ha jóváhagyásra
+kerül) ezt is megoldaná real-time módon, nem csak tick-enkénti mintavétellel.
+
+**Ki döntött:** fullstack, gate: QA2 + Cybersec + Cybered (delta re-gate a 2b556c06 utáni sháján).
+**Hivatkozás:** kártya ddea2bb5; QA2 FAIL 40155, CYBERED NO-GO 40157, CYBERSEC NO-GO 40169,
+MikroB döntés 40160 (fenyegetés-kör) + 40174 (gate-bounce felülírás) + dispatch 26273/26285;
+`scripts/node-modules-integrity-guard.sh`, `scripts/sanction-node-modules-write.sh`,
+`scripts/__tests__/node-modules-integrity-guard.test.sh`, `update.sh`.
+
+## ddea2bb5 round 3: dormant land -- node-modules-integrity-guard.timer taken OUT of the default enable loop
+
+A kártya 4d310c72-n teljesen gate-elt volt (QA2 PASS 40212, CYBERSEC GO 40220, CYBERED GO
+40228), de MikroB (döntés 40229) NEM landolta azt a sát: a `scripts/startup.sh` MINDEN
+induláskor lefuttatja a `scripts/install-guard-timers.sh`-t, és az a sha a
+node-modules-integrity-guard-ot bevette a `enable --now` ciklusba -- egy landolás tehát a
+KÖVETKEZŐ restart-nál ÉLESBEN bekapcsolta volna a detektort, MIELŐTT CYBERSEC két kemény
+feltétele (HC-1: nincs `--max-time`/`TimeoutStartSec`, egy beragadt dashboard blokkolja a
+tick-et; HC-2: egy elhalt timer jelzés nélkül marad) teljesülne.
+
+Javítás: a timer UNIT-ja TOVÁBBRA IS megírásra kerül minden induláskor (dormant, nem törölve),
+de az `enable --now` ciklusból kivéve, egy explicit opt-in mögé, PONTOSAN ugyanazzal a
+mintával, amit a `gemini-day-draft-tick.timer` már használ (card 5cb861e6): egy env-flag,
+`NODE_MODULES_INTEGRITY_GUARD_ENABLE=1`, alapértéken 0/hiányzó -- csak akkor enged `enable
+--now`-t, ha ez explicit 1-re van állítva. Egyéb timer (pl. `boot-reconcile`) viselkedése
+érintetlen.
+
+MEGFIGYELÉS (selftest): új `scripts/install-guard-timers.selftest.sh`, hermetikus (saját
+scratch `HOME`, `SYSTEMCTL_BIN` override a card 8ab5eef3 szeámon át, egy naplózó stub systemctl
+-- SOHA nem éri el a valós `systemctl --user` állapotot). Eset A (opt-in flag nélkül): a
+node-modules-integrity-guard.timer NEM kap `enable --now`-t, de a unit fájl megírásra kerül, és
+a stdout explicit jelzi a dormant állapotot; egy másik, érintetlen guard (disk-space-guard)
+VISZONT normálisan bekapcsol. Eset B (`NODE_MODULES_INTEGRITY_GUARD_ENABLE=1`): a timer kap
+`enable --now`-t; egy harmadik, az opt-in flaggel kapcsolatban nem álló guard (boot-reconcile)
+ugyanúgy bekapcsol (kontroll -- a flag nem szivárog át más timerre).
+
+LEVEZETÉS (mutáció, 2 irány): (1) a ciklus visszaállítva a régi, node-modules-integrity-guard-ot
+is tartalmazó alakra -- pontosan Eset A első és harmadik állítása (sosem-enable + dormant-üzenet)
+megy pirosra, a többi zöld marad. (2) a teljes opt-in blokk kivéve -- Eset A dormant-üzenet
+állítása ÉS Eset B enable-állítása megy pirosra, a sosem-enable (A) és a kontroll (B) zöld
+marad, mert azok más kódágat néznek. Mindkét mutáns visszaállítva, selftest ismét zöld.
+
+NYITOTT (érintetlen): CYBERSEC HC-1/HC-2 (timeout a tick-re, dead-timer riasztás) és a tényleges
+bekapcsolás külön follow-up, Peti jóváhagyásával -- ez a kártya csak a landolást oldja fel
+dormant állapotban, nem old meg semmit a detektor saját logikájában.
+
+**Ki döntött:** fullstack, MikroB döntése (komment 40229) alapján. Gate: carry-forward (QA2 +
+CYBERSEC + CYBERED gyors delta-nézés az új sha diffjén, a 4d310c72-n már PASS/GO-t kapott logika
+nem változott).
+**Hivatkozás:** kártya ddea2bb5; MikroB komment 40229; `scripts/install-guard-timers.sh`,
+`scripts/install-guard-timers.selftest.sh` (új).
