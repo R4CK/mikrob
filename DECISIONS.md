@@ -37773,3 +37773,38 @@ szerkezetén keresztül futott.
 
 **Hivatkozás:** kártya 77f70f8f; CYBERSEC NO-GO 40413 (Gate-SHA `d4304b03a047670f17a4f16fe52a615a4300840d`);
 QA PASS 40397; MikroB dispatch 40416; `store/game-mode.sh`.
+
+## 2026-11-29 -- Kártya 77f70f8f: DECISIONS.md merge-ütközés kézi feloldása (backend2 land-refúzió, msg 26690)
+
+**Kontextus:** backend2 marveen-land.sh próbálkozása 77f70f8f-re exit 4-gyel elutasítva, konfliktus
+DECISIONS.md-ben a merge-base a334670a17f20246a5c4c046d2406e1c47e39a60-tól. Mindkét oldal tiszta
+farokba-írás volt (ellenőrizve: a base byte-egzakt prefixe mindkét oldalnak), de a
+`store/decisions-append-union.sh` `try_append_union` auto-uniója NEM oldotta fel.
+
+**Gyökérok (reprodukálva a valódi konfliktusos indexen, bash -x + PS4 sor-trace-eléssel, nem
+levezetve):** a kártya saját, korábban commitolt legújabb DECISIONS.md-bejegyzése ("Jatek mod" GPU
+free/restore) HIÁNYZÓ fejléccel íródott -- egy "---" elválasztó után egyenesen "**Döntés:**"-tel
+kezdődik, "## ÉÉÉÉ-HH-NN -- cím" sor nélkül. A `try_append_union` `_starts_new_entry` ellenőrzése
+ezt elutasítja (sem a dátumos `## ` glob, sem a legacy bold `**ÉÉÉÉ-` glob nem illik rá), még
+mielőtt a függvény az összefésülésig jutna. Nem eszközhiba -- a fájlban már korábban is volt
+hasonló fejléc-drift (pl. "**Kártya:"/"**Dátum:**" formák), de ez konkrétan ennek a kártyának a
+saját bejegyzése, amit ez a merge nem javít (a tartalom byte-azonos maradt, MikroB utasítása
+szerint: `Fix-Direction` komment 40575).
+
+**Feloldás:** egy eldobható scratch-másolatban mindhárom git-stage (base/ours/theirs) kinyerve,
+`cmp`-pel ellenőrizve, hogy a base byte-egzakt prefixe mindkét oldalnak, majd kézzel: a végső
+DECISIONS.md = a develop TELJES jelenlegi tartalma (byte-azonos, `cmp`-pel ellenőrizve
+origin/develop blob-ja ellen) + a kártya saját hozzáadott farka a fájl VÉGÉRE illesztve
+(verbatim, `cmp`-pel ellenőrizve, hogy semmi nem veszett el).
+
+**Ellenőrzés:** `store/decisions-tail-append-guard.sh --check-branch` a merge-commitra (origin/develop
+6c6cd0503 -> merge 55698d8cc) exit 0. `store/game-mode.sh --selftest` PASS (minden korábbi + a 4
+S2-assertion zöld). `scripts/install-guard-timers.sh --selftest` PASS, 5/5, érintetlen (tiszta
+auto-merge, nem konfliktos fájl).
+
+**Ki döntött:** fullstack (DevO), MikroB dispatch (komment 40575) alapján. Nem landoltam saját
+magam -- backend2 landolja, a döntés szerint.
+
+**Hivatkozás:** kártya 77f70f8f; backend2 land-refúziója (msg 26690); MikroB dispatch (komment
+40575); REVIEW 40581 (Gate-SHA 55698d8cc6a515566d47ce883127b4469ac1d1b6); kártya f3dc1e58
+(ugyanaz a decisions-entry-required guard-osztály, korábban ma).
