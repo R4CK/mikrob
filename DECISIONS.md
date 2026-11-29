@@ -36179,264 +36179,6 @@ rám volt kiosztva).
 **Hivatkozás:** kártya 562698d4 komment 38028 (CYBERSEC GO, LOW-1/LOW-2/LOW-3); kártya c16cd98e
 (LOW-1 tényleges javítása); kártya e7e2d224.
 
-## 2026-11-29 -- Kártya f3ecb2a7: mail-gate LOW maradékok Koteg 23a után (bb562959 follow-up)
-
-**L1 (Cybersec 28430, Cybered azonos gyökér) -- JAVÍTVA:** `_EMAIL_SAFE_TOOL_RE` (három helyen:
-`scripts/hooks/outgoing-copy-gate.py`, `scripts/hooks/email-approval-gate.py`,
-`scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py` ugyanezt a regexet importálja
-az `outgoing-copy-gate.py`-ból, tehát azzal együtt javítva) a biztonságos verb-egyezést
-SUBSTRING-alapon végezte: a verb elé engedett prefix-osztály (`[A-Za-z0-9_-]*`, illetve a másik
-két fájlban `[A-Za-z0-9]*[-_]?`) nem követelt határolót a verb előtt, ezért egy sima angol szó,
-amelynek a VÉGE épp egy biztonságos verb-re hasonlít (`target_x`, `forget_x` -- mindkettő "get"-re
-végződik), biztonságos olvasásnak minősült. Javítás: a prefix, ha egyáltalán elfogy belőle valami,
-számjegyre vagy elválasztóra KELL végződnie (`(?:[A-Za-z0-9_-]*[0-9_-])?`) -- ez pontosan az a
-alak, amit minden valódi vendor-prefix (v2, v-2_, work-, shared_inbox_) már ma is felvesz, míg egy
-angol szó vége sosem. A `publish_get_x` eset már a javítás ELŐTT is helyesen auditált volt (a
-"publish" szó már szerepelt a veszélyes-szavak listáján egy korábbi körből) -- a selftest mindhárom
-nevet (`target_x`/`forget_x`/`publish_get_x`) felveszi kontrollesetként, plusz egy pozitív kontroll
-(`v2search_emails`, elválasztó nélküli, számjegyre végződő vendor-prefix), hogy a javítás ne törje
-el a szándékos, elválasztó nélküli alakot. Mind a négy python selftest (outgoing-copy-gate 304,
-email-approval-gate, credential-gate 154) és a két vitest-csomag (email-send-gate.test.ts 193,
-email-send-gate-scope.test.ts) zöld; mindhárom reprodukálva PIROSKÉNT a javítás előtti kódon
-(kézzel visszaállított, majd visszajavított fájlmásolattal), majd ZÖLDKÉNT utána.
-
-**L2 (Cybersec 28430 + Cybered 28421, azonos lelet) -- JAVÍTVA:** `outgoing-copy-gate.py`
-`manage_email` ágában egy ISMERETLEN/felsorolatlan `operation` (pl. `send_message`,
-`schedule_send`, `reply_to`, `compose`, `save_draft`), egy HIÁNYZÓ operation, vagy egy NEM-string
-operation (`str(['send'])` sosem egyezik semmilyen halmazzal) feltétel nélkül `sys.exit(0)`-ra
-ment -- fail-OPEN mindenre, amit a két felsorolt halmaz (`_MANAGE_EMAIL_OUTBOUND_OPS`,
-`_MANAGE_EMAIL_DRAFT_OPS`) nem nevezett meg. Javítás: megfordítva a logikát -- egy ÚJ, pozitív
-felsorolás (`_MANAGE_EMAIL_READ_OPS`: search/read/get/label/labels/list/archive/trash/modify/
-threads/triage/settings, a testvér-kapuk már ismert olvasási szókincse) adja meg, MIKOR biztos,
-hogy nincs saját szövegünk a hívásban -- minden más (ismert send, ismeretlen string, hiányzó,
-nem-string) a SEND-del megegyező útra kerül: ha van test, auditáljuk; ha nincs, a meglévő
-fail-closed "unreadable" ág tiltja. 12 új selftest-eset (5 ismeretlen op x 2 alak + hiányzó +
-nem-string), plusz a 12 ismert olvasási op kontrollja. Mind zöld; mind piros a visszaállított
-(pre-fix) kódon.
-
-**L3 (Cybered 28421) -- JAVÍTVA:** a Gmail API saját `users.messages.send`/draft alakja a TELJES
-RFC822 levelet base64url-kódolva adja át a `raw` mezőben (esetenként egy vendor-wrapper
-`requestBody.message.raw` alatt), amit a `collect_mcp_body()` korábban egyáltalán nem nézett --
-egy ilyen alakú levél teljesen megkerülte az auditot. Javítás: `_decode_raw_rfc822()` dekódolja a
-külső base64url réteget és a kapott szöveget a többi mező mellé adja az audithoz; sikertelen
-dekódolás (nem string, nem valós base64, nem UTF-8) semmit nem ad hozzá, tehát ha a `raw` volt az
-EGYETLEN mező, a meglévő "üres szöveg = fail-closed" ág lép életbe, nem egy új, külön hibaág. **Nem
-teljes körű**: csak a KÜLSŐ base64 réteget dekódolja, a belső MIME-részek (pl. egy
-quoted-printable vagy tovább base64-kódolt BODY PART egy multipart levélben) továbbra sem
-kerülnek dekódolásra -- ugyanaz a hiányosság-osztály, amit a harder-mail HTML/markdown render-út
-már lezárt, ide nem lett kiterjesztve (Cybered saját megjegyzése: ez egy meglévő, nem ezzel a
-javítással bővült rés). 4 új selftest-eset (dash/clean/nested/dekódolhatatlan), mind zöld.
-
-**L4 (Cybered 28421, a kártya saját kérdése) -- MEGVÁLASZOLVA, nincs retroaktív javítás:**
-IGEN, a HELYESÍRÁS-szabály (root CLAUDE.md, teljes ékezethasználat) a `DECISIONS.md`-re is
-vonatkozik -- a `docs/rules/szemelyiseg.md` kifejezetten felsorolja a Peti-facing csatornák
-között ("Telegram, daily log, morning brief, README feature list, DECISIONS.md,
-docs/USER-MANUAL.md"), és a saját agent-CLAUDE.md "Language" szekciója is megerősíti. Ellenőrizve:
-a `bb562959` kártya 2026-11-06-i bejegyzései (pl. "Ki dontott", "javitas", "kiegeszites",
-"korrekcio") valóban ékezet nélkül íródtak -- ez SZABÁLYSÉRTÉS volt, nem kivétel. NEM javítom
-visszamenőleg: a `DECISIONS.md` KÖTELEZŐEN append-only (root CLAUDE.md dontesnaplo szabály, "ÚJ
-bejegyzés KIZÁRÓLAG a fájl VÉGÉRE"), egy régi bejegyzés szövegének módosítása megsértené ezt, és
-kockázatos a `try_append_union`-alapú, több worktree-s összefésülő mechanizmusra is (lásd a
-`decisions-union-refuses-entries-without-hash-header` memória-bejegyzést a hasonló töréskockázatról).
-A helyes "javítás" ELŐRE néz: minden ÚJ bejegyzés (ez is) teljes ékezettel íródik -- ahogy már ez
-és az előző néhány kör bejegyzései is teszik, csak maga a `bb562959`-kör 2026-11-06-i bejegyzései
-maradtak ékezet nélkül a történelemben.
-
-Selftest-összesítés: `outgoing-copy-gate.test.py` 304/304, `email-approval-gate.test.py` ALL PASS,
-`credential-gate.test.py` 154/154 ALL PASS, `email-send-gate.test.ts` + `email-send-gate-scope.test.ts`
-193/193, `tsc --noEmit` tiszta. Nincs teljes fleet-test futás (sebészi scope, egyetlen modul-
-klaszter + saját teszt-fájljaik).
-
-**Ki döntött:** backend3, Cybersec 28430 + Cybered (GO 7f7ff1243-on, komment 28421) leletei
-alapján. Gate ezen a kártyán: QA + Cybersec.
-**Hivatkozás:** kártya f3ecb2a7 (fázis e5c46e87); kártya bb562959 komment 28430 (Cybersec GO),
-28421 (Cybered GO); `scripts/hooks/outgoing-copy-gate.py`; `scripts/hooks/email-approval-gate.py`;
-`scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py`.
-
-## 2026-11-29 -- Kártya f3ecb2a7 (2. kör): a `raw` RFC822 levél MIME-részeinek dekódolása, nem a nyers blob
-
-Cybersec2 CYBERSEC NO-GO 40068 az előző bejegyzés L3-javítását (fent) állította vissza -- F-1,
-MEDIUM, a kapu gyengébb lett, mint az alap: az előző `_decode_raw_rfc822()` csak a KÜLSŐ
-base64url réteget dekódolta, és a kapott bájtokat EGY szöveg-blobként auditálta. Egy valódi
-Gmail-alakú `raw` levél szöveg-része viszont saját Content-Transfer-Encodingot visel (base64
-vagy quoted-printable) -- pontosan ezt adja az `email.mime.text.MIMEText` ALAPÉRTELMEZETTEN
-minden nem-ASCII (pl. magyar ékezetes) szövegre --, és ez a belső réteg dekódolás nélkül
-olvashatatlan zajjá vált az audit számára. Mérve: egy valódi `MIMEText`-tel épített, em
-dash-es vagy ékezet nélküli magyar levél, amit az ALAP (javítás előtti) kapu még tiltott az
-"üres szöveg" fail-closed ágon, az előző kör javítása átengedte.
-
-**JAVÍTVA:** `_decode_raw_rfc822()` most a dekódolt bájtokat VALÓDI RFC822 üzenetként
-tölgyezi (stdlib `email` modul), és minden `text/*` MIME-részt a SAJÁT Content-Transfer-
-Encodingja és karakterkészlete szerint dekódol (`get_payload(decode=True)` +
-`get_content_charset()`) -- ugyanazt teszi, amit egy valódi levelezőkliens tenne a levél
-megjelenítésekor. A Subject/To/Cc/Bcc fejsorokat is dekódolja (RFC 2047 encoded-word) és
-auditálja, mert egy veszélyes Subject ugyanolyan valós, mint egy veszélyes body.
-
-Az "olvashatatlan" eset élesen elválik az "üres" esettől: egy dekódolhatatlan `raw` (rossz
-base64, nem elemezhető üzenet, ismeretlen karakterkészlet) a hívást ÖNMAGÁBAN olvashatatlanná
-teszi, és TILT, még akkor is, ha egy másik mező (pl. `body`) tiszta szöveget hordoz -- egy
-tiszta testvér-mező nem vállal kezességet egy olyan `raw` részért, amit egyáltalán nem
-sikerült elolvasni. Ez volt Cybersec2 kifejezett elfogadási kritériuma, most selftest-eset is,
-nem csak kódkommentár.
-
-Az L3-selftestet VALÓDI `MIMEText`/`MIMEMultipart` üzenetekre építettem át (nem kézzel írt
-base64-blobra, mint az előző körben) -- Cybersec2 saját mutánsa (dekódolás kikapcsolva) a
-régi suite 4 esetéből 3-at zölden hagyott, azaz a suite nem a tényleges javítást pinnelte. Az
-új suite egy mutáns-tesztet is tartalmaz: a hook egy másolatán a MIME-rész-dekódolást
-kikapcsolva, minden a javítástól függő eset pirosra vált.
-
-A manage_email read-allowlist vs. a valós szerver-oldali művelet-lista kérdése (F-2) nem
-blokkoló, és ebben a körben csak leírás, nem kódváltozás -- a valós google-workspace/gmail
-manage_email-végpont művelet-szótára nem ismert innen.
-
-Selftest-összesítés: `outgoing-copy-gate.test.py` 346/346 (volt 336, +10 új/átépített L3-eset
-+ 3 mutáns-ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL
-PASS -- mindkettő érintetlen, regresszió-ellenőrzésként futtatva. RED->GREEN igazolva: a 6 új
-F-1-eset mind pirosra váltott az előző (51ef2fc9) kódon, majd zöldre a javítással.
-
-**Ki döntött:** backend3, Cybersec2 NO-GO 40068 lelete alapján (fix round, nem új termékdöntés).
-**Hivatkozás:** kártya f3ecb2a7; komment 40068 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
-`scripts/__tests__/outgoing-copy-gate.test.py`.
-
-## 2026-11-29 -- Kártya f3ecb2a7 (3. kör): a kapu csak a VÉGIG elolvasott `raw` levélre mondhat "tiszta"-t
-
-MikroB kötött elve ehhez a körhöz: a kapu KIZÁRÓLAG olyan `raw` levélre válaszolhat "tiszta"-val,
-amit VÉGIG el tudott olvasni; amit nem tudott végig elolvasni, azt TILTANI kell, sosem átengedni.
-Cybersec2 CYBERSEC NO-GO 40103 a 2. kör javítását (fent) 3 ponton törte: F-1, F-2, F-3 (mind
-MEDIUM, blokkoló).
-
-**F-1 -- JAVÍTVA:** a Gmail `drafts.create` saját, dokumentált `{"message": {"raw": ...}}`
-alakja még nem volt dekódolva -- a 2. kör csak a `requestBody.message.raw` alakot találta meg,
-a sima `message` mezőt pedig, ha dict volt, szó szerint szöveggé (`str(dict)`) alakította, ami
-base64-zajt auditált tiszta szövegként, és SOHA nem jutott el a benne lévő `raw` kereséséhez.
-Új `_find_raw_rfc822()` mindhárom alakot megkeresi (`raw`, `message.raw`,
-`requestBody.message.raw`); a `collect_mcp_body()` dict-értékű mezőt mostantól nem szöveggé
-alakítja.
-
-**F-2 -- JAVÍTVA (regresszió a 2. körhöz):** egy kézzel épített `raw`, amelynek fejsora (Subject,
-To megjelenítendő név) NYERS 8-bites UTF-8 bájtokat hordoz (nem RFC 2047 encoded-word), a 2. kör
-`compat32` elemzőjén összezavarodott szöveggé (surrogate-escape) dekódolt -- a valódi szöveg
-(benne az em dash-sel) elveszett. Az alap (javítás előtti) kapu ezt az "üres szöveg"
-fail-closed ágon TILTOTTA, a 2. kör ÁTENGEDTE. A `email.policy.default` policy-val futó elemzés
-mind az RFC 2047, mind a nyers 8-bites UTF-8 fejsort valós szöveggé dekódolja magától;
-`_decode_header_text()` csak akkor tilt, ha az eredmény U+FFFD (nem-dekódolható bájt jele)
-csere-karaktert tartalmaz.
-
-**F-3 -- JAVÍTVA:** három alak, ahol a kapu "tiszta"-t válaszolt, anélkül, hogy valóban VÉGIG
-elolvasta volna a levelet: (a) base64 testrész hossz-hibával (pár eltévedt karakter a padding
-után, vagy egy base64-négyes közepén megszakított `raw`) -- a `get_payload(decode=True)`
-csendben megtartja a dekódolhatatlan maradékot nyers bájtként, nem dob hibát; mostantól
-`base64.b64decode(..., validate=True)`-dal előre ellenőrzött; (b) `multipart/*` boundary
-paraméter nélkül -- ez nem `text/*`, tehát semmilyen rész nem auditálódott, a Subject viszont
-életben tartotta az "üres szöveg" fail-closed ágat, így átengedte; mostantól a `msg.defects`
-VAGY bármelyik rész saját `.defects`-je önmagában tilt; (c) egy rész hiba nélkül dekódolódik egy
-deklarált karakterkészlet (iso-8859-1/-2) szerint, de pont a C1-vezérlő-tartományba (U+0080-
-U+009F) esik -- ide esik a cp1252 em dash/idézőjel blokkja is; a dekódolás technikailag valódi,
-csak nem biztos, hogy a küldő ezt akarta, és ezt a kapu nem tudja eldönteni, tehát tilt. Egy
-ISMERETLEN Content-Transfer-Encoding is önmagában tilt (a `get_payload(decode=True)` egy
-ismeretlen CTE testét dekódolás NÉLKÜL adja vissza, nem hibával).
-
-Minden eset VALÓDI `email.mime.text.MIMEText`-tel vagy kézzel épített RFC822-bájtokkal épült
-teszt, plusz egy-egy mutáns a Cybersec2 által megnevezett három kódhelyre (`raw_ok` halottá
-téve, fejsor-audit ciklus kiürítve, rész-szintű olvashatatlan-jelzés figyelmen kívül hagyva) --
-mindegyik egy megnevezett tesztet pirosra vált. RED->GREEN igazolva a 93a18536-on minden új
-F-1/F-2/F-3 esetre, a "veszélyes Subject, tiszta body" kontroll kivételével (az már a 2. körön
-is zöld volt -- az RFC 2047 dekódolás ott is működött -- ez a teszt a fejsor-audit ÖNÁLLÓ
-ellenőrzését rögzíti, nem egy regressziót).
-
-Selftest-összesítés: `outgoing-copy-gate.test.py` 361/361 (volt 346, +15 új eset + mutáns-
-ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS --
-mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
-
-**Ki döntött:** backend3, Cybersec2 NO-GO 40103 lelete alapján (fix round, nem új termékdöntés).
-**Hivatkozás:** kártya f3ecb2a7; komment 40103 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
-`scripts/__tests__/outgoing-copy-gate.test.py`.
-
-## 2026-11-29 -- Kártya f3ecb2a7 (4. kör): beágyazott szöveg bejárása, minden `raw` auditálása, fejsor-paritás
-
-Cybersec2 CYBERSEC NO-GO (4. kör) a 3. kör saját javítását törte két ponton -- mindkettő
-REGRESSZIÓ a 3. körhöz --, plusz egy rés, amit a body-ág már lezárt, de a fejsor-ág nem.
-
-**F-1 (REGRESSZIÓ) -- JAVÍTVA:** a 3. kör `collect_mcp_body()`-ja egyszerűen KIHAGYOTT minden
-mezőt, amelynek értéke dict volt (hogy a `drafts.create` saját `{"message": {"raw": ...}}`
-borítékja ne menjen szövegként az auditba) -- ez viszont a dict EGY SZINTTEL BELÜL lévő valódi
-szöveget is csendben elvesztette (`{"body": {"text": <veszélyes>}}` vagy
-`{"message": {"text": <veszélyes>}}`), ha egy másik mező életben tartotta az összesített
-szöveget. A kihagyást `_collect_nested_strings()` váltja: egy korlátozott mélységű (4 szint)
-rekurzív bejárás, amely MINDEN string-levelet összegyűjt egy dict/list értékből, nem dob el
-semmit.
-
-**F-2 (REGRESSZIÓ) -- JAVÍTVA:** a `_find_raw_rfc822()` csak az ELSŐ `raw`-ot találta meg a
-három beágyazási alak közül -- egy hívás, amely egy helyen tiszta, egy MÁSIK helyen veszélyes
-`raw`-ot hordoz (`{"raw": tiszta, "message": {"raw": <em dash>}}`), a veszélyest átengedte,
-pontosan azt, amit a 3. kör saját kötött szabálya (40106) megtilt. `_find_all_raw_rfc822()`-re
-cserélve: MINDEN megtalált `raw`-ot dekódol és auditál, a legszigorúbb verdikt nyer.
-
-**F-3 -- JAVÍTVA:** a fejsor-ág (`_decode_header_text`) csak egy U+FFFD csere-karaktert
-keresett, így egy RFC 2047 encoded-word ISMERETLEN karakterkészlettel, amelynek tartalma
-csak ASCII (nincs hiba, nincs csere-karakter), "tisztának" dekódolódott, és egy iso-8859-1/-2
-encoded-word, amely a C1-vezérlő-tartományba esik (0x97, ahol a cp1252 em dash/idézőjel blokkja
-él), ugyanúgy átment, ahogy a body-ág ugyanezen bájtja a jelen kör ELŐTT átment volna. Az
-`_decode_header_text()` most `email.header.decode_header()`-rel dolgozik a nyers fejsor-
-értéken, amely minden encoded-word VALÓDI bájtjait és deklarált karakterkészletét adja vissza
-(vagy 'unknown-8bit'-et egy nyers 8-bites, nem encoded-word futásra -- ezt RFC 6532 szerint
-UTF-8-ként olvassuk): ismeretlen karakterkészlet-név (`codecs.lookup` hibát dob), a saját
-karakterkészlete szerint nem dekódolható bájtok, vagy egy dekódolt darab a C1-tartományban mind
-tilt, pontosan úgy, mint a body-ágon. Ez lehetővé tette az `email.policy.default` teljes
-elhagyását (a kézi fejsor-dekódolás mellett már nem kellett), vissza a sima `compat32`
-elemzőre.
-
-A valódi magyar levelek tovább mennek: tiszta iso-8859-2/cp1250/utf-8 body és egy tiszta
-iso-8859-2 Subject (valós ékezetes betűkkel, a C1-tartományon kívül) is átmegy.
-
-16 új teszt, mind valódi `MIMEText`/`email.header.Header` objektumból vagy kézzel épített
-RFC822-bájtokból, plusz 4 új mutáns, amely pontosan a NO-GO-ban megnevezett regressziókat és
-réseket célozza (dict-kihagyás visszaállítva, fejsor strict-dekódolás meglazítva, raw-keresés
-visszaállítva csak-az-elsőre, fejsor C1-ellenőrzés eltávolítva) -- mindegyik egy megnevezett
-tesztet vált pirosra. RED->GREEN igazolva az előző (ab5e2e78) kódon mind a 8 regresszió-
-reprodukcióra.
-
-Selftest-összesítés: `outgoing-copy-gate.test.py` 377/377 (volt 361, +16 új eset + mutáns-
-ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS --
-mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
-
-**Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
-**Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
-`scripts/__tests__/outgoing-copy-gate.test.py`.
-
-## 2026-11-29 -- Kártya f3ecb2a7 (5. kör): a beágyazott-szöveg bejárás mélység-korlátja is tiltson, ne üresen térjen vissza
-
-Cybersec2 NO-GO a 4. kör Gate-SHA-ján (dcc24052): mindegyik 40163-tétel zárva, teljes
-kétirányú regressziós söpréssel minden kör mentén (0 engedélyezett->tiltott eset; 240 tiszta
-magyar `raw` levél, 0 hamis tiltás) -- egyetlen tétel maradt.
-
-**F-1 (REGRESSZIÓ) -- JAVÍTVA:** a `_collect_nested_strings()` a mélység-korlát elérésekor
-ÜRES listát (`[]`) adott vissza, így egy dict vagy list, amely egy sima mező (body/text/
-message/...) alatt 4 vagy több szinttel ágyazott be, némán eltűnt -- pontosan az a hiba, amit
-a 3. kör saját dict-kihagyása okozott, csak egy határral odébb. A kötött szabály (MikroB
-40106) szerint a kapu csak a VÉGIG elolvasott tartalomra mondhat "tiszta"-t; egy a korlát alatt
-olvasatlanul maradt ág ugyanaz a "nem tudtam végig elolvasni" eset, amire a `raw`-ág már
-tiltással válaszol, nem egy néma átengedés. A korlát-elérés ágát `[str(value)]`-re
-cseréltük (Cybersec2 saját mért változata, amely minden sort tilt, 377/377 zöld): Python saját
-`str()`/`repr()`-je a visszamaradó dict/list-et úgy írja ki, hogy a benne ágyazott veszélyes
-szöveg részszövegként megmarad -- a felismerés tehát nem attól függ, pontosan hol ér a korlát.
-
-4 új viselkedési teszt (dict/list 5 szinttel ágyazva, veszélyes és tiszta kontroll), plusz a
-korlát tényleges feloldott ÉRTÉKÉNEK közvetlen rögzítése (4, nem szélesítve) -- ez utóbbi a
-"kérdezd meg a feloldott értéket" elvet követi (guards-that-pin-behaviour 1. lépés), mert a
-korlát-elérés fail-closed `str(value)` ága miatt egy SZÉLESEBB korlát önmagában nem nyit újra
-hamis-engedélyt (a részszöveg-megőrzés bármely korlátnál megmarad), de visszanyitja a
-korlátlan-rekurzió kockázatát, amit a korlát éppen hivatott zárni. 2 új mutáns: egyik a
-korlát-elérés ágát visszaállítja `[]`-re (az 5-szintű beágyazás-teszteket pirosra váltja), a
-másik a korlátot 4-ről 40-re szélesíti (a közvetlen érték-rögzítő tesztet pirosra váltja).
-RED->GREEN igazolva az előző (dcc24052) kódon mind a dict, mind a list regresszió-reprodukcióra.
-
-Selftest-összesítés: `outgoing-copy-gate.test.py` 385/385 (volt 377, +8 új eset), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS -- mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
-
-**Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
-**Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
-`scripts/__tests__/outgoing-copy-gate.test.py`.
-
 ## 2026-11-29 -- upstream verified-recipient ledger (scripts/recipient-ledger.mjs) NOT adopted (card 251ba892)
 
 **Döntés:** NOT ADOPTED. Upstream's `scripts/recipient-ledger.mjs` (commit `46ee4e021`, "feat(email-gate):
@@ -36701,6 +36443,264 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+
+## 2026-11-29 -- Kártya f3ecb2a7: mail-gate LOW maradékok Koteg 23a után (bb562959 follow-up)
+
+**L1 (Cybersec 28430, Cybered azonos gyökér) -- JAVÍTVA:** `_EMAIL_SAFE_TOOL_RE` (három helyen:
+`scripts/hooks/outgoing-copy-gate.py`, `scripts/hooks/email-approval-gate.py`,
+`scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py` ugyanezt a regexet importálja
+az `outgoing-copy-gate.py`-ból, tehát azzal együtt javítva) a biztonságos verb-egyezést
+SUBSTRING-alapon végezte: a verb elé engedett prefix-osztály (`[A-Za-z0-9_-]*`, illetve a másik
+két fájlban `[A-Za-z0-9]*[-_]?`) nem követelt határolót a verb előtt, ezért egy sima angol szó,
+amelynek a VÉGE épp egy biztonságos verb-re hasonlít (`target_x`, `forget_x` -- mindkettő "get"-re
+végződik), biztonságos olvasásnak minősült. Javítás: a prefix, ha egyáltalán elfogy belőle valami,
+számjegyre vagy elválasztóra KELL végződnie (`(?:[A-Za-z0-9_-]*[0-9_-])?`) -- ez pontosan az a
+alak, amit minden valódi vendor-prefix (v2, v-2_, work-, shared_inbox_) már ma is felvesz, míg egy
+angol szó vége sosem. A `publish_get_x` eset már a javítás ELŐTT is helyesen auditált volt (a
+"publish" szó már szerepelt a veszélyes-szavak listáján egy korábbi körből) -- a selftest mindhárom
+nevet (`target_x`/`forget_x`/`publish_get_x`) felveszi kontrollesetként, plusz egy pozitív kontroll
+(`v2search_emails`, elválasztó nélküli, számjegyre végződő vendor-prefix), hogy a javítás ne törje
+el a szándékos, elválasztó nélküli alakot. Mind a négy python selftest (outgoing-copy-gate 304,
+email-approval-gate, credential-gate 154) és a két vitest-csomag (email-send-gate.test.ts 193,
+email-send-gate-scope.test.ts) zöld; mindhárom reprodukálva PIROSKÉNT a javítás előtti kódon
+(kézzel visszaállított, majd visszajavított fájlmásolattal), majd ZÖLDKÉNT utána.
+
+**L2 (Cybersec 28430 + Cybered 28421, azonos lelet) -- JAVÍTVA:** `outgoing-copy-gate.py`
+`manage_email` ágában egy ISMERETLEN/felsorolatlan `operation` (pl. `send_message`,
+`schedule_send`, `reply_to`, `compose`, `save_draft`), egy HIÁNYZÓ operation, vagy egy NEM-string
+operation (`str(['send'])` sosem egyezik semmilyen halmazzal) feltétel nélkül `sys.exit(0)`-ra
+ment -- fail-OPEN mindenre, amit a két felsorolt halmaz (`_MANAGE_EMAIL_OUTBOUND_OPS`,
+`_MANAGE_EMAIL_DRAFT_OPS`) nem nevezett meg. Javítás: megfordítva a logikát -- egy ÚJ, pozitív
+felsorolás (`_MANAGE_EMAIL_READ_OPS`: search/read/get/label/labels/list/archive/trash/modify/
+threads/triage/settings, a testvér-kapuk már ismert olvasási szókincse) adja meg, MIKOR biztos,
+hogy nincs saját szövegünk a hívásban -- minden más (ismert send, ismeretlen string, hiányzó,
+nem-string) a SEND-del megegyező útra kerül: ha van test, auditáljuk; ha nincs, a meglévő
+fail-closed "unreadable" ág tiltja. 12 új selftest-eset (5 ismeretlen op x 2 alak + hiányzó +
+nem-string), plusz a 12 ismert olvasási op kontrollja. Mind zöld; mind piros a visszaállított
+(pre-fix) kódon.
+
+**L3 (Cybered 28421) -- JAVÍTVA:** a Gmail API saját `users.messages.send`/draft alakja a TELJES
+RFC822 levelet base64url-kódolva adja át a `raw` mezőben (esetenként egy vendor-wrapper
+`requestBody.message.raw` alatt), amit a `collect_mcp_body()` korábban egyáltalán nem nézett --
+egy ilyen alakú levél teljesen megkerülte az auditot. Javítás: `_decode_raw_rfc822()` dekódolja a
+külső base64url réteget és a kapott szöveget a többi mező mellé adja az audithoz; sikertelen
+dekódolás (nem string, nem valós base64, nem UTF-8) semmit nem ad hozzá, tehát ha a `raw` volt az
+EGYETLEN mező, a meglévő "üres szöveg = fail-closed" ág lép életbe, nem egy új, külön hibaág. **Nem
+teljes körű**: csak a KÜLSŐ base64 réteget dekódolja, a belső MIME-részek (pl. egy
+quoted-printable vagy tovább base64-kódolt BODY PART egy multipart levélben) továbbra sem
+kerülnek dekódolásra -- ugyanaz a hiányosság-osztály, amit a harder-mail HTML/markdown render-út
+már lezárt, ide nem lett kiterjesztve (Cybered saját megjegyzése: ez egy meglévő, nem ezzel a
+javítással bővült rés). 4 új selftest-eset (dash/clean/nested/dekódolhatatlan), mind zöld.
+
+**L4 (Cybered 28421, a kártya saját kérdése) -- MEGVÁLASZOLVA, nincs retroaktív javítás:**
+IGEN, a HELYESÍRÁS-szabály (root CLAUDE.md, teljes ékezethasználat) a `DECISIONS.md`-re is
+vonatkozik -- a `docs/rules/szemelyiseg.md` kifejezetten felsorolja a Peti-facing csatornák
+között ("Telegram, daily log, morning brief, README feature list, DECISIONS.md,
+docs/USER-MANUAL.md"), és a saját agent-CLAUDE.md "Language" szekciója is megerősíti. Ellenőrizve:
+a `bb562959` kártya 2026-11-06-i bejegyzései (pl. "Ki dontott", "javitas", "kiegeszites",
+"korrekcio") valóban ékezet nélkül íródtak -- ez SZABÁLYSÉRTÉS volt, nem kivétel. NEM javítom
+visszamenőleg: a `DECISIONS.md` KÖTELEZŐEN append-only (root CLAUDE.md dontesnaplo szabály, "ÚJ
+bejegyzés KIZÁRÓLAG a fájl VÉGÉRE"), egy régi bejegyzés szövegének módosítása megsértené ezt, és
+kockázatos a `try_append_union`-alapú, több worktree-s összefésülő mechanizmusra is (lásd a
+`decisions-union-refuses-entries-without-hash-header` memória-bejegyzést a hasonló töréskockázatról).
+A helyes "javítás" ELŐRE néz: minden ÚJ bejegyzés (ez is) teljes ékezettel íródik -- ahogy már ez
+és az előző néhány kör bejegyzései is teszik, csak maga a `bb562959`-kör 2026-11-06-i bejegyzései
+maradtak ékezet nélkül a történelemben.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 304/304, `email-approval-gate.test.py` ALL PASS,
+`credential-gate.test.py` 154/154 ALL PASS, `email-send-gate.test.ts` + `email-send-gate-scope.test.ts`
+193/193, `tsc --noEmit` tiszta. Nincs teljes fleet-test futás (sebészi scope, egyetlen modul-
+klaszter + saját teszt-fájljaik).
+
+**Ki döntött:** backend3, Cybersec 28430 + Cybered (GO 7f7ff1243-on, komment 28421) leletei
+alapján. Gate ezen a kártyán: QA + Cybersec.
+**Hivatkozás:** kártya f3ecb2a7 (fázis e5c46e87); kártya bb562959 komment 28430 (Cybersec GO),
+28421 (Cybered GO); `scripts/hooks/outgoing-copy-gate.py`; `scripts/hooks/email-approval-gate.py`;
+`scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (2. kör): a `raw` RFC822 levél MIME-részeinek dekódolása, nem a nyers blob
+
+Cybersec2 CYBERSEC NO-GO 40068 az előző bejegyzés L3-javítását (fent) állította vissza -- F-1,
+MEDIUM, a kapu gyengébb lett, mint az alap: az előző `_decode_raw_rfc822()` csak a KÜLSŐ
+base64url réteget dekódolta, és a kapott bájtokat EGY szöveg-blobként auditálta. Egy valódi
+Gmail-alakú `raw` levél szöveg-része viszont saját Content-Transfer-Encodingot visel (base64
+vagy quoted-printable) -- pontosan ezt adja az `email.mime.text.MIMEText` ALAPÉRTELMEZETTEN
+minden nem-ASCII (pl. magyar ékezetes) szövegre --, és ez a belső réteg dekódolás nélkül
+olvashatatlan zajjá vált az audit számára. Mérve: egy valódi `MIMEText`-tel épített, em
+dash-es vagy ékezet nélküli magyar levél, amit az ALAP (javítás előtti) kapu még tiltott az
+"üres szöveg" fail-closed ágon, az előző kör javítása átengedte.
+
+**JAVÍTVA:** `_decode_raw_rfc822()` most a dekódolt bájtokat VALÓDI RFC822 üzenetként
+tölgyezi (stdlib `email` modul), és minden `text/*` MIME-részt a SAJÁT Content-Transfer-
+Encodingja és karakterkészlete szerint dekódol (`get_payload(decode=True)` +
+`get_content_charset()`) -- ugyanazt teszi, amit egy valódi levelezőkliens tenne a levél
+megjelenítésekor. A Subject/To/Cc/Bcc fejsorokat is dekódolja (RFC 2047 encoded-word) és
+auditálja, mert egy veszélyes Subject ugyanolyan valós, mint egy veszélyes body.
+
+Az "olvashatatlan" eset élesen elválik az "üres" esettől: egy dekódolhatatlan `raw` (rossz
+base64, nem elemezhető üzenet, ismeretlen karakterkészlet) a hívást ÖNMAGÁBAN olvashatatlanná
+teszi, és TILT, még akkor is, ha egy másik mező (pl. `body`) tiszta szöveget hordoz -- egy
+tiszta testvér-mező nem vállal kezességet egy olyan `raw` részért, amit egyáltalán nem
+sikerült elolvasni. Ez volt Cybersec2 kifejezett elfogadási kritériuma, most selftest-eset is,
+nem csak kódkommentár.
+
+Az L3-selftestet VALÓDI `MIMEText`/`MIMEMultipart` üzenetekre építettem át (nem kézzel írt
+base64-blobra, mint az előző körben) -- Cybersec2 saját mutánsa (dekódolás kikapcsolva) a
+régi suite 4 esetéből 3-at zölden hagyott, azaz a suite nem a tényleges javítást pinnelte. Az
+új suite egy mutáns-tesztet is tartalmaz: a hook egy másolatán a MIME-rész-dekódolást
+kikapcsolva, minden a javítástól függő eset pirosra vált.
+
+A manage_email read-allowlist vs. a valós szerver-oldali művelet-lista kérdése (F-2) nem
+blokkoló, és ebben a körben csak leírás, nem kódváltozás -- a valós google-workspace/gmail
+manage_email-végpont művelet-szótára nem ismert innen.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 346/346 (volt 336, +10 új/átépített L3-eset
++ 3 mutáns-ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL
+PASS -- mindkettő érintetlen, regresszió-ellenőrzésként futtatva. RED->GREEN igazolva: a 6 új
+F-1-eset mind pirosra váltott az előző (51ef2fc9) kódon, majd zöldre a javítással.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO 40068 lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; komment 40068 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (3. kör): a kapu csak a VÉGIG elolvasott `raw` levélre mondhat "tiszta"-t
+
+MikroB kötött elve ehhez a körhöz: a kapu KIZÁRÓLAG olyan `raw` levélre válaszolhat "tiszta"-val,
+amit VÉGIG el tudott olvasni; amit nem tudott végig elolvasni, azt TILTANI kell, sosem átengedni.
+Cybersec2 CYBERSEC NO-GO 40103 a 2. kör javítását (fent) 3 ponton törte: F-1, F-2, F-3 (mind
+MEDIUM, blokkoló).
+
+**F-1 -- JAVÍTVA:** a Gmail `drafts.create` saját, dokumentált `{"message": {"raw": ...}}`
+alakja még nem volt dekódolva -- a 2. kör csak a `requestBody.message.raw` alakot találta meg,
+a sima `message` mezőt pedig, ha dict volt, szó szerint szöveggé (`str(dict)`) alakította, ami
+base64-zajt auditált tiszta szövegként, és SOHA nem jutott el a benne lévő `raw` kereséséhez.
+Új `_find_raw_rfc822()` mindhárom alakot megkeresi (`raw`, `message.raw`,
+`requestBody.message.raw`); a `collect_mcp_body()` dict-értékű mezőt mostantól nem szöveggé
+alakítja.
+
+**F-2 -- JAVÍTVA (regresszió a 2. körhöz):** egy kézzel épített `raw`, amelynek fejsora (Subject,
+To megjelenítendő név) NYERS 8-bites UTF-8 bájtokat hordoz (nem RFC 2047 encoded-word), a 2. kör
+`compat32` elemzőjén összezavarodott szöveggé (surrogate-escape) dekódolt -- a valódi szöveg
+(benne az em dash-sel) elveszett. Az alap (javítás előtti) kapu ezt az "üres szöveg"
+fail-closed ágon TILTOTTA, a 2. kör ÁTENGEDTE. A `email.policy.default` policy-val futó elemzés
+mind az RFC 2047, mind a nyers 8-bites UTF-8 fejsort valós szöveggé dekódolja magától;
+`_decode_header_text()` csak akkor tilt, ha az eredmény U+FFFD (nem-dekódolható bájt jele)
+csere-karaktert tartalmaz.
+
+**F-3 -- JAVÍTVA:** három alak, ahol a kapu "tiszta"-t válaszolt, anélkül, hogy valóban VÉGIG
+elolvasta volna a levelet: (a) base64 testrész hossz-hibával (pár eltévedt karakter a padding
+után, vagy egy base64-négyes közepén megszakított `raw`) -- a `get_payload(decode=True)`
+csendben megtartja a dekódolhatatlan maradékot nyers bájtként, nem dob hibát; mostantól
+`base64.b64decode(..., validate=True)`-dal előre ellenőrzött; (b) `multipart/*` boundary
+paraméter nélkül -- ez nem `text/*`, tehát semmilyen rész nem auditálódott, a Subject viszont
+életben tartotta az "üres szöveg" fail-closed ágat, így átengedte; mostantól a `msg.defects`
+VAGY bármelyik rész saját `.defects`-je önmagában tilt; (c) egy rész hiba nélkül dekódolódik egy
+deklarált karakterkészlet (iso-8859-1/-2) szerint, de pont a C1-vezérlő-tartományba (U+0080-
+U+009F) esik -- ide esik a cp1252 em dash/idézőjel blokkja is; a dekódolás technikailag valódi,
+csak nem biztos, hogy a küldő ezt akarta, és ezt a kapu nem tudja eldönteni, tehát tilt. Egy
+ISMERETLEN Content-Transfer-Encoding is önmagában tilt (a `get_payload(decode=True)` egy
+ismeretlen CTE testét dekódolás NÉLKÜL adja vissza, nem hibával).
+
+Minden eset VALÓDI `email.mime.text.MIMEText`-tel vagy kézzel épített RFC822-bájtokkal épült
+teszt, plusz egy-egy mutáns a Cybersec2 által megnevezett három kódhelyre (`raw_ok` halottá
+téve, fejsor-audit ciklus kiürítve, rész-szintű olvashatatlan-jelzés figyelmen kívül hagyva) --
+mindegyik egy megnevezett tesztet pirosra vált. RED->GREEN igazolva a 93a18536-on minden új
+F-1/F-2/F-3 esetre, a "veszélyes Subject, tiszta body" kontroll kivételével (az már a 2. körön
+is zöld volt -- az RFC 2047 dekódolás ott is működött -- ez a teszt a fejsor-audit ÖNÁLLÓ
+ellenőrzését rögzíti, nem egy regressziót).
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 361/361 (volt 346, +15 új eset + mutáns-
+ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS --
+mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO 40103 lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; komment 40103 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (4. kör): beágyazott szöveg bejárása, minden `raw` auditálása, fejsor-paritás
+
+Cybersec2 CYBERSEC NO-GO (4. kör) a 3. kör saját javítását törte két ponton -- mindkettő
+REGRESSZIÓ a 3. körhöz --, plusz egy rés, amit a body-ág már lezárt, de a fejsor-ág nem.
+
+**F-1 (REGRESSZIÓ) -- JAVÍTVA:** a 3. kör `collect_mcp_body()`-ja egyszerűen KIHAGYOTT minden
+mezőt, amelynek értéke dict volt (hogy a `drafts.create` saját `{"message": {"raw": ...}}`
+borítékja ne menjen szövegként az auditba) -- ez viszont a dict EGY SZINTTEL BELÜL lévő valódi
+szöveget is csendben elvesztette (`{"body": {"text": <veszélyes>}}` vagy
+`{"message": {"text": <veszélyes>}}`), ha egy másik mező életben tartotta az összesített
+szöveget. A kihagyást `_collect_nested_strings()` váltja: egy korlátozott mélységű (4 szint)
+rekurzív bejárás, amely MINDEN string-levelet összegyűjt egy dict/list értékből, nem dob el
+semmit.
+
+**F-2 (REGRESSZIÓ) -- JAVÍTVA:** a `_find_raw_rfc822()` csak az ELSŐ `raw`-ot találta meg a
+három beágyazási alak közül -- egy hívás, amely egy helyen tiszta, egy MÁSIK helyen veszélyes
+`raw`-ot hordoz (`{"raw": tiszta, "message": {"raw": <em dash>}}`), a veszélyest átengedte,
+pontosan azt, amit a 3. kör saját kötött szabálya (40106) megtilt. `_find_all_raw_rfc822()`-re
+cserélve: MINDEN megtalált `raw`-ot dekódol és auditál, a legszigorúbb verdikt nyer.
+
+**F-3 -- JAVÍTVA:** a fejsor-ág (`_decode_header_text`) csak egy U+FFFD csere-karaktert
+keresett, így egy RFC 2047 encoded-word ISMERETLEN karakterkészlettel, amelynek tartalma
+csak ASCII (nincs hiba, nincs csere-karakter), "tisztának" dekódolódott, és egy iso-8859-1/-2
+encoded-word, amely a C1-vezérlő-tartományba esik (0x97, ahol a cp1252 em dash/idézőjel blokkja
+él), ugyanúgy átment, ahogy a body-ág ugyanezen bájtja a jelen kör ELŐTT átment volna. Az
+`_decode_header_text()` most `email.header.decode_header()`-rel dolgozik a nyers fejsor-
+értéken, amely minden encoded-word VALÓDI bájtjait és deklarált karakterkészletét adja vissza
+(vagy 'unknown-8bit'-et egy nyers 8-bites, nem encoded-word futásra -- ezt RFC 6532 szerint
+UTF-8-ként olvassuk): ismeretlen karakterkészlet-név (`codecs.lookup` hibát dob), a saját
+karakterkészlete szerint nem dekódolható bájtok, vagy egy dekódolt darab a C1-tartományban mind
+tilt, pontosan úgy, mint a body-ágon. Ez lehetővé tette az `email.policy.default` teljes
+elhagyását (a kézi fejsor-dekódolás mellett már nem kellett), vissza a sima `compat32`
+elemzőre.
+
+A valódi magyar levelek tovább mennek: tiszta iso-8859-2/cp1250/utf-8 body és egy tiszta
+iso-8859-2 Subject (valós ékezetes betűkkel, a C1-tartományon kívül) is átmegy.
+
+16 új teszt, mind valódi `MIMEText`/`email.header.Header` objektumból vagy kézzel épített
+RFC822-bájtokból, plusz 4 új mutáns, amely pontosan a NO-GO-ban megnevezett regressziókat és
+réseket célozza (dict-kihagyás visszaállítva, fejsor strict-dekódolás meglazítva, raw-keresés
+visszaállítva csak-az-elsőre, fejsor C1-ellenőrzés eltávolítva) -- mindegyik egy megnevezett
+tesztet vált pirosra. RED->GREEN igazolva az előző (ab5e2e78) kódon mind a 8 regresszió-
+reprodukcióra.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 377/377 (volt 361, +16 új eset + mutáns-
+ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS --
+mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (5. kör): a beágyazott-szöveg bejárás mélység-korlátja is tiltson, ne üresen térjen vissza
+
+Cybersec2 NO-GO a 4. kör Gate-SHA-ján (dcc24052): mindegyik 40163-tétel zárva, teljes
+kétirányú regressziós söpréssel minden kör mentén (0 engedélyezett->tiltott eset; 240 tiszta
+magyar `raw` levél, 0 hamis tiltás) -- egyetlen tétel maradt.
+
+**F-1 (REGRESSZIÓ) -- JAVÍTVA:** a `_collect_nested_strings()` a mélység-korlát elérésekor
+ÜRES listát (`[]`) adott vissza, így egy dict vagy list, amely egy sima mező (body/text/
+message/...) alatt 4 vagy több szinttel ágyazott be, némán eltűnt -- pontosan az a hiba, amit
+a 3. kör saját dict-kihagyása okozott, csak egy határral odébb. A kötött szabály (MikroB
+40106) szerint a kapu csak a VÉGIG elolvasott tartalomra mondhat "tiszta"-t; egy a korlát alatt
+olvasatlanul maradt ág ugyanaz a "nem tudtam végig elolvasni" eset, amire a `raw`-ág már
+tiltással válaszol, nem egy néma átengedés. A korlát-elérés ágát `[str(value)]`-re
+cseréltük (Cybersec2 saját mért változata, amely minden sort tilt, 377/377 zöld): Python saját
+`str()`/`repr()`-je a visszamaradó dict/list-et úgy írja ki, hogy a benne ágyazott veszélyes
+szöveg részszövegként megmarad -- a felismerés tehát nem attól függ, pontosan hol ér a korlát.
+
+4 új viselkedési teszt (dict/list 5 szinttel ágyazva, veszélyes és tiszta kontroll), plusz a
+korlát tényleges feloldott ÉRTÉKÉNEK közvetlen rögzítése (4, nem szélesítve) -- ez utóbbi a
+"kérdezd meg a feloldott értéket" elvet követi (guards-that-pin-behaviour 1. lépés), mert a
+korlát-elérés fail-closed `str(value)` ága miatt egy SZÉLESEBB korlát önmagában nem nyit újra
+hamis-engedélyt (a részszöveg-megőrzés bármely korlátnál megmarad), de visszanyitja a
+korlátlan-rekurzió kockázatát, amit a korlát éppen hivatott zárni. 2 új mutáns: egyik a
+korlát-elérés ágát visszaállítja `[]`-re (az 5-szintű beágyazás-teszteket pirosra váltja), a
+másik a korlátot 4-ről 40-re szélesíti (a közvetlen érték-rögzítő tesztet pirosra váltja).
+RED->GREEN igazolva az előző (dcc24052) kódon mind a dict, mind a list regresszió-reprodukcióra.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 385/385 (volt 377, +8 új eset), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS -- mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
 
 ## 2026-11-29 -- f3ecb2a7 6. kör: re-szinkron origin/develop-pel, merge-ütközés feloldása
 
