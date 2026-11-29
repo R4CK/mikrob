@@ -36351,3 +36351,55 @@ mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
 **Ki döntött:** backend3, Cybersec2 NO-GO 40103 lelete alapján (fix round, nem új termékdöntés).
 **Hivatkozás:** kártya f3ecb2a7; komment 40103 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
 `scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (4. kör): beágyazott szöveg bejárása, minden `raw` auditálása, fejsor-paritás
+
+Cybersec2 CYBERSEC NO-GO (4. kör) a 3. kör saját javítását törte két ponton -- mindkettő
+REGRESSZIÓ a 3. körhöz --, plusz egy rés, amit a body-ág már lezárt, de a fejsor-ág nem.
+
+**F-1 (REGRESSZIÓ) -- JAVÍTVA:** a 3. kör `collect_mcp_body()`-ja egyszerűen KIHAGYOTT minden
+mezőt, amelynek értéke dict volt (hogy a `drafts.create` saját `{"message": {"raw": ...}}`
+borítékja ne menjen szövegként az auditba) -- ez viszont a dict EGY SZINTTEL BELÜL lévő valódi
+szöveget is csendben elvesztette (`{"body": {"text": <veszélyes>}}` vagy
+`{"message": {"text": <veszélyes>}}`), ha egy másik mező életben tartotta az összesített
+szöveget. A kihagyást `_collect_nested_strings()` váltja: egy korlátozott mélységű (4 szint)
+rekurzív bejárás, amely MINDEN string-levelet összegyűjt egy dict/list értékből, nem dob el
+semmit.
+
+**F-2 (REGRESSZIÓ) -- JAVÍTVA:** a `_find_raw_rfc822()` csak az ELSŐ `raw`-ot találta meg a
+három beágyazási alak közül -- egy hívás, amely egy helyen tiszta, egy MÁSIK helyen veszélyes
+`raw`-ot hordoz (`{"raw": tiszta, "message": {"raw": <em dash>}}`), a veszélyest átengedte,
+pontosan azt, amit a 3. kör saját kötött szabálya (40106) megtilt. `_find_all_raw_rfc822()`-re
+cserélve: MINDEN megtalált `raw`-ot dekódol és auditál, a legszigorúbb verdikt nyer.
+
+**F-3 -- JAVÍTVA:** a fejsor-ág (`_decode_header_text`) csak egy U+FFFD csere-karaktert
+keresett, így egy RFC 2047 encoded-word ISMERETLEN karakterkészlettel, amelynek tartalma
+csak ASCII (nincs hiba, nincs csere-karakter), "tisztának" dekódolódott, és egy iso-8859-1/-2
+encoded-word, amely a C1-vezérlő-tartományba esik (0x97, ahol a cp1252 em dash/idézőjel blokkja
+él), ugyanúgy átment, ahogy a body-ág ugyanezen bájtja a jelen kör ELŐTT átment volna. Az
+`_decode_header_text()` most `email.header.decode_header()`-rel dolgozik a nyers fejsor-
+értéken, amely minden encoded-word VALÓDI bájtjait és deklarált karakterkészletét adja vissza
+(vagy 'unknown-8bit'-et egy nyers 8-bites, nem encoded-word futásra -- ezt RFC 6532 szerint
+UTF-8-ként olvassuk): ismeretlen karakterkészlet-név (`codecs.lookup` hibát dob), a saját
+karakterkészlete szerint nem dekódolható bájtok, vagy egy dekódolt darab a C1-tartományban mind
+tilt, pontosan úgy, mint a body-ágon. Ez lehetővé tette az `email.policy.default` teljes
+elhagyását (a kézi fejsor-dekódolás mellett már nem kellett), vissza a sima `compat32`
+elemzőre.
+
+A valódi magyar levelek tovább mennek: tiszta iso-8859-2/cp1250/utf-8 body és egy tiszta
+iso-8859-2 Subject (valós ékezetes betűkkel, a C1-tartományon kívül) is átmegy.
+
+16 új teszt, mind valódi `MIMEText`/`email.header.Header` objektumból vagy kézzel épített
+RFC822-bájtokból, plusz 4 új mutáns, amely pontosan a NO-GO-ban megnevezett regressziókat és
+réseket célozza (dict-kihagyás visszaállítva, fejsor strict-dekódolás meglazítva, raw-keresés
+visszaállítva csak-az-elsőre, fejsor C1-ellenőrzés eltávolítva) -- mindegyik egy megnevezett
+tesztet vált pirosra. RED->GREEN igazolva az előző (ab5e2e78) kódon mind a 8 regresszió-
+reprodukcióra.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 377/377 (volt 361, +16 új eset + mutáns-
+ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS --
+mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
