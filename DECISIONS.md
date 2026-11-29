@@ -36419,3 +36419,45 @@ fájlt, sem az ő korábbi gate-elésük területét nem érinti).
 
 **Hivatkozás:** kártya 1535f7f9 (FÁZIS e5c46e87), CYBERED NO-GO 40064, Gate-SHA
 1c8d6d1e9d50c81dade027ad5a18dc36098ee6c7.
+
+## 2026-11-29 -- Upstream-szinkron hullám 29-31/1: 100 commit (f98b44b00..2b33c4107) mergelve
+
+A kártya a9417631 (MikroB dispatch 26370, Peti-jóváhagyás 14906, szülő FÁZIS ef5c55b9) az
+upstream fork 100 commitját (f98b44b00..2b33c4107) hozta be a `card/a9417631` ágra, develop-ról
+ágazva. 51 fájl ütközött a klasszikus git-merge szerint; ezeket a `src/fork-upstream/
+acknowledged-conflicts.ts` precedens-rendszer szerint oldottuk fel. További 7 fájl NEM jelzett
+szöveges ütközést, de a sima auto-merge után típushibás vagy elavult teszt-elvárást tartalmazott
+-- ezeket is javítottuk, mielőtt a teljes `tsc --noEmit -p tsconfig.json` tisztán futott (0 hiba).
+
+**Miért:** a kódminőségi 7. elv (eltűnő/gyengülő teszt = FAIL) miatt a merge során KIFEJEZETTEN
+tilos volt fork-saját tesztet elveszteni (lásd a kártya 1535f7f9 fenti bejegyzését ugyanerről a
+hibaosztályról -- "Koteg 28 lost 93 cases this way" a standing lecke). Egy fájlonkénti átvizsgálás
+(nem csak a `git merge` zöld kimenete) erősítette meg, hogy minden fork-saját eset megmaradt.
+
+Három, a sima konfliktus-feloldáson túli javítás:
+- `routes/agents.ts`: a 9a2fd3f7 kártya async `Promise.all` fan-out megoldása
+  (`listAgentSummaries`/`getAgentSummary`) nem fér bele a `withTmuxBatch` szinkron-only
+  szerződésébe -- az async verziót tartottuk meg (nem `withTmuxBatch`-be csomagolva), a
+  `agents-route-tmux-spawns.test.ts` frissítve a megváltozott (több tmux-hívás, nem-blokkoló
+  event-loop) viselkedésre.
+- `context-guard-runner.ts`: visszavontuk az upstream `startResumeDelivery` azonnali-kézbesítés
+  push-ciklusát, amit ez a fork szándékosan sosem vett át.
+- `agent-scaffold.ts`: töröltük egy duplikált üzenet-lezáró blokk elavult, nyers-curl-receptes
+  másolatát, megtartva a script-receptes (`(name, strict)` szignatúrájú, MAIN_AGENT_ID-re no-op)
+  másolatot.
+
+**Ellenőrzés:** teljes `fleet-test.sh` futás (nem scopeolt, a 7c79badc kártya lecke szerint --
+"Upstream sync needs full fleet-test before gate") a Gate-SHA `41667aac8ff8bb7c370b5111119516b1c73120e8`-en: 1515/1518 teszt-fájl zöld (3 skip), 54141/54302 teszt zöld (161 skip), EXIT=0.
+lint-ratchet: 2 szabály javult, egy sem romlott, alapvonal tartja. Két korábbi futási kísérlet a
+megosztott lock-on timeoutolt (EXIT=3, más futás foglalta) -- nem kerülgettük, újra sorba álltunk.
+
+BINDING trust-boundary újraszámolás (teljes sweep, komment 40260): 50/100 commit jelölve, szemben
+a manifeszt 18/100-ával -- a gate-kör (QA + Cybersec/WhiteHat + Cybered) ezt a 50-es listát
+fedje, ne csak a manifeszt 18-át.
+
+**Ki döntött:** backend2 (merge + konfliktusfeloldás + fleet-test), gate: folyamatban (QA +
+Cybersec/WhiteHat + Cybered, a 50-commit trust-boundary listára szűkítve). Landolás NEM
+backend2-től -- a dispatch (26370) kifejezetten kizárja.
+
+**Hivatkozás:** kártya a9417631 (FÁZIS ef5c55b9), REVIEW komment 40543, trust-boundary komment
+40260, Gate-SHA 41667aac8ff8bb7c370b5111119516b1c73120e8.
