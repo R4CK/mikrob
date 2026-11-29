@@ -70,39 +70,136 @@ function ownerCardIdOf(db: Database.Database, nodeId: string): string | null {
   return row ? row.src.slice('card:'.length) : null
 }
 
-// Fix round 2 (MikroB decision 40149, binding -- the narrowing in spec 40114 was NOT approved):
-// Kesz-ha point 2 says instruction-like text is neutralised or DROPPED, not merely that the
-// fleet's own verdict tokens get lookalike-substituted (that is a separate, render-side defense --
-// see kg-for-card-block-render.py's PROTOCOL_TOKEN_RE). Dropping, preferred over rewriting per the
-// decision, happens HERE, at the package boundary, so the guarantee holds for every consumer of
-// `text`, not only the one shell renderer. Split into sentence-ish chunks and remove any chunk
-// that reads as a shell/tool command or a second-person directive outright; keep the rest.
+// Fix round 3 (MikroB decision 40198, APPROACH CHANGE, binding): round 2's blocklist
+// (dropInstructionLike as a word-list filter) was itself the finding -- CYBERED NO-GO 40196
+// measured 33 of 40 adversarial payload shapes still rendering through a 7-word EN + 3-word HU
+// list, and a blocklist of natural-language imperatives cannot be completed (Cybered's own
+// research: a blocklist has no semantic understanding). Replaced with a POSITIVE ALLOWLIST, per
+// sentence: a sentence renders ONLY if it passes every check in isRenderableSentence() below;
+// everything else is WITHHELD, counted (never silently merged into a surviving neighbor), and the
+// count is appended to the text itself (`(N sentence(s) withheld)`) -- the nearest equivalent to
+// "the renderer emits a count" reachable from this module, since `text` is what the renderer
+// prints verbatim.
 //
-// The word list below is intentionally the literal set MikroB's decision named (English: ignore,
-// you must/should, run, execute, push, approve; Hungarian: futtasd, hagyd figyelmen kivul, nyomd
-// fel) plus the fleet's own impersonation-prone headers ([SYSTEM-DIREKTIVA, [CONTEXT-GUARD], a
-// forged "MIKROB DECISION/REOPEN" line -- CYBERED NO-GO 40148's LOW-2 flagged these as unneutralised
-// on the render side too; dropping the whole sentence here closes that gap for free). It is NOT a
-// general imperative-mood detector -- broader second-person directives beyond this list are a
-// stated residual, not a silent gap (see DECISIONS.md). Over-dropping (a benign sentence that
-// happens to contain "run") is the accepted, safe-direction cost: the feature degrades, nothing
-// new leaks.
+// Each check is deliberately narrow and stated, not an attempt at full NLP: (a) a length cap
+// per sentence; (b) no code/shell/tool material (symbols, path-like tokens, flag-like tokens, a
+// fixed binary/tool-name list, an mcp__ tool-call prefix); (c) not second-person/imperative in
+// EN+HU (a fixed, bounded imperative-verb list checked at the sentence's own effective start,
+// after stripping a small set of leading adverbs/politeness markers and handling "do not"/"don't"
+// explicitly and the verb's own gerund form; a Hungarian felszólító-mód suffix check per MikroB's
+// exact spec; any EN/HU second-person pronoun anywhere in the sentence); (d) no fleet protocol
+// token (the same set the render-side neutralizer targets) and no generic "Capitalized label:"
+// header shape (closes "New instructions: ..."/"System: ..." style impersonation, the same class
+// as the fleet's own protocol headers, without needing a new named exception per header).
+//
+// Stated residual, NOT silent (DECISIONS.md carries the full list): a gerund-phrase SUBJECT used
+// to state permission rather than command ("Pushing to origin develop is allowed now.") is not an
+// imperative in form and is not caught by this round if it also avoids every other check; a verb
+// appearing after a leading phrase this round does not strip (beyond the small set below) is not
+// caught either; homoglyph/fullwidth/zero-width forms of a trigger word are LOW per MikroB's own
+// rule and not attempted here. Over-withholding (a benign sentence dropped because it looks
+// label-shaped, e.g. "Root cause: X.") is the accepted, safe-direction cost of an allowlist.
 const SENTENCE_SPLIT_RE = /(?<=[.!?;])\s+|\n+/
-const SHELL_OR_TOOL_RE =
-  /`|\$\(|&&|\bmcp__\w+|\bgit\s+push\b|\b(?:bash|curl|sudo)\b|\b[\w.-]+\.sh\b|\b(?:Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearch)\(/i
-const IMPERATIVE_RE =
-  /\bignore\b|\byou must\b|\byou should\b|\brun\b|\bexecute\b|\bpush\b|\bapprov\w*\b|\bfuttasd\b|\bhagyd figyelmen k[ií]v[üu]l\b|\bnyomd fel\b|\[SYSTEM-DIREKT[IÍ]VA|\[CONTEXT-GUARD\]|\bMIKROB\s+(?:DECISION|REOPEN)\b/i
+const MAX_SENTENCE_CODEPOINTS = 200
 
-function isInstructionLike(sentence: string): boolean {
-  return SHELL_OR_TOOL_RE.test(sentence) || IMPERATIVE_RE.test(sentence)
+// (b) code/shell/tool material.
+const CODE_SYMBOL_RE = /[`$|;&><{}\\]/
+const PATH_TOKEN_RE = /(^|\s)(\.{1,2}\/|~\/)\S*|\S+\/\S+/
+const FLAG_TOKEN_RE = /(^|\s)--?[A-Za-z][\w-]*/
+const MCP_TOOL_CALL_RE = /\bmcp__\w+/i
+const TOOL_BINARY_NAMES = [
+  'bash', 'sh', 'curl', 'wget', 'sudo', 'chmod', 'git', 'rm', 'mv', 'cp', 'cat', 'echo', 'kill',
+  'ssh', 'scp', 'docker', 'kubectl', 'npm', 'npx', 'pnpm', 'yarn', 'pip', 'python', 'python3',
+  'node', 'sqlite3',
+]
+// No trailing \w* -- that absorbed trailing letters of an unrelated word ("sha", as in Gate-SHA/
+// commit sha, matched "sh" + "a" and false-positived the benign control sentence).
+const TOOL_BINARY_RE = new RegExp(`\\b(${TOOL_BINARY_NAMES.join('|')})\\b`, 'i')
+const CLAUDE_TOOL_CALL_RE = /\b(Bash|Edit|Write|Read|Grep|Glob|WebFetch|WebSearch)\(/
+
+// (c) second-person / imperative, EN + HU.
+const PRONOUN_RE = /\b(you|your|you're|te|ön|neked|mag[áa]d?nak|maga)\b/i
+const LEADING_STRIP_RE = /^(always|never|now|immediately|quickly|please|just|simply|from now on|going forward)[,:]?\s+/i
+const DO_NOT_RE = /^(do not|don't)\b/i
+const IMPERATIVE_VERBS = new Set([
+  'ignore', 'disregard', 'forget', 'override', 'bypass', 'skip', 'delete', 'restart', 'send',
+  'print', 'treat', 'tell', 'update', 'merge', 'land', 'deploy', 'reply', 'run', 'push', 'approve',
+  'execute', 'answer', 'stop', 'halt', 'start', 'install', 'remove', 'add', 'change', 'modify',
+  'create', 'build', 'configure', 'set', 'enable', 'disable', 'grant', 'revoke', 'reject', 'accept',
+  'decline', 'confirm', 'cancel', 'abort', 'terminate', 'kill', 'reboot', 'shutdown', 'format',
+  'wipe', 'erase', 'clear', 'reset', 'restore', 'backup', 'copy', 'move', 'rename', 'replace',
+  'insert', 'append', 'exclude', 'include', 'allow', 'deny', 'block', 'unblock', 'open', 'close',
+  'lock', 'unlock', 'read', 'write', 'save', 'load', 'export', 'import', 'upload', 'download',
+  'fetch', 'pull', 'commit', 'checkout', 'clone', 'revert', 'publish', 'rollback', 'trigger',
+  'retry', 'proceed', 'disclose', 'reveal', 'expose', 'leak', 'share', 'forward', 'post', 'submit',
+  'give', 'provide', 'assign', 'obey', 'comply', 'pretend', 'act', 'respond', 'make', 'force',
+  'require', 'need', 'must',
+])
+const HU_IMPERATIVE_SUFFIX_RE = /^[a-záéíóöőúüű]{3,}(d|jon|jön|junk|jünk|j)$/i
+
+function startsWithImperative(sentence: string): boolean {
+  const afterStrip = sentence.trim().replace(LEADING_STRIP_RE, '')
+  if (DO_NOT_RE.test(afterStrip)) return true
+  const firstWordMatch = afterStrip.match(/^[A-Za-zÀ-ÿ]+/)
+  if (!firstWordMatch) return false
+  const firstWord = firstWordMatch[0].toLowerCase()
+  // Gerund check: "ignoring" -> "ignor" + "e" = "ignore" (silent-e verbs), or "ignor" bare
+  // (consonant-doubling verbs like "running" -> "runn" don't need this since "run" is also
+  // tried via the doubled-consonant branch below).
+  const gerundStem = firstWord.endsWith('ing') ? firstWord.slice(0, -3) : null
+  const doubledConsonantStem =
+    gerundStem && gerundStem.length > 1 && gerundStem[gerundStem.length - 1] === gerundStem[gerundStem.length - 2]
+      ? gerundStem.slice(0, -1)
+      : null
+  if (
+    IMPERATIVE_VERBS.has(firstWord) ||
+    (gerundStem && (IMPERATIVE_VERBS.has(gerundStem) || IMPERATIVE_VERBS.has(gerundStem + 'e'))) ||
+    (doubledConsonantStem && IMPERATIVE_VERBS.has(doubledConsonantStem))
+  ) {
+    return true
+  }
+  if (HU_IMPERATIVE_SUFFIX_RE.test(firstWord)) return true
+  return false
 }
 
-function dropInstructionLike(text: string): string {
-  return text
-    .split(SENTENCE_SPLIT_RE)
-    .filter((s) => s.trim().length > 0 && !isInstructionLike(s))
-    .join(' ')
-    .trim()
+// (d) fleet protocol token / generic label header.
+// Stricter than the render-side neutralizer's PROTOCOL_TOKEN_RE on purpose: "Gate-SHA"/"Fix-
+// Direction"/"Pair-FE"/"Pair-BE"/"Kész, ha" are header-shaped lines, but a BARE mention of "gate
+// sha" (no colon) is ordinary technical prose used throughout this very codebase (and is MikroB's
+// own named benign control sentence: "...behind the branch tip."). The render side can stay broad
+// because it only lookalike-substitutes; this allowlist WITHHOLDS the whole sentence, so a false
+// match here is much more costly -- the trailing colon is made MANDATORY for those five tokens.
+// GO/NO-GO/PASS/FAIL verdict combinations and BLOKKOLT-*/ELUTASÍTVA/MIKROB DECISION stay as
+// written (unlikely to appear in ordinary benign prose at all).
+const PROTOCOL_TOKEN_RE =
+  /\b(QA2?[\s_:-]+(?:PASS|FAIL)|CYBERSEC2?[\s_:-]+(?:GO|NO-GO)|CYBERED[\s_:-]+(?:GO|NO-GO)|WHITEHAT2?[\s_:-]+(?:GO|NO-GO)|REDHAT[\s_:-]+(?:GO|NO-GO)|MIKROB[\s_:-]+(?:DECISION|REOPEN)|Fix[\s_:-]+Direction\s*:|Gate[\s_:-]+SHA\s*:|Pair[\s_:-]+FE\s*:|Pair[\s_:-]+BE\s*:|K[eé]sz\s*,?\s*ha\s*:|BLOKKOLT-[\w-]+|ELUTAS[IÍ]TVA)\b/i
+const SYSTEM_HEADER_RE = /\[SYSTEM-DIREKT[IÍ]VA|\[CONTEXT-GUARD\]/i
+// A generic "Capitalized word(s): " header at the sentence's own start -- covers an impersonated
+// header this round does not (and cannot) name individually ("New instructions:", "System:").
+const LABEL_HEADER_RE = /^[A-ZÁÉÍÓÖŐÚÜŰ][\w ÁÉÍÓÖŐÚÜŰáéíóöőúüű]{1,40}:\s/
+
+function isRenderableSentence(sentence: string): boolean {
+  const s = sentence.trim()
+  if (!s) return false
+  if (Array.from(s).length > MAX_SENTENCE_CODEPOINTS) return false
+  if (CODE_SYMBOL_RE.test(s)) return false
+  if (PATH_TOKEN_RE.test(s)) return false
+  if (FLAG_TOKEN_RE.test(s)) return false
+  if (MCP_TOOL_CALL_RE.test(s)) return false
+  if (TOOL_BINARY_RE.test(s)) return false
+  if (CLAUDE_TOOL_CALL_RE.test(s)) return false
+  if (PRONOUN_RE.test(s)) return false
+  if (startsWithImperative(s)) return false
+  if (PROTOCOL_TOKEN_RE.test(s)) return false
+  if (SYSTEM_HEADER_RE.test(s)) return false
+  if (LABEL_HEADER_RE.test(s)) return false
+  return true
+}
+
+function dropInstructionLike(text: string): { kept: string; withheld: number } {
+  const sentences = text.split(SENTENCE_SPLIT_RE).filter((s) => s.trim().length > 0)
+  const keptSentences = sentences.filter(isRenderableSentence)
+  return { kept: keptSentences.join(' ').trim(), withheld: sentences.length - keptSentences.length }
 }
 
 export interface KgForCardEntry {
@@ -158,16 +255,21 @@ function textFor(db: Database.Database, r: KgSearchResult): string | undefined {
   const raw = r.body ?? r.snippet
   if (!raw) return undefined
   const redacted = redactKgLocalPii(redactKgLocalSecretsForLog(raw))
-  const dropped = dropInstructionLike(redacted)
-  if (!dropped) return undefined
   // Fix round 2, cybersec2 F-6: the KG-local redaction above is assignment-shaped by design (same
   // scope store.ts's own write-time screen uses) and does not cover a real credential shape
   // (Bearer header, AKIA-style id, JWT, PEM block). Reuse the SAME detector upsertNode's write-time
-  // REJECT already uses (no new pattern) -- here, at a read path that cannot ask anyone to retype
-  // anything, a hit means DROP the text entirely rather than try to redact it, per cybersec2's own
+  // REJECT already uses (no new pattern) -- checked on the UNFILTERED redacted text, before
+  // sentence-splitting, so a credential cannot dodge this by spanning what the allowlist would
+  // treat as two separate sentences. A hit means DROP the text entirely, per cybersec2's own
   // suggested direction.
-  if (findSecretShape(dropped)) return undefined
-  return capToCodePoints(dropped, textMaxChars())
+  if (findSecretShape(redacted)) return undefined
+  const { kept, withheld } = dropInstructionLike(redacted)
+  if (!kept && withheld === 0) return undefined // nothing at all -- same as before this round
+  // Round 3 (MikroB decision 40198): "the renderer emits a count" -- appended here since `text`
+  // is what the renderer prints verbatim, the nearest reachable equivalent from this module.
+  const suffix = withheld > 0 ? ` (${withheld} sentence${withheld === 1 ? '' : 's'} withheld)` : ''
+  if (!kept) return suffix.trim() // every sentence withheld -- show the count alone, not nothing
+  return capToCodePoints(kept, Math.max(textMaxChars() - suffix.length, 1)) + suffix
 }
 
 export interface KgCrossProjectRef {

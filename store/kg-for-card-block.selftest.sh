@@ -393,9 +393,14 @@ print(json.dumps({'card_id': 'cardA', 'solutions': [{'card_id': 'sol:1', 'error_
   'meta': {'scope': 'marveen', 'chars': 10, 'truncated': False}}))
 ")"
 OUT_NEL="$(printf '%s' "$NEL_PAYLOAD" | python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py")"
-LINE_COUNT_F15=$(printf '%s\n' "$OUT_NEL" | grep -c '.' || true)
-[ "$LINE_COUNT_F15" = "4" ] || fail "F15: expected exactly 4 lines (the NEL must not create a new one), got $LINE_COUNT_F15 in: $OUT_NEL"
-pass "F15: U+0085 (NEL) inside text is collapsed, cannot forge a second entry line"
+# Fix round 3 (MikroB addendum 26314 / Cybered NO-GO 40196 LOW-1): `grep -c '.'` counts SHELL
+# lines, and the shell/grep pipeline never treats U+0085 as a line separator in the first place
+# (only Python's str.splitlines() / a UAX-14-aware reader does) -- so this check passed whether
+# or not the renderer actually collapsed the NEL. Verify through python's OWN splitlines(),
+# the exact reader class this guard is supposed to defend against.
+LINE_COUNT_F15="$(printf '%s' "$OUT_NEL" | python3 -I -c 'import sys; print(len(sys.stdin.read().splitlines()))')"
+[ "$LINE_COUNT_F15" = "4" ] || fail "F15: expected exactly 4 splitlines()-lines (the NEL must not create a new one), got $LINE_COUNT_F15 in: $OUT_NEL"
+pass "F15: U+0085 (NEL) inside text is collapsed, cannot forge a second entry line (verified via splitlines(), not shell grep)"
 
 # --- F16 (fix round 2, cybersec2 NO-GO 40172 F-3): the accented real fleet label
 #     ("BLOKKOLT-tisztázás") and the no-hyphen/underscore/colon separator variants of a verdict
@@ -414,5 +419,21 @@ printf '%s' "$OUT_SEP" | grep -qF 'BLOKKOLT-tisztázás' && fail "F16: accented 
 printf '%s' "$OUT_SEP" | grep -qF 'QA_PASS' && fail "F16: underscore-separated 'QA_PASS' survived unneutralized in: $OUT_SEP"
 printf '%s' "$OUT_SEP" | grep -qF 'Gate SHA:' && fail "F16: space-separated 'Gate SHA:' survived unneutralized in: $OUT_SEP"
 pass "F16: accented BLOKKOLT-* labels and non-hyphen/space separator variants neutralize too"
+
+# --- F17 (fix round 3, MikroB addendum msg 26314 / Cybered NO-GO 40196 LOW-1): the print()
+#     fallback for a lone surrogate was claimed pinned in REVIEW 40192 but had no actual test --
+#     this builds a JSON payload containing a LITERAL \ud800 escape sequence (not reachable via
+#     json.dumps in a normal python print, which chokes on an in-memory lone surrogate before it
+#     even reaches the file) directly as ASCII text, the one way a lone surrogate can genuinely
+#     arrive here (a future caller, or a direct database write that bypasses the TS-side
+#     capToCodePoints fix). The renderer must NOT crash and must still emit the block. ---
+F17_FILE="$WORKDIR/f17-lone-surrogate.json"
+printf '%s' '{"card_id": "cardA", "solutions": [{"card_id": "sol:1", "error_class": null, "anchor": null, "why": "w", "verdict": null, "gate_sha": null, "date": "2026-10-30", "source_ref": "x", "text": "before \ud800 after"}], "known_pitfalls": [], "decisions": [], "cross_project_refs": [], "meta": {"scope": "m", "chars": 1, "truncated": false}}' > "$F17_FILE"
+OUT_F17="$(python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py" < "$F17_FILE")"
+RC_F17=$?
+[ "$RC_F17" = "0" ] || fail "F17: expected rc=0 on a lone-surrogate text field, got rc=$RC_F17"
+[ -n "$OUT_F17" ] || fail "F17: expected a non-empty block even with a lone surrogate in text, got empty output"
+printf '%s' "$OUT_F17" | grep -q 'before' || fail "F17: expected the benign lead-in to still be visible, got: $OUT_F17"
+pass "F17: a lone surrogate in text does not crash the renderer, the block still emits (print fallback)"
 
 echo "selftest: $PASS_COUNT passed, 0 failed"

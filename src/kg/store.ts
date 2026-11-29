@@ -786,25 +786,23 @@ export function upsertNode(db: Database.Database, input: KgNodeInput): void {
       ).run(input.id, 'import_reactivation_blocked', input.extractor, existing!.status, requestedStatus, now)
     }
 
-    // Fix round 2 (MikroB decision 40149, binding point 4; Cybered NO-GO 40148 INFO-2): a caller
-    // that OMITS `status` falls through to the 'active' default above even on an UPDATE -- so a
-    // re-upsert of an EXISTING, already-'active' node that changes its body/snippet silently kept
-    // (or re-defaulted to) 'active' with no fresh verification at all. capture-pipeline.ts always
-    // passes `status` explicitly on every write (its own AGREE+done+gate_sha decision for THIS
-    // run), so this cannot fire for it; it only catches the omitted-status path. Scoped to
+    // Fix round 2 (MikroB decision 40149, binding point 4) + round 3 (MikroB decision 40198,
+    // generalized after Cybered NO-GO 40196 B-2): a caller that OMITS `status` used to fall
+    // through to the 'active' default above even on an UPDATE -- round 2 only fixed this for an
+    // EXISTING, already-'active' node. Cybered 40196 found the other half: a DRAFT or STALE node
+    // re-upserted without a status (same body, or a changed body) silently became ACTIVE too --
+    // the same silent re-activation, from a different starting state. Generalized: for ANY
+    // existing row where the caller omits `status`, the result is NEVER re-defaulted to 'active'
+    // -- it is either 'draft' (the body/snippet actually changed, no fresh verification) or
+    // whatever the existing row's status already was (content unchanged, nothing to reconfirm).
+    // capture-pipeline.ts always passes `status` explicitly on every write (its own
+    // AGREE+done+gate_sha decision for THIS run), so this never fires for it. Scoped to
     // body/snippet only (not title) so a title-only re-import of an unrelated reference/card node
     // (no body ever set) is unaffected -- see "does NOT audit when the node was never archived"
-    // below, which relies on exactly that. Reset out of 'active' rather than re-verify here
-    // (re-verification needs the caller's own closure context, which this module does not have) --
-    // the next real capture/import run re-confirms it if it's still true.
-    if (
-      !isProtected &&
-      input.status === undefined &&
-      existing !== undefined &&
-      existing.status === 'active' &&
-      ((body ?? null) !== (existing.body ?? null) || (snippet ?? null) !== (existing.snippet ?? null))
-    ) {
-      finalStatus = 'draft'
+    // below, which relies on exactly that.
+    if (!isProtected && input.status === undefined && existing !== undefined) {
+      const contentChanged = (body ?? null) !== (existing.body ?? null) || (snippet ?? null) !== (existing.snippet ?? null)
+      finalStatus = contentChanged ? 'draft' : existing.status
     }
 
     textChanged =

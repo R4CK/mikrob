@@ -606,6 +606,73 @@ describe('kg store CRUD', () => {
     db.close()
   })
 
+  // Fix round 3 (MikroB decision 40198; Cybered NO-GO 40196 B-2): round 2's demotion rule only
+  // fired when the EXISTING status was 'active' -- a draft or stale node re-upserted without a
+  // status still fell through to the 'active' default, the other half of the same silent
+  // re-activation. Generalized: a status-less re-upsert of ANY existing row now resets to
+  // 'draft' only when the content changed, and otherwise keeps whatever status the row already
+  // had (never re-defaults to 'active').
+  it('upsertNode does NOT silently activate a draft node on a status-less re-upsert with the SAME body (PR2d)', () => {
+    const db = new Database(':memory:')
+    migrate(db)
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'unconfirmed draft body',
+      status: 'draft', source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'unconfirmed draft body',
+      source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual', // status deliberately omitted
+    })
+    expect(getNode(db, 'sol:1')?.status).toBe('draft')
+    db.close()
+  })
+
+  it('upsertNode does NOT silently activate a draft node on a status-less re-upsert with a CHANGED body (PR2d2)', () => {
+    const db = new Database(':memory:')
+    migrate(db)
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'original draft body',
+      status: 'draft', source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'DIFFERENT draft body',
+      source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    expect(getNode(db, 'sol:1')?.status).toBe('draft')
+    expect(getNode(db, 'sol:1')?.body).toBe('DIFFERENT draft body')
+    db.close()
+  })
+
+  it('upsertNode does NOT silently activate a stale node on a status-less re-upsert with a changed body (PR2e)', () => {
+    const db = new Database(':memory:')
+    migrate(db)
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'stale body',
+      status: 'stale', source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'changed stale body',
+      source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    expect(getNode(db, 'sol:1')?.status).toBe('draft') // content changed -> draft, not re-activated
+    db.close()
+  })
+
+  it('upsertNode keeps a stale node stale on a status-less re-upsert with the SAME body (no re-activation, no demotion)', () => {
+    const db = new Database(':memory:')
+    migrate(db)
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'stale body',
+      status: 'stale', source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'stale body',
+      source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    expect(getNode(db, 'sol:1')?.status).toBe('stale')
+    db.close()
+  })
+
   it('upsertNode on a re-import does NOT audit when the node was never archived', () => {
     const db = new Database(':memory:')
     migrate(db)
