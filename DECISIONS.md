@@ -36513,3 +36513,50 @@ token-számláló stb.), amiket nem ez a kártya okozott.
 **Hivatkozás:** kártya 133a9ec2 (szülő `f1e33cfb`, Pair-BE 954a6a93); `web/app-llm-route.js`,
 `web/app-page-switch.js`, `web/app-llm-chain.js`, `web/index.html`,
 `tests/browser/llmroute133a9ec2.spec.ts`.
+
+## 2026-11-29 -- Kártya 133a9ec2 fix-kör: QA2 FAIL 40421 (fork-overlay duplikáció) javítva
+
+QA2 FAIL (komment 40421, Gate-SHA `e2e708b76`) azt találta, hogy a kártya `c065325a7` lineage-e
+(2026-11-23-i branch, item 5) egy ELAVULT `a334670a1`-előtti pontból ágazott el -- régebbi, mint a
+`2d70d936d` (kártya `ee132dfc`, "fork-overlay pilot item 2") split-commit, ami a `providers.*`/
+`localLlm.*` i18n-kulcsokat kiszervezte `en.js`/`hu.js`-ből `fork-en.js`/`fork-hu.js`-be (hogy a
+bázis lang-fájlok tiszták maradjanak az upstream mergehez). A `6f945c73f` merge-commit ezt a régi,
+osztatlan tartalmat 3-way merge-ként ÚJ tartalomnak látta, és szó szerint visszahozta `en.js`/
+`hu.js`-be (354 kulcs duplikálva a `fork-*`-tal).
+
+**Saját vizsgálat, QA2-n túlmenően:** QA2 csak az első (`providers.*`/`localLlm.*`, 608-968. sor)
+blokkot nevezte meg. Teljes `git diff --stat a334670a1` átvizsgálással találtam egy MÁSODIK,
+ugyanabból az elavult merge-ből eredő duplikált blokkot (`overview.llmToday.*` egy része,
+`overview.spectrum.*`, `overview.cost.*`, `overview.gemini.*`/`geminiCalls.*`, `llmMon.*`,
+`overview.llmDist.*` -- további 150 kulcs), amit a `lang-overlay-pilot-zero-drift.test.ts` NEM vett
+észre (a teszt csak a MERGELT végeredményt nézi a fagyott snapshot ellen, és mivel a duplikált
+tartalom byte-azonos az eredeti `fork-*` értékekkel, az `Object.assign`-overlay ugyanazt az értéket
+írja felül -- a teszt saját dokumentáció-megjegyzése túlígéri a lefedettséget ebben a konkrét
+esetben).
+
+**Javítás (Fix-Direction szerint):** mind a két blokkot kivettem `en.js`/`hu.js`-ből. Két kulcs
+VALÓDI ÚJ tartalom volt ebben a tartományban, nem duplikátum: `localLlm.offload.chain_summary` (az
+5. tétel saját kulcsa) és a `llmRoute.*`/`llmLedger.cost_estimate`/`overview.llmToday.chain_calls`
+csoport (ez a kártya 3. tételének saját kulcsai) -- ezeket a `providers.*`/`localLlm.*`/
+`overview.llmToday.*` testvér-kulcsaikkal KONZISZTENSEN `fork-en.js`/`fork-hu.js`-be helyeztem át
+(nem a bázis `en.js`/`hu.js`-be, ahova eredetileg -- a build eredeti elhelyezési hibája volt, nem
+csak a merge okozta: a `nav.llmLedger`/`llmLedger.title`/`llmLedger.tab.*` testvér-kulcsok már
+helyesen `fork-*`-ban voltak).
+
+**Mérés (saját ellenőrzés, 32 átfedő kulcs maradt `en.js`/`fork-en.js` között, de ezek MIND
+bizonyítottan a `a334670a1` bázison is megvoltak -- `git show a334670a1:web/lang/en.js` vs
+`fork-en.js` kulcshalmaz-metszet, 32, pontosan egyező lista -- tehát a kártyától független,
+előzetes állapot, nem ebben a körben javítandó). A javítás utáni `git diff --stat a334670a1` a
+`en.js`/`hu.js`-re NULLA (0 insertions/0 deletions), `fork-en.js`/`fork-hu.js`-re +34/-6 mindkettőn.
+
+Tesztek (sha-ra még nem commitolt munkafa, a tényleges Gate-SHA a következő commité): saját cwd-ből
+futtatva (nem `--root`, az ENOENT-eket az okozta) `lang-overlay-pilot-zero-drift.test.ts` +
+`fork-upstream-drift-check.test.ts` + `fork-upstream-conflict-guard.test.ts` + `lang-parity.test.ts`
++ `llm-chain-module.test.ts` + `bridge-pairing-i18n.test.ts` + `brand-completeness.test.ts` +
+`freellm-error-section-visibility.test.ts`: 8 fájl, 129/129 zöld. `npx tsc --noEmit -p .`: tiszta.
+`tests/browser/llmroute133a9ec2.spec.ts` (Playwright, saját statikus harness): 10/10 zöld.
+
+**Ki döntött:** fron-ted (fix-kör a QA2 FAIL 40421 alapján + saját kiterjesztett vizsgálat).
+**Hivatkozás:** kártya 133a9ec2; QA2 FAIL komment 40421; kártya `ee132dfc` (fork-overlay split,
+az eredeti architektúra-döntés, amit ez a regresszió megsértett); `web/lang/en.js`,
+`web/lang/hu.js`, `web/lang/fork-en.js`, `web/lang/fork-hu.js`.
