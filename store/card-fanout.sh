@@ -15,8 +15,24 @@
 # Exit codes:
 #   0  every selected child was dispatched, or there was nothing to select (not an error)
 #   1  usage error (bad/missing argument)
-#   2  pre-dispatch usage gate said HOLD -- nothing dispatched
+#   2  pre-dispatch usage gate said HOLD (or gave anything other than the exact literal
+#      "DISPATCH:OK" with exit 0, card 678e7d41 fix round INFO-1) -- nothing dispatched
 #   3  at least one selected child failed (partial or total) -- see the printed summary
+#   4  another card-fanout.sh run already holds the per-parent lock (card 678e7d41 fix round,
+#      CYBERED NO-GO 40011 F5) -- nothing dispatched, re-run once the other one finishes
+#
+# RESULT CHECKING (card 678e7d41 fix round, CYBERSEC NO-GO 40002 F-1 / CYBERED NO-GO 40011 F2+F3):
+# a move is only a success when the HTTP status is 2xx AND the body's "ok" key is literally true --
+# any other status/body (a 409 for ANY reason, a 500, a malformed body) counts as a FAILED child:
+# no dispatch message is sent for it, and it is not counted dispatched. The move body also carries
+# expected_status:"planned" (F5) so the server itself can refuse a second concurrent mover. A
+# message POST is checked the same way (2xx AND a usable id); a failed message POST after a
+# successful move still counts the child as failed, it does not silently claim success.
+#
+# STDIN (card 678e7d41 fix round, CYBERED NO-GO 40011 F4): the per-child loop reads $TMP/children.jsonl
+# on its own fd (3), never fd 0, so a stage that happens to read stdin cannot swallow the remaining
+# queued children; every external stage is additionally run with its stdin explicitly redirected
+# from /dev/null as a second layer.
 #
 # ROUTE+OFFLOAD PER CHILD (MikroB review on 4d28f01e, comment 39984, binding addition 1), and how
 # it reconciles with self-advance-pickup.sh's own "call offload-dispatch.sh REGARDLESS OF VERDICT"
@@ -43,7 +59,9 @@ PREDISPATCH_SCRIPT="${CARD_FANOUT_PREDISPATCH_SCRIPT:-$HERE/pre-dispatch-check.s
 SELECT_PY="${CARD_FANOUT_SELECT_PY:-$HERE/card-fanout-select.py}"
 RENDER_PY="${CARD_FANOUT_RENDER_PY:-$HERE/card-fanout-render.py}"
 ROUTE_TIMEOUT="${CARD_FANOUT_ROUTE_TIMEOUT:-45}"
+OFFLOAD_TIMEOUT="${CARD_FANOUT_OFFLOAD_TIMEOUT:-60}"
 ACTOR="${CARD_FANOUT_ACTOR:-mikrob}"
+LOCK_DIR="${CARD_FANOUT_LOCK_DIR:-/tmp/marveen-card-fanout-locks}"
 
 die() { echo "card-fanout.sh: $2" >&2; exit "$1"; }
 
@@ -106,17 +124,31 @@ for c in d["selected"]:
   exit 0
 fi
 
+# --- per-parent lock (card 678e7d41 fix round, CYBERED NO-GO 40011 F5): two concurrent fan-out
+# runs for the SAME parent must not both select+dispatch the same children ------------------------
+mkdir -p "$LOCK_DIR" 2>/dev/null || true
+LOCK_FILE="$LOCK_DIR/$PARENT_ID.lock"
+exec 9>"$LOCK_FILE" || die 1 "could not open lock file $LOCK_FILE"
+if ! flock -n 9; then
+  echo "card-fanout: another card-fanout.sh run already holds the lock for parent $PARENT_ID -- not dispatching" >&2
+  exit 4
+fi
+
 # --- pre-dispatch usage gate, ONCE for the whole batch, never per child --------------------------
-GATE_OUT="$(bash "$PREDISPATCH_SCRIPT" 2>/dev/null)"
-case "$GATE_OUT" in
-  DISPATCH:OK*) : ;;
-  DISPATCH:HOLD:*)
-    echo "card-fanout: ${GATE_OUT#DISPATCH:} -- dispatching nothing" >&2
-    exit 2 ;;
-  *)
-    echo "card-fanout: pre-dispatch-check.sh gave an unrecognised answer ('$GATE_OUT'), treating as HOLD" >&2
-    exit 2 ;;
-esac
+# Exact match to the literal "DISPATCH:OK" AND exit 0 required (card 678e7d41 fix round, CYBERSEC
+# NO-GO 40002 INFO-1) -- a glob like "DISPATCH:OK*" would also accept "DISPATCH:OKAY-whatever" or
+# an OK answer paired with a nonzero exit code from the gate script itself.
+GATE_OUT="$(bash "$PREDISPATCH_SCRIPT" </dev/null 2>/dev/null)"
+GATE_RC=$?
+if [ "$GATE_RC" -eq 0 ] && [ "$GATE_OUT" = "DISPATCH:OK" ]; then
+  :
+elif [[ "$GATE_OUT" == DISPATCH:HOLD:* ]]; then
+  echo "card-fanout: ${GATE_OUT#DISPATCH:} -- dispatching nothing" >&2
+  exit 2
+else
+  echo "card-fanout: pre-dispatch-check.sh gave an unrecognised answer (rc=$GATE_RC, out='$GATE_OUT'), treating as HOLD" >&2
+  exit 2
+fi
 
 dispatched=0
 failed=0
@@ -130,12 +162,12 @@ for c in d["selected"]:
     print(json.dumps(c))
 ' < "$TMP/selection.json" > "$TMP/children.jsonl"
 
-while IFS= read -r CHILD_JSON; do
+while IFS= read -r CHILD_JSON <&3; do
   CHILD_ID="$(printf '%s' "$CHILD_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
   ASSIGNEE="$(printf '%s' "$CHILD_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["assignee"])')"
 
   # --- F4: per-card worktree -----------------------------------------------------------------
-  WT_OUT="$(bash "$WORKTREE_SCRIPT" "$ASSIGNEE" --card "$CHILD_ID" 2>&1)"
+  WT_OUT="$(bash "$WORKTREE_SCRIPT" "$ASSIGNEE" --card "$CHILD_ID" </dev/null 2>&1)"
   WT_RC=$?
   if [ "$WT_RC" -ne 0 ]; then
     echo "card-fanout: $CHILD_ID -> worktree creation FAILED (rc=$WT_RC): $WT_OUT" >&2
@@ -152,7 +184,7 @@ while IFS= read -r CHILD_JSON; do
   fi
 
   # --- route + offload (binding addition 1) --------------------------------------------------
-  ROUTE_OUT="$(CARD_BUILD_ROUTE_DISPATCHER=card-fanout CARD_BUILD_ROUTE_SHOW_REASON=1 timeout "$ROUTE_TIMEOUT" bash "$ROUTE_SCRIPT" "$CHILD_ID" 2>/dev/null)"
+  ROUTE_OUT="$(CARD_BUILD_ROUTE_DISPATCHER=card-fanout CARD_BUILD_ROUTE_SHOW_REASON=1 timeout "$ROUTE_TIMEOUT" bash "$ROUTE_SCRIPT" "$CHILD_ID" </dev/null 2>/dev/null)"
   ROUTE_RC=$?
   read -r ROUTE_VERDICT ROUTE_REASON <<< "$ROUTE_OUT"
   case "$ROUTE_VERDICT" in
@@ -163,10 +195,17 @@ while IFS= read -r CHILD_JSON; do
 
   DRAFT_POSTED=false
   if [ "$ROUTE_VERDICT" != "route-check-failed" ]; then
-    OFFLOAD_OUT="$(bash "$OFFLOAD_SCRIPT" "$CHILD_ID" "$ASSIGNEE" 2>/dev/null)"
-    case "$OFFLOAD_OUT" in
-      *"posted local draft"*) DRAFT_POSTED=true ;;
-    esac
+    # Offload timeout (CYBERED NO-GO 40011 F6 Q1): a hung offload-dispatch.sh must not hang the
+    # whole fan-out. Q3 (same finding): only trust the "posted local draft" marker if the offload
+    # script itself exited 0 -- a stub/script that prints the marker and then crashes must not be
+    # believed.
+    OFFLOAD_OUT="$(timeout "$OFFLOAD_TIMEOUT" bash "$OFFLOAD_SCRIPT" "$CHILD_ID" "$ASSIGNEE" </dev/null 2>/dev/null)"
+    OFFLOAD_RC=$?
+    if [ "$OFFLOAD_RC" -eq 0 ]; then
+      case "$OFFLOAD_OUT" in
+        *"posted local draft"*) DRAFT_POSTED=true ;;
+      esac
+    fi
   fi
 
   # --- render the 4-block message -------------------------------------------------------------
@@ -193,16 +232,36 @@ json.dump({
   }
 
   # --- move to in_progress (actor+reason mandatory, card 1bd7debf) ---------------------------
+  # expected_status:"planned" (CYBERED NO-GO 40011 F5) lets the server itself refuse a second
+  # concurrent mover; the per-parent flock above is the primary defense, this is a second layer.
   MOVE_BODY="$TMP/move-$CHILD_ID.json"
   python3 -c '
 import json, sys
-json.dump({"status": "in_progress", "actor": sys.argv[1],
+json.dump({"status": "in_progress", "actor": sys.argv[1], "expected_status": "planned",
            "reason": f"fan-out from parent {sys.argv[2]} (card-fanout.sh)"}, open(sys.argv[3], "w"))
 ' "$ACTOR" "$PARENT_ID" "$MOVE_BODY"
-  MOVE_RESP="$(curl -s -H @"$HDR" -X POST "$API/api/kanban/$CHILD_ID/move" -H "Content-Type: application/json" --data-binary @"$MOVE_BODY")"
-  if printf '%s' "$MOVE_RESP" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("code")=="bulk_attribution_required" else 1)' 2>/dev/null; then
-    echo "card-fanout: $CHILD_ID -> move REFUSED (bulk_attribution_required): $MOVE_RESP" >&2
-    FAILURES+=("$CHILD_ID: move refused (bulk_attribution_required)")
+  MOVE_RESP_FILE="$TMP/move-resp-$CHILD_ID.json"
+  MOVE_HTTP_CODE="$(curl -s -o "$MOVE_RESP_FILE" -w '%{http_code}' -H @"$HDR" -X POST "$API/api/kanban/$CHILD_ID/move" -H "Content-Type: application/json" --data-binary @"$MOVE_BODY")"
+  # Success requires BOTH a 2xx status AND body.ok === true (CYBERSEC NO-GO 40002 F-1 / CYBERED
+  # NO-GO 40011 F2): ANY other combination -- any 4xx/5xx for any reason (bulk_attribution_required,
+  # plan_grilling_required, dependency_blocked, status_conflict, ...), or a 2xx with no ok:true --
+  # is a failed child: no message is sent for it, and it is not counted dispatched.
+  MOVE_OK=1
+  case "$MOVE_HTTP_CODE" in
+    2??) python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(d, dict) and d.get("ok") is True else 1)
+' "$MOVE_RESP_FILE" </dev/null || MOVE_OK=0 ;;
+    *) MOVE_OK=0 ;;
+  esac
+  if [ "$MOVE_OK" -ne 1 ]; then
+    MOVE_RESP="$(cat "$MOVE_RESP_FILE" 2>/dev/null)"
+    echo "card-fanout: $CHILD_ID -> move REFUSED (http=$MOVE_HTTP_CODE): $MOVE_RESP" >&2
+    FAILURES+=("$CHILD_ID: move refused (http=$MOVE_HTTP_CODE)")
     failed=$((failed + 1))
     continue
   fi
@@ -213,12 +272,45 @@ json.dump({"status": "in_progress", "actor": sys.argv[1],
 import json, sys
 json.dump({"from": sys.argv[1], "to": sys.argv[2], "content": sys.argv[3]}, open(sys.argv[4], "w"))
 ' "$ACTOR" "$ASSIGNEE" "$MESSAGE" "$MSG_BODY"
-  MSG_RESP="$(curl -s -H @"$HDR" -X POST "$API/api/messages" -H "Content-Type: application/json" --data-binary @"$MSG_BODY")"
-  MSG_ID="$(printf '%s' "$MSG_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id","?"))' 2>/dev/null || echo '?')"
+  MSG_RESP_FILE="$TMP/msg-resp-$CHILD_ID.json"
+  MSG_HTTP_CODE="$(curl -s -o "$MSG_RESP_FILE" -w '%{http_code}' -H @"$HDR" -X POST "$API/api/messages" -H "Content-Type: application/json" --data-binary @"$MSG_BODY")"
+  # A failed message POST counts the child as failed EVEN THOUGH the move already succeeded
+  # (CYBERED NO-GO 40011 F3): the card stays in_progress with no delivered dispatch, which is a
+  # known residual gap this fix does not roll back -- it only stops the script from CLAIMING
+  # success over it.
+  MSG_ID=""
+  case "$MSG_HTTP_CODE" in
+    2??) MSG_ID="$(python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("")
+    sys.exit(0)
+v = d.get("id") if isinstance(d, dict) else None
+print(v if v is not None else "")
+' "$MSG_RESP_FILE" </dev/null)" ;;
+  esac
+  if [ -z "$MSG_ID" ]; then
+    MSG_RESP="$(cat "$MSG_RESP_FILE" 2>/dev/null)"
+    echo "card-fanout: $CHILD_ID -> message POST FAILED (http=$MSG_HTTP_CODE): $MSG_RESP" >&2
+    FAILURES+=("$CHILD_ID: message post failed (http=$MSG_HTTP_CODE)")
+    failed=$((failed + 1))
+    continue
+  fi
 
   echo "card-fanout: $CHILD_ID -> dispatched to $ASSIGNEE (worktree=$WT_PATH, route=$ROUTE_VERDICT, draft=$DRAFT_POSTED, msg=$MSG_ID)"
   dispatched=$((dispatched + 1))
-done < "$TMP/children.jsonl"
+done 3< "$TMP/children.jsonl"
+
+# Sanity net (Cybered's suggestion 4): every selected child must land in exactly one bucket. If a
+# stage somehow swallowed a child without either dispatching or counting it failed, that is itself
+# a bug -- surface it loudly as a failure rather than silently under-reporting.
+TOTAL_HANDLED=$((dispatched + failed))
+if [ "$TOTAL_HANDLED" -ne "$N_SELECTED" ]; then
+  echo "card-fanout: INTERNAL: handled $TOTAL_HANDLED of $N_SELECTED selected (dispatched=$dispatched failed=$failed) -- a child was neither dispatched nor counted failed" >&2
+  failed=$((failed + (N_SELECTED - TOTAL_HANDLED)))
+fi
 
 echo "card-fanout: $PARENT_ID -> $dispatched dispatched, $failed failed (of $N_SELECTED selected)"
 if [ "$failed" -gt 0 ]; then
