@@ -354,6 +354,43 @@ describe('verifyCardLanding (real git, no mocks)', () => {
     expect(realVerdict.ok).toBe(true)
   })
 
+  // --- CYBERED GO 37571 (F-1 MEDIUM), card c9404974 -----------------------------------------------
+
+  it('CYBERED F-1 repro: a forged INNER merge commit nested inside a legitimately landed branch cannot land an unrelated card', async () => {
+    // Attacker builds their own real card branch (c1111111), but nests an extra merge commit
+    // INSIDE it before landing -- a "side" branch merged into the card branch, with a commit
+    // message naming an unrelated victim card (eeeeeeee) that never did any real work. Once
+    // c1111111's branch lands normally into develop, that inner merge becomes a real, pushed
+    // ancestor of origin/develop: it is a genuine merge commit, its second parent is a real,
+    // reachable commit, and its own message names eeeeeeee -- every check verifyCardLanding ran
+    // before this fix passes. The fix must reject it anyway: the inner merge was never on
+    // origin/develop's own first-parent line (only the OUTER merge the land script itself made
+    // is), unlike every real land-script landing in the suite above.
+    process.env.MARVEEN_MAIN = workPath
+    const { verifyCardLanding } = await importFresh()
+
+    git(workPath, ['checkout', '-q', '-b', 'card/c1111111'])
+    git(workPath, ['checkout', '-q', '-b', 'side-branch'])
+    const sideTip = commitFile(workPath, 'side.txt', 'side', 'side work, nothing to do with eeeeeeee')
+    git(workPath, ['checkout', '-q', 'card/c1111111'])
+    git(workPath, ['merge', '-q', '--no-ff', 'side-branch', '-m', 'merge: forged inner merge naming eeeeeeee'])
+    const innerMerge = git(workPath, ['rev-parse', 'HEAD'])
+    git(workPath, ['checkout', '-q', 'develop'])
+    git(workPath, ['merge', '-q', '--no-ff', 'card/c1111111', '-m', 'merge: card/c1111111'])
+    git(workPath, ['push', '-q', 'origin', 'develop'])
+
+    // Sanity: the inner merge really is a pushed ancestor of origin/develop, a real merge commit,
+    // with a real second parent, naming the victim card -- i.e. every pre-fix check would pass.
+    git(workPath, ['fetch', '-q', 'origin', 'develop'])
+    expect(() => git(workPath, ['merge-base', '--is-ancestor', innerMerge, 'origin/develop'])).not.toThrow()
+    expect(git(workPath, ['rev-parse', `${innerMerge}^2`]).toLowerCase()).toBe(sideTip.toLowerCase())
+    expect(git(workPath, ['log', '-1', '--format=%B', innerMerge]).toLowerCase()).toContain('eeeeeeee')
+
+    const verdict = await verifyCardLanding('marveen', 'eeeeeeee', sideTip, innerMerge)
+    expect(verdict.ok).toBe(false)
+    if (!verdict.ok) expect(verdict.reason).toMatch(/first-parent/)
+  })
+
   it('CYBERSEC2 F7: an agent-mode merge carrying a "Cards:" trailer is bound by it (marveen-land.sh agent-mode shape)', async () => {
     // Agent-mode branches ("agent/<agent>/work") carry no card id in the branch name itself --
     // the F7 fix has marveen-land.sh write a "Cards: <id> <id>" trailer into the merge message it

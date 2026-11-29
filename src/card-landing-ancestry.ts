@@ -125,6 +125,28 @@ async function isAncestor(repoPath: string, ancestor: string, descendant: string
 }
 
 /**
+ * True only if `candidate` sits on `tip`'s own FIRST-PARENT line -- the mainline a real land
+ * script builds by checking out the branch and running `git merge --no-ff`, where the result's
+ * first parent is always the previous tip. `isAncestor` alone is NOT this: a merge commit nested
+ * INSIDE a feature branch (made before that branch ever touched develop) is also an "ancestor" of
+ * origin/<branch> once the branch lands, but it was never on the mainline itself -- only reachable
+ * via the SECOND-parent side of the real land merge. CYBERED GO 37571 (card c9404974, F-1 MEDIUM):
+ * this was the actual gap -- a card_landings row could be forged for a card that never landed by
+ * pointing merge_sha at such an inner merge (its own commit message can name any card_id; its
+ * second parent is some real, reachable commit either way), because the old check only asked
+ * "is merge_sha reachable from origin/<branch> at all", never "is merge_sha one of the mainline's
+ * own merges". `git rev-list --first-parent` walks exactly that mainline.
+ */
+async function isOnFirstParentLine(repoPath: string, candidate: string, tip: string): Promise<boolean> {
+  try {
+    const chain = await git(repoPath, ['rev-list', '--first-parent', tip])
+    return chain.split('\n').includes(candidate)
+  } catch {
+    return false
+  }
+}
+
+/**
  * Resolves `mergeSha`'s SECOND parent (`<mergeSha>^2`) -- the branch tip that was merged IN --
  * never a text match. A merge commit with only one parent (a fast-forward, or not a merge at
  * all) has no second parent and `rev-parse` fails, which this treats as "not bound" rather than
@@ -221,8 +243,11 @@ export async function verifyCardLanding(
   const resolvedWork = await resolveCommit(cfg.path, workSha)
   if (!resolvedWork) return { ok: false, reason: 'work_sha is not a real full-sha commit object' }
 
-  if (!(await isAncestor(cfg.path, resolvedMerge, `origin/${branch}`))) {
-    return { ok: false, reason: `merge_sha is not a verified ancestor of origin/${branch}` }
+  if (!(await isOnFirstParentLine(cfg.path, resolvedMerge, `origin/${branch}`))) {
+    return {
+      ok: false,
+      reason: `merge_sha is not on origin/${branch}'s first-parent line (not a top-level landing merge)`,
+    }
   }
   if (!(await isAncestor(cfg.path, resolvedWork, resolvedMerge))) {
     return { ok: false, reason: 'work_sha is not an ancestor of merge_sha' }

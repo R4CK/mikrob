@@ -36178,3 +36178,58 @@ MikroB-nak nem volt szüksége külön dispatch-re (önjáró felvétel, kártya
 rám volt kiosztva).
 **Hivatkozás:** kártya 562698d4 komment 38028 (CYBERSEC GO, LOW-1/LOW-2/LOW-3); kártya c16cd98e
 (LOW-1 tényleges javítása); kártya e7e2d224.
+
+## 2026-11-29 -- Kártya c9404974: F-1 forgeable card_landings fix + F-2/F-3/F-4 döntés (CYBERED GO 37571)
+
+**Döntés (F-1 MEDIUM, kódjavítás):** `verifyCardLanding()` (`src/card-landing-ancestry.ts`) mostantól
+megköveteli, hogy `merge_sha` az `origin/<branch>` SAJÁT first-parent-láncán üljön
+(`git rev-list --first-parent origin/<branch>`-ben szerepeljen), nem csak egyszerűen "ancestor"
+legyen (`git merge-base --is-ancestor`). Reprodukálva (sandbox, nem éles repo): egy támadó a saját,
+valóban landoló kártya-ágába beágyazhat egy BELSŐ merge commitot (egy "side" ágat merge-elve, a
+commit szövegében egy másik, áldozat kártya id-jével), ami a befogadó ág landolásakor valódi,
+pusholt ancestor-ja lesz `origin/develop`-nak -- ez a belső merge valódi merge commit, valós second
+parent-tel, és a saját commit-szövege tetszőlegesen tartalmazhat bármely kártya-id-t. A régi
+ellenőrzés (csak ancestor-ság) ezt elfogadta volna: a card_landings sor az ÁLDOZAT kártyára íródott
+volna be, miközben az áldozat kártyához tartozó "munka" valójában egy oda nem kapcsolódó side-branch
+tartalma. Az első-szülő-lánc megkövetelése ezt kizárja, mert egy valódi land-script-merge (mind
+`marveen-land.sh`, mind `mopsion-land.sh`: checkout a fő ágra, `git merge --no-ff <branch>`) a
+létrejövő commit ELSŐ szülőjét mindig az előző ág-csúcsra állítja, így maga a merge mindig a
+first-parent láncon van -- egy ágba ágyazott belső merge viszont csak a MÁSODIK szülő oldaláról
+érhető el, sosem a first-parent láncról.
+
+Teszt: `src/__tests__/card-landings-route.test.ts` új esete ("CYBERED F-1 repro") pontosan ezt a
+forgatókönyvet építi fel valós git repóban, és a javítás előtt PIROS volt (`verdict.ok === true`
+lett volna a fals landolásra), utána ZÖLD. A teljes meglévő landing-teszt-csomag (67 teszt,
+3 fájl: `card-landings-route`, `kanban-card-landings-guard`, `card-landings-schema`) és a kapcsolódó
+`landing-gate-verdict-check` + `landing-downward-check` csomag (16 teszt) is zölden fut a javítás
+után. `tsc --noEmit` tiszta.
+
+**Döntés (F-2 LOW, nincs kódjavítás, elfogadott):** a "Landing: n/a" önfelmentés (a kártya saját
+leírásában/REVIEW-jában) szándékos, meglévő termékdöntés config-only/research kártyákra -- a
+RedHat-lelet (37571) is ezt mondja ki, nem hibaként. A kockázat ismert és elfogadott: enforce
+módban egy építő, aki saját maga írja a sort, megállíthatatlan ezen a konkrét kapun -- de a tényleges
+kontroll a gate-ek (QA/WhiteHat/RedHat) aláírása, nem ez a guard. Nincs tennivaló ezen a kártyán.
+
+**Döntés (F-3 LOW, nincs kódjavítás, dokumentálva):** `store/gate-closure-check.py` `--card`
+kapcsolója (a card_landings táblát ténylegesen olvasó, erősebb NOT-LANDED/landed-verdikt) opcionális,
+és a repóban jelenleg egyetlen hívó sem adja meg automatikusan (`card-designated-gates-check.sh` és
+`mopsion-preland.sh` szándékosan `--no-landed`-del/kártya-id nélkül fut, mert LANDÁS ELŐTTI
+kapu-ellenőrzést végeznek; `landing-downward-check.sh` sem ad kártya-id-t). Ez NEM biztonsági
+lyuk: a tényleges érvényesítési pont (a `done`-ra záráskor futó `kanban-card-landings-guard.ts`,
+F2.2) közvetlenül a `card_landings` táblát kérdezi le, nem a `gate-closure-check.py --card`
+útvonalon keresztül -- a script `--card` kapcsolója egy MÁSIK, emberi/sweep-célú konzisztencia-
+ellenőrzés, aminek az el nem végzése megfigyelhetőségi hiányosság, nem biztonsági rés. Sebészi
+scope-on kívül esik egy automatikus `--card`-sweep bekötése minden hívási helyre -- külön kártya
+javasolt MikroB-nek, ha a periodikus landolás-konzisztencia-ellenőrzést is a card_landings táblára
+akarja kötni.
+
+**Döntés (F-4 INFO, nincs kódjavítás, megerősítve):** `LANDING_GUARD` élesben nincs beállítva, a
+guard (`cardLandingsGuardVerdict`) ezért `warn` módban fut -- ez SZÁNDÉKOS és a kártya saját
+szövege szerint is helyes állapot: "Flipping LANDING_GUARD=enforce is a separate step after this
+card, with Peti informed." Az `enforce` mód bekapcsolása ennek a kártyának explicit NEM része,
+hanem egy külön, ezután jövő lépés.
+
+**Ki döntött:** backend3, CYBERED GO 37571 (RedHat, kártya 471d0fdc, Gate-SHA 064c4fbf582b3c2c592c672706b636ac15c63ec3) leletei alapján. Gate ezen a kártyán: QA + WhiteHat + RedHat.
+**Hivatkozás:** kártya c9404974 (fázis ed332869); kártya 471d0fdc komment 37571 (CYBERED GO, F-1..F-6);
+`src/card-landing-ancestry.ts`; `src/__tests__/card-landings-route.test.ts`;
+`src/web/kanban-card-landings-guard.ts`; `store/gate-closure-check.py`.
