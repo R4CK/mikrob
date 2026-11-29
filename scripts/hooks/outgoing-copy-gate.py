@@ -2005,9 +2005,17 @@ def _collect_nested_strings(value, _depth=4):
     another field kept the overall call's text non-empty (so the empty-text fail-closed path
     never fired either). Walking instead of skipping audits that text without reintroducing
     the str(dict)-of-a-raw-envelope noise this was meant to avoid.
+
+    Cybersec2 40200 F-1 regression: at the depth bound this returned [] -- an empty read, not a
+    denial -- so a dict OR list nested 4+ levels under a plain field (e.g. body.a.b.c.d) vanished
+    exactly like the round-3 outright skip did, just one bound further out. The binding rule
+    (MikroB 40106) is "clean only for what was fully read"; an unread branch below the bound is
+    the same "could not fully read" case the raw path already denies on, not a silent pass.
+    Returning str(value) here means the caller's downstream text checks still see and judge
+    whatever is left at the bound, instead of it disappearing.
     """
     if _depth <= 0:
-        return []
+        return [str(value)]
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict):

@@ -263,6 +263,30 @@ def make_header_c1_check_disabled_hook(tmpdir):
     )
 
 
+def make_nested_strings_bound_empty_hook(tmpdir):
+    """Cybersec2 40200 F-1 mutant: _collect_nested_strings reverted to returning [] at the
+    depth bound, so a dict/list nested 4+ levels under a plain field is silently dropped
+    again, one bound further out than round 3's outright skip."""
+    return _write_mutant(
+        tmpdir, "outgoing-copy-gate-nested-bound-empty.py",
+        "    if _depth <= 0:\n"
+        "        return [str(value)]\n",
+        "    if _depth <= 0:\n"
+        "        return []  # F-1 MUTANT: bound returns empty again\n",
+    )
+
+
+def make_nested_strings_bound_widened_hook(tmpdir):
+    """Cybersec2 40200 F-1 mutant: the depth bound raised 4 -> 40, masking the fail-closed
+    fix on any test built with the original bound (proves the tests exercise the actual
+    default, not just a hand-raised one)."""
+    return _write_mutant(
+        tmpdir, "outgoing-copy-gate-nested-bound-widened.py",
+        "def _collect_nested_strings(value, _depth=4):",
+        "def _collect_nested_strings(value, _depth=40):  # F-1 MUTANT: bound widened",
+    )
+
+
 def email_payload(body):
     return {"tool_name": "send_email", "tool_input": {"body": body}}
 
@@ -1144,6 +1168,69 @@ def main():
         check_true("L3 F-4 mutant M3 (part-level unreadable ignored) turns "
                    "'iso-8859-1 C1 control byte' red",
                   code != 2, f"mutant still gave {code}, same as the real fix")
+
+        # --- Round 5 (cybersec2 NO-GO 40200, after REVIEW 40183) ------------------------------
+        # F-1: _collect_nested_strings returned [] at the depth bound, silently dropping text
+        # nested 4+ dict/list levels under a plain field -- the same "unread branch vanishes"
+        # bug round 3's outright dict-skip had, just one bound further out.
+        deep_dash_dict = {"a": {"b": {"c": {"d": {"e": dash_only}}}}}
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": deep_dash_dict, "subject": "s"}},
+                                  rules_file=active)
+        check("L3 F-1 round5: dict nested 5 levels deep (em dash at the leaf) blocks (exit 2)",
+              code, 2)
+        deep_dash_list = {"a": [{"b": [{"c": [{"d": [dash_only]}]}]}]}
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": deep_dash_list, "subject": "s"}},
+                                  rules_file=active)
+        check("L3 F-1 round5: list nested 5 levels deep (em dash at the leaf) blocks (exit 2)",
+              code, 2)
+        deep_clean_dict = {"a": {"b": {"c": {"d": {"e": CLEAN_HU_OK}}}}}
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": deep_clean_dict, "subject": "s"}},
+                                  rules_file=active)
+        check("L3 F-1 round5 control: dict nested 5 levels deep (clean leaf) still passes "
+              "(exit 0)", code, 0)
+        deep_clean_list = {"a": [{"b": [{"c": [{"d": [CLEAN_HU_OK]}]}]}]}
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": deep_clean_list, "subject": "s"}},
+                                  rules_file=active)
+        check("L3 F-1 round5 control: list nested 5 levels deep (clean leaf) still passes "
+              "(exit 0)", code, 0)
+
+        bound_empty_hook = make_nested_strings_bound_empty_hook(tmp)
+        code, out, err = run_hook_at(bound_empty_hook,
+                                     {"tool_name": "mcp__gmail__send_message",
+                                      "tool_input": {"body": deep_dash_dict, "subject": "s"}},
+                                     rules_file=active)
+        check_true("L3 F-4 mutant (nested-strings bound returns [] again) turns "
+                   "'dict nested 5 levels deep' red",
+                  code != 2, f"mutant still gave {code}, same as the real fix")
+        code, out, err = run_hook_at(bound_empty_hook,
+                                     {"tool_name": "mcp__gmail__send_message",
+                                      "tool_input": {"body": deep_dash_list, "subject": "s"}},
+                                     rules_file=active)
+        check_true("L3 F-4 mutant (nested-strings bound returns [] again) turns "
+                   "'list nested 5 levels deep' red",
+                  code != 2, f"mutant still gave {code}, same as the real fix")
+
+        # Pin the bound's resolved VALUE directly (guards-that-pin-behaviour step 1), not only
+        # behaviourally -- the fail-closed str(value) fallback at the bound means a WIDER bound
+        # does not, by itself, re-open a false-allow (the stringified fallback still carries the
+        # nested text as a substring at any bound), but it DOES re-open the unbounded-recursion
+        # concern the bound exists to cap, so the exact default is pinned as its own fact.
+        with open(HOOK, "r", encoding="utf-8") as fh:
+            hook_src = fh.read()
+        check_true("L3 F-1 round5: _collect_nested_strings bound default is exactly 4",
+                  "def _collect_nested_strings(value, _depth=4):" in hook_src,
+                  "bound default is not 4 in the live hook")
+        bound_widened_hook = make_nested_strings_bound_widened_hook(tmp)
+        with open(bound_widened_hook, "r", encoding="utf-8") as fh:
+            widened_src = fh.read()
+        check_true("L3 F-4 mutant (bound widened 4 -> 40) turns "
+                   "'_collect_nested_strings bound default is exactly 4' red",
+                  "def _collect_nested_strings(value, _depth=4):" not in widened_src,
+                  "mutant source still carries the original bound")
 
         # F-3 (cybersec2 40068): the L3 suite above must not be vacuous -- with MIME-part
         # decoding disabled (a mutant copy of the hook), EVERY case that depends on reading
