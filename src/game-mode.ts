@@ -56,7 +56,24 @@ export interface GameModeResult {
 // Beszedes hibauzenet (rule 12): names which step(s) failed, in plain language, rather than a
 // bare "failed" -- the owner reading this on a phone needs to know whether the GPU actually
 // freed up or not, not just that "something went wrong".
-function speakingMessage(action: 'on' | 'off', status: GameModeStatus): string {
+//
+// L-2 (CYBERSEC NO-GO 40290/40342): this used to decide purely from status.errors, so the one
+// failure shape that leaves errors empty -- write_state() itself failing (F-4, an unwritable
+// state dir) -- fell through to the CLEAN SUCCESS text even though the script's own exit code
+// said the run failed. Both the dashboard route and the Telegram handlers (/gpufree, /gpuback)
+// display ONLY this message, never status.ok/inProgress/action directly, so the dishonesty was
+// never visible to the owner. `ok` and `status.inProgress` are now checked FIRST, before errors.
+function speakingMessage(action: 'on' | 'off', status: GameModeStatus, ok: boolean): string {
+  if (!ok && status.errors.length === 0) {
+    return action === 'on'
+      ? 'Jatek mod BE: a lepesek talan lefutottak, de az allapot MENTESE nem sikerult (irhatatlan state-dir?) -- nezd meg a /status-t, nem biztos hogy a GPU valoban szabad.'
+      : 'Jatek mod KI: a lepesek talan lefutottak, de az allapot MENTESE nem sikerult (irhatatlan state-dir?) -- nezd meg a /status-t, nem biztos hogy tenyleg visszaallt.'
+  }
+  if (status.inProgress) {
+    return action === 'on'
+      ? 'Jatek mod BE: FELBESZAKADT futas (csak reszben keszult el) -- nezd meg a /status-t, es probald ujra a /gpufree-t.'
+      : 'Jatek mod KI: FELBESZAKADT futas (csak reszben keszult el) -- nezd meg a /status-t, es probald ujra a /gpuback-ot.'
+  }
   if (status.errors.length === 0) {
     return action === 'on'
       ? 'Jatek mod BE: a helyi LLM kikapcsolva, a betoltott modellek lepakolva, az Ollama leallitva.'
@@ -94,5 +111,5 @@ export async function setGameMode(action: 'on' | 'off', by: string, reason?: str
   const args = action === 'on' ? ['on', '--by', by, '--reason', reason ?? ''] : ['off', '--by', by]
   const { stdout, ok } = await runScript(args)
   const status = JSON.parse(stdout) as GameModeStatus
-  return { ok, status, message: speakingMessage(action, status) }
+  return { ok, status, message: speakingMessage(action, status, ok) }
 }

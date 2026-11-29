@@ -36561,3 +36561,74 @@ Python HTTP stand-in) keresztül futott.
 NO-GO 40290 utáni kör).
 
 **Hivatkozás:** kártya 77f70f8f, CYBERSEC NO-GO 40290 (commit `d15925281`), Pair-FE: b0c42cb2.
+
+---
+
+## 2026-11-29 -- Kártya 77f70f8f: CYBERSEC NO-GO 40342 javítás (round 3: interrupted-OFF regresszió + ollama.service enable-visszaállítás)
+
+A CYBERSEC NO-GO 40342 (Gate-SHA `db30fa727c20ef7476fed27740798a6c89af5f84`) a round-2 javítást
+(NO-GO 40290) két MEDIUM lelettel utasította el: az F-2 (dupla-ON/OFF) javítás egy ÚJ
+regressziót nyitott, és az F-5 "ollama.service sosem kell letiltani" állítása HAMIS volt.
+
+**F-1 (REGRESSZIÓ, a round-2 saját F-2 javítása okozta):** az OFF "szándék" írása `active=false`
+ÉS `prevFirstDraftEnabled=null`-t írt a LÉPÉSEK FUTÁSA ELŐTT -- egy félbeszakadt OFF (a route 60s
+timeout-ja, dashboard-restart) ezért úgy nézett ki, mintha egy TISZTA, befejezett off lenne, és a
+round-2 új no-op-védelme ("már inaktív -> nincs teendő") ezután MINDEN újrapróbálkozást elnyelt --
+a local-first-draft kapcsoló örökre false-on ragadt (csak kézi fájl-szerkesztéssel javítható).
+
+JAVÍTÁS: a szándék-írás mostantól a MÁR visszaolvasott `prev`/`ollamaWasEnabled` értékeket viszi,
+sosem ""-t, tehát egy kill a futás BÁRMELY pontján túléli ezeket; a no-op védelem mostantól az
+`inProgress` mezőt is nézi (`state_in_progress()`) -- CSAK egy TISZTA befejezés (active=false ÉS
+NEM inProgress) no-op, egy félbeszakadt OFF (active=false, DE inProgress=true) FOLYTATÓDIK, a
+(idempotens) helyreállító lépések újra lefutnak.
+
+**F-2 ("ollama.service sosem kell letiltani" hamis állítás):** a telepített egység ALAPBÓL
+`enable`d (WantedBy=default.target), tehát a systemd a KÖVETKEZŐ user-manager indításkor
+ÖNMAGÁTÓL visszaindítja, függetlenül ettől a scripttől -- és a `scripts/install-guard-timers.sh`
+(amit `scripts/startup.sh` és `install-linux.sh` MINDEN boot/update-körben futtat) feltétel
+nélkül `enable --now`-olta az orzo-timert is, meghiúsítva az ON `disable`-jét, amint egy update
+lefut játék mód KÖZBEN.
+
+JAVÍTÁS, KÉT helyen: (a) itt, az ON mostantól rögzíti, hogy az ollama.service ENGEDÉLYEZVE volt-e
+MIELŐTT hozzáért (`ollama_is_enabled()`, ugyanaz az első-aktiváláskor-rögzít minta, mint a
+`prevFirstDraftEnabled`-nél), és `disable --now`-t futtat a sima `stop` helyett; az OFF CSAK
+akkor `enable`li vissza, ha korábban engedélyezve volt (sosem kényszerít rá egy senki által nem
+kért engedélyezett bitet). (b) a `scripts/install-guard-timers.sh` mostantól beolvassa ennek a
+scriptnek a saját állapot-fájlját, és kihagyja az orzo-timer újra-engedélyezését, amíg
+`active=true` -- egy boot/update-kör játék mód közben többé nem bontja le az ON `disable`-jét.
+
+**LOW-1 (kill-szelektor hatóköre):** a round-2 "pontos argv-bejegyzés" egyezés még mindig ANY
+argv-bejegyzésként egyezett (pl. `tail -f <path>`, `python3 -c ... <path>` is match volt) --
+szűkítve: argv[0] MAGA az útvonal, VAGY argv[0] egy shell (bash/sh) ÉS argv[1] az útvonal (a két
+reális "ez TÉNYLEG a local-llm.sh fut" alak).
+
+**LOW-2/3:** a Telegram/dashboard válasz mostantól NEM a tiszta-siker szöveget mondja, ha a
+script saját kilépési kódja ellentmond egy üres `errors[]`-nak (az F-4 perzisztencia-hiba alakja)
+vagy ha `inProgress` még igaz (`src/game-mode.ts` `speakingMessage()`, mindkét hívó ugyanazt
+osztja); egy `flock` (`GAME_MODE_LOCK_FILE`) mostantól az ON-t és az OFF-ot EGYMÁSSAL szemben is
+sorosítja, nem csak önmagukkal -- egy közel egyidejű ON+OFF pár interleaving-ablakát zárva.
+
+**Mutáció-ellenőrzés:** F-1 (az `inProgress`-ellenőrzés visszavonása a no-op feltételből) pirosra
+viszi a "retried OFF actually re-runs" tesztet; F-2a (`disable --now` visszaállítása `stop`-ra)
+pirosra viszi az ON disable-tesztet; F-2b (a feltételes re-enable mindig kihagyva) pirosra viszi
+az OFF re-enable-tesztet ÉS az F3c mid-run snapshot tesztet; L-1 (szelektor visszaállítása "any
+argv entry"-re) pirosra viszi mindkét új L-1 decoy-tesztet; L-3 (a flock teljes eltávolítása)
+pirosra viszi az OFF-indulási-sorrend tesztet -- de csak az ÁTÍRT, marker-szinkronizált verzió
+kapja el; az első, 0.1s fix-sleep-es verzió és a "legfeljebb 2 blokk" invariáns VAKON zöld maradt
+a lock-nélküli futáson is (mindkettőt mérve, dokumentálva a teszt saját kommentjében --
+`guards-that-pin-behaviour` skill, a "mutáns nélkül nem bizonyíték" elve). Az
+`install-guard-timers.sh` saját `--selftest`-je (3 eset: nincs állapot, game mode ON, game mode
+ismét OFF) a megfelelő mutánson (a skip-ág eltávolítva) pirosra vált.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` teljes PASS, 3x egymás után futtatva (stabilitás).
+`scripts/install-guard-timers.sh --selftest` PASS (scratch HOME, stub systemctl+pidof, valódi
+host sosem érintett). `npx tsc --noEmit` tiszta. Nincs valódi systemctl, kill vagy Ollama-hívás a
+javítás vagy a tesztelés során sehol -- minden a script saját stub-szeámjain (fake systemctl,
+env-override parancsok, FIFO/blokkoló scriptek szintetikus folyamatokhoz) és egy elkülönített,
+scratch HOME-on futó `install-guard-timers.sh`-másolaton keresztül.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec delta re-gate (ugyanaz a kártya, NO-GO
+40342 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f; CYBERSEC NO-GO 40342 (Gate-SHA `db30fa727c20ef7476fed27740798a6c89af5f84`);
+QA PASS 40335; `scripts/install-guard-timers.sh`; `src/game-mode.ts`; Pair-FE: b0c42cb2.
