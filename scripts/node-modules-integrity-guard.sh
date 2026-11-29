@@ -115,11 +115,13 @@ now() {
 # exist (an agent's own worktree may have no node_modules of its own yet).
 recursive_hash() {
   if [ ! -d "$NM_DIR" ]; then echo "ABSENT"; return; fi
-  # Both files AND directory entries themselves (not just files): a bare, still-empty new
-  # top-level directory (the first moment of an install, or a decoy) is otherwise invisible
-  # until a file lands inside it.
+  # Files, directories, AND symlinks (L-1, CYBERSEC GO 40220): a bare, still-empty new top-level
+  # directory (the first moment of an install, or a decoy) is otherwise invisible until a file
+  # lands inside it, and a top-level symlink retarget/add/remove/replace was invisible entirely
+  # (only -type f/-type d were scanned) -- %l (link target, empty for a non-symlink) makes a
+  # retarget show up even though the symlink's own name/size/mtime can stay identical.
   find "$NM_DIR" -mindepth 1 \( -name .vite -o -name .vite-temp -o -name .cache \) -prune \
-    -o \( -type f -o -type d \) -printf '%P %s %T@\n' 2>/dev/null \
+    -o \( -type f -o -type d -o -type l \) -printf '%P %s %T@ %l\n' 2>/dev/null \
     | sort | sha256sum | cut -d' ' -f1
 }
 

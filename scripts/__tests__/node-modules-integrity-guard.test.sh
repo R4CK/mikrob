@@ -254,6 +254,97 @@ OUT="$(run_guard "$NM12" "$ST12" 1)"
 if printf '%s' "$OUT" | grep -q "ALERT_DRYRUN"; then pass "bash -c WITHOUT the wrapper: still alerts (spelling-independent detection, not wrapper magic)"; else fail "bash -c without wrapper: wrongly silent"; fi
 
 # ---------------------------------------------------------------------------
+# (p) L-1 (CYBERSEC GO 40220): top-level symlink retarget/add/remove must be detected -- the
+# 2026-11-15 incident class is exactly a worktree's node_modules SYMLINK pointing at the live
+# clone, so a guard that cannot see a symlink change at all is blind to the shape it exists for.
+# ---------------------------------------------------------------------------
+echo ""; echo "(p) L-1: top-level symlink changes detected"
+NM14="$(fresh_nm p)"; ST14="$(fresh_state p)"
+TARGET_A="$TMPDIR_BASE/symlink-target-a"; mkdir -p "$TARGET_A"
+TARGET_B="$TMPDIR_BASE/symlink-target-b"; mkdir -p "$TARGET_B"
+ln -s "$TARGET_A" "$NM14/pkg-linked"
+run_guard "$NM14" "$ST14" 1 >/dev/null   # baseline includes the symlink
+OUT="$(run_guard "$NM14" "$ST14" 1)"
+if printf '%s' "$OUT" | grep -q "ALERT_DRYRUN"; then fail "symlink baseline: unchanged symlink must not alert"; else pass "symlink baseline: unchanged symlink is silent"; fi
+rm "$NM14/pkg-linked"; ln -s "$TARGET_B" "$NM14/pkg-linked"   # retarget, same name
+OUT="$(run_guard "$NM14" "$ST14" 1)"
+if printf '%s' "$OUT" | grep -q "ALERT_DRYRUN"; then pass "symlink retarget: detected (L-1 fixed)"; else fail "symlink retarget: not detected (L-1 regression)"; fi
+NM15="$(fresh_nm p2)"; ST15="$(fresh_state p2)"
+run_guard "$NM15" "$ST15" 1 >/dev/null
+ln -s "$TARGET_A" "$NM15/pkg-new-link"   # a brand new top-level symlink
+OUT="$(run_guard "$NM15" "$ST15" 1)"
+if printf '%s' "$OUT" | grep -q "ALERT_DRYRUN"; then pass "symlink added: detected (L-1 fixed)"; else fail "symlink added: not detected (L-1 regression)"; fi
+# re-baseline (via a sanctioned close) so the link is now PART of the known-good tree, then
+# removing it is a real deviation from baseline, not just a return to the original baseline.
+touch "$ST15/.node-modules-sanctioned-write-start"; touch "$ST15/.node-modules-sanctioned-write-end"
+run_guard "$NM15" "$ST15" 1 >/dev/null   # closes window, baseline now includes pkg-new-link
+rm "$NM15/pkg-new-link"   # removing a BASELINED symlink
+OUT="$(run_guard "$NM15" "$ST15" 1)"
+if printf '%s' "$OUT" | grep -q "ALERT_DRYRUN"; then pass "symlink removed: detected (L-1 fixed)"; else fail "symlink removed: not detected (L-1 regression)"; fi
+
+# ---------------------------------------------------------------------------
+# (q) L-2 coverage: re-baseline at a closed sanction window actually uses the
+# tree AT END, not a stale pre-install snapshot -- a change made during the
+# sanctioned window and still present at END must NOT alert afterwards, but
+# the END tree itself (not some earlier point) is what gets pinned.
+# ---------------------------------------------------------------------------
+echo ""; echo "(q) L-2: re-baseline at END captures the tree AT END, not an earlier tick"
+NM16="$(fresh_nm q)"; ST16="$(fresh_state q)"
+run_guard "$NM16" "$ST16" 1 >/dev/null
+touch "$ST16/.node-modules-sanctioned-write-start"
+mkdir -p "$NM16/pkg-step-one"
+run_guard "$NM16" "$ST16" 1 >/dev/null   # mid-window tick, must not baseline this
+mkdir -p "$NM16/pkg-step-two"            # a SECOND change arrives before END
+touch "$ST16/.node-modules-sanctioned-write-end"
+run_guard "$NM16" "$ST16" 1 >/dev/null   # closes: must baseline BOTH step-one and step-two
+OUT="$(run_guard "$NM16" "$ST16" 1)"      # a quiet tick right after: both steps must be in the baseline now
+if printf '%s' "$OUT" | grep -q "ALERT_DRYRUN"; then fail "re-baseline at END: a tick right after close must be silent (both steps included)"; else pass "re-baseline at END: silent once closed, both pre-END steps absorbed"; fi
+
+# ---------------------------------------------------------------------------
+# (r) L-2 coverage: a closed window with END OLDER than START (clock step, or
+# a stale leftover END from a previous run) must NOT be treated as closed --
+# classify_window's "end_ts >= start_ts" check. A fresh START with no VALID
+# end is classified "open" (silent, matching the existing mid-install
+# contract), so the observable invariant here is that the tick must NOT
+# silently re-baseline over the real change made during this bad window --
+# a mutant dropping the end_ts>=start_ts check would wrongly call this
+# "closed" and re-baseline, swallowing pkg-during-bad-window permanently.
+# ---------------------------------------------------------------------------
+echo ""; echo "(r) L-2: END older than START must not falsely close/re-baseline the window"
+NM17="$(fresh_nm r)"; ST17="$(fresh_state r)"
+BASE_NOW=2000000000
+run_guard "$NM17" "$ST17" 1 "$BASE_NOW" >/dev/null
+BASELINE_BEFORE="$(cat "$ST17/.node-modules-integrity-baseline")"
+touch_at "$ST17/.node-modules-sanctioned-write-end" $(( BASE_NOW - 500 ))   # END in the past
+touch_at "$ST17/.node-modules-sanctioned-write-start" "$BASE_NOW"           # START newer than END
+mkdir -p "$NM17/pkg-during-bad-window"
+run_guard "$NM17" "$ST17" 1 "$BASE_NOW" >/dev/null
+BASELINE_AFTER="$(cat "$ST17/.node-modules-integrity-baseline")"
+[ "$BASELINE_BEFORE" = "$BASELINE_AFTER" ] && pass "END older than START: baseline untouched, not falsely closed" || fail "END older than START: wrongly re-baselined (treated as a valid close)"
+
+# ---------------------------------------------------------------------------
+# (s) L-2 coverage: an alert is NOT considered delivered, and the cooldown
+# stamp is NOT written, when BOTH channels fail -- the next tick must retry
+# immediately rather than silently entering a cooldown with nothing sent.
+# ---------------------------------------------------------------------------
+echo ""; echo "(s) L-2: both alert channels failing writes no cooldown stamp"
+NM18="$(fresh_nm s)"; ST18="$(fresh_state s)"
+run_guard "$NM18" "$ST18" 1 >/dev/null
+echo "tamper" >> "$NM18/pkg-a/lib/index.js"
+# Real (non-dry-run) alert path, made to fail on BOTH channels without touching the live PATH:
+# a scratch "install dir" with no scripts/agent-msg.sh (alert_mikrob fails fast, file-not-found)
+# and an empty fake HOME with no telegram .env (alert_owner_telegram logs and returns 1, no
+# network call) -- NM_DIR/STATE_DIR still point at the real fixtures above.
+SCRATCH_INSTALL="$TMPDIR_BASE/scratch-install-s/scripts"; mkdir -p "$SCRATCH_INSTALL"
+cp "$GUARD" "$SCRATCH_INSTALL/node-modules-integrity-guard.sh"
+FAKE_HOME="$TMPDIR_BASE/fake-home-s"; mkdir -p "$FAKE_HOME"
+NMIG_NM_DIR="$NM18" NMIG_STATE_DIR="$ST18" NMIG_SQLITE_OVERRIDE=1 \
+  NMIG_ALERT_COOLDOWN="${COOLDOWN:-3600}" NMIG_SANCTION_WINDOW="${WINDOW:-1800}" \
+  NMIG_EXPECTED_INTERVAL="${INTERVAL:-60}" HOME="$FAKE_HOME" \
+  bash "$SCRATCH_INSTALL/node-modules-integrity-guard.sh" >/dev/null 2>&1 || true
+[ -f "$ST18/.node-modules-integrity-alerted" ] && fail "no channel delivered: cooldown stamp must NOT be written" || pass "no channel delivered: no cooldown stamp, will retry next tick"
+
+# ---------------------------------------------------------------------------
 echo ""
 echo "=============================================="
 TOTAL=$((PASS + FAIL))
