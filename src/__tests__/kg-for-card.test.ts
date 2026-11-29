@@ -53,7 +53,9 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
     db.close()
   })
 
-  it('only structured fields leave the package -- never body/snippet free text (F1 contract)', async () => {
+  it('a node with no gate_sha never leaks body/snippet free text, even with KG_INJECT_TEXT on (F1 contract, narrowed by card dbd2e272)', async () => {
+    const prev = process.env.KG_INJECT_TEXT
+    process.env.KG_INJECT_TEXT = 'on'
     const db = freshDb()
     upsertNode(db, {
       id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
@@ -64,6 +66,137 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
     const serialized = JSON.stringify(pkg)
     expect(serialized).not.toContain('SECRET PROSE')
     db.close()
+    process.env.KG_INJECT_TEXT = prev
+  })
+
+  // --- card dbd2e272: body/snippet text now CAN leave the package, but only for a node whose
+  // source verdict is confirmed (status 'active', set by capture-pipeline.ts only on AGREE +
+  // card done) AND whose gate_sha is a real, LANDED commit (card_landings.work_sha match) AND
+  // only when KG_INJECT_TEXT=on. Any one of those missing -> no `text` field, same as before.
+  describe('text field (KG_INJECT_TEXT, Kesz-ha 1-4 of card dbd2e272)', () => {
+    function withLandingsTable(db: Database.Database): void {
+      db.exec(`CREATE TABLE IF NOT EXISTS card_landings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL, work_sha TEXT NOT NULL,
+        merge_sha TEXT NOT NULL, repo TEXT NOT NULL, landed_at INTEGER NOT NULL, landed_by TEXT NOT NULL
+      )`)
+    }
+    function recordLanding(db: Database.Database, workSha: string): void {
+      db.prepare(
+        `INSERT INTO card_landings (card_id, work_sha, merge_sha, repo, landed_at, landed_by)
+         VALUES ('cardA', ?, '1111111111111111111111111111111111111111', 'marveen', 0, 'test')`,
+      ).run(workSha)
+    }
+    const LANDED_SHA = 'a'.repeat(40)
+
+    it('status active + landed gate_sha + flag on -> text is present, capped, from body', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      recordLanding(db, LANDED_SHA)
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: 'the actual fix substance', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        extractor: 'manual', status: 'active',
+      })
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      const entry = pkg.solutions.find((e) => e.card_id === 'sol:1')!
+      expect(entry.text).toBe('the actual fix substance')
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    it('status draft never gets text, even with a landed gate_sha and flag on (drafts never)', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      recordLanding(db, LANDED_SHA)
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: 'unconfirmed draft prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        extractor: 'manual', status: 'draft',
+      })
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0, k: 5 })
+      expect(JSON.stringify(pkg)).not.toContain('unconfirmed draft prose')
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    // hybridKgSearch itself only ever surfaces 'active'/'stale' nodes (SEARCHABLE_STATUSES in
+    // search.ts) -- a 'draft' node above never even reaches toEntry(), so the test above alone
+    // does not exercise THIS module's own status check. A 'stale' node does reach toEntry, so it
+    // is the one case that actually pins textFor()'s `status !== 'active'` gate.
+    it('status stale never gets text either, even though search surfaces it (only active is confirmed)', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      recordLanding(db, LANDED_SHA)
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: 'stale prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        extractor: 'manual', status: 'stale',
+      })
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      expect(JSON.stringify(pkg)).not.toContain('stale prose')
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    it('status active + gate_sha set but NOT in card_landings -> no text (unlanded, fail closed)', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      // deliberately no recordLanding() call -- gate_sha is real-shaped but never landed
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: 'unlanded prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        extractor: 'manual', status: 'active',
+      })
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      expect(JSON.stringify(pkg)).not.toContain('unlanded prose')
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    it('status active + landed gate_sha, but KG_INJECT_TEXT unset/off -> no text field at all (flag default off)', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      delete process.env.KG_INJECT_TEXT
+      const db = freshDb()
+      withLandingsTable(db)
+      recordLanding(db, LANDED_SHA)
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: 'flag-off prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        extractor: 'manual', status: 'active',
+      })
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      const entry = pkg.solutions.find((e) => e.card_id === 'sol:1')!
+      expect(entry.text).toBeUndefined()
+      expect(JSON.stringify(pkg)).not.toContain('flag-off prose')
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    it('text is capped to the per-entry budget, not the whole body', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      recordLanding(db, LANDED_SHA)
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: 'y'.repeat(2000), source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        extractor: 'manual', status: 'active',
+      })
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      const entry = pkg.solutions.find((e) => e.card_id === 'sol:1')!
+      expect(entry.text!.length).toBeLessThan(600)
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
   })
 
   it('cross_project_refs only carries card_id + error_class, never body', async () => {

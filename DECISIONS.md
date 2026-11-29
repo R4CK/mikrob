@@ -36221,3 +36221,54 @@ outbound messaging surface).
 (`https://github.com/Szotasz/marveen` remote `upstream`, `scripts/recipient-ledger.mjs`,
 `scripts/email-send-gate.mjs`); fork files `scripts/hooks/email-approval-gate.py`,
 `scripts/hooks/outgoing-copy-gate.py`.
+
+## 2026-11-29 -- Kártya dbd2e272: KG for-card F1 contract widened -- body/snippet text can now leave the package, gated
+
+The F1 contract (3f6fc4ce comment 20763, MikroB döntés 20758/20814/20822) said a node's body/snippet
+free text NEVER leaves the `GET /api/kg/for-card/:cardId` package -- only structured fields
+(title/why/verdict/gate_sha/anchor). CYBERED NO-GO 39018 named the reason this was too strict:
+without the text, an injected pitfall/solution/decision node is only a title, which makes the whole
+capability close to useless -- the pitfall's actual substance (what broke, how it was fixed) never
+reaches an agent reading the dispatch.
+
+Narrowed, not reverted: `src/kg/for-card.ts`'s `KgForCardEntry` gains an optional `text` field
+(`body ?? snippet`, capped to 500 chars, PII/secret-shape re-scanned via the already-exported
+`redactKgLocalPii`/`redactKgLocalSecretsForLog`), but it is populated ONLY when ALL of:
+1. `KG_INJECT_TEXT=on` (env, default off -- unset/anything else means byte-identical behavior to
+   before this card).
+2. the node's own `status === 'active'` -- set by `capture-pipeline.ts` ONLY on an AGREE closure
+   verdict + the source card `done` + a real `gate_sha`. A `draft` node (an unconfirmed, possibly
+   poisoned REVIEW capture -- the exact risk 39018 named) never reaches this state; `hybridKgSearch`
+   itself also never surfaces a `draft` node at all (`SEARCHABLE_STATUSES` in `search.ts`), and a
+   `stale` node (which search DOES surface) is excluded too -- only a currently-confirmed node's text
+   is trusted.
+3. `gate_sha` is a full 40-hex commit id that matches a `card_landings.work_sha` row -- i.e. the sha
+   is not merely gate-confirmed but ACTUALLY LANDED, re-using the table `card-landing-ancestry.ts`
+   already verifies at write time (no new git call on this hot, advisory read path; a short/legacy
+   `gate_sha` or one never landed fails closed, same as a missing field).
+
+On the render side (`store/kg-for-card-block-render.py`), `text` gets the same frame-escape +
+newline-collapse treatment `why`/`title` already get, PLUS a quote swap (an embedded `"` cannot close
+the field's own quoted span) and a new protocol-verdict-token neutralizer (`QA PASS`/`FAIL`,
+`CYBERSEC[2]`/`CYBERED GO`/`NO-GO`, `Gate-SHA:`, `Fix-Direction:`, `BLOKKOLT-*`, `ELUTASÍTVA`) --
+a poisoned body that spells out a fake gate verdict or dispatch instruction can no longer look exactly
+like a real one once pasted into a future prompt. Trade-off, deliberate: multi-line snippet
+formatting is NOT preserved (flattened to one line, same as `why`/`title`) -- line-injection safety
+won over code-block readability, consistent with every other field in this renderer.
+
+The existing F1 test (`only structured fields leave the package -- never body/snippet free text`)
+was renamed and narrowed to pin the one case it still proves (a node with no `gate_sha` never leaks
+text, even with the flag on) rather than the now-superseded absolute claim; it was not silently
+broken, and 6 new cases pin the widened contract (active+landed+flag-on -> text present and capped;
+draft/stale/unlanded/flag-off -> no text). Mutation-verified individually (own gate, own card): the
+status+landed gate removed turns exactly the no-gate_sha/stale/unlanded cases red; the flag check
+removed turns exactly the flag-off case red; the render-side neutralizer removed, and separately the
+quote-swap removed, each turn exactly the one poisoned-text fixture red.
+
+**Ki döntött:** backend (investigation + implementation), gate: QA + WhiteHat + RedHat (own gate
+line, per the card's title -- "F1 contract change, own gate").
+**Hivatkozás:** kártya dbd2e272 (child of 5ecf6133), CYBERED NO-GO 39018; `src/kg/for-card.ts`,
+`src/kg/store.ts` (`redactKgLocalPii`/`redactKgLocalSecretsForLog`), `src/card-landing-ancestry.ts`
+(`card_landings`/`verifyCardLanding` pattern reused), `src/kg/capture-pipeline.ts` (status=active
+gate), `store/kg-for-card-block-render.py`, `src/__tests__/kg-for-card.test.ts`,
+`store/kg-for-card-block.selftest.sh`.

@@ -15,11 +15,33 @@
 // a node's 'of_class' edge target id (minus the 'error_class:' prefix) when one exists, else null.
 // verdict comes from a `finding` node's own title, which import-findings.ts already formats as
 // "<GATE> <VERDICT>" (e.g. "QA PASS") -- there is no separate verdict column to read.
+//
+// Card dbd2e272 (CYBERED NO-GO 39018, F1 contract WIDENING, own gate): the F1 contract above said
+// body/snippet free text NEVER leaves the package -- without it, a pitfall/solution/decision node
+// is only a title. `text` below narrows that absolute "never" to "only when confirmed, landed,
+// and the flag is on", closing the actual risk 39018 named (a poisoned, not-yet-gated REVIEW's
+// prose reaching every future dispatch) while restoring the field: 'active' status is set by
+// capture-pipeline.ts ONLY on an AGREE verdict + card done + a real gate_sha (never for a 'draft'
+// node, which is exactly the unconfirmed/poisoned case), and isLandedGateSha() below additionally
+// requires that gate_sha to be a real, already-landed commit (card_landings.work_sha, the same
+// table verifyCardLanding already verified at write time -- no new git call on this hot, advisory
+// read path). Behind KG_INJECT_TEXT (default off, read live so a test override after import still
+// takes effect, same pattern card-landing-ancestry.ts's gitTimeoutMs() uses).
 
 import type Database from 'better-sqlite3'
 import { getKanbanCard } from '../db.js'
 import { mapProjectToPartition, GLOBAL_PARTITION } from './project-map.js'
 import { hybridKgSearch, type KgSearchResult } from './search.js'
+import { redactKgLocalPii, redactKgLocalSecretsForLog } from './store.js'
+
+// Same shape card-landing-ancestry.ts's own FULL_SHA_RE uses -- not imported (that module keeps
+// it private), duplicated as a one-line regex rather than exporting a cross-module coupling for
+// a single constant.
+const FULL_SHA_RE = /^[0-9a-f]{40}$/i
+
+// Same order of magnitude as kg-for-card-block-render.py's WHY_MAX_CHARS=300/TITLE_MAX_CHARS=200,
+// scaled up since this is the actual payload the card restores, not a label.
+const TEXT_MAX_CHARS = 500
 
 export interface KgForCardEntry {
   card_id: string // the node's own id, see field-naming note above
@@ -31,6 +53,35 @@ export interface KgForCardEntry {
   why: string
   date: string
   source_ref: string
+  /** Present only when KG_INJECT_TEXT=on AND the node is 'active' AND gate_sha is a landed
+   *  commit -- see the card dbd2e272 note above. Capped to TEXT_MAX_CHARS, PII/secret-shape
+   *  re-scanned (defense-in-depth: upsertNode already enforces this at write time, this is a
+   *  cheap second check at the package boundary, not a new detector). */
+  text?: string
+}
+
+function injectTextEnabled(): boolean {
+  return process.env.KG_INJECT_TEXT === 'on'
+}
+
+/** True only if `gateSha` is a full 40-hex commit id AND that exact sha is recorded as some
+ *  card's actually-landed work_sha (card_landings, verified at write time by
+ *  verifyCardLanding/card-landing-ancestry.ts) -- never a live git call from this hot read path.
+ *  A short/legacy gate_sha, or one that was never landed, fails closed (no text). */
+function isLandedGateSha(db: Database.Database, gateSha: string | null): boolean {
+  if (!gateSha || !FULL_SHA_RE.test(gateSha)) return false
+  const row = db.prepare('SELECT 1 FROM card_landings WHERE work_sha = ? LIMIT 1').get(gateSha)
+  return !!row
+}
+
+function textFor(db: Database.Database, r: KgSearchResult): string | undefined {
+  if (!injectTextEnabled()) return undefined
+  if (r.status !== 'active') return undefined
+  if (!isLandedGateSha(db, r.gate_sha)) return undefined
+  const raw = r.body ?? r.snippet
+  if (!raw) return undefined
+  const redacted = redactKgLocalPii(redactKgLocalSecretsForLog(raw))
+  return redacted.length > TEXT_MAX_CHARS ? redacted.slice(0, TEXT_MAX_CHARS - 1) + '…' : redacted
 }
 
 export interface KgCrossProjectRef {
@@ -89,6 +140,7 @@ function toEntry(db: Database.Database, r: KgSearchResult): KgForCardEntry {
     why: r.why,
     date: new Date(0).toISOString().slice(0, 10), // placeholder, overwritten by caller with real created_at
     source_ref: r.source_ref,
+    text: textFor(db, r),
   }
 }
 
