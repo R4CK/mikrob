@@ -73,14 +73,22 @@ agent_checkpoint() {
   # resolved value closes this structurally: nothing later ever re-reads the original, possibly
   # now-different, symlink.
   #
-  # LOW-2 (same CYBERED GO 40028): `realpath -e` missing or crashing must REFUSE, never silently
-  # continue as if the check could not run -- the old code's `|| true` on the MAIN-side resolve
-  # turned exactly that failure into "skip the check, fail open" (4 stub variants bypassed it).
-  # `-e` (not `-m`) is required: `-m` resolves a path that does not exist, which would let a
-  # not-yet-created or already-removed worktree through as if it were real.
+  # LOW-2 (same CYBERED GO 40028): the resolve must REFUSE on failure, never silently continue as
+  # if the check could not run -- the old code's `|| true` on the MAIN-side resolve turned exactly
+  # that failure into "skip the check, fail open" (4 stub variants bypassed it). A non-existent
+  # path must refuse (never resolve a not-yet-created or already-removed worktree as if real).
+  #
+  # LOW-1 (CYBERED NO-GO 40327, non-blocking but cheap to close): an external `realpath` binary is
+  # found via PATH, so a same-user, same-PATH stub that exits 0 and echoes its argument back
+  # (a LYING success, not a failing one) leaves $wt pointed at the original, still-flippable
+  # symlink -- 29/60 probe runs then snapshotted the wrong tree, the exact TOCTOU this resolve
+  # exists to close. `cd -P`/`pwd -P` are shell BUILTINS, never looked up on PATH, and running them
+  # inside a command substitution keeps the `cd` scoped to that subshell only (the function's own
+  # cwd is untouched). `cd -P` also fails outright if the path does not exist, giving the same
+  # refuse-on-missing behavior `realpath -e` gave.
   local wt_real
-  if ! wt_real="$(realpath -e "$wt" 2>&1)" || [ -z "$wt_real" ]; then
-    die 3 "worktree path does not resolve to a real git worktree: $wt (realpath failed: $wt_real) -- run agent-worktree-marveen.sh $agent first; never falling back to the shared clone"
+  if ! wt_real="$(cd -P -- "$wt" 2>&1 && pwd -P)" || [ -z "$wt_real" ]; then
+    die 3 "worktree path does not resolve to a real git worktree: $wt (cd -P failed: $wt_real) -- run agent-worktree-marveen.sh $agent first; never falling back to the shared clone"
   fi
   wt="$wt_real"
 
@@ -92,12 +100,21 @@ agent_checkpoint() {
   # pointed somewhere other than the actual shared clone) -- the previous version's whole
   # correctness depended on that one env value being right. A non-worktree path (not a git repo at
   # all, or the shared clone) is refused the same way either git-dir call failing is.
+  # CYBERED NO-GO 40327 (regression on the GO 40028 fix): --git-dir is printed ABSOLUTE, but
+  # --git-common-dir is printed RELATIVE TO THE CURRENT DIRECTORY (e.g. "../.git" from inside a
+  # subdirectory of the shared clone, vs ".git" from its root) -- comparing the two raw strings
+  # never matches once $wt is a subdirectory, so a subdirectory of the shared clone was silently
+  # ACCEPTED (rc 0, whole-clone checkpoint including other agents' untracked in-flight files),
+  # where the pre-40028 code refused it (rc 3, by accident: a subdirectory has no .git entry).
+  # Fix: ask git for the ABSOLUTE form of both directly (--path-format=absolute, git >= 2.31),
+  # so the comparison is well-defined regardless of which directory under the worktree $wt is.
   local git_dir git_common_dir
-  if ! git_dir="$(git -C "$wt" rev-parse --git-dir 2>&1)" || ! git_common_dir="$(git -C "$wt" rev-parse --git-common-dir 2>&1)"; then
+  if ! git_dir="$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>&1)" \
+    || ! git_common_dir="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>&1)"; then
     die 3 "worktree path does not resolve to a real git worktree: $wt (run agent-worktree-marveen.sh $agent first; never falling back to the shared clone)"
   fi
   if [ "$git_dir" = "$git_common_dir" ]; then
-    die 3 "worktree path refused: '$wt' is not a linked worktree (its git-dir equals its git-common-dir -- this is the shared clone itself, or a standalone repo, card f3dc1e58 LOW-2)"
+    die 3 "worktree path refused: '$wt' is not a linked worktree (its git-dir equals its git-common-dir -- this is the shared clone itself, a subdirectory of it, or a standalone repo, card f3dc1e58 LOW-2/CYBERED NO-GO 40327)"
   fi
 
   local head
@@ -298,9 +315,39 @@ if [ "${1:-}" = "--selftest" ]; then
     fi
   fi
 
+  # 1c. CYBERED NO-GO 40327: a SUBDIRECTORY of MARVEEN_MAIN, and a symlink to that subdirectory,
+  # must ALSO be refused -- these are the exact two rows the regression let through (git prints
+  # --git-dir absolute but --git-common-dir relative from inside a subdirectory, so the raw-string
+  # compare never matched there). A mutant that reverts to the raw-string compare must turn these red.
+  main_subdir="$TEST_MAIN/a-subdir"
+  mkdir -p "$main_subdir"
+  if out="$(MARVEEN_MAIN="$TEST_MAIN" bash "$0" testagent deadbeef05 "$main_subdir" 2>&1)"; then
+    no "expected refusal when the 3rd arg is a SUBDIRECTORY of MARVEEN_MAIN, got success: $out"
+  else
+    rc=$?
+    if [ "$rc" = 3 ] && printf '%s' "$out" | grep -q "shared clone"; then
+      ok "3rd-arg override = a subdirectory of MARVEEN_MAIN is refused (exit 3, CYBERED NO-GO 40327)"
+    else
+      no "expected exit 3 with a shared-clone refusal message for the subdirectory case, got rc=$rc out=$out"
+    fi
+  fi
+
+  symlink_to_main_subdir="$tmp/symlink-to-main-subdir"
+  ln -s "$main_subdir" "$symlink_to_main_subdir"
+  if out="$(MARVEEN_MAIN="$TEST_MAIN" bash "$0" testagent deadbeef05 "$symlink_to_main_subdir" 2>&1)"; then
+    no "expected refusal when the 3rd arg is a symlink to a subdirectory of MARVEEN_MAIN, got success: $out"
+  else
+    rc=$?
+    if [ "$rc" = 3 ] && printf '%s' "$out" | grep -q "shared clone"; then
+      ok "3rd-arg override = a symlink to a subdirectory of MARVEEN_MAIN is refused (exit 3, CYBERED NO-GO 40327)"
+    else
+      no "expected exit 3 with a shared-clone refusal message for the symlink-to-subdirectory case, got rc=$rc out=$out"
+    fi
+  fi
+
   refs_after_main="$(git -C "$TEST_MAIN" for-each-ref 'refs/mikrob/ckpt/deadbeef05/' | wc -l)"
   [ "$refs_before_main" = "$refs_after_main" ] && [ "$refs_after_main" = 0 ] \
-    && ok "no checkpoint ref was created for any of the three shared-clone refusals" \
+    && ok "no checkpoint ref was created for any of the five shared-clone refusals" \
     || no "expected 0 checkpoint refs for deadbeef05 (shared-clone refusals must leave no trace), got $refs_after_main"
 
   # Now create the real worktree via the sibling script, same env.
@@ -617,29 +664,42 @@ if [ "${1:-}" = "--selftest" ]; then
     no "--older-than-days 08 (leading zero) failed -- likely bash octal arithmetic"
   fi
 
-  # --- LOW-2 (card f3dc1e58, CYBERED GO 40028): realpath missing or crashing must REFUSE, -------
-  # --- never silently fail open. 4 stub variants, matching the finding's own count. -------------
-  fake_realpath_bin="$tmp/fake-realpath-bin"
-  mkdir -p "$fake_realpath_bin"
+  # --- LOW-2/LOW-1 (card f3dc1e58, CYBERED GO 40028 + CYBERED NO-GO 40327): the resolve step -----
+  # --- now uses cd -P/pwd -P (shell builtins), not an external realpath binary -- so a hostile ---
+  # --- PATH entry for realpath/cd/pwd must have ZERO effect, both on the refuse-on-missing path --
+  # --- (still exit 3) and on a LYING stub that would have fooled the old realpath-based resolve. -
+  fake_bin="$tmp/fake-coreutils-bin"
+  mkdir -p "$fake_bin"
   run_wt rpagent >/dev/null
   rp_n=0
-  for variant in exit1 exit127 exit137 emptyok; do
+  for variant in realpath-exit1 realpath-exit127 realpath-lies cd-lies pwd-lies; do
     rp_n=$((rp_n + 1))
+    rm -f "$fake_bin"/*
     case "$variant" in
-      exit1)   printf '#!/bin/sh\nexit 1\n'   > "$fake_realpath_bin/realpath" ;;
-      exit127) printf '#!/bin/sh\nexit 127\n' > "$fake_realpath_bin/realpath" ;;
-      exit137) printf '#!/bin/sh\nexit 137\n' > "$fake_realpath_bin/realpath" ;;
-      emptyok) printf '#!/bin/sh\nexit 0\n'   > "$fake_realpath_bin/realpath" ;;   # "succeeds", prints nothing
+      realpath-exit1)   printf '#!/bin/sh\nexit 1\n' > "$fake_bin/realpath" ;;
+      realpath-exit127) printf '#!/bin/sh\nexit 127\n' > "$fake_bin/realpath" ;;
+      # A LYING realpath that "succeeds" and echoes back an attacker-chosen path (the old TOCTOU
+      # hole, 29/60 wrong-tree under this exact shape) -- must be dead code now, never invoked.
+      realpath-lies)    printf '#!/bin/sh\necho "%s"\nexit 0\n' "$TEST_MAIN" > "$fake_bin/realpath" ;;
+      # cd/pwd are shell BUILTINS: a same-named PATH executable is never reached by a bare `cd`/
+      # `pwd` call (no `command`/absolute-path override anywhere in this script), so these two
+      # "lying" binaries must have no effect at all -- proving the fix is structural, not a
+      # naming convention that happens to not collide today.
+      cd-lies)           printf '#!/bin/sh\necho "%s"\nexit 0\n' "$TEST_MAIN" > "$fake_bin/cd" ;;
+      pwd-lies)          printf '#!/bin/sh\necho "%s"\nexit 0\n' "$TEST_MAIN" > "$fake_bin/pwd" ;;
     esac
-    chmod +x "$fake_realpath_bin/realpath"
-    if out="$(PATH="$fake_realpath_bin:$PATH" MARVEEN_MAIN="$TEST_MAIN" MARVEEN_WORKTREES="$TEST_ROOT" bash "$0" rpagent "deadbeef0$rp_n" 2>&1)"; then
-      no "realpath stub ($variant): expected refusal, got success: $out"
+    chmod +x "$fake_bin"/* 2>/dev/null || true
+    # None of realpath/cd/pwd on PATH can affect the resolve any more (realpath is unused dead
+    # code; cd/pwd are builtins the script invokes bare, never looked up on PATH) -- every variant
+    # must succeed exactly as if the hostile binary were not there at all.
+    if out="$(PATH="$fake_bin:$PATH" MARVEEN_MAIN="$TEST_MAIN" MARVEEN_WORKTREES="$TEST_ROOT" bash "$0" rpagent "deadbeef0$rp_n" 2>&1)"; then
+      ok "hostile PATH stub ($variant) has no effect, checkpoint succeeds against the real worktree: $out"
     else
       rc=$?
-      [ "$rc" = 3 ] && ok "realpath stub ($variant): refused (exit 3), not bypassed" \
-        || no "realpath stub ($variant): expected exit 3, got rc=$rc out=$out"
+      no "hostile PATH stub ($variant) wrongly affected the resolve, expected success, got refused rc=$rc: $out"
     fi
   done
+  rm -f "$fake_bin"/*
 
   # --- LOW-1 (card f3dc1e58, CYBERED GO 40028): TOCTOU -- a symlink repointed between the -------
   # --- identity check and the actual git operations must NEVER make the checkpoint actually ----
