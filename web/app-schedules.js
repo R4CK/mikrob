@@ -437,7 +437,13 @@ function makeScheduleRow(task) {
 
     row.querySelector('[data-action="delete"]').addEventListener('click', async (e) => {
       e.stopPropagation()
-      if (!confirm(t('tasks.confirm.task_delete'))) return
+      const confirmed = await confirmDialog({
+        title: t('tasks.confirm.task_delete_title'),
+        message: t('tasks.confirm.task_delete', { name: task.description || task.name }),
+        okLabel: t('tasks.confirm.task_delete_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
       try {
         await fetch(`/api/schedules/${encodeURIComponent(task.name)}`, { method: 'DELETE' })
         showToast(t('tasks.toast.deleted'))

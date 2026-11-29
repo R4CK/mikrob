@@ -117,6 +117,10 @@ const EXPECTED: Record<string, string[]> = {
     'blast-radius-guard.py @ Edit|Write|MultiEdit', 'cd-chain-guard.py @ Bash', 'bash-egress-guard.py @ Bash',
     'noisy-command-guard.py @ Bash', 'pentest-tool-install-guard.py @ Bash',
     'live-checkout-write-guard.py @ Bash|Write|Edit|MultiEdit|NotebookEdit',
+    // APPROVALDBGATE1030 (upstream #2364 batch, card a9417631): security tables, the database
+    // file, the install's gate wiring -- adopted this round, wired into the repo-root
+    // .claude/settings.json (verified: line 96, same matcher).
+    'db-write-gate.mjs @ Bash|Write|Edit|MultiEdit|NotebookEdit',
   ],
   Stop: [
     'marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py',

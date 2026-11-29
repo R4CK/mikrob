@@ -32,7 +32,19 @@ attribute text does not parse cleanly, and a chat message in which no envelope c
 
 ## Configuration
 
-Per agent, in `agents/<name>/agent-config.json`:
+Per sub-agent, in `store/agent-sender-role-gates.json` (per install, gitignored), keyed by the agent's name:
+`{"<name>": {...}}`, the value being the gate below. Only the dashboard (and the owner by hand) writes this file: it is on
+the install-file gate's protected list (`scripts/hooks/db-write-gate.mjs`), so no agent, the main agent included, can
+write it with a tool. The launcher and the gate read the table ONLY from there (GROMZOGATECONF1030 (c)).
+
+Before, the table sat in the agent's own `agents/<name>/agent-config.json`, which the agent itself can write: a deceived
+agent could widen its own gate for its next restart. A `senderRoleGate` still in that file is now ignored (the launcher
+logs a warning). At the dashboard's start a one-time move copies those values into the store: it runs only while the
+store file does not exist, and then writes it (`{}` when no agent had a gate), so a value an agent writes into its
+own `agent-config.json` later never reaches the store. An unreadable store fails closed: every sub-agent's gate is
+wired with a malformed policy (every tool denied in a member turn).
+
+The value, for one agent:
 
 ```json
 "senderRoleGate": {
@@ -58,8 +70,7 @@ Per agent, in `agents/<name>/agent-config.json`:
 The key is off by default. With the key missing, or `riskyTools` missing or empty and no `allowTools`, the
 hook is not wired at all. At the agent's start the launcher copies the `senderRoleGate` value onto the hook's command line in the
 generated `.claude/settings.json` (`--policy`, base64url), next to every other gate, so a change to the table
-takes effect at the agent's next start, and an edit the agent itself makes to `agent-config.json` during the
-session does not change the running gate.
+takes effect at the agent's next start.
 
 Fail-closed: a malformed `senderRoleGate` value treats every tool as risky and every chat sender as a member
 (an owner at the terminal is still not blocked). An unreadable or empty transcript, a turn start that cannot be
@@ -75,17 +86,26 @@ The main agent has no `agents/<name>/agent-config.json`; its table lives in `sto
 hook, so the sub-agents, which read the install-root project settings, never get it. A change takes effect at
 the main session's next start.
 
+A sub-agent with gromzo on always gets `MXD_SCOPE=both` (the owner DM and the team: colleague DMs and team
+channels), with or without a gate: no narrowing against the other channels, as on Slack (owner, 2026-10-31,
+GROMZOSCOPEBOTH1031). The gate stays optional and per agent; with an entry in the store the hook is wired as for
+any other sub-agent. Without one, a colleague's turn is held only by the plugin's instructions, not by a gate.
+
 For the gromzo channel with `MXD_SCOPE=both` (the owner DM and the team in one session): the plugin writes the
-sender's verified role into the envelope (`sender_role="owner|colleague"`), so
+sender's role and whether the owner's device is verified into the envelope as two attributes (`sender_role="owner"`
+or `"colleague"`, and `verified="true"` or `"false"`). The owner is both together, so the sender key is the list of
+the two (the sender is their values joined with `|`); and an envelope that states `verified` as anything but `"true"`
+is never an owner's, whatever the keys say (GROMZOGATECONF1030: `sender_role="owner"` alone also comes from an
+unverified device of the owner):
 
 ```json
 "senderRoleGate": {
-  "allowTools": ["mcp__plugin_gromzo-channel_gromzo__reply", "mcp__plugin_gromzo-channel_gromzo__typing"],
+  "allowTools": ["mcp__plugin_gromzo-channel_gromzo__reply", "mcp__plugin_gromzo-channel_gromzo__typing", "ToolSearch"],
   "roles": [
-    { "channel": "gromzo", "sender": "owner", "role": "owner" },
+    { "channel": "gromzo", "sender": "owner|true", "role": "owner" },
     { "channel": "slack", "sender": "<owner's Slack user id>", "role": "owner" }
   ],
-  "senderKeys": { "gromzo": "sender_role", "slack": "user_id" }
+  "senderKeys": { "gromzo": ["sender_role", "verified"], "slack": "user_id" }
 }
 ```
 
@@ -100,6 +120,14 @@ main channel provider (`ChannelProviderType` has no gromzo), so it reaches the m
 `channel-monitor.ts`) are the ones that write and pass this `--settings` file. `scripts/stuck-modal-guard.sh`
 respawns with the main plugin only and no `--settings`: no gromzo inbound, no gate. Any new launch path that puts
 gromzo into `--channels` must pass the same file.
+
+`ToolSearch` belongs on the list: Claude Code defers MCP tools, so the agent must load the `reply` schema with
+`ToolSearch` before it can call it. Without it a colleague's turn can never be answered (measured 2026-10-27, CLI
+2.1.310, gromzo-channel 0.3.2: the gate denied `ToolSearch`, then the agent could not reply). It loads tool
+definitions only, no data, and every tool it loads is still checked against this list when called. Stated out loud
+(Dani 50795): with it, a colleague's turn can see the NAMES and descriptions of the installed tools (that a Gmail or
+a Drive MCP exists, for example) and may mention them to the colleague. That is an inventory of the owner's setup,
+not data from it; the tools themselves stay closed in that turn.
 
 Every chat the session listens on needs its owner row: with `allowTools` set, a turn from a channel whose
 owner is not listed is a member turn, and the owner there is held to the allow-list too. gromzo-channel must be

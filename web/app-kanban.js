@@ -2077,7 +2077,13 @@ async function showCardDetail(card) {
 
   // Delete
   document.getElementById('cardDeleteBtn').onclick = async () => {
-    if (!confirm(t('kanban.confirm.delete'))) return
+    const confirmed = await confirmDialog({
+      title: t('kanban.confirm.delete_title'),
+      message: t('kanban.confirm.delete'),
+      okLabel: t('kanban.confirm.delete_ok'),
+      danger: true,
+    })
+    if (!confirmed) return
     try {
       await fetch(`/api/kanban/${encodeURIComponent(card.id)}`, { method: 'DELETE' })
       closeModal(cardDetailOverlay)
@@ -2143,7 +2149,13 @@ async function showCardDetail(card) {
           delBtn.textContent = t('kanban.modal.delete_btn')
           delBtn.onclick = async (e) => {
             e.stopPropagation()
-            if (!confirm(t('kanban.confirm.delete_subtask', { title: ch.title }))) return
+            const confirmed = await confirmDialog({
+              title: t('kanban.confirm.delete_subtask_title'),
+              message: t('kanban.confirm.delete_subtask', { title: ch.title }),
+              okLabel: t('kanban.confirm.delete_subtask_ok'),
+              danger: true,
+            })
+            if (!confirmed) return
             try {
               const r = await fetch(`/api/kanban/${encodeURIComponent(ch.id)}`, { method: 'DELETE' })
               if (!r.ok) { showToast(t('common.error_delete')); return }

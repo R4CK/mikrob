@@ -191,6 +191,8 @@ describe('checkConfigPutFields', () => {
       // New-card-dispatch tier (card f5f78e13): same reasoning as the
       // daily-handoff tier above -- it needs a default to be saveable.
       'newCardHandoffEnabled',
+      // Heavy-job gate restart hold bound (context-guard).
+      'heavyJobDeferMaxMinutes',
     ])
   })
 })

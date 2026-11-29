@@ -572,6 +572,19 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
   }
 
   /**
+   * templates/retired-hook-prompts.json: byte-exact stock hook prompts earlier template versions
+   * shipped (see its own `_comment`). `ensureAgentHooks` string-equality-matches an installed
+   * agent's CURRENT hook prompt against these entries to tell "still the old stock text" from
+   * "edited by the agent" -- rewriting the embedded curl examples to the safe header-file form
+   * would break every entry's only job, which is to equal, byte for byte, what actually shipped.
+   * Same "data, not instructions a human copy-pastes" rationale as `isLiveNarrativeDocPath` above,
+   * one directory segment and one exact basename, not a general JSON carve-out.
+   */
+  function isByteExactSignatureDataPath(dir: string, file: string): boolean {
+    return dir === TEMPLATES_DIR && file === 'retired-hook-prompts.json'
+  }
+
+  /**
    * @param isMarkdown Markdown prose OUTSIDE a fence is never live code by construction -- the
    *   `fencedLines` check above already separates "fenced = command, copy-pasted verbatim" from
    *   "everything else = documentation", so the line-must-be-a-comment requirement below only
@@ -626,7 +639,8 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
     const source = readLiveFile(dir, file)
     if (source === null) return
     const isMarkdown = file.endsWith('.md')
-    const isNarrative = dir === INSTALLED_AGENTS_DIR && isLiveNarrativeDocPath(file)
+    const isNarrative =
+      (dir === INSTALLED_AGENTS_DIR && isLiveNarrativeDocPath(file)) || isByteExactSignatureDataPath(dir, file)
     const offenders = findCurlInvocations(source)
       .filter((c) => leaksTokenInArgv(c.text))
       .filter((c) => !isDocumentedAntiPattern(source, c.startLine, isMarkdown, isNarrative))
@@ -654,7 +668,8 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
     const source = readLiveFile(dir, file)
     if (source === null) return
     const isMarkdown = file.endsWith('.md')
-    const isNarrative = dir === INSTALLED_AGENTS_DIR && isLiveNarrativeDocPath(file)
+    const isNarrative =
+      (dir === INSTALLED_AGENTS_DIR && isLiveNarrativeDocPath(file)) || isByteExactSignatureDataPath(dir, file)
     const offenders = credentialUrlLines(source).filter(
       (o) => !isDocumentedAntiPattern(source, o.startLine, isMarkdown, isNarrative),
     )
