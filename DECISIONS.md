@@ -36514,9 +36514,23 @@ a korábbi `realpath -e` egy KÜLSŐ binárist keresett a PATH-on, tehát egy az
 HAZUG stub (exit 0, visszaechózza az eredeti, még flip-elhető symlinket) a régi TOCTOU-t
 visszanyitotta (cybered mérése: 29/60 wrong-tree). JAVÍTÁS: a resolve mostantól `cd -P --
 "$wt" && pwd -P` -- ezek SHELL BUILTIN-ok, sosem a PATH-ról jönnek egy sima (nem `command`/abszolút
-úttal hívott) `cd`/`pwd` hívásnál, tehát egy PATH-ra tett hazug `cd`/`realpath`/`pwd` bináris
+úttal hívott) `cd`/`pwd` hívásnál, tehát egy PATH-ra tett hazug `cd`/`realpath`/`pwd` BINÁRIS
 hatástalan. A `cd -P` a nem létező útvonalra is elutasít (ugyanaz a fail-closed tulajdonság, mint
 a `realpath -e`-nél volt).
+
+**Korrekció (kártya 553a2f05, CYBERED GO 40339): a fenti "hatástalan" állítás erősebb volt, mint
+amit mértünk.** A fenti csak egy PATH-ra tett KÜLSŐ BINÁRIS (realpath/cd/pwd néven) ellen igaz --
+egy EXPORTÁLT BASH FÜGGVÉNY, ugyanazzal a névvel, ugyanaz a user/environment, VISSZANYITJA a
+TOCTOU-t: egy exportált `pwd` függvény, ami a fel-nem-oldott útvonalat írja ki, cybered mérésében
+30/60 wrong-tree volt (kontroll, piszkálás nélkül: 0/60) -- mert bash a FÜGGVÉNYEKET a builtin-ok
+ELŐTT nézi, a `cd -P`/`pwd -P` alak önmagában ezt nem zárja ki. A `builtin` kulcsszó (`builtin cd
+-P -- "$wt" && builtin pwd -P`) kényszeríti a shell-t egyenesen a builtin-ra, a saját nevű
+függvényt átlépve -- cybered mérése ezzel a formával 0/60 wrong-tree (exportált `pwd` függvény
+alak). Ez a kör ezt a javítást vezeti be (lásd a fájl diffjét); a helyes, mért állítás: "egy PATH
+bináris vagy egy exportált shell függvény ugyanazzal a névvel egyaránt hatástalan" -- de egy
+exportált függvény, amit MAGÁT a `builtin` névre neveznek el, ezt is megkerülheti (cybered saját
+jelzése), ami a threat model-ön kívül esik (same-user, same-environment, nem egy privilégium-
+határ, amit ez a script véd).
 
 **Teszt-gyomlálás:** a selftest korábbi 4 "realpath stub" sora (exit1/exit127/exit137/emptyok) a
 javítás után VAKON zöld maradt volna (a kód többé nem hívja a `realpath`-ot, tehát a stub soha nem
