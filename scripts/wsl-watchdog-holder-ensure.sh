@@ -64,24 +64,144 @@
 # one still leaves one in place. TARGET_HOLDERS is the single source of
 # truth for that number so the HOLDER_OK/AMBIGUOUS boundary and the
 # `need=` count below cannot drift apart.
+#
+# Card d037b970 (d97659cb L-3 follow-up, 2026-11-27): the old AMBIGUOUS
+# branch only logged and never acted, so a boot-time race between the
+# Startup-folder Keepalive.vbs launcher (a separate, pre-existing autostart
+# mechanism this script does not create or control) and this watchdog's own
+# first tick -- each independently launching a holder before seeing the
+# other's -- could overshoot to 3 holders and stay there forever (nothing
+# ever reduced the count back down). Fix (MikroB 25494, GO-with-constraints):
+# self-heal on AMBIGUOUS by killing the excess down to exactly TARGET_HOLDERS,
+# instead of just alerting. This makes "ambiguous" a transient state rather
+# than a permanent one, independent of which mechanism (VBS, watchdog, or
+# both) produced the extra holder -- so it moots the adopt-vs-retire choice.
+# Safety constraints, all from MikroB's go-ahead:
+#   - only a process this scan POSITIVELY identifies as a holder (same exact
+#     argv check as the counter above) AND that this process's uid owns is
+#     ever signalled -- anything else is left untouched and logged as
+#     skipped, never guessed at;
+#   - never kill below TARGET_HOLDERS (the floor guard in the loop condition
+#     below is the single thing enforcing this -- mutation-tested by
+#     deleting it, see the selftest);
+#   - kill NEWEST-first (highest /proc/<pid>/stat starttime first): the
+#     longest-lived holder is the one already keeping the VM up; a holder
+#     that just appeared is the likelier boot-race overshoot;
+#   - re-count from the real holder scan after every kill attempt (success or
+#     failure) rather than assuming the signal took effect, so a kill that
+#     fails (EPERM, or the process is already gone) is simply skipped and
+#     never retried, loops, or crashes -- the surrounding loop is bounded by
+#     a fixed pre-built candidate list either way;
+#   - every kill attempt is logged with pid + starttime + result.
 set -u
 
 PROC_ROOT="${WSL_WATCHDOG_HOLDER_PROC_ROOT:-/proc}"
 TARGET_HOLDERS=2
+KILL_BIN="${WSL_WATCHDOG_HOLDER_KILL_BIN:-kill}"
 
-COUNT=0
-for cmdline_file in "$PROC_ROOT"/[0-9]*/cmdline; do
-  [ -r "$cmdline_file" ] || continue
-  argv=()
-  while IFS= read -r -d '' arg; do
-    argv+=("$arg")
-  done < "$cmdline_file" 2>/dev/null
-  [ "${#argv[@]}" -eq 2 ] || continue
-  bin="${argv[0]##*/}"
-  [ "$bin" = "sleep" ] || continue
-  [ "${argv[1]}" = "infinity" ] || continue
-  COUNT=$((COUNT + 1))
-done
+# /proc/<pid>/stat field 22 (starttime). comm (field 2) is parenthesised and
+# may itself contain spaces, so this strips through the LAST ") " before
+# counting fields -- "state" becomes field 1 of the remainder, making
+# starttime field 20. Unreadable/unparseable -> 0 (oldest possible), so an
+# unknown-age holder is never preferred as a kill target over a known-newer
+# one. Reads through PROC_ROOT like the cmdline scan, so a fixture test can
+# supply a synthetic stat file with the same field layout.
+holder_starttime() {
+  local pid="$1" stat_file="$PROC_ROOT/$pid/stat" line after start
+  [ -r "$stat_file" ] || { echo 0; return; }
+  line="$(cat "$stat_file" 2>/dev/null)" || { echo 0; return; }
+  after="${line##*) }"
+  start="$(printf '%s' "$after" | awk '{print $20}')"
+  case "$start" in
+    ''|*[!0-9]*) echo 0 ;;
+    *) echo "$start" ;;
+  esac
+}
+
+# Directory ownership of /proc/<pid> (or the fixture's "<pid>" dir) is the
+# positive-identification uid check MikroB asked for, on top of the argv
+# shape the scan below already requires -- a process this agent does not own
+# is left alone even if it happens to match the argv shape.
+holder_owner_uid() {
+  stat -c '%u' "$PROC_ROOT/$1" 2>/dev/null
+}
+
+# Populates the globals COUNT, HOLDER_PIDS[], HOLDER_STARTS[] from a fresh
+# scan of PROC_ROOT. Called once up front and again after every self-heal
+# kill attempt, so the loop below always acts on the real current state
+# rather than an assumption about what a signal did.
+scan_holders() {
+  COUNT=0
+  HOLDER_PIDS=()
+  HOLDER_STARTS=()
+  local cmdline_file pid argv arg bin
+  for cmdline_file in "$PROC_ROOT"/[0-9]*/cmdline; do
+    [ -r "$cmdline_file" ] || continue
+    argv=()
+    while IFS= read -r -d '' arg; do
+      argv+=("$arg")
+    done < "$cmdline_file" 2>/dev/null
+    [ "${#argv[@]}" -eq 2 ] || continue
+    bin="${argv[0]##*/}"
+    [ "$bin" = "sleep" ] || continue
+    [ "${argv[1]}" = "infinity" ] || continue
+    pid="$(basename "$(dirname "$cmdline_file")")"
+    COUNT=$((COUNT + 1))
+    HOLDER_PIDS+=("$pid")
+    HOLDER_STARTS+=("$(holder_starttime "$pid")")
+  done
+}
+
+scan_holders
+
+if [ "$COUNT" -gt "$TARGET_HOLDERS" ]; then
+  self_uid="$(id -u)"
+  cand_pids=()
+  cand_starts=()
+  i=0
+  while [ "$i" -lt "${#HOLDER_PIDS[@]}" ]; do
+    pid="${HOLDER_PIDS[$i]}"
+    if [ "$(holder_owner_uid "$pid")" = "$self_uid" ]; then
+      cand_pids+=("$pid")
+      cand_starts+=("${HOLDER_STARTS[$i]}")
+    else
+      echo "HOLDER_KILL_SKIP pid=$pid reason=uid-mismatch" >&2
+    fi
+    i=$((i + 1))
+  done
+
+  # Snapshot the candidates sorted newest-first (starttime desc, pid desc as
+  # a deterministic tiebreak) BEFORE any kill -- scan_holders() below mutates
+  # HOLDER_PIDS/HOLDER_STARTS on every iteration, so the kill loop must walk
+  # its own fixed copy, not the live arrays.
+  sorted_pids=()
+  sorted_starts=()
+  while IFS=' ' read -r s p; do
+    [ -n "$p" ] || continue
+    sorted_pids+=("$p")
+    sorted_starts+=("$s")
+  done < <(
+    j=0
+    while [ "$j" -lt "${#cand_pids[@]}" ]; do
+      printf '%s %s\n' "${cand_starts[$j]}" "${cand_pids[$j]}"
+      j=$((j + 1))
+    done | sort -k1,1nr -k2,2nr
+  )
+
+  k=0
+  while [ "$k" -lt "${#sorted_pids[@]}" ] && [ "$COUNT" -gt "$TARGET_HOLDERS" ]; do
+    pid="${sorted_pids[$k]}"
+    start="${sorted_starts[$k]}"
+    if "$KILL_BIN" -TERM "$pid" >/dev/null 2>&1; then
+      kill_rc=0
+    else
+      kill_rc=$?
+    fi
+    echo "HOLDER_KILL pid=$pid start=$start rc=$kill_rc"
+    scan_holders
+    k=$((k + 1))
+  done
+fi
 
 if [ "$COUNT" -eq "$TARGET_HOLDERS" ]; then
   echo "HOLDER_OK count=$COUNT"
