@@ -14,21 +14,57 @@
 #         store/fleet-concurrency-checks.sh, so a caller can branch on the last line alone).
 # Exit:   always 0 -- this is a report, not a gate (except --selftest: 0 pass / 1 fail).
 #
-# DEDUP (card 0c2e1cb2, consumes F3.2/88b67fb4): a run confirmed DEAD (owner_liveness() == False)
-# is stale FOREVER -- nothing about it ever changes on a later sweep, since the process that could
-# write a `finished` line is gone. Before this, every 30-min heartbeat-consolidated round reprinted
-# the SAME dead run_ids it printed last round (measured on the real journal: rows up to 32460 min
-# old, i.e. over 22 days, still being reported as fresh STALE every single time). Each confirmed-
-# dead or age-fallback-stale run_id is now recorded in SEEN_FILE on first report; a later sweep
-# prints it as `STALE-SEEN` (informational, does not drive ALERT:yes) instead of `STALE`, so a
-# NEWLY-dead run still raises ALERT:yes while an already-reported one does not re-page anyone.
+# DEDUP (card 0c2e1cb2, consumes F3.2/88b67fb4; fix round CYBERSEC NO-GO 40023 + 40025): a run
+# CONFIRMED DEAD (owner_liveness() == False) is stale FOREVER -- nothing about it ever changes on
+# a later sweep, since the process that could write a `finished` line is gone. Before this, every
+# 30-min heartbeat-consolidated round reprinted the SAME dead run_ids it printed last round
+# (measured on the real journal: rows up to 32460 min old, i.e. over 22 days, still being reported
+# as fresh STALE every single time). A confirmed-dead run_id is now recorded in SEEN_FILE; a later
+# sweep prints it as `STALE-SEEN` (informational, does not drive ALERT:yes) instead of `STALE`, so
+# a NEWLY-dead run still raises ALERT:yes while an already-reported one does not re-page anyone.
 # MALFORMED/UNTRUSTED-FINISH counts are NOT deduped: those indicate an ongoing journal-corruption
 # condition (something is still writing bad lines), not a one-time dead-run fact.
+#
+# Two properties NO-GO 40023/40025 found missing from the first cut, both fixed here:
+#
+# 1. ONLY A CONFIRMED-DEAD RUN MAY EVER BE SUPPRESSED (CYBERSEC NO-GO 40025 F-2c, "P5"). The
+#    age-only fallback path (liveness undeterminable -- no pid recorded, e.g. a line written
+#    directly, not through land-run-journal.sh) is NOT proof the run is actually finished or dead,
+#    only that it has been quiet past the threshold; it could be a HUNG-but-alive land holding the
+#    lock. Before this fix such a run was mixed into the same seen-state bucket as a confirmed-dead
+#    one and went silent after a single report, forever. An age-fallback run is now NEVER looked up
+#    in or written to SEEN_FILE: it prints STALE and drives ALERT:yes on every single sweep for as
+#    long as it stays in that state, exactly like before the dedup existed.
+#
+# 2. WRITING TO SEEN_FILE IS OPT-IN, GATED BEHIND LAND_RUN_STALE_MARK_SEEN (CYBERSEC NO-GO 40023
+#    F-1 / CYBERSEC NO-GO 40025 F-2a, the restart-recovery-note.sh regression): the one-time alert
+#    belongs to the ONE caller actually responsible for delivering it (heartbeat-consolidated's
+#    D/5 round), not to whichever process happens to run this script first. A plain diagnostic run,
+#    or store/restart-recovery-note.sh's own boot-time sweep, must never be able to consume an
+#    alert meant for the heartbeat round. By default (LAND_RUN_STALE_MARK_SEEN unset or not "1")
+#    this script is READ-ONLY toward SEEN_FILE: it still reads existing entries (so it correctly
+#    shows STALE-SEEN once the designated caller HAS marked a run, and does not re-alert on that),
+#    but it never adds a NEW entry itself, so an unmarked dead run keeps printing STALE + ALERT:yes
+#    on every sweep by every caller until the designated caller (which passes
+#    LAND_RUN_STALE_MARK_SEEN=1) actually sees and marks it. The designated caller is
+#    heartbeat-consolidated's D/5 invocation (MikroB wires the flag in when applying the D/5 text).
+#
+# This does NOT close CYBERSEC NO-GO 40025 F-2b ("P3", pre-seeding SEEN_FILE for a run_id ahead of
+# its death): that remains a WRITTEN, ACCEPTED DECISION, not a fix -- see the REVIEW on card
+# 0c2e1cb2. SEEN_FILE is same-uid-writable store/ state with no cryptographic protection, same
+# trust level as the journal itself (land-run-journal.sh's own header makes the identical call for
+# forging a `finished` line: "this is NOT tamper-evidence against a forger ... that residual gap
+# needs an other-uid writer or a per-run secret never written to disk"). What this fix DOES narrow
+# versus before: pre-seeding a run_id has NO effect at all while that run is alive or unconfirmed
+# (it is never looked up until the run is independently confirmed dead by THIS script's own
+# liveness check), so the attack only works against a run_id the attacker can already observe
+# die -- not against an arbitrary future or currently-alive run.
 set -uo pipefail
 
 JOURNAL_FILE="${LAND_RUN_JOURNAL_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/land-runs.jsonl}"
 SEEN_FILE="${LAND_RUN_STALE_SEEN_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/land-run-stale-seen.json}"
 STALE_AFTER_SECONDS="${STALE_AFTER_SECONDS:-600}"
+MARK_SEEN="${LAND_RUN_STALE_MARK_SEEN:-0}"
 
 if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--selftest" ]; then
   SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/land-run-stale-check.sh"
@@ -41,7 +77,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--selftest" ]; then
 
   J="$tmp/land-runs.jsonl"
   S="$tmp/seen.json"
-  run_check() { LAND_RUN_JOURNAL_FILE="$J" LAND_RUN_STALE_SEEN_FILE="$S" STALE_AFTER_SECONDS="${1:-600}" bash "$SELF"; }
+  run_check() { LAND_RUN_JOURNAL_FILE="$J" LAND_RUN_STALE_SEEN_FILE="$S" STALE_AFTER_SECONDS="${1:-600}" LAND_RUN_STALE_MARK_SEEN="${2:-0}" bash "$SELF"; }
   journal_start() { LAND_RUN_JOURNAL_FILE="$J" bash "$LRJ" start "$@"; }
 
   # 1. NO-JOURNAL: unset journal path still reports the distinct no-journal fact, not a bare ALERT:no.
@@ -61,20 +97,21 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--selftest" ]; then
   else no "alive owner was reported stale: $out"; fi
 
   # 3. Confirmed-DEAD owner: spawn and reap a real child, then record it as the run's owner. First
-  #    sweep must report it STALE and raise ALERT:yes; the SAME sweep must leave a STALE-SEEN entry
-  #    for a THIRD sweep to key off.
+  #    sweep (the designated caller, MARK_SEEN=1) must report it STALE and raise ALERT:yes; the
+  #    SAME sweep must leave a STALE-SEEN entry for a THIRD sweep to key off.
   ( sleep 0.05 ) & dead_pid=$!
   wait "$dead_pid" 2>/dev/null
   : >"$J"; rm -f "$S"
   dead_run="$(journal_start selftest-script tester cardX "$dead_pid")"
-  out="$(run_check)"
+  out="$(run_check 600 1)"
   if echo "$out" | grep -q "^STALE run_id=$dead_run " && echo "$out" | tail -1 | grep -qx "ALERT:yes"; then
     ok "dead owner reported STALE + ALERT:yes on first sweep"
   else no "dead owner first sweep: got: $out"; fi
 
-  # 4. SECOND sweep, same journal+seen: the dead run must now print as STALE-SEEN, not STALE, and
-  #    must NOT drive ALERT:yes on its own (the actual bug this card fixes: re-reported forever).
-  out2="$(run_check)"
+  # 4. SECOND sweep (still the designated caller, MARK_SEEN=1), same journal+seen: the dead run
+  #    must now print as STALE-SEEN, not STALE, and must NOT drive ALERT:yes on its own (the
+  #    actual bug this card fixes: re-reported forever).
+  out2="$(run_check 600 1)"
   if echo "$out2" | grep -q "^STALE-SEEN run_id=$dead_run " && ! echo "$out2" | grep -q "^STALE run_id=$dead_run " && echo "$out2" | tail -1 | grep -qx "ALERT:no"; then
     ok "dead owner suppressed to STALE-SEEN + ALERT:no on second sweep (no re-page)"
   else no "second sweep: got: $out2"; fi
@@ -84,10 +121,49 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--selftest" ]; then
   ( sleep 0.05 ) & dead_pid2=$!
   wait "$dead_pid2" 2>/dev/null
   dead_run2="$(journal_start selftest-script tester cardY "$dead_pid2")"
-  out3="$(run_check)"
+  out3="$(run_check 600 1)"
   if echo "$out3" | grep -q "^STALE run_id=$dead_run2 " && echo "$out3" | grep -q "^STALE-SEEN run_id=$dead_run " && echo "$out3" | tail -1 | grep -qx "ALERT:yes"; then
     ok "a NEW dead run still raises ALERT:yes while the old one stays suppressed"
   else no "third sweep: got: $out3"; fi
+
+  # 8. F-1/F-2a fix (CYBERSEC NO-GO 40023 / 40025): a READ-ONLY sweep (no MARK_SEEN, exactly what
+  #    store/restart-recovery-note.sh or a manual diagnostic run does) must NOT consume the
+  #    one-time alert -- the dispatch's own acceptance scenario, verbatim: "restart-note run first,
+  #    then the heartbeat sweep still alerts once".
+  ( sleep 0.05 ) & dead_pid4=$!
+  wait "$dead_pid4" 2>/dev/null
+  : >"$J"; rm -f "$S"
+  dead_run4="$(journal_start selftest-script tester cardZ "$dead_pid4")"
+  restart_out1="$(run_check)"  # read-only (MARK_SEEN defaults to 0) -- simulates restart-recovery-note.sh
+  if echo "$restart_out1" | grep -q "^STALE run_id=$dead_run4 " && echo "$restart_out1" | tail -1 | grep -qx "ALERT:yes"; then
+    ok "a read-only (no MARK_SEEN) sweep still sees a fresh dead run as STALE + ALERT:yes"
+  else no "read-only sweep #1: got: $restart_out1"; fi
+  heartbeat_out="$(run_check 600 1)"  # the designated caller marks it
+  if echo "$heartbeat_out" | grep -q "^STALE run_id=$dead_run4 " && echo "$heartbeat_out" | tail -1 | grep -qx "ALERT:yes"; then
+    ok "the designated heartbeat sweep still alerts once -- the earlier read-only run did NOT consume it"
+  else no "heartbeat sweep: got: $heartbeat_out"; fi
+  restart_out2="$(run_check)"  # read-only again, after the heartbeat marked it
+  if echo "$restart_out2" | grep -q "^STALE-SEEN run_id=$dead_run4 " && echo "$restart_out2" | tail -1 | grep -qx "ALERT:no"; then
+    ok "a later read-only sweep sees STALE-SEEN once the designated caller has marked it (visibility preserved, no re-page)"
+  else no "read-only sweep #2: got: $restart_out2"; fi
+
+  # 9. P5 fix (CYBERSEC NO-GO 40025 F-2c): an UNCONFIRMED-liveness run (no pid recorded -- liveness
+  #    cannot be proven, only quiet past the threshold) is NEVER suppressed, even across repeated
+  #    sweeps BY THE DESIGNATED CALLER (MARK_SEEN=1). Only a CONFIRMED-dead owner may ever be
+  #    deduped. Written directly (not via land-run-journal.sh start), since the CLI's own pid
+  #    validation refuses an empty/non-numeric caller-pid rather than recording an unconfirmable one.
+  : >"$J"; rm -f "$S"
+  unconfirmed_rid="unconfirmed-test-$RANDOM"
+  old_ts=$(( $(date -u +%s) - 700 ))
+  printf '{"run_id":"%s","event":"started","script":"selftest-script","agent":"tester","card":"-","ts":%s,"pid":null,"pid_start":"0"}\n' "$unconfirmed_rid" "$old_ts" >>"$J"
+  u1="$(run_check 600 1)"
+  if echo "$u1" | grep -q "^STALE run_id=$unconfirmed_rid " && echo "$u1" | tail -1 | grep -qx "ALERT:yes"; then
+    ok "unconfirmed-liveness aged run reported STALE on first sweep"
+  else no "unconfirmed-liveness sweep #1: got: $u1"; fi
+  u2="$(run_check 600 1)"
+  if echo "$u2" | grep -q "^STALE run_id=$unconfirmed_rid " && ! echo "$u2" | grep -q "^STALE-SEEN run_id=$unconfirmed_rid " && echo "$u2" | tail -1 | grep -qx "ALERT:yes"; then
+    ok "unconfirmed-liveness run is NEVER suppressed, even with MARK_SEEN=1 on every sweep"
+  else no "unconfirmed-liveness sweep #2 wrongly suppressed: got: $u2"; fi
 
   # 6. MALFORMED detection still fires (unaffected by the dedup change) and is NOT itself deduped --
   #    it must re-raise ALERT:yes on every sweep while the bad line is still there.
@@ -139,6 +215,7 @@ import json, os, sys, time
 
 journal_file = sys.argv[1]
 seen_file = sys.argv[3]
+mark_seen = sys.argv[4] in ("1", "true", "yes")
 
 def _load_seen(path):
     try:
@@ -314,26 +391,35 @@ try:
         if alive is True:
             continue  # confirmed alive, same process as started it -- never stale, regardless of age
         if alive is False:
-            stale.append((rid, r, age))  # confirmed dead/replaced -- stale now, not after the threshold
-            continue
-        # alive is None: liveness undeterminable (no pid recorded) -- fall back to age alone
+            stale.append((rid, r, age, True))  # confirmed dead/replaced -- stale now, not after the
+            continue                           # threshold; the only case eligible for dedup
+        # alive is None: liveness undeterminable (no pid recorded) -- fall back to age alone. NOT
+        # eligible for dedup (CYBERSEC NO-GO 40025 F-2c): we have no proof this run is actually
+        # dead, only that it has been quiet -- it could be a hung-but-alive land. It must keep
+        # alerting every sweep for as long as it stays in this state.
         if age > threshold:
-            stale.append((rid, r, age))
+            stale.append((rid, r, age, False))
 
     seen = _load_seen(seen_file)
     now_int = int(now)
-    new_stale = []
-    for rid, r, age in sorted(stale, key=lambda x: -x[2]):
+    newly_marked = []
+    any_fresh_stale = False
+    for rid, r, age, confirmed_dead in sorted(stale, key=lambda x: -x[2]):
         script = r["script"]; agent = r["agent"]; card = r["card"]
-        if rid in seen:
+        if confirmed_dead and rid in seen:
             reported_min_ago = max(0, (now_int - int(seen[rid])) / 60)
             print(f"STALE-SEEN run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f} first_reported_min_ago={reported_min_ago:.1f}")
         else:
             print(f"STALE run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f}")
-            new_stale.append(rid)
+            any_fresh_stale = True
+            # Only the designated caller (LAND_RUN_STALE_MARK_SEEN=1) may consume a confirmed-dead
+            # run one-time alert; a read-only caller sees it as fresh STALE every time until that
+            # designated caller marks it (CYBERSEC NO-GO 40023 F-1 / 40025 F-2a).
+            if confirmed_dead and mark_seen:
+                newly_marked.append(rid)
 
-    if new_stale:
-        seen.update({rid: now_int for rid in new_stale})
+    if newly_marked:
+        seen.update({rid: now_int for rid in newly_marked})
         _save_seen(seen_file, seen)
 
     if malformed:
@@ -341,8 +427,8 @@ try:
     if untrusted_finish:
         print(f"UNTRUSTED-FINISH count={untrusted_finish} -- a finished line did not match the recorded pid/pid_start for its run; not honored as a finish")
 
-    print("ALERT:yes" if (new_stale or malformed or untrusted_finish) else "ALERT:no")
+    print("ALERT:yes" if (any_fresh_stale or malformed or untrusted_finish) else "ALERT:no")
 except Exception as e:
     print(f"ERROR: land-run-stale-check crashed: {e}", file=sys.stderr)
     print("ALERT:yes")
-' "$JOURNAL_FILE" "$STALE_AFTER_SECONDS" "$SEEN_FILE"
+' "$JOURNAL_FILE" "$STALE_AFTER_SECONDS" "$SEEN_FILE" "$MARK_SEEN"
