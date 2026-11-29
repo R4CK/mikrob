@@ -111,9 +111,18 @@ import subprocess
 
 pairs = []  # (agent, card)
 for line in stale_lines.splitlines():
-    if not line.startswith("STALE "):
+    # Card 0c2e1cb2 fix round (CYBERSEC NO-GO 40023 F-1): land-run-stale-check.sh now also emits
+    # STALE-SEEN for a dead run some other caller (the heartbeat round) has already reported once.
+    # That is still a live, unresolved dead run from this scripts own point of view -- it must
+    # keep appearing in the recovery note; only "STALE "/"STALE-SEEN " (not MALFORMED/UNTRUSTED-
+    # FINISH/ERROR/NO-JOURNAL) carry the run_id=/agent=/card= fields this parser needs.
+    if line.startswith("STALE-SEEN "):
+        body = line[len("STALE-SEEN "):]
+    elif line.startswith("STALE "):
+        body = line[len("STALE "):]
+    else:
         continue
-    fields = dict(p.split("=", 1) for p in line[len("STALE "):].split() if "=" in p)
+    fields = dict(p.split("=", 1) for p in body.split() if "=" in p)
     agent, card = fields.get("agent"), fields.get("card")
     if agent and card and card != "-":
         pairs.append((agent, card))

@@ -62,10 +62,29 @@ function readFlag(): Record<string, unknown> {
   return JSON.parse(readFileSync(join(dir, 'weekly-hard-stop.json'), 'utf-8'))
 }
 
+/** Push the flag's bridge-state timestamp into the past, so the NEXT run sees a deactivation
+ *  that is genuinely older than the hysteresis window -- deterministic, unlike sleeping, and
+ *  realistic, unlike an env override: in production the gap is real elapsed time, not a
+ *  configured-to-zero window. */
+function backdateDeactivation(secondsAgo: number) {
+  const flag = readFlag()
+  flag.newDevStopLastDeactivatedAt = Math.floor(Date.now() / 1000) - secondsAgo
+  writeFileSync(join(dir, 'weekly-hard-stop.json'), JSON.stringify(flag))
+}
+
+/** Push newDevStopActivatedAt itself into the past, so a bridged resume can be told apart from a
+ *  mutant that re-stamps the anchor to "now" at deactivation time (card 8b771ef6 / ab6f0aa7 F-1
+ *  M5): both would otherwise produce an indistinguishable second-resolution "now" value. */
+function backdateActivation(secondsAgo: number) {
+  const flag = readFlag()
+  flag.newDevStopActivatedAt = Math.floor(Date.now() / 1000) - secondsAgo
+  writeFileSync(join(dir, 'weekly-hard-stop.json'), JSON.stringify(flag))
+}
+
 /** Run the copied script once. spawnSync, not execFileSync: a HOLD exits 0 and execFileSync only
  *  surfaces stderr on a nonzero exit, which would hide the normal path entirely. */
-function run(): { stdout: string; stderr: string } {
-  const env: NodeJS.ProcessEnv = { ...process.env, TMUX_TMPDIR: tmuxTmpDir }
+function run(extraEnv: NodeJS.ProcessEnv = {}): { stdout: string; stderr: string } {
+  const env: NodeJS.ProcessEnv = { ...process.env, TMUX_TMPDIR: tmuxTmpDir, ...extraEnv }
   delete env.TMUX
   const r = spawnSync('bash', [script], { encoding: 'utf-8', env })
   return { stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') }
@@ -137,6 +156,11 @@ describe('write_hard_stop(): newDevStopActivatedAt + inProgressAtActivation (car
 
     writePercent(10)
     run()
+    // Card ab6f0aa7 (F3): a deactivation this close in wall-clock time to the reactivation below
+    // would otherwise be bridged (treated as the same episode) by the hysteresis fix -- backdate
+    // it so this test still represents what it always meant to: a GENUINE stand-down, long past
+    // the bridge window, not a sub-second blip.
+    backdateDeactivation(99999)
 
     // Different in_progress set for the second activation episode.
     const db = new Database(dbPath)
@@ -162,4 +186,166 @@ describe('write_hard_stop(): newDevStopActivatedAt + inProgressAtActivation (car
     expect(flag.inProgressAtActivation).toEqual([])
     expect(existsSync(join(dir, 'weekly-hard-stop.json'))).toBe(true)
   })
+})
+
+describe('write_hard_stop(): short false->true blip bridges the episode (card ab6f0aa7, WhiteHat2 CYBERSEC GO F3)', () => {
+  it('a SHORT deactivation (within the hysteresis window) followed by reactivation resumes the SAME anchor+snapshot, not a fresh one', () => {
+    seedCards([{ id: 'anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+    const first = readFlag()
+    expect(typeof first.newDevStopActivatedAt).toBe('number')
+    expect(first.inProgressAtActivation).toEqual(['anchor'])
+
+    // A transient bad % read (or a brief manual toggle) dips below the threshold...
+    writePercent(10)
+    run()
+    expect(readFlag().newDevStopActive).toBe(false)
+
+    // ...and a card not present at the FIRST activation goes in_progress during the blip. If the
+    // reactivation below took a fresh snapshot, this card would show up in it -- the whole point
+    // of bridging is that it must NOT, because the blip was too short to be a real stand-down.
+    seedCards([{ id: 'during-blip', status: 'in_progress' }])
+
+    // ...then recovers immediately (default window is 120s, this test runs in well under 1s).
+    writePercent(95)
+    run()
+    const resumed = readFlag()
+
+    expect(resumed.newDevStopActivatedAt).toBe(first.newDevStopActivatedAt)
+    expect(resumed.inProgressAtActivation).toEqual(['anchor'])
+  })
+
+  it('a deactivation LONGER than the configured hysteresis window still gets a FRESH activation (no stale bridge)', () => {
+    // newDevStopActivatedAt is int(time.time()) second-resolution, and this whole test can
+    // legitimately complete within one wall-clock second -- a timestamp-equality assertion would
+    // be flaky about timing, not about the fix (same reasoning as the pre-existing test above).
+    // The real proof of a FRESH (re-queried, not carried-over) snapshot is its CONTENT: the stale
+    // single-card snapshot from the first episode vs. a freshly re-queried one covering both cards.
+    seedCards([{ id: 'first-anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+
+    writePercent(10)
+    run()
+    backdateDeactivation(99999) // older than any sane window, default included
+
+    seedCards([{ id: 'second-anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+    const second = readFlag()
+
+    expect(second.inProgressAtActivation).toEqual(['first-anchor', 'second-anchor'])
+  })
+
+  it('NEW_DEV_STOP_HYSTERESIS_SEC overrides the default window', () => {
+    seedCards([{ id: 'anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+
+    writePercent(10)
+    run()
+    backdateDeactivation(10) // within the default (120s) window, but not a configured 5s one
+
+    seedCards([{ id: 'during-blip', status: 'in_progress' }])
+    writePercent(95)
+    run({ NEW_DEV_STOP_HYSTERESIS_SEC: '5' })
+    const second = readFlag()
+
+    // A fresh (re-queried) activation sees BOTH cards; a bridged one would show only 'anchor'.
+    expect(second.inProgressAtActivation).toEqual(['anchor', 'during-blip'])
+  })
+
+  it('while inactive, the publicly-exposed anchor/snapshot stay null/empty immediately (unchanged contract, b73722e1 test above)', () => {
+    seedCards([{ id: 'anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+
+    writePercent(10)
+    run()
+    const deactivated = readFlag()
+    expect(deactivated.newDevStopActive).toBe(false)
+    expect(deactivated.newDevStopActivatedAt).toBeNull()
+    expect(deactivated.inProgressAtActivation).toEqual([])
+  })
+})
+
+describe('write_hard_stop(): F-1 follow-up (card 8b771ef6, CYBERSEC GO 39937 on ab6f0aa7) -- anchor identity, multi-tick carry-forward, invalid env', () => {
+  it('a bridged resume restores the EXACT original anchor timestamp, not a re-stamped "now" (kills the anchor-identity mutant)', () => {
+    seedCards([{ id: 'anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+    // Backdate the anchor itself so it cannot be confused with a mutant that re-stamps it to
+    // "now" at deactivation time -- without this, the test runs in well under a second and a
+    // real anchor and a re-stamped one are the same int(time.time()) value.
+    backdateActivation(600)
+    const backdated = readFlag().newDevStopActivatedAt
+
+    writePercent(10)
+    run()
+    seedCards([{ id: 'during-blip', status: 'in_progress' }])
+    writePercent(95)
+    run()
+    const resumed = readFlag()
+
+    expect(resumed.newDevStopActivatedAt).toBe(backdated)
+    expect(resumed.inProgressAtActivation).toEqual(['anchor'])
+    // Bridge-state bookkeeping fields must be cleared once the bridge has been consumed.
+    expect(resumed.newDevStopLastDeactivatedAt).toBeNull()
+    expect(resumed.newDevStopLastEpisodeActivatedAt).toBeNull()
+    expect(resumed.newDevStopLastEpisodeSnapshot).toEqual([])
+  })
+
+  it('multiple inactive dispatcher ticks do not restamp the saved deactivation time or drop the saved anchor/snapshot (multi-tick carry-forward)', () => {
+    seedCards([{ id: 'anchor', status: 'in_progress' }])
+    writePercent(95)
+    run()
+    backdateActivation(600)
+    const backdated = readFlag().newDevStopActivatedAt
+
+    writePercent(10)
+    run() // tick 1: the real deactivation
+    // Simulate real elapsed time since the deactivation -- if a later inactive tick restamps
+    // this, the backdate is silently undone and the window never closes while the stop stays off.
+    backdateDeactivation(100)
+    const afterTick1 = readFlag()
+
+    run() // tick 2: still inactive, dispatcher runs again
+    run() // tick 3: still inactive
+    const afterTick3 = readFlag()
+
+    expect(afterTick3.newDevStopLastDeactivatedAt).toBe(afterTick1.newDevStopLastDeactivatedAt)
+    expect(afterTick3.newDevStopLastEpisodeActivatedAt).toBe(backdated)
+    expect(afterTick3.newDevStopLastEpisodeSnapshot).toEqual(['anchor'])
+
+    // A card appearing during the inactive ticks must not leak into a later bridge.
+    seedCards([{ id: 'during-ticks', status: 'in_progress' }])
+    writePercent(95)
+    run() // 100s gap is within the default 120s window -> bridged
+    const resumed = readFlag()
+    expect(resumed.newDevStopActivatedAt).toBe(backdated)
+    expect(resumed.inProgressAtActivation).toEqual(['anchor'])
+  })
+
+  it.each(['abc', '-5'])(
+    'an invalid NEW_DEV_STOP_HYSTERESIS_SEC value (%s) falls back to the 120s default, not an unbounded window',
+    (invalidEnv) => {
+      seedCards([{ id: 'anchor', status: 'in_progress' }])
+      writePercent(95)
+      run()
+
+      writePercent(10)
+      run()
+      backdateDeactivation(200) // older than the 120s default fallback
+
+      seedCards([{ id: 'during-gap', status: 'in_progress' }])
+      writePercent(95)
+      run({ NEW_DEV_STOP_HYSTERESIS_SEC: invalidEnv })
+      const second = readFlag()
+
+      // A fallback-to-default (not ~unbounded) window means 200s is NOT bridged: fresh, re-queried
+      // snapshot covering both cards.
+      expect(second.inProgressAtActivation).toEqual(['anchor', 'during-gap'])
+    }
+  )
 })

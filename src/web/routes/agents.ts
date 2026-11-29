@@ -2,12 +2,12 @@ import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, 
 import { CLAUDE_MODELS } from '../../model-catalog.js'
 import { join, extname, dirname } from 'node:path'
 import { homedir, platform, tmpdir } from 'node:os'
-import { execFileAsync } from '../exec-async.js'
+import { execFileAsync, type ExecAsyncResult } from '../exec-async.js'
 import { logger } from '../../logger.js'
 import { beginRestart, endRestart } from '../restart-lock.js'
 import { restartOptsFromBody } from '../restart-wake.js'
 import { isModelProfileId, MODEL_PROFILE_IDS } from '../../model-profiles.js'
-import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT } from '../../config.js'
+import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT, RESERVED_AGENT_IDS } from '../../config.js'
 import { createAgentMessage, listPendingChannelRequests, updateChannelRequestStatus, getDb, claimPendingForAgent, markMessageFailed, getKanbanCardStateByIdPrefix, countNewerMessagesFromSameSender,
   getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards } from '../../db.js'
 import { nicknameFor } from '../team-nicknames.js'
@@ -68,7 +68,7 @@ import {
   type AuthMode,
   readJsonObjectForWrite,
 } from '../agent-config.js'
-import { readClaudePlans, resolveAgentConfigDir } from '../claude-plans.js'
+import { readClaudePlans } from '../claude-plans.js'
 import {
   readAgentTeam,
   writeAgentTeam,
@@ -190,6 +190,14 @@ import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js
 // card 5c134edf). Both configDirFor() implementations already handle MAIN_AGENT_ID correctly.
 import { configDirFor } from '../context-restart-gate-runner.js'
 import { kindAllowed, FORBIDDEN_KIND, rejectIfNotHumanAuth } from './auth.js'
+// Upstream (baeb14a79) pairs this import block with its own runSlackSmokeTest/runSlackSmokeTestNow
+// (promisify(execFile), a serialization queue). isValidModelId/InvalidModelIdError are already
+// imported above (line 36-37), so that half of the hunk is correctly skipped (dead code/duplicate
+// import). BUT the underlying bug the queue + stderr-keep fix it carries (#2254) is real and
+// applies to this fork's own execFileAsync-based route below just as much: two overlapping smoke
+// tests can both pass on the same new gate.inbound.deliver entry, and a passing run's stderr was
+// silently dropped. Ported as smokeTestQueue below (same shape as skills-dir-queue.ts's
+// serializeSkillsDir), not upstream's unused function pair -- 1535f7f9 fleet-test fix.
 
 // Which credential kinds may read a transcript. NAMED principals only: a
 // logged-in human, or a key enrolled to that human's own device. Deliberately
@@ -619,7 +627,12 @@ interface AgentDetail extends AgentSummary {
 // launcher's logic is how the two paths drift.
 export function resolveTranscriptLocation(name: string): { workingDir: string; configDir: string | undefined } {
   if (!isMainChannelsAgent(name)) {
-    return { workingDir: agentDir(name), configDir: resolveAgentConfigDir(name).configDir ?? undefined }
+    // configDirFor, not resolveAgentConfigDir: the latter only knows an explicit
+    // claudeConfigDir field and answers null for an auto-provisioned
+    // agents/<name>/.claude-config, so the listing read the host default root and
+    // showed contextTokens null while the guard (configDirFor) saw the live
+    // transcript (measured 2026-10-26 on a sub-agent of the owner's install).
+    return { workingDir: agentDir(name), configDir: configDirFor(name) }
   }
   const isolated = join(PROJECT_ROOT, '.channels-config')
   return {
@@ -787,6 +800,27 @@ const INBOX_DRAIN_CAP = 10
 // (paneCommand null => never 'dead') rather than paying that on every tick.
 function paneActivityLabel(running: boolean, pane: string | null, paneCommand: string | null = null): ActivityState {
   return activityState({ running, pane, paneCommand })
+}
+
+// One smoke test at a time, as while the call was synchronous (#2254): the script passes on
+// ANY new gate.inbound.deliver entry that lands in the agent's audit.jsonl after it started, so
+// a run overlapping another could pass on the other run's delivery. Same shape as
+// skills-dir-queue.ts's serializeSkillsDir.
+let smokeTestQueue: Promise<unknown> = Promise.resolve()
+
+async function runSlackSmokeTest(scriptPath: string, name: string): Promise<ExecAsyncResult> {
+  const run = smokeTestQueue.then(async () => {
+    const smoke = await execFileAsync('/bin/bash', [scriptPath, name], {
+      timeoutMs: 60_000,
+      env: { ...process.env, SLACK_SMOKE_TEST_ALLOWED: 'true' },
+    })
+    // execSync let the script's stderr through to the dashboard's own; the async call
+    // dropped it on success -- keep it (a failing run already returns it in `output`).
+    if (smoke.status === 0 && smoke.stderr) process.stderr.write(smoke.stderr)
+    return smoke
+  })
+  smokeTestQueue = run.catch(() => {})
+  return run
 }
 
 export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promise<boolean> {
@@ -1180,6 +1214,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const cliRefusal = await refuseIfCliCannotLaunch(model)
     if (cliRefusal) { json(res, { error: cliRefusal.message, code: cliRefusal.code, params: cliRefusal.params }, 400); return true }
     if (name === MAIN_AGENT_ID) { json(res, { error: 'Name is reserved for the main agent' }, 409); return true }
+    // An id the message layer owns (FLEETRESERVEDNAME1021, with the configured
+    // voice channel id, VOICECHANNELID1022): a sub-agent under it could not
+    // send, or would be framed as something it is not.
+    if (RESERVED_AGENT_IDS.includes(name)) { json(res, { error: 'Name is reserved by the system' }, 409); return true }
     if (existsSync(agentDir(name))) { json(res, { error: 'Agent already exists' }, 409); return true }
 
     scaffoldAgentDir(name)
@@ -1428,10 +1466,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // same root cause as upstream's #2188).
     // Args are passed as argv, not interpolated into a shell string, so an agent name
     // can no longer reach `bash -c`.
-    const smoke = await execFileAsync('/bin/bash', [scriptPath, name], {
-      timeoutMs: 60_000,
-      env: { ...process.env, SLACK_SMOKE_TEST_ALLOWED: 'true' },
-    })
+    const smoke = await runSlackSmokeTest(scriptPath, name)
     if (smoke.status === 0) json(res, { ok: true, output: smoke.stdout })
     else json(res, { ok: false, output: smoke.stdout + smoke.stderr }, 200)
     return true
@@ -3033,6 +3068,10 @@ function compactPrompt(): string {
 
   if (agentMatch && method === 'DELETE') {
     const name = decodeURIComponent(agentMatch[1])
+    // A directory named after the main agent is not a sub-agent: deleting it
+    // here would remove whatever it holds and strip the main agent from every
+    // team's reportsTo/delegatesTo (MAINGHOST1024).
+    if (isMainChannelsAgent(name)) { json(res, { error: 'The main agent cannot be deleted' }, 400); return true }
     const dir = agentDir(name)
     if (!existsSync(dir)) { json(res, { error: 'Agent not found' }, 404); return true }
     // Clear the desired run-state FIRST, before anything yields (upstream's

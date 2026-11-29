@@ -8,6 +8,13 @@ fail=0
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 export LAND_RUN_JOURNAL_FILE="$WORK/land-runs.jsonl"
+# Card 0c2e1cb2 fix round (CYBERSEC NO-GO 40023 F-2 / 40025 F-1): land-run-stale-check.sh persists
+# a per-run_id seen-state file. Without this override every sweep below shared the SAME default
+# seen file under store/ -- both polluting the real store/land-run-stale-seen.json AND (now that
+# writing is gated behind LAND_RUN_STALE_MARK_SEEN, which this selftest never sets) making every
+# sweep here read-only by construction anyway; the explicit test-scoped path is kept as a second,
+# independent layer so this stays true even if MARK_SEEN's default ever changes.
+export LAND_RUN_STALE_SEEN_FILE="$WORK/seen.json"
 
 ok() { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; fail=1; }

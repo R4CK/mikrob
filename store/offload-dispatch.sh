@@ -1425,11 +1425,24 @@ freellm_fallback_capacity_hold_site() {
 # file on stdin) -- a test can never drift from what actually runs (mirrors offload-batch-run.sh's
 # --test-select pattern). ---------------------------------------------------------------------------
 resolve_leaves() {
-  CARD="$CARD" STALE_SECONDS="$OFFLOAD_STALE_IN_PROGRESS_SECONDS" python3 -c '
+  CARD="$CARD" STALE_SECONDS="$OFFLOAD_STALE_IN_PROGRESS_SECONDS" OFFLOAD_DISPATCH_NOW="${OFFLOAD_DISPATCH_NOW:-}" python3 -c '
 import json, os, re, sys, time
 
 CARD = os.environ["CARD"]
 STALE_SECONDS = int(os.environ.get("STALE_SECONDS", "600"))
+
+# card bd60ea87: a frozen-clock seam for tests. Real callers never set OFFLOAD_DISPATCH_NOW,
+# so this is a no-op outside tests -- the selftest pins the 599/600/601 boundary by freezing
+# this to match the fixture dispatched_at, instead of racing the gap between fixture-write time
+# and this read against the real wall clock under fleet-test load.
+def _now():
+    override = os.environ.get("OFFLOAD_DISPATCH_NOW")
+    if override:
+        try:
+            return float(override)
+        except ValueError:
+            pass
+    return time.time()
 try:
     data = json.load(sys.stdin)
 except Exception:
@@ -1457,7 +1470,7 @@ def is_stale_in_progress(c):
     if not dispatched_at:
         return False
     try:
-        return (time.time() - float(dispatched_at)) >= STALE_SECONDS
+        return (_now() - float(dispatched_at)) >= STALE_SECONDS
     except (TypeError, ValueError):
         return False
 
@@ -2585,6 +2598,14 @@ $leaf_desc"
 # each leaf still goes through the one existing writer/reader (no second one, see
 # offload-draft-nudge.test.ts's single-writer/single-reader regression guard), just routed to
 # try_freellm_for_leaf instead of try_leaf. Still exits 0 either way (best-effort, see header).
+#
+# KEPT on purpose (card 090ab223, which removed this same call from 4 of the other 5 dispatchers):
+# this is LOAD-BEARING ROUTING here, not defense-in-depth. CAPACITY_HOLD is what decides whether
+# each leaf in the sweep tries FreeLLM instead of the local model -- it is not merely an earlier,
+# redundant copy of the choke point inside local-llm.sh. Removing it would make CAPACITY_HOLD stay
+# 0 forever, so under a real GPU hold every leaf would attempt try_leaf -> local-llm-rag.sh, fail at
+# the choke point, and the FreeLLM fallback 4eb3743e exists to provide would never fire. See
+# DECISIONS.md.
 CAPACITY_HOLD=0
 VRAM_GUARD="${OFFLOAD_VRAM_GUARD:-$HERE/vram-guard-check.sh}"
 if [[ -f "$VRAM_GUARD" ]]; then
