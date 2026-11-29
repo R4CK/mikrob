@@ -61,6 +61,15 @@ describe('send-invocation conformance: both gates agree with the shared contract
     expect(CASES.cases.some((c) => !c.expected)).toBe(true)
     expect(CASES.cases.length).toBeGreaterThanOrEqual(20)
   })
+
+  // Pin against a silent per-case drop (e.g. a future merge-conflict resolution
+  // taking one side wholesale): CYBERED NO-GO 40064, 93 of the card's own
+  // Koteg 28 cases vanished during a develop resync while this file's own
+  // forEach still ran 0 cases red -- fewer tests, not a failing one.
+  it('the shared list has not lost a case since the Koteg 28 merge (CYBERED 40064)', () => {
+    expect(CASES.cases.length).toBeGreaterThanOrEqual(352)
+    expect(CASES.known_agents.length).toBeGreaterThanOrEqual(5)
+  })
 })
 
 // FLEETTOFLAG1025 v4: the install reader of BOTH twins (no override) -- the agent names are the <root>/agents/* directories and
