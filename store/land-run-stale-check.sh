@@ -9,13 +9,111 @@
 # that logs anything. heartbeat-consolidated calls this on a schedule and tells the owner + MikroB.
 #
 # Usage: land-run-stale-check.sh
+#        land-run-stale-check.sh --selftest
 # Output: one line per stale run, then a summary line `ALERT:yes` / `ALERT:no` (same convention as
 #         store/fleet-concurrency-checks.sh, so a caller can branch on the last line alone).
-# Exit:   always 0 -- this is a report, not a gate.
+# Exit:   always 0 -- this is a report, not a gate (except --selftest: 0 pass / 1 fail).
+#
+# DEDUP (card 0c2e1cb2, consumes F3.2/88b67fb4): a run confirmed DEAD (owner_liveness() == False)
+# is stale FOREVER -- nothing about it ever changes on a later sweep, since the process that could
+# write a `finished` line is gone. Before this, every 30-min heartbeat-consolidated round reprinted
+# the SAME dead run_ids it printed last round (measured on the real journal: rows up to 32460 min
+# old, i.e. over 22 days, still being reported as fresh STALE every single time). Each confirmed-
+# dead or age-fallback-stale run_id is now recorded in SEEN_FILE on first report; a later sweep
+# prints it as `STALE-SEEN` (informational, does not drive ALERT:yes) instead of `STALE`, so a
+# NEWLY-dead run still raises ALERT:yes while an already-reported one does not re-page anyone.
+# MALFORMED/UNTRUSTED-FINISH counts are NOT deduped: those indicate an ongoing journal-corruption
+# condition (something is still writing bad lines), not a one-time dead-run fact.
 set -uo pipefail
 
 JOURNAL_FILE="${LAND_RUN_JOURNAL_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/land-runs.jsonl}"
+SEEN_FILE="${LAND_RUN_STALE_SEEN_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/land-run-stale-seen.json}"
 STALE_AFTER_SECONDS="${STALE_AFTER_SECONDS:-600}"
+
+if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--selftest" ]; then
+  SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/land-run-stale-check.sh"
+  LRJ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/land-run-journal.sh"
+  fail=0
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  ok() { echo "  ok   $1"; }
+  no() { echo "  FAIL $1"; fail=1; }
+
+  J="$tmp/land-runs.jsonl"
+  S="$tmp/seen.json"
+  run_check() { LAND_RUN_JOURNAL_FILE="$J" LAND_RUN_STALE_SEEN_FILE="$S" STALE_AFTER_SECONDS="${1:-600}" bash "$SELF"; }
+  journal_start() { LAND_RUN_JOURNAL_FILE="$J" bash "$LRJ" start "$@"; }
+
+  # 1. NO-JOURNAL: unset journal path still reports the distinct no-journal fact, not a bare ALERT:no.
+  out="$(LAND_RUN_JOURNAL_FILE="$tmp/does-not-exist.jsonl" LAND_RUN_STALE_SEEN_FILE="$S" bash "$SELF")"
+  if echo "$out" | grep -q "^NO-JOURNAL" && echo "$out" | tail -1 | grep -qx "ALERT:no"; then
+    ok "missing journal reports NO-JOURNAL + ALERT:no"
+  else no "missing journal: got: $out"; fi
+
+  # 2. Confirmed-ALIVE owner (this selftest's own $$, with a real pid_start) is NEVER stale, even
+  #    with the threshold forced to 0 -- proves liveness short-circuits age, not merely "happens to
+  #    be under threshold" (guards-that-pin-behaviour: vary the input until right/wrong diverge).
+  : >"$J"; rm -f "$S"
+  alive_run="$(journal_start selftest-script tester - "$$")"
+  out="$(run_check 0)"
+  if ! echo "$out" | grep -q "^STALE run_id=$alive_run "; then
+    ok "alive owner never reported STALE (threshold=0)"
+  else no "alive owner was reported stale: $out"; fi
+
+  # 3. Confirmed-DEAD owner: spawn and reap a real child, then record it as the run's owner. First
+  #    sweep must report it STALE and raise ALERT:yes; the SAME sweep must leave a STALE-SEEN entry
+  #    for a THIRD sweep to key off.
+  ( sleep 0.05 ) & dead_pid=$!
+  wait "$dead_pid" 2>/dev/null
+  : >"$J"; rm -f "$S"
+  dead_run="$(journal_start selftest-script tester cardX "$dead_pid")"
+  out="$(run_check)"
+  if echo "$out" | grep -q "^STALE run_id=$dead_run " && echo "$out" | tail -1 | grep -qx "ALERT:yes"; then
+    ok "dead owner reported STALE + ALERT:yes on first sweep"
+  else no "dead owner first sweep: got: $out"; fi
+
+  # 4. SECOND sweep, same journal+seen: the dead run must now print as STALE-SEEN, not STALE, and
+  #    must NOT drive ALERT:yes on its own (the actual bug this card fixes: re-reported forever).
+  out2="$(run_check)"
+  if echo "$out2" | grep -q "^STALE-SEEN run_id=$dead_run " && ! echo "$out2" | grep -q "^STALE run_id=$dead_run " && echo "$out2" | tail -1 | grep -qx "ALERT:no"; then
+    ok "dead owner suppressed to STALE-SEEN + ALERT:no on second sweep (no re-page)"
+  else no "second sweep: got: $out2"; fi
+
+  # 5. A SECOND, NEW dead run on the THIRD sweep still raises ALERT:yes (the dedup must not become
+  #    a permanent silence switch for every future dead run, only for ones already reported).
+  ( sleep 0.05 ) & dead_pid2=$!
+  wait "$dead_pid2" 2>/dev/null
+  dead_run2="$(journal_start selftest-script tester cardY "$dead_pid2")"
+  out3="$(run_check)"
+  if echo "$out3" | grep -q "^STALE run_id=$dead_run2 " && echo "$out3" | grep -q "^STALE-SEEN run_id=$dead_run " && echo "$out3" | tail -1 | grep -qx "ALERT:yes"; then
+    ok "a NEW dead run still raises ALERT:yes while the old one stays suppressed"
+  else no "third sweep: got: $out3"; fi
+
+  # 6. MALFORMED detection still fires (unaffected by the dedup change) and is NOT itself deduped --
+  #    it must re-raise ALERT:yes on every sweep while the bad line is still there.
+  : >"$J"; rm -f "$S"
+  echo 'not json at all' >"$J"
+  out="$(run_check)"
+  out_again="$(run_check)"
+  if echo "$out" | grep -q "^MALFORMED count=1 " && echo "$out" | tail -1 | grep -qx "ALERT:yes" \
+     && echo "$out_again" | grep -q "^MALFORMED count=1 " && echo "$out_again" | tail -1 | grep -qx "ALERT:yes"; then
+    ok "MALFORMED fires on every sweep, not deduped"
+  else no "malformed: first=$out second=$out_again"; fi
+
+  # 7. UNTRUSTED-FINISH: a forged finished line (wrong pid) still detected.
+  ( sleep 0.05 ) & dead_pid3=$!
+  wait "$dead_pid3" 2>/dev/null
+  : >"$J"; rm -f "$S"
+  forged_run="$(journal_start selftest-script tester - "$dead_pid3")"
+  printf '{"run_id":"%s","event":"finished","ts":%s,"pid":1,"pid_start":"1"}\n' "$forged_run" "$(date -u +%s)" >>"$J"
+  out="$(run_check)"
+  if echo "$out" | grep -q "^UNTRUSTED-FINISH count=1 "; then
+    ok "forged finished line detected as UNTRUSTED-FINISH"
+  else no "untrusted-finish: got: $out"; fi
+
+  if [ "$fail" -eq 0 ]; then echo "selftest: PASS"; else echo "selftest: FAIL"; fi
+  exit "$fail"
+fi
 
 # WhiteHat NO-GO 28731, L2: a missing journal (or a directory in its place, which `-f` also
 # excludes) used to print a bare "ALERT:no" -- indistinguishable from "checked, genuinely zero
@@ -40,6 +138,26 @@ python3 -c '
 import json, os, sys, time
 
 journal_file = sys.argv[1]
+seen_file = sys.argv[3]
+
+def _load_seen(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return {str(k): v for k, v in data.items()}
+    except Exception:
+        pass
+    return {}
+
+def _save_seen(path, seen):
+    try:
+        tmp = f"{path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(seen, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass  # best-effort, same as the journal writes this script only reads
 
 # WhiteHat NO-GO 28823 (card 88b67fb4, re-gate of 28731), B-new BLOCKING: the age-only threshold
 # flags most HEALTHY landings as STALE, because the land scripts write no periodic heartbeat (a
@@ -202,17 +320,29 @@ try:
         if age > threshold:
             stale.append((rid, r, age))
 
+    seen = _load_seen(seen_file)
+    now_int = int(now)
+    new_stale = []
     for rid, r, age in sorted(stale, key=lambda x: -x[2]):
         script = r["script"]; agent = r["agent"]; card = r["card"]
-        print(f"STALE run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f}")
+        if rid in seen:
+            reported_min_ago = max(0, (now_int - int(seen[rid])) / 60)
+            print(f"STALE-SEEN run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f} first_reported_min_ago={reported_min_ago:.1f}")
+        else:
+            print(f"STALE run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f}")
+            new_stale.append(rid)
+
+    if new_stale:
+        seen.update({rid: now_int for rid in new_stale})
+        _save_seen(seen_file, seen)
 
     if malformed:
         print(f"MALFORMED count={malformed} -- one or more journal lines could not be parsed/validated; treated as a stale-equivalent signal")
     if untrusted_finish:
         print(f"UNTRUSTED-FINISH count={untrusted_finish} -- a finished line did not match the recorded pid/pid_start for its run; not honored as a finish")
 
-    print("ALERT:yes" if (stale or malformed or untrusted_finish) else "ALERT:no")
+    print("ALERT:yes" if (new_stale or malformed or untrusted_finish) else "ALERT:no")
 except Exception as e:
     print(f"ERROR: land-run-stale-check crashed: {e}", file=sys.stderr)
     print("ALERT:yes")
-' "$JOURNAL_FILE" "$STALE_AFTER_SECONDS"
+' "$JOURNAL_FILE" "$STALE_AFTER_SECONDS" "$SEEN_FILE"
