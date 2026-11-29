@@ -36252,3 +36252,48 @@ alapján. Gate ezen a kártyán: QA + Cybersec.
 **Hivatkozás:** kártya f3ecb2a7 (fázis e5c46e87); kártya bb562959 komment 28430 (Cybersec GO),
 28421 (Cybered GO); `scripts/hooks/outgoing-copy-gate.py`; `scripts/hooks/email-approval-gate.py`;
 `scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (2. kör): a `raw` RFC822 levél MIME-részeinek dekódolása, nem a nyers blob
+
+Cybersec2 CYBERSEC NO-GO 40068 az előző bejegyzés L3-javítását (fent) állította vissza -- F-1,
+MEDIUM, a kapu gyengébb lett, mint az alap: az előző `_decode_raw_rfc822()` csak a KÜLSŐ
+base64url réteget dekódolta, és a kapott bájtokat EGY szöveg-blobként auditálta. Egy valódi
+Gmail-alakú `raw` levél szöveg-része viszont saját Content-Transfer-Encodingot visel (base64
+vagy quoted-printable) -- pontosan ezt adja az `email.mime.text.MIMEText` ALAPÉRTELMEZETTEN
+minden nem-ASCII (pl. magyar ékezetes) szövegre --, és ez a belső réteg dekódolás nélkül
+olvashatatlan zajjá vált az audit számára. Mérve: egy valódi `MIMEText`-tel épített, em
+dash-es vagy ékezet nélküli magyar levél, amit az ALAP (javítás előtti) kapu még tiltott az
+"üres szöveg" fail-closed ágon, az előző kör javítása átengedte.
+
+**JAVÍTVA:** `_decode_raw_rfc822()` most a dekódolt bájtokat VALÓDI RFC822 üzenetként
+tölgyezi (stdlib `email` modul), és minden `text/*` MIME-részt a SAJÁT Content-Transfer-
+Encodingja és karakterkészlete szerint dekódol (`get_payload(decode=True)` +
+`get_content_charset()`) -- ugyanazt teszi, amit egy valódi levelezőkliens tenne a levél
+megjelenítésekor. A Subject/To/Cc/Bcc fejsorokat is dekódolja (RFC 2047 encoded-word) és
+auditálja, mert egy veszélyes Subject ugyanolyan valós, mint egy veszélyes body.
+
+Az "olvashatatlan" eset élesen elválik az "üres" esettől: egy dekódolhatatlan `raw` (rossz
+base64, nem elemezhető üzenet, ismeretlen karakterkészlet) a hívást ÖNMAGÁBAN olvashatatlanná
+teszi, és TILT, még akkor is, ha egy másik mező (pl. `body`) tiszta szöveget hordoz -- egy
+tiszta testvér-mező nem vállal kezességet egy olyan `raw` részért, amit egyáltalán nem
+sikerült elolvasni. Ez volt Cybersec2 kifejezett elfogadási kritériuma, most selftest-eset is,
+nem csak kódkommentár.
+
+Az L3-selftestet VALÓDI `MIMEText`/`MIMEMultipart` üzenetekre építettem át (nem kézzel írt
+base64-blobra, mint az előző körben) -- Cybersec2 saját mutánsa (dekódolás kikapcsolva) a
+régi suite 4 esetéből 3-at zölden hagyott, azaz a suite nem a tényleges javítást pinnelte. Az
+új suite egy mutáns-tesztet is tartalmaz: a hook egy másolatán a MIME-rész-dekódolást
+kikapcsolva, minden a javítástól függő eset pirosra vált.
+
+A manage_email read-allowlist vs. a valós szerver-oldali művelet-lista kérdése (F-2) nem
+blokkoló, és ebben a körben csak leírás, nem kódváltozás -- a valós google-workspace/gmail
+manage_email-végpont művelet-szótára nem ismert innen.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 346/346 (volt 336, +10 új/átépített L3-eset
++ 3 mutáns-ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL
+PASS -- mindkettő érintetlen, regresszió-ellenőrzésként futtatva. RED->GREEN igazolva: a 6 új
+F-1-eset mind pirosra váltott az előző (51ef2fc9) kódon, majd zöldre a javítással.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO 40068 lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; komment 40068 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
