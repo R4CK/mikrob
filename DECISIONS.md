@@ -36701,3 +36701,44 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+
+## 2026-11-29 -- f3ecb2a7 6. kör: re-szinkron origin/develop-pel, merge-ütközés feloldása
+
+A kártya `86ef14d3a` sháján (5. kör, minden gate AGREE) a landolást a `marveen-land.sh`
+visszadobta: a 28. koteg (kártya `1535f7f9`) kb. egy órával korábban landolt egy upstream
+gate-uniót (`085d4cf16`, `5d68b7dce`) ugyanabba a fájlba (`scripts/hooks/outgoing-copy-gate.py`),
+plusz a DECISIONS.md saját új sorait. Két ütközés: `scripts/hooks/outgoing-copy-gate.py` és
+`DECISIONS.md`.
+
+`DECISIONS.md`: tisztán szétágazó append (mindkét oldal a közös ős UTÁN írt, átfedés nélkül) --
+mindkét farok megtartva, HEAD sorai után az upstream sorai, append-only szellemben, egy hiányzó
+üres sor pótolva a két szakasz között.
+
+`outgoing-copy-gate.py`: a `_AUDITED_MAIL_KINDS` ágban az upstream MS365 Graph-kezelést
+(`is_ms365_tool`/`ms365_text_checked`, koteg 28, upstream `baeb14a79`, MS365MAIL1024) vettem át
+teljes egészében (saját commit sosem érintette ezt a hunkot, `git log -p` igazolta). A git
+sorkötött 3-utas merge-je viszont NEM jelzett ütközést egy valódi szerződés-eltérésen: a
+`collect_mcp_body(tool_input)` az 5. kör óta 2-elemű tuple-t ad vissza
+(`(text, unreadable_reason)`), az upstream `else:` ág pedig még a régi, egyszeres string
+szerződésre épült (`collect_mcp_body(tool_input), None`) -- mivel a két oldal szövegében nem volt
+átfedés, a merge csendben, hibajelzés nélkül összerakta a két inkompatibilis felet. Az eredmény:
+`text` egy tuple lett, és `text.strip()` lefutásakor `AttributeError` dobott minden ilyen ágon
+futó levélküldésnél (reprodukálva közvetlen híváson, minimális szabályfájllal). Javítás: a tuple
+közvetlen szétbontása, az `is_ms365_tool` testvér-ág mintáját követve. Ez pontosan az a hibaosztály,
+amire a kör figyelmeztetett: egy merge a kimenő-levél kapun belül, ahol egy csendes elvesztés
+elbújhat.
+
+Mindkét oldal tesztje megmaradt, egy sem tűnt el (kódminőségi 7. szabály): a merge után
+`outgoing-copy-gate.test.py` 388/388 (volt 385, +3 a 28. koteg MS365-teszteiből), a javítás előtt
+átmenetileg 386/388 (2 valódi bukás, nem zaj) -- a javítás után vissza 388/388.
+`email-approval-gate.test.py` 317/317, `credential-gate.test.py` 153/153 (érintett fájlok:
+`credential-gate.py`, `email_extract.py`, mindkettő a merge által hozott, változatlanul zöld).
+`send-invocation-conformance.test.ts` + `email-send-gate.test.ts` a szemafor-szkripten
+(`fleet-test.sh`) át, sha `0bd8d2715`: 529/529 (2 fájl).
+
+**Ki döntött:** backend3, gate: qa + cybersec2 (delta re-gate a feloldáson).
+**Hivatkozás:** kártya f3ecb2a7; merge-commit `0bd8d2715e50730cc693960373d2b5de22f62f29`;
+javító commit `babc852f38c11e86353ee104522da4f47888048d` (outgoing-copy-gate.py, collect_mcp_body
+hívás-hely); upstream
+`085d4cf167341f639a49a5a342d175ee5b3fbf6e`, `5d68b7dce81b12783232c2c5c3d0bd16cd2160ef`, koteg 28
+(kártya `1535f7f9`).
