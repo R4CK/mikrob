@@ -36436,3 +36436,268 @@ Selftest-összesítés: `outgoing-copy-gate.test.py` 385/385 (volt 377, +8 új e
 **Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
 **Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
 `scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- upstream verified-recipient ledger (scripts/recipient-ledger.mjs) NOT adopted (card 251ba892)
+
+**Döntés:** NOT ADOPTED. Upstream's `scripts/recipient-ledger.mjs` (commit `46ee4e021`, "feat(email-gate):
+verified-recipient ledger for outbound addresses") backs an outbound-address allowlist: an agent runs
+`recipient-ledger.mjs add <address> --source <source>` with a self-declared evidence source
+(`mail:<id>` / `site:<url>` / `owner` / `crm:<ref>` / `order:<id>` / `doc:<ref>`), and from then on
+`email-send-gate.mjs` returns `{ deny: false }` for that address (verified in `upstream/main`'s
+`email-send-gate.mjs`, draft-mode branch, ~line 3660) -- no further human approval.
+
+**Miért:** the specific threat upstream's ledger targets (an agent inventing/guessing an address that
+was never verified) is already closed in this fork, more strongly, by `scripts/hooks/email-approval-gate.py`:
+every send to a non-standing address requires an explicit, content-hash-anchored (to+cc+bcc+subject+body),
+per-letter OWNER approval (EMAILALLANDOCIMZETT926 / SZAMONKERHETOSEG), default-deny, with no
+self-certification escape. Adopting upstream's ledger as an additional gate would open exactly that
+escape -- an agent could self-certify a source string and send to that address forever without the
+owner ever seeing it -- a net security regression for this fork, not an improvement.
+`scripts/hooks/outgoing-copy-gate.py` was also checked for overlap: it classifies CLI invocations (is
+this command an email-send), it does no address-level verification at all, so there is no overlap
+there either. Three fork test files share a name with upstream's recipient-ledger test files
+(`messages-post-system-recipient.test.ts`, `prod-tree-guard-recipient.test.ts`,
+`recipient-queue-state.test.ts`) -- diffed byte-identical to upstream's own files of the same name, but
+reading them shows they test an UNRELATED concept (inter-agent message recipient addressing /
+`SYSTEM_SENDER_IDS` / queue latency), not the outbound-email ledger -- confirmed false-positive name
+match, not a partial prior adoption.
+
+Recorded via `scripts/upstream-new.sh mark skipped 46ee4e021 "..."` (gitignored
+`store/upstream-ported.json`, the fork's own per-install ported/skipped ledger for upstream commits) --
+`src/fork-upstream/acknowledged-conflicts.ts` was checked and NOT used for this: its own guard test
+(`fork-upstream-conflict-guard.test.ts`, `classifyConflicts`) binds every entry to a REAL merge-dry-run
+conflict on an EXISTING fork file; `scripts/recipient-ledger.mjs` has no fork-side file to conflict
+with, so a key there would never be exercised by that guard and risks looking like dead/unused
+tracking in a file every agent shares. Flagged to MikroB: card 251ba892's own acceptance wording
+("if not adopted: reason recorded in acknowledged-conflicts.ts") names the wrong ledger for a
+brand-new, non-conflicting upstream file -- `upstream-new.sh`'s ported/skipped ledger is the
+purpose-built mechanism for this decision type.
+
+**Ki döntött:** backend3 (investigation + decision), gate: QA + Cybersec (card's own Gate line,
+outbound messaging surface).
+**Hivatkozás:** kártya 251ba892, fázis e5c46e87; upstream commit `46ee4e021`
+(`https://github.com/Szotasz/marveen` remote `upstream`, `scripts/recipient-ledger.mjs`,
+`scripts/email-send-gate.mjs`); fork files `scripts/hooks/email-approval-gate.py`,
+`scripts/hooks/outgoing-copy-gate.py`.
+
+## 2026-11-29 -- Kártya c9404974: F-1 forgeable card_landings fix + F-2/F-3/F-4 döntés (CYBERED GO 37571)
+
+**Döntés (F-1 MEDIUM, kódjavítás):** `verifyCardLanding()` (`src/card-landing-ancestry.ts`) mostantól
+megköveteli, hogy `merge_sha` az `origin/<branch>` SAJÁT first-parent-láncán üljön
+(`git rev-list --first-parent origin/<branch>`-ben szerepeljen), nem csak egyszerűen "ancestor"
+legyen (`git merge-base --is-ancestor`). Reprodukálva (sandbox, nem éles repo): egy támadó a saját,
+valóban landoló kártya-ágába beágyazhat egy BELSŐ merge commitot (egy "side" ágat merge-elve, a
+commit szövegében egy másik, áldozat kártya id-jével), ami a befogadó ág landolásakor valódi,
+pusholt ancestor-ja lesz `origin/develop`-nak -- ez a belső merge valódi merge commit, valós second
+parent-tel, és a saját commit-szövege tetszőlegesen tartalmazhat bármely kártya-id-t. A régi
+ellenőrzés (csak ancestor-ság) ezt elfogadta volna: a card_landings sor az ÁLDOZAT kártyára íródott
+volna be, miközben az áldozat kártyához tartozó "munka" valójában egy oda nem kapcsolódó side-branch
+tartalma. Az első-szülő-lánc megkövetelése ezt kizárja, mert egy valódi land-script-merge (mind
+`marveen-land.sh`, mind `mopsion-land.sh`: checkout a fő ágra, `git merge --no-ff <branch>`) a
+létrejövő commit ELSŐ szülőjét mindig az előző ág-csúcsra állítja, így maga a merge mindig a
+first-parent láncon van -- egy ágba ágyazott belső merge viszont csak a MÁSODIK szülő oldaláról
+érhető el, sosem a first-parent láncról.
+
+Teszt: `src/__tests__/card-landings-route.test.ts` új esete ("CYBERED F-1 repro") pontosan ezt a
+forgatókönyvet építi fel valós git repóban, és a javítás előtt PIROS volt (`verdict.ok === true`
+lett volna a fals landolásra), utána ZÖLD. A teljes meglévő landing-teszt-csomag (67 teszt,
+3 fájl: `card-landings-route`, `kanban-card-landings-guard`, `card-landings-schema`) és a kapcsolódó
+`landing-gate-verdict-check` + `landing-downward-check` csomag (16 teszt) is zölden fut a javítás
+után. `tsc --noEmit` tiszta.
+
+**Döntés (F-2 LOW, nincs kódjavítás, elfogadott):** a "Landing: n/a" önfelmentés (a kártya saját
+leírásában/REVIEW-jában) szándékos, meglévő termékdöntés config-only/research kártyákra -- a
+RedHat-lelet (37571) is ezt mondja ki, nem hibaként. A kockázat ismert és elfogadott: enforce
+módban egy építő, aki saját maga írja a sort, megállíthatatlan ezen a konkrét kapun -- de a tényleges
+kontroll a gate-ek (QA/WhiteHat/RedHat) aláírása, nem ez a guard. Nincs tennivaló ezen a kártyán.
+
+**Döntés (F-3 LOW, nincs kódjavítás, dokumentálva):** `store/gate-closure-check.py` `--card`
+kapcsolója (a card_landings táblát ténylegesen olvasó, erősebb NOT-LANDED/landed-verdikt) opcionális,
+és a repóban jelenleg egyetlen hívó sem adja meg automatikusan (`card-designated-gates-check.sh` és
+`mopsion-preland.sh` szándékosan `--no-landed`-del/kártya-id nélkül fut, mert LANDÁS ELŐTTI
+kapu-ellenőrzést végeznek; `landing-downward-check.sh` sem ad kártya-id-t). Ez NEM biztonsági
+lyuk: a tényleges érvényesítési pont (a `done`-ra záráskor futó `kanban-card-landings-guard.ts`,
+F2.2) közvetlenül a `card_landings` táblát kérdezi le, nem a `gate-closure-check.py --card`
+útvonalon keresztül -- a script `--card` kapcsolója egy MÁSIK, emberi/sweep-célú konzisztencia-
+ellenőrzés, aminek az el nem végzése megfigyelhetőségi hiányosság, nem biztonsági rés. Sebészi
+scope-on kívül esik egy automatikus `--card`-sweep bekötése minden hívási helyre -- külön kártya
+javasolt MikroB-nek, ha a periodikus landolás-konzisztencia-ellenőrzést is a card_landings táblára
+akarja kötni.
+
+**Döntés (F-4 INFO, nincs kódjavítás, megerősítve):** `LANDING_GUARD` élesben nincs beállítva, a
+guard (`cardLandingsGuardVerdict`) ezért `warn` módban fut -- ez SZÁNDÉKOS és a kártya saját
+szövege szerint is helyes állapot: "Flipping LANDING_GUARD=enforce is a separate step after this
+card, with Peti informed." Az `enforce` mód bekapcsolása ennek a kártyának explicit NEM része,
+hanem egy külön, ezután jövő lépés.
+
+**Ki döntött:** backend3, CYBERED GO 37571 (RedHat, kártya 471d0fdc, Gate-SHA 064c4fbf582b3c2c592c672706b636ac15c63ec3) leletei alapján. Gate ezen a kártyán: QA + WhiteHat + RedHat.
+**Hivatkozás:** kártya c9404974 (fázis ed332869); kártya 471d0fdc komment 37571 (CYBERED GO, F-1..F-6);
+`src/card-landing-ancestry.ts`; `src/__tests__/card-landings-route.test.ts`;
+`src/web/kanban-card-landings-guard.ts`; `store/gate-closure-check.py`.
+
+## 2026-11-29 -- Kártya c9404974, javítási kör: ref-name hijack (B-1), rev-list puffer-sapka (LOW-1), agent-mode Cards-trailer (F-2/R-1)
+
+**Döntés (B-1 MEDIUM, kódjavítás):** az előző kör `isOnFirstParentLine()` hívása a `merge_sha`
+ellenőrzéséhez a RÖVID `origin/<branch>` nevet adta át a `git rev-list --first-parent`-nek.
+CYBERSEC NO-GO 40015 + CYBERED NO-GO 40020 (ugyanaz a lelet két oldalról, Gate-SHA
+970baf215f4ad38893730ab42e719bb332289ce5): git egy rövid nevet `refs/`, `refs/tags/`,
+`refs/heads/` sorrendben próbál feloldani, és CSAK EZUTÁN nézi a `refs/remotes/`-t -- egy
+lokális tag vagy branch `origin/develop` néven ezért FELÜLÍRJA a valódi remote-tracking refet.
+Mindkét gate reprodukálta: `origin/HEAD` törlése után (ekkor a `defaultBranch()` a konfigurált
+alapértelmezett névre esik vissza) egy `origin/develop` nevű tag VAGY branch egy sosem-pusholt,
+hamisított merge-re mutatva a hamisítást VALÓDI landolásként igazolta. Javítás:
+`isOnFirstParentLine()` hívása most a TELJESEN MINŐSÍTETT `refs/remotes/origin/<branch>` nevet
+adja át -- egy ilyen, `refs/`-szel kezdődő név git-ben SOHA nem megy át rövid-név-feloldáson,
+tehát semmilyen tag/branch nem térítheti el.
+
+**Döntés (ugyanaz a B-1 hiba, a `defaultBranch()` oldala, Cybered H2 mérése):** a régi
+`defaultBranch()` a `git symbolic-ref --short refs/remotes/origin/HEAD` kimenetét vette, ami a
+LEGRÖVIDEBB még egyedi nevet adja vissza -- ha EGY tag is létezik `origin/develop` néven,
+git a rövid nevet meghosszabbítja (pl. `remotes/origin/develop`), amit a régi
+`.replace(/^origin\//, '')` nem tud levágni, és a kapott szemét-névvel MINDEN landolás
+(hamisított és valódi egyaránt) elbukik `could not fetch origin/remotes/origin/develop`-pal --
+egyetlen lokális tag az EGÉSZ táblát leállíthatja. Javítás: a FULL (nem `--short`) ref-et
+olvassa (`refs/remotes/origin/HEAD`), és egy FIX, literál prefixet (`refs/remotes/origin/`) vág
+le -- ez sosem megy át git rövidítésen/egyértelműsítésen, tehát semmilyen tag/branch nem
+változtatja meg.
+
+Teszt (mindkét irány): `src/__tests__/card-landings-route.test.ts` két új esete ("B-1 repro" és
+"B-1/H2 repro") pontosan a két gate saját H0/H1/H1b/H2 próbáját építi fel valós git repóban.
+Mutáns-teszt: a két javítást egyenként visszaállítva a régi (rövid-nevű) alakra mindkét új teszt
+PIROSRA vált (a hamisítás `ok:true`-t ad vissza, illetve a valódi landolás elbukik) -- majd a
+javítás visszaállítása után mindkettő zöld. A teljes landing-csomag (67+3=70 teszt) is zöld.
+
+**Döntés (LOW-1, kódjavítás):** a `git rev-list --first-parent` kimenete a Node `execFile`
+alapértelmezett 1 MiB-os puffer-sapkáját átlépheti egy elég hosszú first-parent-láncon (mérve:
+~27000 commit a határ, marveen mai `origin/develop` first-parent-lánca 3783 commit, kb. 155 KB --
+messze alatta, de a növekedés nem áll meg). Átlépés esetén a `execFileAsync` hibát dob, az
+`isOnFirstParentLine()` `catch`-ága `false`-t ad vissza, és egy VALÓDI landolás olvasna
+"nem a first-parent láncon van"-nak -- `LANDING_GUARD=enforce` alatt ez minden landolást
+leállítana. Javítás: a megosztott `git()` helper most explicit, bőkezű (64 MiB) `maxBuffer`-t ad
+az `execFileAsync`-nek, ami megszünteti a függést a Node alapértelmezéstől.
+
+Teszt: `src/__tests__/card-landings-route.test.ts` új esete ("F-3 repro") `git fast-import`-tal
+(nem egyenkénti `commit-tree`-vel, ami percekig tartana) épít egy 27000 commit hosszú
+first-parent-láncot, majd egy valódi landolást ellenőriz rajta -- a javítás előtt ez elbukott
+volna (nem futtattam külön mutánst erre, mert a 64 MiB sapka explicit konstans, a teszt maga a
+bizonyíték, hogy a jelenlegi méret alatt átmegy).
+
+**Döntés (F-2/R-1, NEM kódjavítás, elfogadott maradék):** CYBERSEC F-2 (MEDIUM reziduál) és
+Cybered R-1 (ugyanaz a lelet) szerint agent módban a `marveen-land.sh` a merge-üzenet
+"Cards: <id>" trailerjét a landoló ÜGYNÖK SAJÁT commit-SUBJECTJEIBŐL olvassa ki
+(`distinct_cards`) -- egy agent tehát elméletileg beírhat egy másik kártya id-jét egy saját
+commit-subjectjébe, és a valódi, top-level agent-mode landolás ezt a MÁSIK kártyát is landoltnak
+jelölné, miközben annak a kártyának a munkája valójában nincs ott. ELFOGADVA, nincs kódjavítás
+ezen a kártyán, a MikroB dispatch (üzenet 26141) saját megengedése szerint: ez a kockázat az
+agent-mode landolási útvonalhoz kötött, és az F8 áttérés (kártya 4465c76c, fázis ed332869) pont
+az agent-mode landolás KIVÉTELÉT tervezi -- a trailer-forrás átdolgozása helyett a döntés addig
+elfogadott marad, utána a kockázat a mechanizmussal együtt megszűnik. Reális előfeltétel is
+magasabb, mint a B-1 hamisításé: kell egy VALÓDI, saját munkát tartalmazó landolás, nem csak egy
+API-hívás.
+
+**Ki döntött:** backend3, CYBERSEC NO-GO 40015 (cybersec2) + CYBERED NO-GO 40020 leletei alapján,
+MikroB dispatch 26141 (fix-round, F-2/R-1 explicit döntés-opcióval).
+**Hivatkozás:** kártya c9404974; komment 40015 (CYBERSEC NO-GO), 40019 (QA2 PASS az előző shára),
+40020 (CYBERED NO-GO); kártya 4465c76c (F8 áttérés); `src/card-landing-ancestry.ts`;
+`src/__tests__/card-landings-route.test.ts`.
+## 2026-11-23 -- Koteg 28 upstream-sync REVIEW-ra kész, 3 valódi fleet-test red javítva (kártya 1535f7f9)
+
+**Döntés:** a 6b457343..baeb14a79 (50 commit) upstream-batch merge-eredményén (`card/1535f7f9` worktree)
+futtatott teljes `fleet-test.sh` run (1. mérés, commit 5f45b3b211dcc2c07d4277bcec0100d8caea6f9e) 4
+fájlban 10 red tesztet mutatott. Mind a 4-et gyökér-okig követtem (`sp-systematic-debugging`):
+
+1. `skills-dir-queue.test.ts` (5 teszt) -- NEM kódhiba, a teszt elvárása volt elavult: a batch
+   szándékosan landolt 3 fail-closed biztonsági kaput (`isPendingRoute` human-session gate,
+   `FLEET_IMPORT_APPLY_FAIL_CLOSED`, `SKILLS_ASSIGN_FAIL_CLOSED`, lásd kártyák 7c79badc/68254bd7/
+   54e6f4c8). A teszt javítva: hitelesítés hozzáadva a pending-queue híváshoz, a fleet
+   import/assign eseteket "hard-refused regardless of..." névre és 403-as elvárásra átírva.
+2. `slack-smoke-test-async.test.ts` (2 teszt) -- VALÓDI hiányosság: egy korábbi merge-döntés a
+   teljes upstream hunkot (szerializált smoke-test futás + stderr megtartása siker esetén) holt
+   kódnak kezelte, pedig kellett. Port: `smokeTestQueue`/`runSlackSmokeTest` a
+   `skills-dir-queue.ts` saját FIFO-mintáját utánozva, `src/web/routes/agents.ts`-ben.
+3. `context-guard-idle-flush-background-veto.test.ts` (2 teszt) -- a teszt `agent-config.js`
+   mockja hiányos volt: `checkAgent` (context-guard-runner.ts) 4 újabb exportot hív közvetlenül
+   (`agentConfigRoot`, `readAgentClaudePlan`, `readAgentClaudeConfigDir`,
+   `listRejectedAgentDirNames`), a hiányuk a belső try/catch-ben csendben elnyelődött, így az
+   ügynök sosem haladt tovább `idle`-ből. Pótolva a mockban.
+
+A javítást commitolva (`860a5b1c4ac5a5cd8f4a30716af34791773debfa`), 2. teljes `fleet-test.sh` futás
+ugyanezen a shán: **1 FAIL, 1467 passed, 3 skipped (1471 fájl); 1 FAIL, 47022 passed, 161 skipped
+(47184 teszt)**. A megmaradt 1 red (`store-selftests-all-run.test.ts` >
+`freellm-call-retry passes`, "left the shared tracked tree dirty: M CLAUDE.md") a már ismert,
+környezeti false-red osztály (kártya 329bda2d: egyidejű fleet-test futások piszkítják a megosztott
+fát) -- NEM ehhez a kártyához tartozó hiba, nem a diffemben érintett terület.
+
+**Miért:** a 4b/4d szabály szerint a mérést a tényleges shához kötve kell rögzíteni, és a 3 valódi
+piros közül kettő tényleg kódhiány volt (nem csak elavult teszt), tehát a javítás helyes volt, nem
+csak a teszt "igazítása" a kódhoz.
+
+**Ellenőrzés:** teljes `fleet-test.sh --ref 860a5b1c4ac5a5cd8f4a30716af34791773debfa`, a szemafor-
+szkripten át (17. szabály): Test Files 1 failed | 1467 passed | 3 skipped (1471); Tests 1 failed |
+47022 passed | 161 skipped (47184). A `git merge-base --is-ancestor baeb14a79 origin/develop`
+jelenleg FALSE -- a kártya 1. "Kész, ha" pontja landolás után teljesül, ez a bejegyzés a REVIEW/
+gate-ra bocsátás állapotát rögzíti, nem a végleges landolást.
+
+**Ki döntött:** backend2 (implementáció + gyökér-ok vizsgálat + fix), gate: QA + Cybersec + Cybered
+(trust-boundary klauzula: auth, sender-gate, mail-gate, egress érintve a batch-ben).
+
+**Hivatkozás:** kártya 1535f7f9 (FÁZIS e5c46e87), Gate-SHA 860a5b1c4ac5a5cd8f4a30716af34791773debfa.
+
+## 2026-11-29 -- CYBERED NO-GO javítva: 93 elveszett send-invocation-case visszapótolva, union-zárral pinnelve (kártya 1535f7f9)
+
+**Döntés:** CYBERED NO-GO 40064 (Gate-SHA dbc3fec39) egy blokkoló tételt talált: a `scripts/hooks/send-invocation-cases.json`
+fájlon a develop-resync merge (a29537616) kézi konfliktus-feloldása a develop oldalát vette át
+teljesen, a kártya saját 352 esetéből 93-at (75 expected-true send-alakzat, 18 expected-false
+FLEETTOFLAG1025 kontroll) szó nélkül elvesztve. A `send-invocation-conformance.test.ts` forEach-es
+iterációja ezt nem buktatta el -- kevesebb teszt futott, nem egy piros --, és a fájl meglévő
+nem-vacuis ellenőrzése (`cases.length >= 20`) jóval a valódi szint alatt volt.
+
+Javítás: a fájl a develop struktúrája/`_comment`-je (frissebb, az INTERAGENTHOMOGLIF923 kapu
+befogadását is dokumentálja) plusz a teljes eset-unió (= a kártya saját 352 esete, sorrend-
+megtartóan, a develop 259 esete ugyanabban a relatív sorrendben bennük van) plusz a known_agents/
+known_agents_comment mezők. A fájl nettó patch-e develop-hez képest mostantól 473 sor, nem 2.
+Egy új, alsó-korlátos assert is bekerült a tesztbe (`cases.length >= 352`, `known_agents.length
+>= 5`), hogy egy jövőbeli csendes eset-vesztés piros tesztet adjon, ne csak kisebb suite-ot.
+
+**Miért:** a kódminőségi 7. elv (eltűnő/gyengülő teszt = FAIL) szerint az elveszett 93 eset
+lefedettség-vesztés volt, nem viselkedés-vesztés (a kódon a 352 eset mind lefutott volna), de ez
+pont a `guards-that-pin-behaviour` skill vacuis-guard osztálya: a guard futott, zölden, és mégsem
+pinnelt semmit.
+
+**Ellenőrzés:** mutáció mindkét irányban -- egy visszapótolt eset törlése az új korlát-assertet
+pirosra vitte (351 < 352); a `known_agents` kiürítése 17 meglévő per-eset assertet pirosra vitt
+(ez már a javítás előtt is így volt). Helyreállítva: `send-invocation-conformance.test.ts` 356/356
+zöld (355 eset-teszt + 1 új korlát-assert). `tsc --noEmit` tiszta. lint-ratchet változatlan, javult
+alapvonalon (15/15, 176/177, 82/84). Nincs fleet-test.sh futás -- delta re-gate (Peti 13846), csak
+ez a 2 fájl érintett.
+
+**Ki döntött:** backend2 (gyökér-ok vizsgálat + javítás), gate: delta re-gate CYBERED-től (+ QA/
+CYBERSEC carry-forward a dbc3fec39-en adott verdiktjeikből, mivel ez a delta sem trust-boundary
+fájlt, sem az ő korábbi gate-elésük területét nem érinti).
+
+**Hivatkozás:** kártya 1535f7f9 (FÁZIS e5c46e87), CYBERED NO-GO 40064, Gate-SHA
+1c8d6d1e9d50c81dade027ad5a18dc36098ee6c7.
+
+## 2026-11-29 -- Kártya f5616577: caveman v5.0.0 upstream-frissítés felmérése -- NO-OP
+
+A git-repo-watcher jelezte a `caveman` (JuliusBrussee/caveman, vendorolt skill,
+`store/adopted/JuliusBrussee__caveman`) `e74a11cc..dff9016e` (v5.0.0) ugrását: 91 fájl, Go
+proxy v5 max-savings runtime, HarnessAdapter CLI-refaktor, `gobwas/ws` GO-2026-6940 javítás.
+
+ELLENŐRZÉS: a teljes, utolsó ellenőrzési ponttól (`b4ee71d5`, 2026-11-14) mért tartomány
+(`b4ee71d5..dff9016e`, 379 fájl, a kártya 91 fájlos szelete ennek a legújabb része) a mi
+vendorolt körünkre (`skills/caveman` almappa KIZÁRÓLAG) **0 commitot** tartalmaz
+(`git log --oneline b4ee71d5..dff9016e -- skills/caveman` üres, a fa változatlan). A módosult
+felső szintű mappák (proxy/, packages/, engine/, mcp/ stb.) a Go CLI/proxy terméket érintik,
+amit NEM futtatunk. A `LICENSING.md` diffje csak egy `engine/trim2/` harmadik-feles licenc-
+jegyzetet ad hozzá (BSL-hatókörű Go kód, nem vendorolt); a `skills/` MIT-hatóköre érintetlen. A
+`go.mod`/`go.sum` (`gobwas/ws` GO-2026-6940) az upstream saját Go-binárisának függősége,
+számunkra irreleváns (csak a skill-szöveget vendoroljuk, binárist sosem futtatunk).
+
+DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` almappa, MIT licenc).
+`store/watched-repos.json` `last_sha` mezője frissítve `dff9016e4fad7e65712d724a89ac1c674cbe8723`-ra
+(az ellenőrzött pontig), a note mező egy új sorral bővült (a korábbi bejegyzések mind megmaradtak).
+
+**Ki döntött:** fullstack, gate: QA + Cybersec.
+**Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
+`b4ee71d5`..`dff9016e`.

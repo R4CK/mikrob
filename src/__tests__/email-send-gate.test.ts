@@ -982,7 +982,13 @@ describe.skipIf(REPO_UNDER_TMP)('injectEmailSendGate', () => {
       'Bash|.*send_email.*|.*manage_email.*|.*__[A-Za-z0-9_-]*[Gg][Mm][Aa][Ii][Ll][A-Za-z0-9_-]*__.*|.*__[A-Za-z0-9_-]*[Rr][Ee][Ss][Ee][Nn][Dd][A-Za-z0-9_-]*__.*|.*draft_email.*'
       + '|.*send_draft.*|.*update_draft.*|.*create_draft.*|.*reply_all.*|.*send_gmail_message.*|.*draft_gmail_message.*'
       + '|.*[Gg][Mm][Aa][Ii][Ll].*send_message.*|.*[Gg][Mm][Aa][Ii][Ll].*reply.*|.*[Gg][Mm][Aa][Ii][Ll].*forward.*'
-      + '|.*send_mail.*')
+      + '|.*send[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]draft.*|.*send[-_]draft[-_]message.*'
+      + '|.*reply[-_]mail[-_]message.*|.*reply[-_]all[-_]mail[-_]message.*|.*forward[-_]mail[-_]message.*'
+      + '|.*reply[-_]shared[-_]mailbox[-_]mail.*|.*reply[-_]all[-_]shared[-_]mailbox[-_]mail.*|.*forward[-_]shared[-_]mailbox[-_]mail.*'
+      + '|.*forward[-_]calendar[-_]event.*|.*reply[-_]to[-_]group[-_]thread.*|.*draft[-_]email.*'
+      + '|.*create[-_]shared[-_]mailbox[-_]draft.*|.*create[-_]reply[-_]draft.*|.*create[-_]reply[-_]all[-_]draft.*|.*create[-_]forward[-_]draft.*'
+      + '|.*create[-_]shared[-_]mailbox[-_]reply[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]all[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]forward[-_]draft.*'
+      + '|.*update[-_]mail[-_]message.*|.*update[-_]shared[-_]mailbox[-_]message.*')
     const inner = (hooks[0].hooks as Array<{ command: string }>)[0]
     expect(inner.command).toContain('email-send-gate.mjs')
   })
@@ -1804,5 +1810,40 @@ describe('email-send-gate: ONE concept, ONE character class -- the function NAME
       }
     }
     expect(failures).toEqual([])
+  })
+})
+
+// MS365MAIL1024: the Microsoft Graph MCP server names its tools with hyphens
+// (send-mail, create-draft-email, ...), so no matcher or classifier shaped on
+// underscores ever saw them, and its letter sits Graph-shaped under `body`
+// (body.Message.subject / body.Message.body.content, recipients as
+// [{emailAddress: {address}}]) instead of the flat to/cc/subject fields.
+//
+// RE-DECIDED (card 1535f7f9, Koteg 28 upstream sync): upstream's full mailKind/classifyMailTool
+// feature here is two separable halves. The NAME-based half (is this hyphenated tool a send, a
+// draft-send, or a read) needs no ledger and is kept below -- it was a real, previously-unadopted
+// gap (gateDecision fell through to a bare ALLOW on every ms365 send-mail/reply-mail-message/
+// send-draft-message call despite EMAIL_GATE_MATCHER firing the hook; see email-send-gate.mjs's
+// own corrected comment at this gateDecision branch). The Graph-shaped recipient PARSING half
+// (isMs365Tool/ms365HasGraphFields/ms365Recipients feeding an unverified-recipient ledger check)
+// is the same tangled-with-the-rejected-ledger diff this file has refused since card afd64623 --
+// still NOT adopted, so the 12 tests that exercised it (unparseable-recipient/unverified-recipient
+// on Graph bodies) are dropped here rather than left red for a feature this fork does not ship.
+// If that ledger is ever adopted, re-add Graph-recipient coverage then, not by resurrecting these.
+describe('Microsoft Graph (ms365) mail tools', () => {
+  it('the sends are denied with their kind, the reads are not gated at all', () => {
+    const letter = { body: { Message: { subject: 'Targy', body: { contentType: 'Text', content: 'Szia!' } } } }
+    expect(gateDecision('mcp__ms365__send-mail', letter)).toMatchObject({ deny: true, kind: 'connector-send' })
+    expect(gateDecision('mcp__ms365__reply-mail-message', { messageId: 'm1', body: { Comment: 'V' } }))
+      .toMatchObject({ deny: true, kind: 'connector-send' })
+    expect(gateDecision('mcp__ms365__send-draft-message', { messageId: 'd1' }))
+      .toMatchObject({ deny: true, kind: 'send-draft' })
+    expect(gateDecision('mcp__ms365__list-mail-messages', { body: { folderPath: 'inbox' } }).deny).toBe(false)
+  })
+
+  it('a non-send Graph tool (create-draft-email) stays open -- the ledger check on its Graph-shaped recipients is NOT adopted', () => {
+    const draft = { body: { subject: 'Targy', body: { contentType: 'Text', content: 'Szia!' },
+      toRecipients: [{ emailAddress: { address: 'x@y.hu' } }] } }
+    expect(gateDecision('mcp__ms365__create-draft-email', draft).deny).toBe(false)
   })
 })

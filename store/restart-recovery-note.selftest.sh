@@ -133,6 +133,18 @@ echo "$out" | grep -q "agent=backend2 cards=deadcard1" \
   && ok "killed land run on a waiting card surfaces for its agent" \
   || no "killed land run missing from plan: $out"
 
+# 2b. Visibility fix (card 0c2e1cb2 fix round, CYBERSEC NO-GO 40023 F-1): once the heartbeat round
+#    has marked this dead run SEEN (land-run-stale-check.sh now emits STALE-SEEN for an already-
+#    reported confirmed-dead run instead of STALE), restart-recovery-note.sh must still surface it
+#    -- it only lost the ALERT, not the fact that there is still an unresolved dead run.
+SEEN_FILE="$TMP/seen.json"
+LAND_RUN_JOURNAL_FILE="$JOURNAL" LAND_RUN_STALE_SEEN_FILE="$SEEN_FILE" LAND_RUN_STALE_MARK_SEEN=1 \
+  STALE_AFTER_SECONDS=1 bash "$HERE/land-run-stale-check.sh" >/dev/null
+out="$(LAND_RUN_STALE_SEEN_FILE="$SEEN_FILE" STALE_AFTER_SECONDS=1 run --dry-run)"
+echo "$out" | grep -q "agent=backend2 cards=deadcard1" \
+  && ok "a dead run already marked SEEN by the heartbeat still surfaces via restart-recovery-note.sh" \
+  || no "a SEEN dead run disappeared from the recovery plan: $out"
+
 # 3. A dead land run tied to a DONE card (donecard1, backend3) must NOT surface -- the card moved
 #    on since the run died, so the journal entry is stale info, not a live signal. backend3 DOES
 #    have a backlog row, but it is not a gate agent, so it must not appear via backlog alone either.

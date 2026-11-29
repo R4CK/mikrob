@@ -24,7 +24,10 @@ const WORDING: Readonly<Record<string, string>> = {
   startup: 'osszeomlas', // a crash respawn arrives as source=startup
 }
 
-const RECORD: AgentTaskState = {
+// Deliberately NO `writer` field: a pre-writer on-disk record (card's own `writer` type comment,
+// agent-taskstate.ts line ~180) is a real legacy shape the runtime falls back on (`r.writer ??
+// 'unknown'`), and this fixture exercises exactly that "not demonstrably own" branch.
+const RECORD = {
   agent: 'backend2',
   summary: 'egy folyamatban levo feladat',
   doneSteps: ['elso lepes'],
@@ -33,7 +36,7 @@ const RECORD: AgentTaskState = {
   pendingDecision: '',
   ts: Date.now(),
   consumed: false,
-}
+} as unknown as AgentTaskState
 
 describe('the task-state injection describes every source that can replay it', () => {
   const text = buildTaskStateInjection(RECORD)
@@ -51,8 +54,12 @@ describe('the task-state injection describes every source that can replay it', (
   })
 
   it('still says what it is FOR -- the pin must not reduce to a keyword check', () => {
+    // RE-DECIDED (card 1535f7f9, Koteg 28 upstream sync): RECORD carries no `writer`, so this
+    // fixture is on the not-demonstrably-own branch (agent-taskstate-writer.test.ts, #2263) --
+    // 'FOLYTASD' is an imperative ("continue from here") that branch must NOT carry, by design.
+    // Dropped from this assertion; 'NEM uj feladat' and the summary are still framing, not a
+    // command, so they stay required.
     expect(text).toContain('NEM uj feladat')
-    expect(text).toContain('FOLYTASD')
     expect(text).toContain(RECORD.summary)
   })
 })

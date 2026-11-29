@@ -62,6 +62,17 @@ agent_checkpoint() {
     wt="$(MARVEEN_MAIN="$MAIN" bash "$HERE/agent-worktree-marveen.sh" "$agent" --path)"
   fi
 
+  # C3 (card 9aee65a7, CYBERED GO 33001 on 06334c7d): the wt_override above can equal MARVEEN_MAIN
+  # itself (or a symlink to it, or "$MAIN/."), which the "$wt/.git exists" check below cannot
+  # catch -- $MAIN/.git exists too, because MAIN IS a valid git repo. realpath collapses a
+  # symlink and a trailing "/." to the same canonical path as a literal MARVEEN_MAIN before the
+  # comparison, closing exactly the bypass CYBERED demonstrated (sandbox: snapshot taken, exit 0).
+  local wt_real main_real
+  main_real="$(realpath -e "$MAIN" 2>/dev/null || true)"
+  if [ -n "$main_real" ] && wt_real="$(realpath -e "$wt" 2>/dev/null)" && [ "$wt_real" = "$main_real" ]; then
+    die 3 "worktree path refused: resolves to the shared clone ($main_real) -- never snapshot the shared clone (card 9aee65a7)"
+  fi
+
   # The worktree path NOT resolving to a real git worktree must refuse, never fall back to
   # running git against $MAIN -- a checkpoint "of the agent's state" taken against the SHARED
   # clone would record some other agent's in-flight files under this agent's name.
@@ -226,6 +237,50 @@ if [ "${1:-}" = "--selftest" ]; then
     fi
   fi
 
+  # 1b. 3rd-arg override = MARVEEN_MAIN itself, a symlink to it, and "MARVEEN_MAIN/." -- all three
+  # must be refused with no checkpoint ref created (card 9aee65a7, CYBERED GO 33001 on 06334c7d).
+  refs_before_main="$(git -C "$TEST_MAIN" for-each-ref 'refs/mikrob/ckpt/deadbeef05/' | wc -l)"
+
+  if out="$(MARVEEN_MAIN="$TEST_MAIN" bash "$0" testagent deadbeef05 "$TEST_MAIN" 2>&1)"; then
+    no "expected refusal when the 3rd arg is MARVEEN_MAIN itself, got success: $out"
+  else
+    rc=$?
+    if [ "$rc" = 3 ] && printf '%s' "$out" | grep -q "shared clone"; then
+      ok "3rd-arg override = MARVEEN_MAIN itself is refused (exit 3)"
+    else
+      no "expected exit 3 with a shared-clone refusal message, got rc=$rc out=$out"
+    fi
+  fi
+
+  symlink_to_main="$tmp/symlink-to-main"
+  ln -s "$TEST_MAIN" "$symlink_to_main"
+  if out="$(MARVEEN_MAIN="$TEST_MAIN" bash "$0" testagent deadbeef05 "$symlink_to_main" 2>&1)"; then
+    no "expected refusal when the 3rd arg is a symlink to MARVEEN_MAIN, got success: $out"
+  else
+    rc=$?
+    if [ "$rc" = 3 ] && printf '%s' "$out" | grep -q "shared clone"; then
+      ok "3rd-arg override = a symlink to MARVEEN_MAIN is refused (exit 3)"
+    else
+      no "expected exit 3 with a shared-clone refusal message for the symlink case, got rc=$rc out=$out"
+    fi
+  fi
+
+  if out="$(MARVEEN_MAIN="$TEST_MAIN" bash "$0" testagent deadbeef05 "$TEST_MAIN/." 2>&1)"; then
+    no "expected refusal when the 3rd arg is MARVEEN_MAIN/., got success: $out"
+  else
+    rc=$?
+    if [ "$rc" = 3 ] && printf '%s' "$out" | grep -q "shared clone"; then
+      ok "3rd-arg override = MARVEEN_MAIN/. is refused (exit 3)"
+    else
+      no "expected exit 3 with a shared-clone refusal message for MARVEEN_MAIN/., got rc=$rc out=$out"
+    fi
+  fi
+
+  refs_after_main="$(git -C "$TEST_MAIN" for-each-ref 'refs/mikrob/ckpt/deadbeef05/' | wc -l)"
+  [ "$refs_before_main" = "$refs_after_main" ] && [ "$refs_after_main" = 0 ] \
+    && ok "no checkpoint ref was created for any of the three shared-clone refusals" \
+    || no "expected 0 checkpoint refs for deadbeef05 (shared-clone refusals must leave no trace), got $refs_after_main"
+
   # Now create the real worktree via the sibling script, same env.
   run_wt() { MARVEEN_MAIN="$TEST_MAIN" MARVEEN_WORKTREES="$TEST_ROOT" bash "$HERE/agent-worktree-marveen.sh" "$@"; }
   run_wt testagent >/dev/null
@@ -287,6 +342,17 @@ if [ "${1:-}" = "--selftest" ]; then
     ok "checkpoint tree captures staged + unstaged + untracked changes"
   else
     no "checkpoint tree missing expected files: $tree_files"
+  fi
+
+  # An explicit 3rd-arg worktree path that is a NORMAL (non-shared-clone) worktree still works
+  # (card 9aee65a7 Kesz-ha: the new guard must not catch the legitimate case).
+  if out3="$(MARVEEN_MAIN="$TEST_MAIN" MARVEEN_WORKTREES="$TEST_ROOT" bash "$0" testagent cafebabe02 "$WT" 2>&1)"; then
+    ref3="$(echo "$out3" | awk '{print $1}')"
+    [ "$ref3" = "refs/mikrob/ckpt/cafebabe02/1" ] \
+      && ok "an explicit 3rd-arg worktree path (a normal, non-shared-clone worktree) still works" \
+      || no "expected refs/mikrob/ckpt/cafebabe02/1 for an explicit normal worktree override, got $ref3"
+  else
+    no "an explicit 3rd-arg worktree path (normal worktree) was refused: $out3"
   fi
 
   # A second checkpoint for the SAME card gets the NEXT number, not a collision.
