@@ -3315,9 +3315,9 @@ def main():
             if is_update and not unreadable and not text:
                 sys.exit(0)
         else:
-            if is_update and not collect_mcp_body(tool_input):
+            text, unreadable = collect_mcp_body(tool_input)
+            if is_update and not unreadable and not text:
                 sys.exit(0)
-            text, unreadable = collect_mcp_body(tool_input), None
     elif tool == "Bash":
         cmd = str(tool_input.get("command") or "")
         # Card 74181db2: a Bot API send written in Bash is the ONLY Telegram route a role
