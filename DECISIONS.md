@@ -36443,3 +36443,87 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+
+## 2026-11-29 -- Kártya 9309c0f8: context-compact-monitor.sh root cause measured (client-side
+compact-request timeout too tight against the route's own idle-wait budget), fix applied, test
+added pinning the new budget; 24h re-measure still outstanding
+
+Peti approved carding all findings from Prompty's capability-inventory review (Telegram 14658,
+card 13e25d1f). Measured (7 days, per assistant turn): 41-70% of turns above 200k context on
+backend/backend2/backend3/fullstack/fron-ted/qa/qa2/cybersec/cybersec2/cybered, despite the root
+CLAUDE.md compaction rule (50% of window, capped at COMPACT_MAX_TOKENS=200000) and the LIVE
+(not dry-run) `context-compact-live` scheduled task running every 15 minutes.
+
+ROOT CAUSE (measured from `store/context-compact-monitor.log`, not guessed): of the three named
+candidates (monitor not firing / `/compact` request failing / regrowth right after), it is the
+second. The monitor's own agent-roster resolution is dynamic (`live_target_agents_from_json`,
+queries `/api/agents`, excludes only mikrob) and correctly covers every currently-running agent,
+including backend3/fron-ted/qa/qa2/cybersec2 (confirmed: all five have COMPACT log entries across
+the full log history) -- so "monitor not firing" is ruled out. The actual `/compact` POST
+(`store/context-compact-monitor.sh`, the loop around `curl -fsS -m 15 ... /api/agents/${agent}/compact`)
+used a 15-second client-side timeout against a server route (`src/web/routes/agents.ts`'s compact
+handler) that calls `sendPromptToSession`, whose own pre-flight wait-for-idle-pane gate alone
+budgets `PANE_IDLE_WAIT_TIMEOUT_MS=12s` (`src/web/agent-process.ts`) -- before any lane-lock
+queueing behind a concurrent sender to the same pane (unbounded in principle) or the
+chunk-send/settle/submit-retry overhead on top. 12 of the 15 available seconds were already
+committed to one single sub-step, leaving under 3s of margin for everything else and for
+ordinary process/network jitter.
+
+Quantitative confirmation, straight from the log (curl exit-code breakdown of every historical
+SKIP line): 468 of 667 total SKIPs across the script's whole run history are curl exit 28
+("Operation timed out after 15002ms"), and EVERY ONE of them sits at exactly the 15000ms ceiling
+-- never faster, never a connection error -- across every agent, both old entries and the most
+recent 24h window. A trailing-24h measurement taken just before this fix (2026-11-28 14:55 ..
+2026-11-29 14:55): 66 successful COMPACTs, 36 SKIPs, ALL 36 curl exit 28, a 35.3% aggregate skip
+rate (per agent: backend 54.5%, cybersec2 60.0%, fron-ted 50.0%, qa2 43.8%, qa 37.5%, cybersec
+33.3%, backend3 25.0%, cybered 16.7%, backend2 14.3%, fullstack 17.6%). A separate, much older
+streak (fullstack, 61 consecutive SKIPs, 2026-09-05..09-06) was curl exit 22 (HTTP error, not a
+timeout) -- a different, apparently already-resolved issue from two months earlier; the current,
+dominant, LIVE failure mode is exclusively the timeout class.
+
+Each SKIP does not just delay one retry: because the cooldown stamp is only written on a
+successful 2xx response, a client-side timeout means the monitor's own bookkeeping never learns
+whether the server-side send actually went through moments later (curl giving up does not cancel
+the server's in-flight async handler) -- the agent gets no cooldown credit and is re-evaluated
+fresh on the next 15-minute cycle, during which its context keeps growing. This is the direct
+mechanism behind the measured 41-70%-of-turns-above-200k: sessions that hit a borderline-timeout
+SKIP sit above the compaction threshold for one or more extra 15-minute cycles before a request
+finally lands inside the budget.
+
+FIX (test files + one production line, `store/context-compact-monitor.sh`): raised the compact
+POST's client timeout from `-m 15` to `-m 60`, matching the budget this SAME script already gives
+its other sometimes-slow call (`token-usage/collect`, also `-m 60`, just above it in the file).
+The OTHER two `-m 15` calls in the file (the agents-list read, the MikroB quarantine alert) are
+untouched -- both are fast reads/writes with no pane-idle-wait behind them, and a test now pins
+that distinction so the fix stays scoped to the one slow call, not a blanket timeout bump. Scope
+check: raising only the compact call's timeout adds at most ~45s of worst-case latency PER AGENT
+to a single 15-minute monitor cycle; with roughly a dozen agents in the current roster, a
+worst-case all-slow run would take under 10 minutes, still comfortably inside the 15-minute cron
+interval.
+
+TEST (`src/__tests__/context-compact-monitor-no-direct-pane-write.test.ts`, text-pinned against
+the script source, same technique the file's existing describe block already uses): a new describe
+block isolates the exact curl invocation hitting `/api/agents/${agent}/compact` and asserts
+`-m 60` (not `-m 15`) is present on it, plus two negative controls proving the agents-list call and
+the token-usage/collect call keep their own pre-existing timeouts unchanged. MUTATION-VERIFIED:
+reverting the fix line back to `-m 15` (backed-up copy, restored and diff-confirmed identical
+after) turns exactly the one new assertion red (8/9 still pass), nothing else. Full file: 9/9
+passing on the restored fix. Script's own embedded selftest (`--selftest`): 63/63, unaffected
+(it does not exercise this code path).
+
+OUTSTANDING, not closable from a single session: the card's second acceptance item ("a 24h
+re-measure shows the share of turns above 200k drops materially per agent") needs real wall-clock
+time to pass after the fix lands and the live scheduled task picks it up -- a sub-agent session
+cannot self-pace or self-schedule that check (governance hard-gate). The pre-fix 24h baseline
+above (35.3% aggregate skip rate, 2026-11-28 14:55..2026-11-29 14:55) is the number the
+post-fix re-measure compares against; re-running the SAME log-breakdown query
+(`grep -a 'SKIP|COMPACT'` by agent, curl-exit-code split) 24h after this commit lands is the
+re-measure MikroB or the next agent to touch this card should run. Flagged to MikroB (msg 26441
+reply) rather than left silent.
+
+**Ki döntött:** backend (measurement, fix, test; no MikroB decision needed beyond the standing
+card/Peti approval already on 9309c0f8).
+**Hivatkozás:** kártya 9309c0f8; Prompty capability-inventory (card 13e25d1f, msg 24273); Peti
+Telegram 14658; `store/context-compact-monitor.sh`; `src/web/routes/agents.ts` (compact route);
+`src/web/agent-process.ts` (`sendPromptToSession`, `PANE_IDLE_WAIT_TIMEOUT_MS`);
+`src/__tests__/context-compact-monitor-no-direct-pane-write.test.ts`.
