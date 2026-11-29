@@ -36144,3 +36144,37 @@ folyamatot leállítottam, maradék nem volt.
 Ki döntött: cybersec (WhiteHat), MikroB msg 26066 kártya-hozzárendelése alapján. Mivel a
 módosítás a saját munkám, a CYBERSEC gate-et nem én adhatom (cybersec2 / a kijelölt másik gate).
 Hivatkozás: kártya f2ea28e9; 50199d79; Cybersec 26031.
+
+## 2026-11-29 -- Kártya e7e2d224: 562698d4 LOW-1/LOW-2/LOW-3 follow-up (worktree-race, L3 wiring-pin, dry-run evidence)
+
+**LOW-1 (worktree creation race, 5/40 korrupt worktree két egyidejű létrehozónál):** NEM igényelt
+új munkát -- a kártya megnyitása (1795439890) ÉS a tényleges javítás (kártya c16cd98e,
+1795677993-1795860896) közben a race-t a `store/agent-worktree-marveen.sh`-ban már bevezetett
+`flock` (per-branch lock, F-2+F-3 fix) megszüntette: a teljes "jelen van és teljes?" döntés +
+létrehozás + on_create hook egy lock alatt fut, így két egyidejű hívó közül csak az egyik dönt és
+cselekszik egyszerre. Ellenőrizve: a script jelen sorai (143-145: `flock -w 120 9`) pontosan ezt a
+mechanizmust implementálják, a cybersec lelet (LOW-1) mechanizmus-leírásával (branch_preexisted=0
+ágon futó `branch -D` race) egyező gyökérokra. Nincs tennivaló ezen a kártyán -- csak megerősítve.
+
+**LOW-2 (a `src/web/routes/kanban.ts` két `fireCardWorktree` hívási helye rögzítetlen volt):**
+cybersec mérése szerint a hívás törlése a PUT útvonalból VAGY a /move útvonalból is zölden hagyta
+mind a 20 (akkori) tesztet -- a `fireCardWorktree` saját flag/title-kapuja a function-szinten már
+rögzítve volt (`kanban-route-dispatch.test.ts`), de a WIRING (hogy a route handler egyáltalán
+meghívja) nem. Négy pozitív/negatív teszt + egy reopen-teszt került a
+`src/__tests__/kanban-route-dispatch-wiring.test.ts`-be, a már meglévő `routeCalls()` helper
+mintájára (`worktreeCalls()`, a valós `tryHandleKanban` route-handleren át, nem a függvényt
+közvetlenül hívva). Mutáns-teszt: a PUT-oldali hívás eltávolítása kizárólag a PUT-tesztet
+pirosította, a /move-oldali hívás eltávolítása kizárólag a /move-tesztet -- mindkét esetben a
+script visszaállítása után `git diff --stat src/web/routes/kanban.ts` üres (pontos visszaállítás).
+A 25 (11+14) teszt teljes futása zöld.
+
+**LOW-3 (dry-run evidence nem volt csatolva a REVIEW-hoz):** eljárási megjegyzés, nem kód --
+jövőbeli REVIEW-oknál a `marveen-card-worktree-cleanup.sh --dry-run` (vagy bármely más dry-run
+jellegű) tényleges kimenetét csatolni kell a kommentbe, nem csak leírni. Nincs önálló kód-javítás
+ehhez a ponthoz.
+
+**Ki döntött:** fullstack (DevO), a 562698d4 CYBERSEC GO 38028 LOW-1/LOW-2/LOW-3 lelete alapján,
+MikroB-nak nem volt szüksége külön dispatch-re (önjáró felvétel, kártya e7e2d224 már felelősként
+rám volt kiosztva).
+**Hivatkozás:** kártya 562698d4 komment 38028 (CYBERSEC GO, LOW-1/LOW-2/LOW-3); kártya c16cd98e
+(LOW-1 tényleges javítása); kártya e7e2d224.
