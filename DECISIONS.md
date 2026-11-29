@@ -36443,3 +36443,51 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+
+## 2026-11-29 -- Kártya afdd60f9: store/local-llm-model-routing.selftest.sh kiiktatva a valós Ollama fele/le állapotából
+
+Mérve: a 678e7d41 landolása 13:0x-kor ELUTASÍTVA, mert a selftest `'routed --task uses the
+overridden model'` és `'explicit --model overrides routing'` esete a VALÓS `127.0.0.1:11434`-et
+hívta és "ollama down"-nal bukott. Ollama Peti kézi leállítása miatt volt lenn (Telegram 14912,
+GPU gamingre), NEM a gpu-crashloop-guard maszkolta -- a kártyák 970156ce/ca2d7873 által bevezetett
+szankcionált-skip mechanizmus (`store/.gpu-crashloop-guard-masked.json` flag, Cybersec-ellenvetés
+a komment 21246-on a puszta "nincs válasz -> skip" ellen) csak a GUARD általi maszkolásra reagál,
+egy kézi leállításra nem -- ezért a két eset a valós OLLAMA_HOST felé próbálkozott és pirosra ment.
+
+JAVÍTÁS: a selftest most saját, hermetikus stub-Ollamát indít (ugyanaz a technika, mint a
+`store/gemini-local-subtask.selftest.sh`-ban): GET `/api/tags` üres modell-listát ad, minden más
+(POST `/api/generate`) nem-2xx-et. A `run()` MINDEN hívásnál ezt a stubot kényszeríti `OLLAMA_HOST`-ra,
+a hívó által beállított érték figyelmen kívül marad. Ez helyesen hagyja futni a "model not pulled"
+bizonyítást (a hiba a BEFUTOTT modell nevét mondja ki, tehát egy routing-regresszió -- a felülírás
+nem jut el a MODEL változóig -- MOST IS pirosra viszi a megfelelő esetet, mutáció-teszttel igazolva
+kétszer, mindkét irányban), de már NEM függ a valós Ollama fel/le állapotától, szankcionáltól sem.
+A `guard_masked_ollama`/flag-olvasó mechanizmus (970156ce/ca2d7873) ezzel tárgytalanná vált --
+nincs már "lenn" állapot, amit szankcionálni kellene -- így kivezetve.
+
+MIKROB DÖNTÉS (26470): GO a hermetikus stubra, a régi mechanizmus KIVEZETÉSÉVEL (nem csak
+bővítéssel) -- a Cybersec-ellenvetés pont az ellen szólt, hogy a skip elrejtsen egy valós
+regressziót; a stub, ami VALÓDIAN lefuttatja az esetet (nem skip-el), szigorúbb választ ad, mint
+amit eredetileg kértek. Feltétel: a `src/__tests__/local-llm-guard-sanctioned-skip.test.ts` (9
+régi teszt, a flag/skip mechanizmust pinnelte) nem törölve, hanem átírva az ÚJ szerződésre: (a)
+routing-mutáció -- a felülírás nem jut el MODEL-ig -- az 1/3. esetet pirosra viszi, semmi mást; (b)
+elérhetetlen belső stub esetén a futás pirosra megy, nem skip/nem csendes zöld; (c) a valós
+OLLAMA_HOST sosem éretik el (halott porttal tesztelve, az eredmény bájtra ugyanaz, mint nélküle);
+(d) egy elavult `.gpu-crashloop-guard-masked.json` flag jelenléte semmit nem változtat. A régi 9
+teszt sorsa (mind lecserélve/tárgytalanná vált, egy sem egyszerűen törölve nyom nélkül): a fájl
+saját fejkommentje listázza tétel-tételig.
+
+ELLENŐRZÉS: `npx vitest run src/__tests__/local-llm-guard-sanctioned-skip.test.ts`: 6/6 zöld (az
+új szerződés mind a 4 tulajdonságára). Standalone futás halott `OLLAMA_HOST=http://127.0.0.1:1`-gyel:
+5/5 zöld (korábban ez volt a pontos hibamód). Mutáció mindkét irányban a valós `store/local-llm.sh`
+egy ideiglenes, visszaállított másolatán (diff-azonosság igazolva utána): a routing-ág halottá
+tétele -> pontosan az 1. eset pirosra; a `--model` felülírás elvétele -> pontosan a 3. eset
+pirosra, semmi más nem mozdult. `tsc --noEmit` tiszta, `eslint` a módosított fájlon tiszta.
+`grep` seprés a kártya kérésére: a többi 13 `store/*.selftest.{sh,py}` (és a `src/__tests__`
+Ollama/11434-et említő fájljai) már stubolt bináris/fake szervizt/statikus-szöveg-kontraktust
+használ, vagy kifejezetten az "ollama down" ágat teszteli szándékosan -- ez volt az egyetlen,
+ami tényleg élő hívást intézett feltétel nélkül.
+
+**Ki döntött:** MikroB (döntés msg 26470, Cybersec eredeti ellenvetése komment 21246 figyelembe
+véve), backend (gyökér-ok + javítás + teszt-átírás).
+**Hivatkozás:** kártya afdd60f9; kártya 970156ce; kártya ca2d7873; Peti Telegram 14912;
+land-elutasítás 678e7d41 13:0x; inter-agent üzenet 26469/26470.
