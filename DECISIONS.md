@@ -36342,3 +36342,45 @@ kerül) ezt is megoldaná real-time módon, nem csak tick-enkénti mintavételle
 MikroB döntés 40160 (fenyegetés-kör) + 40174 (gate-bounce felülírás) + dispatch 26273/26285;
 `scripts/node-modules-integrity-guard.sh`, `scripts/sanction-node-modules-write.sh`,
 `scripts/__tests__/node-modules-integrity-guard.test.sh`, `update.sh`.
+
+## ddea2bb5 round 3: dormant land -- node-modules-integrity-guard.timer taken OUT of the default enable loop
+
+A kártya 4d310c72-n teljesen gate-elt volt (QA2 PASS 40212, CYBERSEC GO 40220, CYBERED GO
+40228), de MikroB (döntés 40229) NEM landolta azt a sát: a `scripts/startup.sh` MINDEN
+induláskor lefuttatja a `scripts/install-guard-timers.sh`-t, és az a sha a
+node-modules-integrity-guard-ot bevette a `enable --now` ciklusba -- egy landolás tehát a
+KÖVETKEZŐ restart-nál ÉLESBEN bekapcsolta volna a detektort, MIELŐTT CYBERSEC két kemény
+feltétele (HC-1: nincs `--max-time`/`TimeoutStartSec`, egy beragadt dashboard blokkolja a
+tick-et; HC-2: egy elhalt timer jelzés nélkül marad) teljesülne.
+
+Javítás: a timer UNIT-ja TOVÁBBRA IS megírásra kerül minden induláskor (dormant, nem törölve),
+de az `enable --now` ciklusból kivéve, egy explicit opt-in mögé, PONTOSAN ugyanazzal a
+mintával, amit a `gemini-day-draft-tick.timer` már használ (card 5cb861e6): egy env-flag,
+`NODE_MODULES_INTEGRITY_GUARD_ENABLE=1`, alapértéken 0/hiányzó -- csak akkor enged `enable
+--now`-t, ha ez explicit 1-re van állítva. Egyéb timer (pl. `boot-reconcile`) viselkedése
+érintetlen.
+
+MEGFIGYELÉS (selftest): új `scripts/install-guard-timers.selftest.sh`, hermetikus (saját
+scratch `HOME`, `SYSTEMCTL_BIN` override a card 8ab5eef3 szeámon át, egy naplózó stub systemctl
+-- SOHA nem éri el a valós `systemctl --user` állapotot). Eset A (opt-in flag nélkül): a
+node-modules-integrity-guard.timer NEM kap `enable --now`-t, de a unit fájl megírásra kerül, és
+a stdout explicit jelzi a dormant állapotot; egy másik, érintetlen guard (disk-space-guard)
+VISZONT normálisan bekapcsol. Eset B (`NODE_MODULES_INTEGRITY_GUARD_ENABLE=1`): a timer kap
+`enable --now`-t; egy harmadik, az opt-in flaggel kapcsolatban nem álló guard (boot-reconcile)
+ugyanúgy bekapcsol (kontroll -- a flag nem szivárog át más timerre).
+
+LEVEZETÉS (mutáció, 2 irány): (1) a ciklus visszaállítva a régi, node-modules-integrity-guard-ot
+is tartalmazó alakra -- pontosan Eset A első és harmadik állítása (sosem-enable + dormant-üzenet)
+megy pirosra, a többi zöld marad. (2) a teljes opt-in blokk kivéve -- Eset A dormant-üzenet
+állítása ÉS Eset B enable-állítása megy pirosra, a sosem-enable (A) és a kontroll (B) zöld
+marad, mert azok más kódágat néznek. Mindkét mutáns visszaállítva, selftest ismét zöld.
+
+NYITOTT (érintetlen): CYBERSEC HC-1/HC-2 (timeout a tick-re, dead-timer riasztás) és a tényleges
+bekapcsolás külön follow-up, Peti jóváhagyásával -- ez a kártya csak a landolást oldja fel
+dormant állapotban, nem old meg semmit a detektor saját logikájában.
+
+**Ki döntött:** fullstack, MikroB döntése (komment 40229) alapján. Gate: carry-forward (QA2 +
+CYBERSEC + CYBERED gyors delta-nézés az új sha diffjén, a 4d310c72-n már PASS/GO-t kapott logika
+nem változott).
+**Hivatkozás:** kártya ddea2bb5; MikroB komment 40229; `scripts/install-guard-timers.sh`,
+`scripts/install-guard-timers.selftest.sh` (új).

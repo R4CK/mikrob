@@ -209,9 +209,19 @@ echo "Rendered guard-timer units for MAIN_AGENT_ID=$MAIN_AGENT_ID into $UNIT_DIR
 # user session exists. Never hard-fail the caller (install-linux.sh) over this.
 if pidof systemd >/dev/null 2>&1 && "$SYSTEMCTL_BIN" --user status >/dev/null 2>&1; then
   "$SYSTEMCTL_BIN" --user daemon-reload || true
-  for t in channel-watchdog stuck-modal-guard disk-space-guard token-health-guard load-guard ollama-down-guard build-freshness-guard node-modules-integrity-guard boot-reconcile; do
+  for t in channel-watchdog stuck-modal-guard disk-space-guard token-health-guard load-guard ollama-down-guard build-freshness-guard boot-reconcile; do
     "$SYSTEMCTL_BIN" --user enable --now "${MAIN_AGENT_ID}-${t}.timer" || echo "  warn: could not enable ${MAIN_AGENT_ID}-${t}.timer"
   done
+  # Card ddea2bb5, MikroB decision 40229: CYBERSEC's hard conditions HC-1 (no --max-time/
+  # TimeoutStartSec, a wedged dashboard stalls the tick) and HC-2 (a dead timer goes unreported)
+  # are not fixed yet. The unit still gets written every pass (so it's a one-flag flip once
+  # HC-1/HC-2 land), but stays opt-in -- same shape as gemini-day-draft-tick below -- until Peti
+  # explicitly turns it on.
+  if [ "${NODE_MODULES_INTEGRITY_GUARD_ENABLE:-0}" = "1" ]; then
+    "$SYSTEMCTL_BIN" --user enable --now "${MAIN_AGENT_ID}-node-modules-integrity-guard.timer" || echo "  warn: could not enable ${MAIN_AGENT_ID}-node-modules-integrity-guard.timer"
+  else
+    echo "  node-modules-integrity-guard.timer: rendered but NOT enabled (opt-in -- set NODE_MODULES_INTEGRITY_GUARD_ENABLE=1 to enable)"
+  fi
   # Card 5cb861e6 Cybersec NO-GO (F1, comment 26900): the tick makes real Gemini calls, and a
   # 503-outage cap bug means this unit stays opt-in (off by default) until the fix is landed and
   # gated -- it must NOT auto-enable on every install/startup pass like the local-only guards above.
