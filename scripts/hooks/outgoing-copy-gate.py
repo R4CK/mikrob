@@ -31,8 +31,9 @@ Contract: PreToolUse. Reads the hook payload on stdin, exit 0 = allow,
 exit 2 = block (stderr goes back to the model).
 """
 import base64
+import codecs
 import email
-import email.policy
+import email.header
 import html
 import json
 import os
@@ -1864,41 +1865,65 @@ def _decode_mime_part(part):
 
 
 def _decode_header_text(msg, header_name):
-    """Read one header with email.policy.default (which decodes RFC 2047 encoded-words AND
-    literal 8-bit UTF-8 bytes to real text on its own -- Cybersec2 40103 F-2: the previous
-    compat32 parser kept 8-bit header bytes as surrogate escapes, so a hand-built 8-bit UTF-8
-    Subject/To decoded to mangled noise with no em dash in it, a REGRESSION against the base
-    gate which denied it via the empty-text path). Returns (text, ok); ok=False means a
-    Unicode replacement character (U+FFFD) is in the result -- policy.default swallows
-    undecodable header bytes into U+FFFD instead of raising, which would otherwise look like a
-    clean, if odd, Subject line.
+    """Read one header, applying the SAME rules the body path (_decode_mime_part) applies to
+    a MIME part -- Cybersec2 40163 F-3: round 3 only checked for U+FFFD, so an RFC 2047
+    encoded-word with an UNKNOWN charset whose payload happens to be ASCII-only decoded
+    "clean" with no error at all (no replacement character to catch), and a latin-1/latin-2
+    encoded-word landing in the C1 control range (0x97 under iso-8859-1/-2 -- cp1252's em dash)
+    passed the same way the body-level version of this byte used to, before this round.
+    Uses email.header.decode_header on the message's OWN (compat32) header value, which hands
+    back each encoded-word's RAW bytes and declared charset name (or a literal ASCII string,
+    or bytes tagged 'unknown-8bit' for a literal 8-bit byte run that is not an encoded-word at
+    all -- RFC 6532 says to read that as UTF-8, same as _decode_raw_rfc822's body path does).
+    Returns (text, ok); ok=False means UNREADABLE: an unrecognised charset name (codecs cannot
+    look it up), bytes that do not decode under their own declared/implied charset, or a
+    decoded piece landing in the C1 control range.
     """
     value = msg.get(header_name)
     if not value:
         return "", True
-    text = str(value)
-    if "�" in text:
+    try:
+        pieces = email.header.decode_header(value)
+    except Exception:
         return "", False
-    return text, True
+    chunks = []
+    for part, charset in pieces:
+        if isinstance(part, bytes):
+            use_charset = charset or "unknown-8bit"
+            if use_charset == "unknown-8bit":
+                use_charset = "utf-8"
+            else:
+                try:
+                    codecs.lookup(use_charset)
+                except LookupError:
+                    return "", False
+            try:
+                text = part.decode(use_charset, errors="strict")
+            except (LookupError, UnicodeDecodeError):
+                return "", False
+        else:
+            text = part
+        if any(0x80 <= ord(c) <= 0x9F for c in text):
+            return "", False
+        chunks.append(text)
+    return "".join(chunks), True
 
 
 def _decode_raw_rfc822(raw_value):
-    """Card f3ecb2a7 L3 (Cybered GO 28421) + Cybersec2 NO-GO 40068/40103 F-1/F-2/F-3: Gmail
-    API's own send/draft shape (`users.messages.send`, `drafts.create`) carries the WHOLE
-    RFC822 message as base64url in `raw`, instead of a separate body/subject field -- a letter
-    built this way skipped every check below. Binding design rule (MikroB, round 3): this gate
-    may only answer "clean" for a raw message it FULLY read; anything it could not fully read
-    is denied, never allowed.
-    Parses the decoded bytes as a real RFC822 message with email.policy.default (not the
-    legacy compat32 default -- see _decode_header_text for why), walks every part, and decodes
-    each text/* part by ITS OWN Content-Transfer-Encoding and charset (_decode_mime_part) --
-    the same thing an MUA does to render the letter. Subject/To/Cc/Bcc headers are decoded and
-    audited too, since a dangerous Subject line is as real as a dangerous body. A parser
-    DEFECT anywhere -- the top-level message or any part (bad base64 padding/length inside a
-    header encoded-word, a multipart with no boundary, an invalid header) -- denies outright:
-    email's own parser records these instead of raising, so trusting "no exception" alone
-    missed them (measured: a multipart/mixed with no boundary parameter audited only its
-    Subject and allowed, 2->0).
+    """Card f3ecb2a7 L3 (Cybered GO 28421) + Cybersec2 NO-GO 40068/40103/40163 F-1/F-2/F-3:
+    Gmail API's own send/draft shape (`users.messages.send`, `drafts.create`) carries the
+    WHOLE RFC822 message as base64url in `raw`, instead of a separate body/subject field -- a
+    letter built this way skipped every check below. Binding design rule (MikroB, round 3):
+    this gate may only answer "clean" for a raw message it FULLY read; anything it could not
+    fully read is denied, never allowed.
+    Parses the decoded bytes as a real RFC822 message, walks every part, and decodes each
+    text/* part by ITS OWN Content-Transfer-Encoding and charset (_decode_mime_part) -- the
+    same thing an MUA does to render the letter. Subject/To/Cc/Bcc headers get the SAME
+    charset/C1-control rules via _decode_header_text, since a dangerous Subject line is as
+    real as a dangerous body. A parser DEFECT anywhere -- the top-level message or any part
+    (bad base64 padding/length inside a header encoded-word, a multipart with no boundary, an
+    invalid header) -- denies outright: email's own parser records these instead of raising,
+    so trusting "no exception" alone missed them.
     Returns (text, ok). ok=False means the call is UNREADABLE (undecodable outer base64url
     layer, unparseable RFC822 message, any parser defect, or any part/header that
     _decode_mime_part/_decode_header_text could not fully read) -- the caller must fail closed
@@ -1915,7 +1940,7 @@ def _decode_raw_rfc822(raw_value):
     except Exception:
         return "", False
     try:
-        msg = email.message_from_bytes(raw_bytes, policy=email.policy.default)
+        msg = email.message_from_bytes(raw_bytes)
     except Exception:
         return "", False
     chunks = []
@@ -1940,55 +1965,91 @@ def _decode_raw_rfc822(raw_value):
     return "\n".join(chunks), True
 
 
-def _find_raw_rfc822(tool_input):
-    """Locate a `raw` RFC822 value across every nesting shape the real Gmail/MCP tool schemas
-    use (Cybersec2 40103 F-1): top-level `raw` (users.messages.send), bare `message.raw`
-    (drafts.create's OWN documented request shape, {"message": {"raw": ...}} -- measured:
-    this was the one shape round 2 still missed, 0->0 on an em-dash create_draft), and
-    `requestBody.message.raw` (vendor wrappers that mirror the full REST envelope one level
-    deeper). Returns the raw value, or None if none of these carry one.
+def _find_all_raw_rfc822(tool_input):
+    """Collect EVERY `raw` RFC822 value across the nesting shapes real Gmail/MCP tool schemas
+    use (Cybersec2 40163 F-2 regression: round 3 stopped at the FIRST match, so a call
+    carrying a clean raw in one slot and a dangerous raw in another --
+    {"raw": clean, "message": {"raw": dash}} -- let the dangerous one through unaudited,
+    exactly what the binding rule 40106 forbids). Checks top-level `raw`
+    (users.messages.send), bare `message.raw` (drafts.create's own documented request shape),
+    and `requestBody.message.raw` (vendor wrappers that mirror the full REST envelope one
+    level deeper). Returns a list (possibly empty, possibly with more than one entry); the
+    caller decodes and audits EACH one, and the strictest verdict wins.
     """
+    found = []
     raw = tool_input.get("raw")
     if raw is not None:
-        return raw
+        found.append(raw)
     message = tool_input.get("message")
     if isinstance(message, dict):
         raw = message.get("raw")
         if raw is not None:
-            return raw
+            found.append(raw)
     request_body = tool_input.get("requestBody")
     if isinstance(request_body, dict):
         message = request_body.get("message")
         if isinstance(message, dict):
             raw = message.get("raw")
             if raw is not None:
-                return raw
-    return None
+                found.append(raw)
+    return found
+
+
+def _collect_nested_strings(value, _depth=4):
+    """Recursively collect every string leaf inside a dict/list value, bounded in depth so a
+    deeply nested structure cannot create unbounded work (Cybersec2 40163 F-1 regression):
+    round 3 SKIPPED any plain field (body/text/message/subject/...) whose value was a dict
+    outright, to stop a {"message": {"raw": ...}} envelope from being stringified as prose --
+    but that also silently dropped real text sitting one level inside a dict-valued field,
+    e.g. {"body": {"text": <dangerous>}} or {"message": {"text": <dangerous>}}, whenever
+    another field kept the overall call's text non-empty (so the empty-text fail-closed path
+    never fired either). Walking instead of skipping audits that text without reintroducing
+    the str(dict)-of-a-raw-envelope noise this was meant to avoid.
+    """
+    if _depth <= 0:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        out = []
+        for v in value.values():
+            out.extend(_collect_nested_strings(v, _depth - 1))
+        return out
+    if isinstance(value, (list, tuple)):
+        out = []
+        for v in value:
+            out.extend(_collect_nested_strings(v, _depth - 1))
+        return out
+    return []
 
 
 def collect_mcp_body(tool_input: dict):
     # forwardText: the claude.ai Gmail connector's forward tool carries the
     # added note here, not in "text"/"body" (GMAILCONNECTOR914).
     fields = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
-    # Cybersec2 40103 F-1: a field whose VALUE is a dict (drafts.create's own
-    # {"message": {"raw": ...}} shape) is a request ENVELOPE, not prose -- str(dict) on it
-    # audited base64 noise as if it were a clean literal field, which hid the real raw lookup
-    # below from ever running for this shape. Skip dict values here; _find_raw_rfc822 looks
-    # inside them properly.
-    got = [str(tool_input[f]) for f in fields
-           if tool_input.get(f) and not isinstance(tool_input.get(f), dict)]
-    decoded, raw_ok = _decode_raw_rfc822(_find_raw_rfc822(tool_input))
-    if not raw_ok:
-        # F-1/F-2/F-3: an undecodable/unreadable raw is unreadable ON ITS OWN TERMS -- do not
-        # fall back to auditing only a clean sibling field (body/text/...), which would
-        # silently hide whatever the raw part cannot be fully read as.
-        return "\n".join(got), (
-            "a `raw` mezot (RFC822 szintu) nem tudtam teljesen elolvasni -- ismeretlen "
-            "kodolas, serult base64, parser-hiba, vagy nem-dekodolhato fejsor/resz, es ez "
-            "onmagaban tiltas, meg akkor is, ha egy masik mezo tiszta szoveget hordoz"
-        )
-    if decoded:
-        got.append(decoded)
+    got = []
+    for f in fields:
+        value = tool_input.get(f)
+        if not value:
+            continue
+        if isinstance(value, (dict, list, tuple)):
+            got.extend(_collect_nested_strings(value))
+        else:
+            got.append(str(value))
+    for raw in _find_all_raw_rfc822(tool_input):
+        decoded, raw_ok = _decode_raw_rfc822(raw)
+        if not raw_ok:
+            # F-1/F-2/F-3: an undecodable/unreadable raw is unreadable ON ITS OWN TERMS -- do
+            # not fall back to auditing only a clean sibling field (body/text/... or another
+            # raw slot), which would silently hide whatever this one cannot be fully read as.
+            return "\n".join(got), (
+                "a `raw` mezot (RFC822 szintu) nem tudtam teljesen elolvasni -- ismeretlen "
+                "kodolas, serult base64, parser-hiba, vagy nem-dekodolhato fejsor/resz, es ez "
+                "onmagaban tiltas, meg akkor is, ha egy masik mezo vagy masik raw tiszta "
+                "szoveget hordoz"
+            )
+        if decoded:
+            got.append(decoded)
     return "\n".join(got), None
 
 

@@ -151,10 +151,10 @@ def make_raw_ok_dead_hook(tmpdir):
     call through unaudited instead of being denied."""
     return _write_mutant(
         tmpdir, "outgoing-copy-gate-rawok-dead.py",
-        "    decoded, raw_ok = _decode_raw_rfc822(_find_raw_rfc822(tool_input))\n"
-        "    if not raw_ok:",
-        "    decoded, raw_ok = _decode_raw_rfc822(_find_raw_rfc822(tool_input))\n"
-        "    if False:  # F-4 MUTANT: raw_ok dead",
+        "        decoded, raw_ok = _decode_raw_rfc822(raw)\n"
+        "        if not raw_ok:",
+        "        decoded, raw_ok = _decode_raw_rfc822(raw)\n"
+        "        if False:  # F-4 MUTANT: raw_ok dead",
     )
 
 
@@ -195,6 +195,71 @@ def make_part_undecodable_ignored_hook(tmpdir):
         "        if text:\n"
         "            chunks.append(text)\n"
         '    return "\\n".join(chunks), True',
+    )
+
+
+def make_dict_skip_reverted_hook(tmpdir):
+    """Cybersec2 40163 F-4 mutant N8: collect_mcp_body's dict-value walk reverted to round 3's
+    outright SKIP -- text sitting inside a dict-valued plain field (e.g. {"body": {"text":
+    <dangerous>}}) is dropped instead of audited."""
+    return _write_mutant(
+        tmpdir, "outgoing-copy-gate-dictskip-reverted.py",
+        "        if isinstance(value, (dict, list, tuple)):\n"
+        "            got.extend(_collect_nested_strings(value))\n"
+        "        else:\n"
+        "            got.append(str(value))\n",
+        "        if isinstance(value, (dict, list, tuple)):\n"
+        "            continue  # F-4 MUTANT N8: dict/list values skipped again\n"
+        "        else:\n"
+        "            got.append(str(value))\n",
+    )
+
+
+def make_header_strict_decode_disabled_hook(tmpdir):
+    """Cybersec2 40163 F-4 mutant N2: a header's literal 8-bit bytes decoded with
+    errors="replace" instead of "strict" -- undecodable bytes silently become U+FFFD instead
+    of being flagged, so a Subject the gate could not actually read passes as "clean" text."""
+    return _write_mutant(
+        tmpdir, "outgoing-copy-gate-header-strict-disabled.py",
+        "            try:\n"
+        '                text = part.decode(use_charset, errors="strict")\n'
+        "            except (LookupError, UnicodeDecodeError):\n"
+        '                return "", False\n'
+        "        else:\n"
+        "            text = part\n",
+        "            try:\n"
+        '                text = part.decode(use_charset, errors="replace")  # F-4 MUTANT N2\n'
+        "            except (LookupError, UnicodeDecodeError):\n"
+        '                return "", False\n'
+        "        else:\n"
+        "            text = part\n",
+    )
+
+
+def make_raw_first_only_hook(tmpdir):
+    """Cybersec2 40163 F-4 mutant (F-2 regression reintroduced): the raw-collection loop
+    reverted to auditing only the FIRST raw found, so a dangerous raw in a second slot (next
+    to a clean one in the first) goes unaudited again."""
+    return _write_mutant(
+        tmpdir, "outgoing-copy-gate-raw-first-only.py",
+        "    for raw in _find_all_raw_rfc822(tool_input):\n",
+        "    for raw in _find_all_raw_rfc822(tool_input)[:1]:  # F-4 MUTANT: first raw only\n",
+    )
+
+
+def make_header_c1_check_disabled_hook(tmpdir):
+    """Cybersec2 40163 F-4 mutant (F-3 regression reintroduced): the header path's C1
+    control-range check removed, so a latin-1/latin-2 Subject encoded-word whose byte lands
+    in 0x80-0x9F (cp1252's em dash/curly-quote block) passes unaudited again, even though the
+    same byte in the BODY still denies."""
+    return _write_mutant(
+        tmpdir, "outgoing-copy-gate-header-c1-disabled.py",
+        "        if any(0x80 <= ord(c) <= 0x9F for c in text):\n"
+        '            return "", False\n'
+        "        chunks.append(text)\n"
+        '    return "".join(chunks), True',
+        "        chunks.append(text)  # F-4 MUTANT: header C1-range check removed\n"
+        '    return "".join(chunks), True',
     )
 
 
@@ -916,6 +981,139 @@ def main():
                                    "tool_input": {"raw": qp_clean}}, rules_file=active)
         check("L3 F-3 control: known quoted-printable CTE, clean body, still passes (exit 0)",
               code, 0)
+
+        # --- Round 4 (cybersec2 NO-GO 40163, after REVIEW 40127) ------------------------------
+        # F-1 regression: round 3's collect_mcp_body SKIPPED any plain field whose value was a
+        # dict outright, which silently dropped text sitting one level inside one of those
+        # dicts whenever another field kept the call's overall text non-empty.
+        dash_only = "Szia — em dash."
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": {"text": dash_only}, "subject": "s"}},
+                                  rules_file=active)
+        check("L3 F-1 round4 (D5): dict-valued body.text (em dash) blocks (exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__create_draft",
+                                   "tool_input": {"message": {"text": dash_only}}},
+                                  rules_file=active)
+        check("L3 F-1 round4 (D8): dict-valued message.text (em dash) blocks (exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__create_draft",
+                                   "tool_input": {"message": {"raw": raw_clean, "body": dash_only}}},
+                                  rules_file=active)
+        check("L3 F-1 round4 (D11): message.raw (clean) + message.body (em dash) blocks (exit 2)",
+              code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__create_draft",
+                                   "tool_input": {"message": {"raw": raw_clean,
+                                                               "subject": "Szia — x"}}},
+                                  rules_file=active)
+        check("L3 F-1 round4 (D12): message.raw (clean) + message.subject (em dash) blocks "
+              "(exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"body": {"text": CLEAN_HU_OK}, "subject": "s"}},
+                                  rules_file=active)
+        check("L3 F-1 round4 control: dict-valued body.text (clean) still passes (exit 0)",
+              code, 0)
+
+        # F-2 regression: round 3's raw lookup stopped at the FIRST match -- a call that
+        # carries a clean raw in one slot and a dangerous raw in ANOTHER must still deny.
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"message": {"raw": raw_clean},
+                                                  "requestBody": {"message": {"raw": raw_dash}}}},
+                                  rules_file=active)
+        check("L3 F-2 round4: clean message.raw + dangerous requestBody.message.raw blocks "
+              "(exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": raw_clean, "message": {"raw": raw_dash}}},
+                                  rules_file=active)
+        check("L3 F-2 round4: clean top-level raw + dangerous message.raw blocks (exit 2)",
+              code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"message": {"raw": raw_clean},
+                                                  "requestBody": {"message": {"raw": raw_clean}}}},
+                                  rules_file=active)
+        check("L3 F-2 round4 control: two CLEAN raws in different slots still passes (exit 0)",
+              code, 0)
+
+        # F-3 round4: the header path must get the SAME charset/C1 rules the body path has.
+        import email.header as _eh
+        iso1_c1_subject = _eh.Header(b"Szia \x97 x", "iso-8859-1").encode()
+        raw_iso1_c1_subject = base64.urlsafe_b64encode((
+            f"Subject: {iso1_c1_subject}\r\nMIME-Version: 1.0\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n"
+        ).encode("ascii")).decode("ascii")
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": raw_iso1_c1_subject}}, rules_file=active)
+        check("L3 F-3 round4: iso-8859-1 Subject encoded-word with a C1 byte (0x97) blocks "
+              "(exit 2)", code, 2)
+        bogus_charset_subject_b64 = base64.b64encode(b"Hello").decode()
+        raw_bogus_charset_subject = base64.urlsafe_b64encode((
+            f"Subject: =?x-bogus?B?{bogus_charset_subject_b64}?=\r\nMIME-Version: 1.0\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n"
+        ).encode("ascii")).decode("ascii")
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": raw_bogus_charset_subject}},
+                                  rules_file=active)
+        check("L3 F-3 round4: Subject encoded-word with an UNKNOWN charset blocks (exit 2)",
+              code, 2)
+        # Undecodable literal 8-bit header bytes (invalid UTF-8) must still deny -- the
+        # strict-decode path that replaces round-3's U+FFFD substring check.
+        raw_undecodable_header = base64.urlsafe_b64encode(
+            b"Subject: Szia \xff\xfe bad\r\nMIME-Version: 1.0\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n"
+        ).decode("ascii")
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": raw_undecodable_header}},
+                                  rules_file=active)
+        check("L3 F-3 round4: undecodable literal 8-bit header bytes blocks (exit 2)", code, 2)
+        # Control: a legit iso-8859-2 Hungarian Subject (real accented letters, no C1 byte)
+        # still passes clean -- the widened header rules must not blanket-deny Hungarian mail.
+        iso2_clean_subject = _eh.Header("Köszönöm", "iso-8859-2").encode()
+        raw_iso2_clean_subject = base64.urlsafe_b64encode((
+            f"Subject: {iso2_clean_subject}\r\nMIME-Version: 1.0\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n" + CLEAN_HU_OK + "\r\n"
+        ).encode("utf-8")).decode("ascii")
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": raw_iso2_clean_subject}},
+                                  rules_file=active)
+        check("L3 F-3 round4 control: legit iso-8859-2 Hungarian Subject still passes (exit 0)",
+              code, 0)
+
+        # F-4: pin the two round-3 survivors Cybersec2 named (N2: undecodable-header deny,
+        # N8: dict-value direction), plus the new round-4 code paths.
+        rawok_recurse_disabled_hook = make_dict_skip_reverted_hook(tmp)
+        code, out, err = run_hook_at(rawok_recurse_disabled_hook,
+                                     {"tool_name": "mcp__gmail__send_message",
+                                      "tool_input": {"body": {"text": dash_only}, "subject": "s"}},
+                                     rules_file=active)
+        check_true("L3 F-4 mutant N8 (dict values skipped again) turns "
+                   "'dict-valued body.text (em dash)' red",
+                  code != 2, f"mutant still gave {code}, same as the real fix")
+
+        header_strict_disabled_hook = make_header_strict_decode_disabled_hook(tmp)
+        code, out, err = run_hook_at(header_strict_disabled_hook,
+                                     {"tool_name": "mcp__gmail__send_message",
+                                      "tool_input": {"raw": raw_undecodable_header}},
+                                     rules_file=active)
+        check_true("L3 F-4 mutant N2 (header strict-decode relaxed) turns "
+                   "'undecodable literal 8-bit header bytes' red",
+                  code != 2, f"mutant still gave {code}, same as the real fix")
+
+        raw_ok_first_only_hook = make_raw_first_only_hook(tmp)
+        code, out, err = run_hook_at(raw_ok_first_only_hook,
+                                     {"tool_name": "mcp__gmail__send_message",
+                                      "tool_input": {"raw": raw_clean,
+                                                     "message": {"raw": raw_dash}}},
+                                     rules_file=active)
+        check_true("L3 F-4 mutant (raw lookup reverted to first-match-only) turns "
+                   "'clean top-level raw + dangerous message.raw' red",
+                  code != 2, f"mutant still gave {code}, same as the real fix")
+
+        header_c1_disabled_hook = make_header_c1_check_disabled_hook(tmp)
+        code, out, err = run_hook_at(header_c1_disabled_hook,
+                                     {"tool_name": "mcp__gmail__send_message",
+                                      "tool_input": {"raw": raw_iso1_c1_subject}},
+                                     rules_file=active)
+        check_true("L3 F-4 mutant (header C1-range check removed) turns "
+                   "'iso-8859-1 Subject C1 byte' red",
+                  code != 2, f"mutant still gave {code}, same as the real fix")
 
         # F-4: Cybersec2's own named mutants (raw_ok dead, header audit removed, part-level
         # unreadable ignored) must each turn a SPECIFIC, named test above red.
