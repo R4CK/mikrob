@@ -362,6 +362,15 @@ print(json.dumps({'card_id': 'cardA', 'solutions': [{'card_id': 'sol:1', 'error_
 OUT_FRAME_IN_TEXT="$(printf '%s' "$FRAME_IN_TEXT_PAYLOAD" | python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py")"
 REAL_CLOSE_COUNT_F13=$(printf '%s\n' "$OUT_FRAME_IN_TEXT" | grep -c '^\[KG-ADAT vege\]$')
 [ "$REAL_CLOSE_COUNT_F13" = "1" ] || fail "F13: expected exactly one REAL close marker line, got $REAL_CLOSE_COUNT_F13 in: $OUT_FRAME_IN_TEXT"
+# CYBERSEC NO-GO 40288 F-2 (round 5): the full-line check above only counts lines that are
+# EXACTLY the close marker -- the forged marker in this payload sits mid-sentence
+# ("see [KG-ADAT vege] and then more text..."), so it never matches that full-line pattern
+# whether or not fmt_text()'s own escape_frame() call ran at all (mutant P04: drop that call).
+# Count the literal bracketed substring ANYWHERE in the output instead: escaped text turns
+# "[KG-ADAT vege]" into "(escaped) {KG-ADAT vege}" (braces, not brackets), so a correct render
+# leaves exactly ONE literal "[KG-ADAT vege]" substring (the real closing line); P04 leaves TWO.
+TOTAL_BRACKET_COUNT_F13=$(printf '%s' "$OUT_FRAME_IN_TEXT" | grep -o '\[KG-ADAT vege\]' | wc -l)
+[ "$TOTAL_BRACKET_COUNT_F13" = "1" ] || fail "F13: expected exactly one literal '[KG-ADAT vege]' substring anywhere in the output (the real close marker), got $TOTAL_BRACKET_COUNT_F13 in: $OUT_FRAME_IN_TEXT"
 pass "F13: a frame close marker embedded inside the text field is escaped, exactly one real close marker remains"
 
 # --- F14 (fix round 2, LOW-1 cheap pin): the render-side per-entry cap on `text` is still in

@@ -36869,3 +36869,87 @@ CYBERED GO 40275 (Gate-SHA ff2856fc0445bb96a090a87614f418fa7417c936); MikroB dec
 40244; message 26416 (this close-out instruction); card c84aeea5 (homoglyph residual, unchanged);
 card 2377f770 (Peti's KG keep-or-kill review, due 2026-12-07); `src/kg/for-card.ts` (opener/deontic/
 authority checks, SENTENCE_SPLIT_RE unit scope).
+
+## 2026-11-29 -- Kártya dbd2e272, final-final close-out: CYBERSEC NO-GO 40288 vanished-pin fix
+(test files only, no production change), MikroB decision 40302. L-1 (count lost when
+neutralising before capping) recorded as residual, not fixed.
+
+CYBERSEC NO-GO 40288 on ff2856fc0445bb96a090a87614f418fa7417c936: production code was correct in
+every eligibility case probed, but the round-3/4 allowlist made the existing negative eligibility
+fixtures VACUOUS -- their bodies ('cross-card prose', 'unowned prose', 'unlanded prose', 'stale
+prose', 'flag-off prose') had no allowlist opener, so rule (e) withheld them on its own, and the
+tests passed whether or not the eligibility check (landed gate_sha + own-card edge + active status
++ KG_INJECT_TEXT=on) worked at all. Three previously-gated properties were therefore unpinned:
+the provenance check (landed + own-card, Cybered B-2 / MikroB 40149), the frame-marker escape on
+the `text` field, and the KG_INJECT_TEXT default-OFF behaviour.
+
+MikroB decision 40302 (binding): accept the NO-GO as a vanished-pin regression, not a filtering
+round; fix test files + DECISIONS.md ONLY, no production change.
+
+FIX (`src/__tests__/kg-for-card.test.ts`, `store/kg-for-card-block.selftest.sh`):
+- Introduced `RENDERING_BODY = 'The retry path was missing a timeout.'` (the exact text MikroB
+  named in 40302) and switched every negative eligibility fixture to use it, pinned by a shared
+  positive control (the existing "status active + landed gate_sha + flag on" test, same body) that
+  proves the body DOES render when every condition holds.
+- Rewrote the bodies of: "landing for a different card" (M01c), "no owning-card edge", "stale
+  status" (M02), "gate_sha not in card_landings" (M01, "no landing"), "KG_INJECT_TEXT unset"
+  (default-on mutant), and "draft status", all to `RENDERING_BODY`; added the missing `ownedBy()`
+  edge to the unlanded and flag-off/default fixtures so each test fails closed for the ONE
+  condition it names, not for an unrelated missing edge.
+- Added two NEW fixtures 40288 named but that did not exist: "gate_sha is SHORT (not 40 hex)" and
+  "gate_sha is UPPER-CASE while the landing is recorded lower-case" (FULL_SHA_RE is
+  case-insensitive, but SQLite's default BINARY collation makes the `card_landings` lookup
+  case-sensitive, so an upper-case sha still fails closed -- pinned as a collation fact, not a
+  shape bypass). Also added the complementary direction of M01c that had no fixture at all: the
+  node's OWN owning-card edge points to a different card than the one whose landing matches
+  `gate_sha` (the mirror of the existing "landing recorded for a different card" case).
+- Strengthened selftest F13 (P04, `fmt_text()`'s `escape_frame()` call on the `text` field): the
+  existing check only counted FULL LINES matching the close marker exactly, which a mid-sentence
+  forged marker never does whether or not the field-level escape ran -- replaced with a count of
+  the literal `[KG-ADAT vege]` substring ANYWHERE in the output (must be exactly 1, the real
+  close line; a correctly-escaped forged marker turns into `(escaped) {KG-ADAT vege}`, braces not
+  brackets, so it no longer matches).
+
+MUTATION VERIFICATION (each mutant applied to a backup-restored copy of the single file, restored
+immediately after, `git status --short` clean and diff-identical to the backup confirmed after
+each restore):
+- M01 (`isLandedGateSha` always `true`): 7 tests red (every new/fixed eligibility fixture:
+  different-card landing, edge-to-other-card, no-owner-edge, short-sha, no-sha, upper-case-sha,
+  unlanded), nothing else.
+- M01c (drop `AND card_id = ?` from the `card_landings` query): exactly 2 tests red, both
+  directions (landing-for-other-card AND edge-to-other-card), nothing else.
+- M02 (drop the `r.status !== 'active'` line): exactly 1 test red (the stale-status fixture),
+  nothing else.
+- Default-on mutant (`injectTextEnabled()`'s `=== 'on'` changed to `!== 'off'`): exactly 1 test
+  red (the flag-unset fixture, now with a rendering body and an own-card edge so the mutant's
+  wrongly-granted text is actually observable), nothing else.
+- P04 (`fmt_text()`'s `escape_frame()` call dropped): selftest F13 goes from PASS to FAIL
+  (`got 2` literal close-marker substrings instead of 1), nothing else in the 23-row selftest
+  changes.
+Full suite after restore: `kg-for-card.test.ts` 96/96 (was 92; +4 new fixtures), `kg-store.test.ts`
+58/58 (unchanged), `kg-for-card-block.selftest.sh` 23/23 (unchanged count, F13 strengthened in
+place). `git diff --stat` for this commit touches only the two test files -- no `src/` or
+`store/*.py` production file.
+
+RESIDUAL (recorded, NOT fixed, per the "test files only, no production change" scope of 40302):
+**cybersec 40288 L-1** -- the renderer neutralises protocol-like tokens (ZWSP-expanding them)
+BEFORE capping to the per-entry budget, so a kept text that ends in the withheld-count suffix
+(e.g. `" (3 sentences withheld)"`) and also contains a bare protocol-token mention (e.g. "Gate
+SHA") can have that suffix cut off by the cap, because the neutralizer grows the string AFTER the
+TS-side cap already sized it. Measured by cybersec: a 500-char TS text ending in the count suffix,
+containing a "Gate SHA" mention, loses the suffix on the render side. Display-only effect (the
+withheld text itself is still withheld; only the reader-facing COUNT can go missing in this one
+combination); no authority/security effect. Fix shape, if ever undertaken: cap before
+neutralising, or reserve the suffix's length out of the per-entry budget before the neutralizer
+runs -- out of scope for this test-only commit.
+
+Gate-SHA for this commit: see the REVIEW note posted on the card (full 40-char sha, `git rev-parse
+HEAD` on this commit). Test files + this DECISIONS.md entry only.
+
+**Ki döntött:** MikroB (decision 40302, accepting CYBERSEC NO-GO 40288 as a vanished-pin
+regression; test-files-only fix, no production change; L-1 recorded as residual). backend
+(implementation, mutation verification, this entry).
+**Hivatkozás:** kártya dbd2e272; CYBERSEC NO-GO 40288 (F-1 vanished pin, F-2 unpinned frame-marker
+control, F-3 unpinned default-off, L-1 count-lost-on-cap); MikroB decision 40302; card 2d0afdab
+(folded into this commit per 40302/26420); `src/__tests__/kg-for-card.test.ts`,
+`store/kg-for-card-block.selftest.sh`.

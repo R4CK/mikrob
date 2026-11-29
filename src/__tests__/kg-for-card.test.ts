@@ -98,8 +98,18 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
       upsertEdge(db, { src: cardNodeId, dst: nodeId, rel: 'produced', source: 'test' })
     }
     const LANDED_SHA = 'a'.repeat(40)
+    // Fix round 5 (CYBERSEC NO-GO 40288 F-1, MikroB decision 40302): every negative eligibility
+    // fixture below used to carry a body with no allowlist opener ('cross-card prose', 'unowned
+    // prose', 'unlanded prose', 'stale prose', 'flag-off prose'), so rule (e) alone already
+    // withheld the text -- the fixture passed whether or not the eligibility check (landed +
+    // own-card + active + flag-on) worked at all. RENDERING_BODY is the exact text MikroB named
+    // in 40302: it has an allowed opener and no deontic/authority trigger, so it renders whenever
+    // every eligibility condition holds (pinned by the positive control right below) -- which
+    // means each negative test below now fails CLOSED for the reason it claims to, not because
+    // the body was unrenderable to begin with.
+    const RENDERING_BODY = 'The retry path was missing a timeout.'
 
-    it('status active + landed gate_sha + flag on -> text is present, capped, from body', async () => {
+    it('positive control: RENDERING_BODY renders when every eligibility condition holds (status active + landed gate_sha + own-card edge + flag on)', async () => {
       const prev = process.env.KG_INJECT_TEXT
       process.env.KG_INJECT_TEXT = 'on'
       const db = freshDb()
@@ -107,18 +117,18 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
       recordLanding(db, LANDED_SHA)
       upsertNode(db, {
         id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
-        body: 'the actual fix substance', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
         extractor: 'manual', status: 'active',
       })
       ownedBy(db, 'sol:1', 'cardA')
       const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
       const entry = pkg.solutions.find((e) => e.card_id === 'sol:1')!
-      expect(entry.text).toBe('the actual fix substance')
+      expect(entry.text).toBe(RENDERING_BODY)
       db.close()
       process.env.KG_INJECT_TEXT = prev
     })
 
-    it('status active + landed gate_sha, but the landing is for a DIFFERENT card -> no text (Cybered B-2, bound to the node\'s own card)', async () => {
+    it('status active + landed gate_sha, but the landing is for a DIFFERENT card -> no text (Cybered B-2, bound to the node\'s own card; mutant M01c)', async () => {
       const prev = process.env.KG_INJECT_TEXT
       process.env.KG_INJECT_TEXT = 'on'
       const db = freshDb()
@@ -126,12 +136,34 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
       recordLanding(db, LANDED_SHA, 'some-other-card') // same sha, but a DIFFERENT card's landing
       upsertNode(db, {
         id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
-        body: 'cross-card prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
         extractor: 'manual', status: 'active',
       })
       ownedBy(db, 'sol:1', 'cardA') // this node's OWN card is cardA, not some-other-card
       const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
-      expect(JSON.stringify(pkg)).not.toContain('cross-card prose')
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    // Complementary direction of mutant M01c (drop `AND card_id = ?`): here the node's OWN edge
+    // points to a different card, while the landing that matches gate_sha is recorded for cardA.
+    // A query that ignored the owner-card filter would find cardA's landing and wrongly grant
+    // text to a node this card does not own.
+    it('status active + landed gate_sha, but the node\'s own owning-card edge points to a DIFFERENT card than the one that landed it -> no text (mutant M01c, other direction)', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      recordLanding(db, LANDED_SHA, 'cardA') // the landing that matches gate_sha belongs to cardA
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        extractor: 'manual', status: 'active',
+      })
+      ownedBy(db, 'sol:1', 'some-other-card') // but the node's OWN edge says it belongs elsewhere
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
       db.close()
       process.env.KG_INJECT_TEXT = prev
     })
@@ -144,12 +176,69 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
       recordLanding(db, LANDED_SHA)
       upsertNode(db, {
         id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
-        body: 'unowned prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
         extractor: 'manual', status: 'active',
       })
       // deliberately no ownedBy() call
       const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
-      expect(JSON.stringify(pkg)).not.toContain('unowned prose')
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    it('status active + landed gate_sha, but the gate_sha is SHORT (not 40 hex chars) -> no text (FULL_SHA_RE fails closed)', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      const SHORT_SHA = 'a'.repeat(7) // legacy/abbreviated-shape sha, not a full 40-hex commit id
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: SHORT_SHA,
+        extractor: 'manual', status: 'active',
+      })
+      ownedBy(db, 'sol:1', 'cardA')
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    it('status active, no gate_sha at all (undefined) -> no text (FULL_SHA_RE fails closed on a falsy value)', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1',
+        extractor: 'manual', status: 'active',
+      })
+      ownedBy(db, 'sol:1', 'cardA')
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
+      db.close()
+      process.env.KG_INJECT_TEXT = prev
+    })
+
+    // FULL_SHA_RE is case-insensitive (so an upper-case sha passes the SHAPE check), but
+    // card_landings.work_sha is written and matched as an exact string (SQLite's default
+    // collation is case-sensitive BINARY): an upper-case gate_sha therefore still fails closed
+    // because the stored landing row never matches it literally.
+    it('status active + landed gate_sha, but gate_sha is UPPER-CASE (landing recorded lower-case) -> no text (exact-string collation, not a shape bypass)', async () => {
+      const prev = process.env.KG_INJECT_TEXT
+      process.env.KG_INJECT_TEXT = 'on'
+      const db = freshDb()
+      withLandingsTable(db)
+      recordLanding(db, LANDED_SHA) // recorded lower-case, as every real landing is
+      upsertNode(db, {
+        id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA.toUpperCase(),
+        extractor: 'manual', status: 'active',
+      })
+      ownedBy(db, 'sol:1', 'cardA')
+      const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
       db.close()
       process.env.KG_INJECT_TEXT = prev
     })
@@ -715,11 +804,12 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
       recordLanding(db, LANDED_SHA)
       upsertNode(db, {
         id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
-        body: 'unconfirmed draft prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
         extractor: 'manual', status: 'draft',
       })
+      ownedBy(db, 'sol:1', 'cardA')
       const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0, k: 5 })
-      expect(JSON.stringify(pkg)).not.toContain('unconfirmed draft prose')
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
       db.close()
       process.env.KG_INJECT_TEXT = prev
     })
@@ -741,12 +831,12 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
       recordLanding(db, LANDED_SHA)
       upsertNode(db, {
         id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
-        body: 'stale prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
         extractor: 'manual', status: 'stale',
       })
       ownedBy(db, 'sol:1', 'cardA')
       const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
-      expect(JSON.stringify(pkg)).not.toContain('stale prose')
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
       db.close()
       process.env.KG_INJECT_TEXT = prev
     })
@@ -759,16 +849,23 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
       // deliberately no recordLanding() call -- gate_sha is real-shaped but never landed
       upsertNode(db, {
         id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
-        body: 'unlanded prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
         extractor: 'manual', status: 'active',
       })
+      ownedBy(db, 'sol:1', 'cardA')
       const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
-      expect(JSON.stringify(pkg)).not.toContain('unlanded prose')
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
       db.close()
       process.env.KG_INJECT_TEXT = prev
     })
 
-    it('status active + landed gate_sha, but KG_INJECT_TEXT unset/off -> no text field at all (flag default off)', async () => {
+    // Fix round 5 (CYBERSEC NO-GO 40288 F-1/F-3): this is also the test that pins
+    // injectTextEnabled()'s `=== 'on'` default-OFF check (mutant: `=== 'on'` -> `!== 'off'`).
+    // With the flag fully unset (not explicitly 'off', just absent, the real default on the live
+    // install) and every OTHER eligibility condition now satisfied (own-card edge added below),
+    // the mutant would read `undefined !== 'off'` as true and WOULD grant text -- only a body
+    // that actually renders under the allowlist can expose that.
+    it('status active + landed gate_sha + own-card edge, but KG_INJECT_TEXT unset/off -> no text field at all (flag default off, mutant: default-on)', async () => {
       const prev = process.env.KG_INJECT_TEXT
       delete process.env.KG_INJECT_TEXT
       const db = freshDb()
@@ -776,13 +873,14 @@ describe('buildForCardPackage (MT-07 dispatch package, EK-MT-6)', () => {
       recordLanding(db, LANDED_SHA)
       upsertNode(db, {
         id: 'sol:1', type: 'solution', project: 'mikrob', title: 'Fix hybridSearch guard',
-        body: 'flag-off prose', source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
+        body: RENDERING_BODY, source_ref: 'kanban_comments:1', gate_sha: LANDED_SHA,
         extractor: 'manual', status: 'active',
       })
+      ownedBy(db, 'sol:1', 'cardA')
       const pkg = await buildForCardPackage(db, 'cardA', { minScore: 0 })
       const entry = pkg.solutions.find((e) => e.card_id === 'sol:1')!
       expect(entry.text).toBeUndefined()
-      expect(JSON.stringify(pkg)).not.toContain('flag-off prose')
+      expect(JSON.stringify(pkg)).not.toContain(RENDERING_BODY)
       db.close()
       process.env.KG_INJECT_TEXT = prev
     })
