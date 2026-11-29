@@ -1,23 +1,43 @@
-// Card 970156ce: the landing gate may go quiet for a SANCTIONED mask, and for nothing else.
+// Card afdd60f9: store/local-llm-model-routing.selftest.sh no longer depends on the REAL Ollama's
+// up/down state, sanctioned or not. This file used to pin the opposite property for card
+// 970156ce/ca2d7873 (see git history for the original 9 tests: a sanctioned
+// store/.gpu-crashloop-guard-masked.json flag skipped cases 1/3, and an UNsanctioned "Ollama down"
+// had to still FAIL -- a deliberate decision over Cybersec's recorded objection, comment 21246,
+// that "no answer -> skip" would hide real regressions).
 //
-// THE COLLISION THIS CLOSES. gpu-crashloop-guard.sh stops and masks ollama.service when the WSL VM
-// short-boots on dxgkrnl GPU faults -- correct protection. Two cases in
-// store/local-llm-model-routing.selftest.sh need Ollama to ANSWER, and that selftest runs inside
-// fleet-test.sh, the gate on every landing. So while the machine was being protected, nobody in the
-// fleet could land anything, whatever they had changed.
+// WHY THAT WHOLE MECHANISM IS GONE, not just relaxed. Measured 2026-11-29: Peti stopped Ollama by
+// hand for the GPU (Telegram 14912) -- not the crashloop guard, so no flag existed -- and cases 1/3
+// tried the real OLLAMA_HOST, got connection-refused, and went [FAIL], blocking every land in the
+// fleet over a routing selftest that was not testing routing at that moment. The fix (this card)
+// gives the selftest its own hermetic stub Ollama (same technique the OLD test 9 here already used
+// to prove the fake-curl-on-PATH trick works: an empty /api/tags model list makes "model not
+// pulled" still name whatever model actually reached the check, which is the real proof cases 1/3
+// need) and makes the selftest use ONLY that stub, always. There is no more "down" state left for
+// a flag to sanction, so the flag-reading mechanism itself is retired, not widened.
 //
-// WHY THIS FILE EXISTS AT ALL, and it is the whole point of the card (MikroB, comment 21246, on
-// Cybersec's objection): the easy fix -- "Ollama did not answer, skip" -- buys the unblock by
-// making the gate unable to tell a protected machine from a broken one. A gate that only ever goes
-// quiet is indistinguishable from a gate that was deleted. So the skip is conditioned on INTENT,
-// evidenced by the artefact the guard writes, and the direction that MUST STILL FAIL is pinned here
-// rather than left to the reader's confidence.
-//
-// DETERMINISM: every case forces OLLAMA_HOST at a dead loopback port, so the assertions do not
-// depend on whether the real Ollama happens to be up while the suite runs. Without that, control 1
-// would silently become vacuous the moment someone unmasks the service.
+// THE 9 OLD TESTS AND WHAT REPLACES EACH ONE (rule 7: a disappearing test is a FAIL unless
+// replaced):
+//  1. "NO flag + Ollama down still FAILS"                    -> INVERTED on purpose: see
+//     "the real OLLAMA_HOST is never reached" below, which proves a closed-port OLLAMA_HOST now
+//     changes NOTHING (that old failure mode is exactly what this card closes).
+//  2. "a flag naming ollama.service SKIPS... PRINTS reason"  -> "a stale guard flag changes
+//     nothing" below (there is no skip left to trigger).
+//  3. "summary still satisfies the wrapper on a skipped run" -> moot: skip no longer exists, so
+//     every passing run is the ordinary non-zero-passed case, covered by every test below.
+//  4. "flag path resolves through the SHARED state-dir helper" -> "the script no longer reads any
+//     guard-flag or state-dir path at all" below (source-text pin).
+//  5. "a flag naming a DIFFERENT unit does not license skip"  -> subsumed by "a stale guard flag
+//     changes nothing" (any content, including this shape, changes nothing).
+//  6. "a unit that merely CONTAINS the name is not the name"  -> subsumed, same as #5.
+//  7. "a malformed flag fails CLOSED"                          -> subsumed, same as #5.
+//  8. "a sanctioned flag with NO reason still skips"           -> subsumed, same as #5.
+//  9. "a sanctioned flag does NOT skip once Ollama is actually answering again (ca2d7873)" ->
+//     PROMOTED, not replaced: this was the proof that a fake-curl stub makes cases 1/3 run for real
+//     and pass. The new "a routing regression still turns the matching case red" tests below are
+//     that same proof applied unconditionally (every run, not just this one edge case), using a
+//     real local-llm.sh mutant instead of a hand-written fake curl, which is the stronger form.
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,36 +45,47 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
-const SELFTEST = join(REPO_ROOT, 'store', 'local-llm-model-routing.selftest.sh')
-const DEAD_OLLAMA = 'http://127.0.0.1:1'
+const STORE = join(REPO_ROOT, 'store')
+const SELFTEST_SRC = join(STORE, 'local-llm-model-routing.selftest.sh')
+const LOCAL_LLM_SRC = join(STORE, 'local-llm.sh')
+const STATE_DIR_SRC = join(STORE, 'local-llm-state-dir.sh')
 
-let stateDir: string
+let workDir: string
 
 beforeEach(() => {
-  stateDir = mkdtempSync(join(tmpdir(), 'gpu-guard-flag-'))
+  workDir = mkdtempSync(join(tmpdir(), 'routing-selftest-hermetic-'))
 })
 afterEach(() => {
-  rmSync(stateDir, { recursive: true, force: true })
+  rmSync(workDir, { recursive: true, force: true })
 })
 
-function writeFlag(content: string): void {
-  writeFileSync(join(stateDir, '.gpu-crashloop-guard-masked.json'), content, 'utf-8')
+/** A private copy of the selftest + local-llm.sh + its state-dir helper, so a mutation test can
+ * edit the COPY of local-llm.sh without touching the real file every other concurrent worker/test
+ * is reading (the same per-test-sed-copy technique store/gemini-local-subtask.selftest.sh already
+ * documents, chosen over mutating the shared file in place). */
+function makeWorkingCopy(): { selftest: string; localLlm: string } {
+  const selftest = join(workDir, 'local-llm-model-routing.selftest.sh')
+  const localLlm = join(workDir, 'local-llm.sh')
+  copyFileSync(SELFTEST_SRC, selftest)
+  copyFileSync(LOCAL_LLM_SRC, localLlm)
+  copyFileSync(STATE_DIR_SRC, join(workDir, 'local-llm-state-dir.sh'))
+  // local-llm.sh's state-dir resolver falls back to $HERE itself (workDir) when workDir is not
+  // inside a recognizable checkout -- so the model name + per-task skill prompts it reads need to
+  // exist right here, the same files the cases below actually exercise (board-reconcile, code).
+  copyFileSync(join(STORE, 'local-llm-model'), join(workDir, 'local-llm-model'))
+  mkdirSync(join(workDir, 'local-llm-skills'))
+  for (const skill of ['board-reconcile.txt', 'code.txt']) {
+    copyFileSync(join(STORE, 'local-llm-skills', skill), join(workDir, 'local-llm-skills', skill))
+  }
+  return { selftest, localLlm }
 }
 
-/** Run the selftest with whatever OLLAMA_HOST/PATH/flag state the case set up (default: dead Ollama, real PATH). */
-function runSelftest(opts: { ollamaHost?: string; extraPath?: string } = {}): { code: number; out: string } {
-  const { ollamaHost = DEAD_OLLAMA, extraPath } = opts
+function run(selftest: string, env: Record<string, string> = {}): { code: number; out: string } {
   try {
-    const out = execFileSync('bash', [SELFTEST], {
-      cwd: REPO_ROOT,
+    const out = execFileSync('bash', [selftest], {
       encoding: 'utf-8',
       timeout: 120_000,
-      env: {
-        ...process.env,
-        OLLAMA_HOST: ollamaHost,
-        GPU_GUARD_STATE_DIR: stateDir,
-        ...(extraPath ? { PATH: `${extraPath}:${process.env.PATH}` } : {}),
-      },
+      env: { ...process.env, ...env },
     })
     return { code: 0, out }
   } catch (err) {
@@ -63,143 +94,108 @@ function runSelftest(opts: { ollamaHost?: string; extraPath?: string } = {}): { 
   }
 }
 
-/** A fake `curl` placed first on PATH, standing in for a real Ollama answering -- the same
- * technique agent-skill-drift-sync.sh's own selftest uses for a fake `tmux` (card 75b90343),
- * chosen over a real loopback HTTP server because a curl subprocess spawned from inside this
- * suite's worker cannot reach a server started in that same worker (measured: every request timed
- * out at the sandbox boundary, never reaching a server that answered instantly to a plain shell
- * curl outside the suite). Recognizes "/api/tags" (what ollama_up/ollama_actually_up AND
- * local-llm.sh's own model-listing checks call) and answers an empty model list with exit 0;
- * anything else (the /api/generate call) exits non-zero, exactly like curl -f on a real
- * non-2xx/unroutable response -- which is what drives local-llm.sh into its "model not pulled"
- * path, the exact proof cases 1 and 3 already check for.
- */
-function writeFakeCurlThatAnswersOllama(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'fake-curl-'))
-  writeFileSync(
-    join(dir, 'curl'),
-    '#!/usr/bin/env bash\ncase "$*" in\n  *"/api/tags"*) echo \'{"models": []}\'; exit 0 ;;\n  *) exit 22 ;;\nesac\n',
-    { mode: 0o755 }
-  )
-  return dir
-}
-
-describe('the routing selftest skips only for a SANCTIONED mask (card 970156ce)', () => {
-  it('NO flag + Ollama down still FAILS -- the real-regression case is not absorbed', () => {
-    // The mandatory negative control. If this ever goes green, the gate stopped asking about
-    // intent and started asking about reachability, which is the fix that was rejected.
-    const { code, out } = runSelftest()
-    expect(code).not.toBe(0)
-    expect(out).toContain('[FAIL]')
-    expect(out).not.toContain('[skip]')
+describe('the routing selftest is hermetic -- it never needs the real Ollama (card afdd60f9)', () => {
+  it('the real OLLAMA_HOST is never reached: a closed-port override changes nothing', () => {
+    // Property (c): this is the exact failure mode measured 2026-11-29 -- Ollama stopped by hand,
+    // no gpu-crashloop-guard flag. Before this card that produced [FAIL] on cases 1 and 3. Now it
+    // must be byte-for-byte the same result as not setting OLLAMA_HOST at all.
+    const baseline = run(SELFTEST_SRC)
+    const withDeadHost = run(SELFTEST_SRC, { OLLAMA_HOST: 'http://127.0.0.1:1' })
+    expect(baseline.code).toBe(0)
+    expect(withDeadHost.code).toBe(0)
+    expect(withDeadHost.out).toBe(baseline.out)
+    expect(withDeadHost.out).not.toContain('[FAIL]')
   })
 
-  it('a flag naming ollama.service SKIPS those cases and PRINTS the recorded reason', () => {
-    writeFlag(
-      JSON.stringify({
-        detected_at: 1788683875,
-        short_boots: 3,
-        units: 'ollama.service',
-        reason: 'dxgkrnl GPU-passthrough crash-loop',
-      })
+  it('an unreachable internal stub still fails closed -- never silently skips or passes', () => {
+    // Property (b): if the hermetic mechanism itself is broken, the run must go loud (FAIL), never
+    // quiet. Simulated with a copy whose stub URL is pinned to a permanently-closed port instead of
+    // the one the stub server actually bound (stand-in for "the stub never came up").
+    const { selftest } = makeWorkingCopy()
+    const src = readFileSync(selftest, 'utf-8')
+    const broken = src.replace(
+      'STUB_OLLAMA_HOST="http://127.0.0.1:$STUB_PORT"',
+      'STUB_OLLAMA_HOST="http://127.0.0.1:1"'
     )
-    const { code, out } = runSelftest()
-    expect(code).toBe(0)
-    expect(out).toContain('[skip]')
-    // The REASON travels, not just the fact of a skip: an operator reading a landing log has to be
-    // able to tell this from a test that was quietly deleted.
-    expect(out).toContain('dxgkrnl GPU-passthrough crash-loop')
-    expect(out).not.toContain('[FAIL]')
-  })
-
-  it('the summary still satisfies the wrapper, so a skipped run cannot pass on zero cases', () => {
-    // store-selftests-all-run.test.ts requires a NON-ZERO passed count precisely so a selftest that
-    // skipped everything cannot report a happy summary over nothing. This asserts the shape the
-    // wrapper matches, on a run that DID skip.
-    writeFlag(JSON.stringify({ units: 'ollama.service', reason: 'guard test' }))
-    const { out } = runSelftest()
-    expect(out).toMatch(/selftest: [1-9]\d* passed, 0 failed/)
-  })
-
-  it('the flag path resolves through the SHARED state-dir helper, not a second invented path', () => {
-    // A CONFIGURATION PIN, and it covers the one thing the cases above cannot: they all set
-    // GPU_GUARD_STATE_DIR, so none of them exercises how the path is resolved when nobody does.
-    // Measured while building this, and it is why the pin exists: reading $HERE found no flag on a
-    // machine where the guard had masked ollama an hour earlier, because the guard writes to the
-    // running INSTALL's store while this selftest executes from an agent WORKTREE. Every case would
-    // have stayed red and the fix would have looked done while changing nothing. Asserting against
-    // the real resolved directory is not an option -- that would mean writing a flag into the live
-    // install -- so what is pinned is that the script asks the same helper local-llm.sh asks.
-    const src = readFileSync(SELFTEST, 'utf-8')
-    expect(src).toContain('local-llm-state-dir.sh')
-    expect(src).toContain('resolve_local_llm_state_dir')
-    expect(src).toContain('LOCAL_LLM_STATE_RESOLVED')
-
-    // AND it must NOT honour that resolver's `env` branch, which is the half that made the first
-    // cut useless: the suite sets LOCAL_LLM_STATE_DIR per worker (card 4c5c540c) to keep test runs
-    // of local-llm.sh out of the live ledger, so resolving through it points the flag lookup at an
-    // empty temp dir -- inside fleet-test, the only place this fix has to work, nothing would ever
-    // be skipped. The unset therefore has to happen, and it has to happen in a SUBSHELL: doing it
-    // in this shell would strip the isolation from the local-llm.sh calls the selftest makes below
-    // and reopen the production-ledger defect 4c5c540c closed. Verified by hand at the time this
-    // landed -- the live store/local-llm-usage.log was byte-unchanged across a full suite run.
-    expect(src).toContain('unset LOCAL_LLM_STATE_DIR')
-    expect(src).toMatch(/GPU_GUARD_STATE="\$\(\s*\n\s*unset LOCAL_LLM_STATE_DIR/)
-  })
-
-  it('a flag naming a DIFFERENT unit does not license this skip', () => {
-    writeFlag(JSON.stringify({ units: 'some-other.service', reason: 'unrelated' }))
-    const { code, out } = runSelftest()
+    expect(broken).not.toBe(src) // the replace actually matched; otherwise this proves nothing
+    writeFileSync(selftest, broken)
+    const { code, out } = run(selftest)
     expect(code).not.toBe(0)
     expect(out).toContain('[FAIL]')
+    expect(out).not.toContain('[skip]') // the word, and the concept, no longer exist
   })
 
-  it('a unit that merely CONTAINS the name is not the name (whole-token match)', () => {
-    // CLAUDE.md code-quality rule 12: a substring test would accept this and skip on a mask that
-    // never named this service. `units` is the guard's space-joined "${UNITS[*]}", so the check
-    // splits and compares whole tokens.
-    writeFlag(JSON.stringify({ units: 'not-ollama.service', reason: 'lookalike' }))
-    const { code } = runSelftest()
-    expect(code).not.toBe(0)
-  })
-
-  it('a malformed flag is not a sanctioned mask -- unreadable state fails CLOSED', () => {
-    writeFlag('{ this is not json')
-    const { code } = runSelftest()
-    expect(code).not.toBe(0)
-  })
-
-  it('a sanctioned flag with NO reason still skips, and says so rather than printing nothing', () => {
-    // The reason is operator-facing text from an artefact this file does not control. Missing text
-    // must not turn into an empty line that reads like a bug in the skip itself.
-    writeFlag(JSON.stringify({ units: 'ollama.service' }))
-    const { code, out } = runSelftest()
-    expect(code).toBe(0)
-    expect(out).toContain('[skip]')
-    expect(out).toContain('no reason recorded')
-  })
-
-  it('a sanctioned flag does NOT skip once Ollama is actually answering again (card ca2d7873)', () => {
-    // The flag records INTENT at the moment the guard masked ollama, not the CURRENT state. If
-    // someone has since manually unmasked/restarted the service (clearing the flag is the guard's
-    // own job, on its own schedule, not this selftest's), the skip must not survive on a stale
-    // excuse -- that would silently widen the sanctioned window past what it was ever meant to
-    // cover, exactly the failure mode this whole file exists to prevent for the "no flag" case.
-    const fakeCurlDir = writeFakeCurlThatAnswersOllama()
+  it('a stale .gpu-crashloop-guard-masked.json flag changes nothing -- it is never read any more', () => {
+    // Property (d). Written at every location the OLD mechanism could have resolved to (plain
+    // $HERE next to the copy, and a GPU_GUARD_STATE_DIR env override), with content that used to be
+    // the sanctioned shape.
+    const { selftest } = makeWorkingCopy()
+    writeFileSync(
+      join(workDir, '.gpu-crashloop-guard-masked.json'),
+      JSON.stringify({ units: 'ollama.service', reason: 'stale flag, should be inert now' })
+    )
+    const guardDir = mkdtempSync(join(tmpdir(), 'stale-guard-dir-'))
+    writeFileSync(
+      join(guardDir, '.gpu-crashloop-guard-masked.json'),
+      JSON.stringify({ units: 'ollama.service', reason: 'also stale' })
+    )
     try {
-      writeFlag(
-        JSON.stringify({ units: 'ollama.service', reason: 'stale mask -- ollama was restarted by hand' })
-      )
-      const { code, out } = runSelftest({ extraPath: fakeCurlDir })
-      expect(out).not.toContain('[skip]')
-      // With a (fake) Ollama answering but never having the routed model, the routing cases resolve
-      // exactly like the DETERMINISM comment above expects "control 1" to: they run for real and
-      // pass, proving the flag alone no longer bypasses them.
-      expect(out).toContain('[ok ]')
-      expect(out).not.toContain('[FAIL]')
-      expect(code).toBe(0)
+      const baseline = run(SELFTEST_SRC)
+      const withFlags = run(selftest, { GPU_GUARD_STATE_DIR: guardDir })
+      expect(withFlags.code).toBe(0)
+      expect(withFlags.out).toBe(baseline.out)
     } finally {
-      rmSync(fakeCurlDir, { recursive: true, force: true })
+      rmSync(guardDir, { recursive: true, force: true })
     }
+  })
+
+  it('the script no longer reads any guard-flag or state-dir path at all', () => {
+    // Source-text pin, replacing old test 4 (which asserted the OPPOSITE: that the flag path DID
+    // resolve through the shared helper). That helper usage is gone outright now. Comment lines are
+    // stripped first (guards-that-pin-behaviour skill): the selftest's own header prose explains
+    // WHY the old mechanism is gone and names it while doing so, which is not the thing being
+    // pinned here -- the pin is that no RUNNING line still touches it.
+    const src = readFileSync(SELFTEST_SRC, 'utf-8')
+    const code = src
+      .split('\n')
+      .filter((l) => !/^\s*#/.test(l))
+      .join('\n')
+    expect(code).not.toContain('gpu-crashloop-guard-masked.json')
+    expect(code).not.toContain('GPU_GUARD_STATE')
+    expect(code).not.toContain('guard_masked_ollama')
+    expect(code).not.toContain('ollama_actually_up')
+    expect(code).not.toMatch(/\bskip\(/)
+  })
+
+  it('a routing regression (override never threaded to MODEL) still turns case 1 red, nothing else', () => {
+    // Property (a). Mutant: force the routed-model branch dead, so MODEL always falls back to the
+    // plain default regardless of what local-llm-model-routing.json says. The stub proves this is a
+    // REAL regression test, not just always-green scaffolding.
+    const { selftest, localLlm } = makeWorkingCopy()
+    const src = readFileSync(localLlm, 'utf-8')
+    const mutated = src.replace(
+      'if [[ -n "$ROUTED" ]]; then MODEL="$ROUTED"; else MODEL="$(read_model)"; fi',
+      'if false && [[ -n "$ROUTED" ]]; then MODEL="$ROUTED"; else MODEL="$(read_model)"; fi'
+    )
+    expect(mutated).not.toBe(src)
+    writeFileSync(localLlm, mutated)
+    const { code, out } = run(selftest)
+    expect(code).not.toBe(0)
+    expect(out).toContain('[FAIL] routed --task uses the overridden model')
+    expect(out).toContain('explicit --model overrides routing') // case 3 line still printed
+    expect(out).not.toContain('[FAIL] explicit --model overrides routing') // ...and still [ok]
+  })
+
+  it('a routing regression (explicit --model ignored) still turns case 3 red, nothing else', () => {
+    const { selftest, localLlm } = makeWorkingCopy()
+    const src = readFileSync(localLlm, 'utf-8')
+    const mutated = src.replace('--model)  MODEL="$2"; shift 2 ;;', '--model)  shift 2 ;;')
+    expect(mutated).not.toBe(src)
+    writeFileSync(localLlm, mutated)
+    const { code, out } = run(selftest)
+    expect(code).not.toBe(0)
+    expect(out).toContain('[FAIL] explicit --model overrides routing')
+    expect(out).toContain('routed --task uses the overridden model') // case 1 line still printed
+    expect(out).not.toContain('[FAIL] routed --task uses the overridden model') // ...and still [ok]
   })
 })

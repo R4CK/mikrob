@@ -37495,6 +37495,53 @@ control, F-3 unpinned default-off, L-1 count-lost-on-cap); MikroB decision 40302
 (folded into this commit per 40302/26420); `src/__tests__/kg-for-card.test.ts`,
 `store/kg-for-card-block.selftest.sh`.
 
+## 2026-11-29 -- Kártya afdd60f9: store/local-llm-model-routing.selftest.sh kiiktatva a valós Ollama fele/le állapotából
+
+Mérve: a 678e7d41 landolása 13:0x-kor ELUTASÍTVA, mert a selftest `'routed --task uses the
+overridden model'` és `'explicit --model overrides routing'` esete a VALÓS `127.0.0.1:11434`-et
+hívta és "ollama down"-nal bukott. Ollama Peti kézi leállítása miatt volt lenn (Telegram 14912,
+GPU gamingre), NEM a gpu-crashloop-guard maszkolta -- a kártyák 970156ce/ca2d7873 által bevezetett
+szankcionált-skip mechanizmus (`store/.gpu-crashloop-guard-masked.json` flag, Cybersec-ellenvetés
+a komment 21246-on a puszta "nincs válasz -> skip" ellen) csak a GUARD általi maszkolásra reagál,
+egy kézi leállításra nem -- ezért a két eset a valós OLLAMA_HOST felé próbálkozott és pirosra ment.
+
+JAVÍTÁS: a selftest most saját, hermetikus stub-Ollamát indít (ugyanaz a technika, mint a
+`store/gemini-local-subtask.selftest.sh`-ban): GET `/api/tags` üres modell-listát ad, minden más
+(POST `/api/generate`) nem-2xx-et. A `run()` MINDEN hívásnál ezt a stubot kényszeríti `OLLAMA_HOST`-ra,
+a hívó által beállított érték figyelmen kívül marad. Ez helyesen hagyja futni a "model not pulled"
+bizonyítást (a hiba a BEFUTOTT modell nevét mondja ki, tehát egy routing-regresszió -- a felülírás
+nem jut el a MODEL változóig -- MOST IS pirosra viszi a megfelelő esetet, mutáció-teszttel igazolva
+kétszer, mindkét irányban), de már NEM függ a valós Ollama fel/le állapotától, szankcionáltól sem.
+A `guard_masked_ollama`/flag-olvasó mechanizmus (970156ce/ca2d7873) ezzel tárgytalanná vált --
+nincs már "lenn" állapot, amit szankcionálni kellene -- így kivezetve.
+
+MIKROB DÖNTÉS (26470): GO a hermetikus stubra, a régi mechanizmus KIVEZETÉSÉVEL (nem csak
+bővítéssel) -- a Cybersec-ellenvetés pont az ellen szólt, hogy a skip elrejtsen egy valós
+regressziót; a stub, ami VALÓDIAN lefuttatja az esetet (nem skip-el), szigorúbb választ ad, mint
+amit eredetileg kértek. Feltétel: a `src/__tests__/local-llm-guard-sanctioned-skip.test.ts` (9
+régi teszt, a flag/skip mechanizmust pinnelte) nem törölve, hanem átírva az ÚJ szerződésre: (a)
+routing-mutáció -- a felülírás nem jut el MODEL-ig -- az 1/3. esetet pirosra viszi, semmi mást; (b)
+elérhetetlen belső stub esetén a futás pirosra megy, nem skip/nem csendes zöld; (c) a valós
+OLLAMA_HOST sosem éretik el (halott porttal tesztelve, az eredmény bájtra ugyanaz, mint nélküle);
+(d) egy elavult `.gpu-crashloop-guard-masked.json` flag jelenléte semmit nem változtat. A régi 9
+teszt sorsa (mind lecserélve/tárgytalanná vált, egy sem egyszerűen törölve nyom nélkül): a fájl
+saját fejkommentje listázza tétel-tételig.
+
+ELLENŐRZÉS: `npx vitest run src/__tests__/local-llm-guard-sanctioned-skip.test.ts`: 6/6 zöld (az
+új szerződés mind a 4 tulajdonságára). Standalone futás halott `OLLAMA_HOST=http://127.0.0.1:1`-gyel:
+5/5 zöld (korábban ez volt a pontos hibamód). Mutáció mindkét irányban a valós `store/local-llm.sh`
+egy ideiglenes, visszaállított másolatán (diff-azonosság igazolva utána): a routing-ág halottá
+tétele -> pontosan az 1. eset pirosra; a `--model` felülírás elvétele -> pontosan a 3. eset
+pirosra, semmi más nem mozdult. `tsc --noEmit` tiszta, `eslint` a módosított fájlon tiszta.
+`grep` seprés a kártya kérésére: a többi 13 `store/*.selftest.{sh,py}` (és a `src/__tests__`
+Ollama/11434-et említő fájljai) már stubolt bináris/fake szervizt/statikus-szöveg-kontraktust
+használ, vagy kifejezetten az "ollama down" ágat teszteli szándékosan -- ez volt az egyetlen,
+ami tényleg élő hívást intézett feltétel nélkül.
+
+**Ki döntött:** MikroB (döntés msg 26470, Cybersec eredeti ellenvetése komment 21246 figyelembe
+véve), backend (gyökér-ok + javítás + teszt-átírás).
+**Hivatkozás:** kártya afdd60f9; kártya 970156ce; kártya ca2d7873; Peti Telegram 14912;
+land-elutasítás 678e7d41 13:0x; inter-agent üzenet 26469/26470.
 ## 2026-11-29 -- Kártya f3ecb2a7: mail-gate LOW maradékok Koteg 23a után (bb562959 follow-up)
 
 **L1 (Cybersec 28430, Cybered azonos gyökér) -- JAVÍTVA:** `_EMAIL_SAFE_TOOL_RE` (három helyen:
@@ -37817,3 +37864,18 @@ card-fanout, node-modules-integrity-guard, stb. -- egyike sem metszi ezt a kárt
 változott, csak a fájlbeli sorrend).
 **Hivatkozás:** kártya f3ecb2a7; merge commit `3fa4e55fb`; tail-append javító commit `dc25fa5ef`;
 régi base `20417e31e`, új base (origin/develop tip) `85d63f50b`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (round-8 re-sync): tail-append order fix after afdd60f9 landed into develop
+
+Folytatás a fenti "Kártya f3ecb2a7 (2. kör)" és a korábbi "round-7 tail-append fix" bejegyzéshez
+(ugyanaz a kártya, ugyanaz a hiba-osztály): `marveen-land.sh` ismét elutasította a landolást,
+mert `origin/develop` közben előrement (kártya `afdd60f9` landolt, utána egy verziószám-bump
+commit, tip `6c6cd0503`), és a merge a saját f3ecb2a7-es bejegyzéseket az `afdd60f9` bejegyzés
+ELÉ helyezte a fájlban, nem utána -- ugyanaz a mechanikus eltolódás, mint a round-7 esetben,
+csak egy újabb develop-előrehaladás okozta. Javítás: tartalmi módosítás nélkül, a saját
+bejegyzések a fájl VÉGÉRE kerülnek, az `afdd60f9` bejegyzés mögé.
+
+**Ki döntött:** backend3 (mechanikus javítás, nincs termékdöntés -- a tartalom egyetlen betűje
+sem változott, csak a fájlbeli sorrend).
+**Hivatkozás:** kártya f3ecb2a7; merge `origin/develop` (tip `6c6cd0503`); korábbi tail-append
+javítás: lásd a fent idézett "round-7" bejegyzés ugyanezen a kártyán.
