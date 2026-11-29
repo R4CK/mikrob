@@ -172,8 +172,11 @@ describe('a strict agent gets no recipe its dontAsk mode denies', () => {
     // ensureMemorySearchLabelSection), which ARE strict-aware on their own and run on every start,
     // not just creation -- see startBlocks() above, and strict-api's own disclaimer that it
     // overrides any curl recipe elsewhere in the file.
+    // skill-propose joined this list with the upstream-sync merge (card a9417631): the Öntanulás
+    // es Skill section is not one of the idempotent per-start generators named above, it is
+    // rendered directly into the creation prompt too (buildSkillSection -> strictSkillProposeRecipe).
     expect(helperLines(prompt).map((l) => l.split(' ')[2])).toEqual(
-      ['memory-list', 'memory-move', 'message'],
+      ['memory-list', 'memory-move', 'skill-propose', 'message'],
     )
     expect(prompt).toContain('Listázni sem tudsz')
   })
@@ -234,7 +237,11 @@ describe('a non-strict agent keeps the curl recipes', () => {
     // memory save/daily log/search dropped out of this count (card 1535f7f9 develop-sync, see
     // the strict-prompt test above): measured at 5 on the current creation prompt, down from the
     // 8 measured before that move. Not re-derived item-by-item, just measured and pinned.
-    expect(prompt.split('$(cat ').length - 1).toBe(5)
+    // +1 (card a9417631, upstream-sync merge, F-2 fix): the skill-propose recipe now reads its
+    // header the same safe way as every other recipe here (printf ... "$(cat <token>)" | curl -H
+    // @-, never inline in curl's own -H argv) -- one more `$(cat ` text occurrence, still zero
+    // argv leaks (see the loop above, which asserts that property directly).
+    expect(prompt.split('$(cat ').length - 1).toBe(6)
   })
 
   it('ensureStrictApiSection does not touch a non-strict file at all', () => {

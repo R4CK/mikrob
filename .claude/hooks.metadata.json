@@ -37,19 +37,19 @@
       },
       {
         "index": 4,
-        "id": "user-prompt-submit/staleness-guard",
-        "hook": "staleness-guard",
-        "gate": true,
-        "purpose": "Warns when an inbound channel message is processed long after it was sent (lagging poller, re-delivery after restart).",
-        "fingerprint": "89775ae782047ec58426acf91c7e5b2ec810963e8737fc7860165197d096cb25"
-      },
-      {
-        "index": 5,
         "id": "user-prompt-submit/memory-lookup-nudge",
         "hook": "memory-lookup-nudge",
         "gate": false,
         "purpose": "UserPromptSubmit hook: on a human message, remind the agent to look in its memory.",
         "fingerprint": "f2b2ad224f0b7435dbd64f1c0b2a5b4854ef5f2555e18c3b9647661048d37057"
+      },
+      {
+        "index": 5,
+        "id": "user-prompt-submit/staleness-guard",
+        "hook": "staleness-guard",
+        "gate": true,
+        "purpose": "Warns when an inbound channel message is processed long after it was sent (lagging poller, re-delivery after restart).",
+        "fingerprint": "89775ae782047ec58426acf91c7e5b2ec810963e8737fc7860165197d096cb25"
       },
       {
         "index": 6,
@@ -77,14 +77,6 @@
       },
       {
         "index": 9,
-        "id": "user-prompt-submit/slack_progress",
-        "hook": "slack_progress",
-        "gate": false,
-        "purpose": "Posts the Slack \"processing\" indicator when an inbound message starts a turn.",
-        "fingerprint": "7e3e23c5359f3875110819b40a6a39ce6c003b83cb0a945eadad95a2590b47bf"
-      },
-      {
-        "index": 10,
         "id": "user-prompt-submit/marveen-commands",
         "hook": "marveen-commands",
         "gate": false,
@@ -92,7 +84,7 @@
         "fingerprint": "29ce471ed7323b2fd7944c511115313a320549a7988d633e3ff5fbd8e7e5f614"
       },
       {
-        "index": 11,
+        "index": 10,
         "id": "user-prompt-submit/taskstate-stub",
         "hook": "taskstate-stub",
         "gate": false,
@@ -107,7 +99,7 @@
         "hook": "ledger-outbound",
         "gate": true,
         "purpose": "Records the text of every outbound channel reply into the conversation ledger.",
-        "fingerprint": "35ed1f14c7f8e11ada825babf309cb725af86771f3fa7efce9378862a7696b2c"
+        "fingerprint": "b29b6dfe5192d381a3165efd0d9f955ae3e29d8c23107e807dddbb0be620e28c"
       },
       {
         "index": 1,
@@ -219,6 +211,14 @@
       },
       {
         "index": 4,
+        "id": "pre-tool-use/outgoing-copy-gate/a-za-z0-9-gmail-a-za",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "PreToolUse gate on the MAIN agent's outbound email: Hungarian copy QA.",
+        "fingerprint": "21db06d6d69d063a92516ce6a48224575053c1b20288b5a5bda338e9c4e03748"
+      },
+      {
+        "index": 5,
         "id": "pre-tool-use/outgoing-copy-gate/gmail",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -226,7 +226,15 @@
         "fingerprint": "931cb2a709989038508ed2375e5bc3f48c570da0b0551c116fbcd019a09abb2f"
       },
       {
-        "index": 5,
+        "index": 6,
+        "id": "pre-tool-use/outgoing-copy-gate/a-za-z0-9-resend-a-z",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "PreToolUse gate on the MAIN agent's outbound email: Hungarian copy QA.",
+        "fingerprint": "2e7c36c4e35d126fe0e2c7b1322ebee88aa333ae9b28c779759b209c37d61099"
+      },
+      {
+        "index": 7,
         "id": "pre-tool-use/outgoing-copy-gate/draft-email",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -234,7 +242,7 @@
         "fingerprint": "ef3b4959d9a14558ff871e532b5c5f375aa52aebb2fc4c2e5e715ba5e6814bf2"
       },
       {
-        "index": 6,
+        "index": 8,
         "id": "pre-tool-use/outgoing-copy-gate/mail-tool-family",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -242,7 +250,7 @@
         "fingerprint": "377931b4032bc5f334e7ef61263cb78cdff5b35276161ba44fb5aec785bbf98b"
       },
       {
-        "index": 7,
+        "index": 9,
         "id": "pre-tool-use/outgoing-copy-gate/telegram-reply",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -250,7 +258,7 @@
         "fingerprint": "9958c78989ed7fbf5a0a53e77b70f12fb281caa4ce2832c70469b84ab6b6399e"
       },
       {
-        "index": 8,
+        "index": 10,
         "id": "pre-tool-use/outgoing-copy-gate/discord-reply",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -258,7 +266,7 @@
         "fingerprint": "9381080810f59fe04a00a6cdef7767029e5c14bf91d88a7c4ad260ecd95dc939"
       },
       {
-        "index": 9,
+        "index": 11,
         "id": "pre-tool-use/email-approval-gate",
         "hook": "email-approval-gate",
         "gate": true,
@@ -266,7 +274,7 @@
         "fingerprint": "aaab71739fefaa88c806cee84a890a0d2178c12e878e571ebed65f4aaaa54fff"
       },
       {
-        "index": 10,
+        "index": 12,
         "id": "pre-tool-use/email-approval-gate/send-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -274,7 +282,7 @@
         "fingerprint": "49e7869da6fb49a6da8992d56e1f1f55426292308ab7b5138d6253b340f83abe"
       },
       {
-        "index": 11,
+        "index": 13,
         "id": "pre-tool-use/email-approval-gate/manage-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -282,7 +290,15 @@
         "fingerprint": "7115e2df1f4c3102095bdc55d92260a6dfa6cfe7b70d63c02997549ce9aeb491"
       },
       {
-        "index": 12,
+        "index": 14,
+        "id": "pre-tool-use/email-approval-gate/a-za-z0-9-gmail-a-za",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware email approval gate for the MAIN agent (EMAILKAPU901 PR2).",
+        "fingerprint": "5bcac5f0cc1bf5680ad40e13ca081cdadcd2cbf73a1a1e807bf04f0c48035ffa"
+      },
+      {
+        "index": 15,
         "id": "pre-tool-use/email-approval-gate/gmail",
         "hook": "email-approval-gate",
         "gate": true,
@@ -290,7 +306,15 @@
         "fingerprint": "e8b9cbbb3265c886ec5a0ae834b99c83e8bb6552f34afc83a024d798dc9b6358"
       },
       {
-        "index": 13,
+        "index": 16,
+        "id": "pre-tool-use/email-approval-gate/a-za-z0-9-resend-a-z",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware email approval gate for the MAIN agent (EMAILKAPU901 PR2).",
+        "fingerprint": "8ca8fd6963a3fbf887cc6393a715da68a4d40f294fda72cd0467888c7651fbbc"
+      },
+      {
+        "index": 17,
         "id": "pre-tool-use/email-approval-gate/draft-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -298,7 +322,71 @@
         "fingerprint": "b6744bc9efbe73b58e9d993024e5381b88dc301de9eeb53ea1bc6a20c63caf04"
       },
       {
-        "index": 14,
+        "index": 18,
+        "id": "pre-tool-use/credential-gate",
+        "hook": "credential-gate",
+        "gate": true,
+        "purpose": "Credential gate for outgoing letters (CREDGATE1003, card 42d952bc).",
+        "fingerprint": "b6ef1558077ecb98e52e5df12bfc92f9efb139f8e217a64938e88eb5ad03d199"
+      },
+      {
+        "index": 19,
+        "id": "pre-tool-use/credential-gate/send-email",
+        "hook": "credential-gate",
+        "gate": true,
+        "purpose": "Credential gate for outgoing letters (CREDGATE1003, card 42d952bc).",
+        "fingerprint": "2cdcd3869f3d1e062a5e55bb0b98598d5260aae08e543455747d016ed3875e36"
+      },
+      {
+        "index": 20,
+        "id": "pre-tool-use/credential-gate/manage-email",
+        "hook": "credential-gate",
+        "gate": true,
+        "purpose": "Credential gate for outgoing letters (CREDGATE1003, card 42d952bc).",
+        "fingerprint": "4a9866ac63c651fdd16e9f86024ba244a5e4faa2809ca10f6d212f7acd954690"
+      },
+      {
+        "index": 21,
+        "id": "pre-tool-use/credential-gate/a-za-z0-9-gmail-a-za",
+        "hook": "credential-gate",
+        "gate": true,
+        "purpose": "Credential gate for outgoing letters (CREDGATE1003, card 42d952bc).",
+        "fingerprint": "e9452fbf1e61f6c2cebd5b1b9e42f562500139bfd5462526f8305ac68ed4e4a5"
+      },
+      {
+        "index": 22,
+        "id": "pre-tool-use/credential-gate/gmail",
+        "hook": "credential-gate",
+        "gate": true,
+        "purpose": "Credential gate for outgoing letters (CREDGATE1003, card 42d952bc).",
+        "fingerprint": "87fe5668c50bf76687b190ac6321d614e4e9f643634b04ef95d45f7560ddbe81"
+      },
+      {
+        "index": 23,
+        "id": "pre-tool-use/credential-gate/a-za-z0-9-resend-a-z",
+        "hook": "credential-gate",
+        "gate": true,
+        "purpose": "Credential gate for outgoing letters (CREDGATE1003, card 42d952bc).",
+        "fingerprint": "4842cca52d68b8c7e60762bea5527f628c24284975bf85531b4c0fe79e930f1f"
+      },
+      {
+        "index": 24,
+        "id": "pre-tool-use/credential-gate/draft-email",
+        "hook": "credential-gate",
+        "gate": true,
+        "purpose": "Credential gate for outgoing letters (CREDGATE1003, card 42d952bc).",
+        "fingerprint": "3a142f1f3a9277a5ea305530d708c97d7f0580622997f5960903d9e4d2dcd97a"
+      },
+      {
+        "index": 25,
+        "id": "pre-tool-use/credential-gate/send-draft+update-draft+create-dra",
+        "hook": "credential-gate",
+        "gate": true,
+        "purpose": "Credential gate for outgoing letters (CREDGATE1003, card 42d952bc).",
+        "fingerprint": "647d807fae945ef912ee52f584518b6db8b3b4c510d1297616cf5c0219e6464a"
+      },
+      {
+        "index": 26,
         "id": "pre-tool-use/email-approval-gate/mail-tool-family",
         "hook": "email-approval-gate",
         "gate": true,
@@ -306,7 +394,7 @@
         "fingerprint": "72a23ba7706a44b6d2ab90ee1643f7abfbd01a70adcb01128f07f32ada1cb21f"
       },
       {
-        "index": 15,
+        "index": 27,
         "id": "pre-tool-use/channel-image-resize",
         "hook": "channel-image-resize",
         "gate": false,
@@ -314,7 +402,7 @@
         "fingerprint": "6470bb700bcc630a5566246b081d408a8816d9e2380bd7a34569cd1a76afefb6"
       },
       {
-        "index": 16,
+        "index": 28,
         "id": "pre-tool-use/egress-gate",
         "hook": "egress-gate",
         "gate": true,
@@ -322,7 +410,111 @@
         "fingerprint": "94368f91e67d77d3cef978d63541bd2dcb5824dd82d2cc90404763644b622b87"
       },
       {
-        "index": 17,
+        "index": 29,
+        "id": "pre-tool-use/secret-write-guard",
+        "hook": "secret-write-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: block writing a LITERAL secret value into a file.",
+        "fingerprint": "5d02bf56ccfc40b5347b65830559ca2ca75359adfcdce16c0f6b156c41383c75"
+      },
+      {
+        "index": 30,
+        "id": "pre-tool-use/big-file-guard",
+        "hook": "big-file-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: block writing an absurdly large single file.",
+        "fingerprint": "3a2250e5f8d54c06ac3b474f648edec038d17404c3b5b4da6d4aff56f9d1edbb"
+      },
+      {
+        "index": 31,
+        "id": "pre-tool-use/git-protect-guard",
+        "hook": "git-protect-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: protect the shared git checkout from documented footguns.",
+        "fingerprint": "0a5e97f6c48a2f50ade069ccf76f075257428021ae46845f399e528527cfea24"
+      },
+      {
+        "index": 32,
+        "id": "pre-tool-use/npm-protect-guard",
+        "hook": "npm-protect-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: stop an agent from wiping the SHARED node_modules (card 0e135261).",
+        "fingerprint": "4c231269264e367b54e861a5922deb298d638e3a4d28913cbd4c81019032a7de"
+      },
+      {
+        "index": 33,
+        "id": "pre-tool-use/db-write-guard",
+        "hook": "db-write-guard",
+        "gate": true,
+        "purpose": "r\"\"\"PreToolUse hook: block a direct sqlite write to the dashboard's auth/approval tables.",
+        "fingerprint": "db66205e11e16e05e275fc3eaaa1a1e722745648a958062be8c598fc5766ea07"
+      },
+      {
+        "index": 34,
+        "id": "pre-tool-use/symlinked-node-modules-guard",
+        "hook": "symlinked-node-modules-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: refuse a write whose node_modules path traverses a symlink (card 9dc0fba8).",
+        "fingerprint": "ba7c741ee961cfa7045a1c76fde9f89d69af594e348672f7adfc6ae8da2832f5"
+      },
+      {
+        "index": 35,
+        "id": "pre-tool-use/agent-key-secret-guard",
+        "hook": "agent-key-secret-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: stop an agent from minting/reading ANOTHER agent's dashboard device key (card 9c7ad372 O5, WhiteHat2 GO comment 17107 on 2bfa4c67).",
+        "fingerprint": "59da11261a08976b631c486bc43541f5c3668822ee6236d0e8ca9acbab184aa0"
+      },
+      {
+        "index": 36,
+        "id": "pre-tool-use/blast-radius-guard",
+        "hook": "blast-radius-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: make the blast-radius rule real before editing a hub file.",
+        "fingerprint": "81b7f9c5a369d32c58b3b612d07cd4cb13b391667969a7684b39b711a7907a96"
+      },
+      {
+        "index": 37,
+        "id": "pre-tool-use/live-checkout-write-guard",
+        "hook": "live-checkout-write-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: stop a sub-agent from writing a TRACKED file inside the live checkout /home/neon/marveen (card 0c3b13b5).",
+        "fingerprint": "83d938166b0502e8700ada332b14d6025802009957921a24db55c19b3b48a6d3"
+      },
+      {
+        "index": 38,
+        "id": "pre-tool-use/cd-chain-guard",
+        "hook": "cd-chain-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: block `cd <dir> && <read/search command>` before the permission engine has to ask about it, and hand back the cd-free form.",
+        "fingerprint": "bb4799b9022d845c7f1d3c57ab9524d0d1e86d33373dc9b592fd7e3941f29ff5"
+      },
+      {
+        "index": 39,
+        "id": "pre-tool-use/bash-egress-guard",
+        "hook": "bash-egress-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: judge a Bash call's ACTUAL NETWORK TARGET, interpreter-agnostic.",
+        "fingerprint": "ac3371b3681d16b0c2ea35172e493bd9f3b20dff18609a727b79052f0744edb1"
+      },
+      {
+        "index": 40,
+        "id": "pre-tool-use/noisy-command-guard",
+        "hook": "noisy-command-guard",
+        "gate": true,
+        "purpose": "PreToolUse hook: steer noisy commands (installs/builds/test runs/progress-bar tools) through scripts/noisy-run.sh instead of letting the raw transcript land...",
+        "fingerprint": "17cad75284548a3e20513d980dc774c6f40e4082626530dad31fe207178157c3"
+      },
+      {
+        "index": 41,
+        "id": "pre-tool-use/pentest-tool-install-guard",
+        "hook": "pentest-tool-install-guard",
+        "gate": true,
+        "purpose": "r\"\"\"PreToolUse hook: block the documented strix.ai curl|bash installer.",
+        "fingerprint": "4deb472917d59835c69685809e4ea3c05383105af1456c969a990776e2802e25"
+      },
+      {
+        "index": 42,
         "id": "pre-tool-use/memory-frontmatter-gate",
         "hook": "memory-frontmatter-gate",
         "gate": true,
@@ -330,7 +522,7 @@
         "fingerprint": "bb10f94bf97b6bfd4aaba6dfada4ca01a7f62b2987ea5fa23852905457d4b611"
       },
       {
-        "index": 18,
+        "index": 43,
         "id": "pre-tool-use/memory-frontmatter-bash-gate",
         "hook": "memory-frontmatter-bash-gate",
         "gate": true,
@@ -338,7 +530,7 @@
         "fingerprint": "c43f4eb6a848f6abe80c053115250eb63529c59d8119f69463af15c904b6e55b"
       },
       {
-        "index": 19,
+        "index": 44,
         "id": "pre-tool-use/db-write-gate",
         "hook": "db-write-gate",
         "gate": true,
@@ -357,19 +549,19 @@
       },
       {
         "index": 1,
+        "id": "stop/matcher-cmd-touch-claude-project-dir-sto",
+        "hook": null,
+        "gate": false,
+        "purpose": "TODO: one-line purpose",
+        "fingerprint": "0cf11c2f20ce05993bcbdc563b1c4e5f86d6152d387a8c4e114c02d526d505bf"
+      },
+      {
+        "index": 2,
         "id": "stop/telegram_progress_clear",
         "hook": "telegram_progress_clear",
         "gate": false,
         "purpose": "At turn end: clears the Telegram progress placeholder and owns the per-session progress state.",
         "fingerprint": "4b4028c2901b37155d6fe6feb8e34f1574d2b6580679fa646851f27069680d09"
-      },
-      {
-        "index": 2,
-        "id": "stop/slack_progress_clear",
-        "hook": "slack_progress_clear",
-        "gate": false,
-        "purpose": "At turn end: clears the Slack progress placeholder and owns the per-session progress state.",
-        "fingerprint": "6c883aeafc4088a709f5a2b7684746f67a5604ab1519f789b2272a782907f4de"
       },
       {
         "index": 3,

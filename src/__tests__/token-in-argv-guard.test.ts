@@ -597,6 +597,52 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
    *   A fence still disqualifies (checked first, above, unconditionally): a fenced block is a
    *   command to copy-paste whatever file it sits in, narrative or not.
    */
+  /**
+   * Line numbers inside a block comment (JSDoc or plain) -- card a9417631 fix round
+   * (CYBERSEC/CYBERED NO-GO 40557/40559/40562 F-2 follow-up). `isCommentLine` only recognises a
+   * `//`/`#`/... LINE-comment opener, so a JSDoc `*` continuation line (the common multi-line
+   * doc-comment style in this corpus) was never "comment-shaped" to it, and a quoted curl shape
+   * documenting a RETIRED spelling inside a multi-line block comment got flagged as live code. Mirrors
+   * `fencedLines`'s derive-from-content style and the same crude tradeoff (open/close tracked per
+   * physical line, no nesting, no string-literal awareness): safe here because it can only make
+   * the guard MORE lenient -- a line genuinely inside a block comment is never executable, same
+   * guarantee `isCommentLine` already gives `//` lines.
+   */
+  function blockCommentLines(source: string): Set<number> {
+    const inside = new Set<number>()
+    let open = false
+    source.split('\n').forEach((line, i) => {
+      if (!open && line.includes('/*')) open = true
+      if (open) inside.add(i + 1)
+      if (open && line.includes('*/')) open = false
+    })
+    return inside
+  }
+
+  /**
+   * src/web/agent-scaffold.ts's PRECOMPACT_* table (same card/F-2 follow-up): the OLD, shipped
+   * curl shape a stock PreCompact hook prompt once carried, kept VERBATIM inside
+   * `precompactCurls`/`PRECOMPACT_HELPER_UPGRADES` so `upgradePreCompactRecipesToHelper` can
+   * recognise an unedited copy of it on an existing agent and rewrite it to the safe helper form.
+   * It is comparison data a migration pass matches against, never itself passed to a shell --
+   * same "byte-exact signature data the migration matches against, never executed" category as
+   * `isByteExactSignatureDataPath` above, applied to a .ts literal table instead of a shipped
+   * .json file. Bounded by the table's OWN markers (`const PRECOMPACT_PORTS = [` .. the next
+   * top-level `]`), not a hardcoded line range, and scoped to exactly this dir+file: the real
+   * generator in the same file (`buildSkillSection`) stays fully in scope for the guard.
+   */
+  function isPrecompactSignatureTableLine(dir: string, file: string, source: string, startLine: number): boolean {
+    if (dir !== SRC_DIR || file !== join('web', 'agent-scaffold.ts')) return false
+    const lines = source.split('\n')
+    const from = lines.findIndex((l) => l.includes('const PRECOMPACT_PORTS ='))
+    if (from === -1) return false
+    const toRel = lines.slice(from + 1).findIndex((l) => l.trim() === ']')
+    if (toRel === -1) return false
+    const to = from + 1 + toRel
+    const line0 = startLine - 1
+    return line0 >= from && line0 <= to
+  }
+
   function isDocumentedAntiPattern(
     source: string,
     startLine: number,
@@ -610,7 +656,9 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
     // whether the FLAGGED occurrence itself is live code. A real `curl ... # guard-allow: ...`
     // (marker trailing the offending line) or a marker on the line directly above with no blank
     // line between it both satisfied the old check while the flagged line stayed fully executable.
-    if (!isMarkdown && !isCommentLine(lines[startLine - 1] ?? '')) return false
+    if (!isMarkdown && !isCommentLine(lines[startLine - 1] ?? '') && !blockCommentLines(source).has(startLine)) {
+      return false
+    }
     const m = GUARD_ALLOW.exec(paragraphAround(lines, startLine).join('\n'))
     return (m?.groups?.['reason'] ?? '').trim().length > 0
   }
@@ -644,6 +692,7 @@ describe('no shipped script, template or GENERATOR puts a Bearer token in curl a
     const offenders = findCurlInvocations(source)
       .filter((c) => leaksTokenInArgv(c.text))
       .filter((c) => !isDocumentedAntiPattern(source, c.startLine, isMarkdown, isNarrative))
+      .filter((c) => !isPrecompactSignatureTableLine(dir, file, source, c.startLine))
     if (offenders.length > 0) {
       const detail = offenders.map((o) => `  line ${o.startLine}: ${o.text.trim().slice(0, 100)}`).join('\n')
       throw new Error(

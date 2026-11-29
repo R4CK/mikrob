@@ -680,7 +680,13 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
   })
 
   it('approvals consume: the agent token consumes its OWN owner-approved row once; another agent\'s row and a missing id are 403', async () => {
-    const CAT = 'teszt_kategoria'
+    // POST /api/approvals/:id/consume is the email-send-specific path (consumeEmailSendApproval,
+    // db.ts): it never reads body.category, it always matches the row against the literal
+    // 'email_send' category. An arbitrary category here fails with 'wrong_category' regardless
+    // of what the caller sends -- not an identity-binding bug, the test needs a category this
+    // route actually serves. The identity-binding checks below (foreign row, missing id) run
+    // before any category logic, so they are unaffected by which category is used.
+    const CAT = 'email_send'
     const mine = createApproval({ id: 'agtok-own', agent_id: AGENT, category: CAT, action_description: 'x', content_hash: HASH })
     resolveApproval(mine.id, 'approved', 'tulajdonos', null)
     const theirs = createApproval({ id: 'agtok-foreign', agent_id: OTHER, category: CAT, action_description: 'x', content_hash: HASH })

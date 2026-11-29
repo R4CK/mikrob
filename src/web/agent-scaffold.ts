@@ -672,6 +672,8 @@ export function upgradeTaskStateHeaderInHookPrompts(existingHooks: Record<string
  * #2338: the PreCompact prompt's save recipes go through scripts/marveen-api.sh.
  * The shipped prompt told every agent to save memory, the daily log and the
  * task state with `curl -X POST ... -H "Authorization: Bearer $(cat <token>)"`.
+ * guard-allow: documented-anti-pattern quoting the OLD, retired shipped spelling this pass
+ * detects and rewrites -- never itself passed to a shell (card a9417631 F-2).
  * A strict profile runs under `dontAsk`, where a command substitution never
  * matches the allow-list, and the researcher profile denies `curl -X POST`
  * outright: for those agents the pre-compaction save was refused, silently.
@@ -5056,6 +5058,10 @@ function buildSkillsPathTrapBody(name: string): string {
     'symlink nélkül. A flotta-ügynököknél a `.claude-config/skills` út tipikusan',
     'nem is létezik, tehát rád nézve a közvetlen írás a valódi óvintézkedés',
     'tárgya. Bármelyik úton írsz oda, a TELJES flotta megkapja.',
+    '',
+    'Ezért a globális skills mappába SOHA ne írj közvetlenül: egy új vagy javított globális',
+    'skill csak javaslatként megy (`POST /api/skills/propose`), és a gazda jóváhagyásáig',
+    'karanténban vár.',
   ]
   const perAgent = isMain
     ? [
@@ -6241,7 +6247,7 @@ ${strictAgent ? strictSkillProposeRecipe(strictAgent) : `mkdir -p .claude/skill-
 (a teljes SKILL.md, ugyanazzal a szerkezettel, mint egy saját skillé)
 SKILLEOF
 python3 -c 'import json,sys; print(json.dumps({"name": sys.argv[1], "skill_md": open(sys.argv[2]).read(), "reason": sys.argv[3]}))' SKILL-NEV .claude/skill-javaslat/SKILL.md "miért kell, mit javít" > .claude/skill-javaslat/body.json
-curl -s -X POST ${dashboardOrigin}/api/skills/propose -H 'Content-Type: application/json' -H "Authorization: Bearer $(cat ${tokenFile})" --data-binary @.claude/skill-javaslat/body.json`}
+printf 'Authorization: Bearer %s\\n' "$(cat ${tokenFile})" | curl -s -H @- -X POST ${dashboardOrigin}/api/skills/propose -H 'Content-Type: application/json' --data-binary @.claude/skill-javaslat/body.json`}
 
 ### Skill patch (runtime javítás)
 Ha egy meglévő skill használata közben jobb megoldást találsz:

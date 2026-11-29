@@ -812,7 +812,9 @@ class RepoSidecar(unittest.TestCase):
         with open(self.SIDECAR) as f:
             meta = json.load(f)
         shipped = {hook_switches.normalize(n) for n in os.listdir(HOOKS_DIR)}
-        names = {e["hook"] for entries in meta["hooks"].values() for e in entries}
+        # None is a deliberate no-script entry (a pure shell command hook, e.g. the Stop
+        # heartbeat touch) -- it names no script to ship, so it is not an "unshipped hook".
+        names = {e["hook"] for entries in meta["hooks"].values() for e in entries} - {None}
         self.assertEqual(sorted(names - shipped), [])
 
 

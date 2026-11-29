@@ -83,6 +83,22 @@ DEFAULT_NON_DISABLEABLE = frozenset({
     "ledger-turn-failure",
     "ledger-live-drain",
     "ledger-live-drain-precheck",
+    # main-agent session guards (card c00d5429): the main agent's own session had none of
+    # these, where every sub-agent's settings.json already carried them -- an env var may not
+    # reopen that gap either.
+    "secret-write-guard",
+    "big-file-guard",
+    "git-protect-guard",
+    "npm-protect-guard",
+    "symlinked-node-modules-guard",
+    "agent-key-secret-guard",
+    "blast-radius-guard",
+    "cd-chain-guard",
+    "bash-egress-guard",
+    "noisy-command-guard",
+    "pentest-tool-install-guard",
+    "live-checkout-write-guard",
+    "db-write-guard",
 })
 # Backwards-compatible name for the built-in floor.
 NON_DISABLEABLE = DEFAULT_NON_DISABLEABLE
