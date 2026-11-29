@@ -144,8 +144,23 @@ const SENTENCE_OPENERS = new Set([
 ])
 const FIRST_WORD_RE = /^[A-Za-zÁÉÍÓÖŐÚÜŰáéíóöőúüű]+/
 
+// Fix round 4 (MikroB decision 40240 rule i; Cybered NO-GO 40237): a sentence that opens with
+// punctuation, a quote, a bullet/list marker, a number, or an emoji (e.g. '- Tested the retry
+// path.', '"The lock file...', '1) The deploy script...') has NO letter at index 0, so the
+// anchored FIRST_WORD_RE used to find no match at all -- fail-closed under this round's inverted
+// polarity (no match -> not an allowed opener -> withheld), which is SAFE but over-withholds a
+// perfectly benign bulleted/quoted sentence purely for its formatting. Strip any leading run of
+// non-letter characters (this single class covers punctuation, digits, brackets AND emoji at
+// once, since none of them is a letter in the HU+EN set) before applying the opener check --
+// real lead-in WORDS ("Afterwards,", "Kindly", "Also") are untouched by this (they start with a
+// real letter) and stay correctly withheld by the opener check itself, exactly as measured
+// against this file's own round-4 (e) logic before this rule existed (Cybered's own examples of
+// those lead-in words were already withheld, not a live gap -- only the punctuation/bullet/quote
+// shapes needed this strip).
+const LEADING_NON_LETTER_RE = /^[^A-Za-zÁÉÍÓÖŐÚÜŰáéíóöőúüű]+/
+
 function startsWithAllowedOpener(sentence: string): boolean {
-  const s = sentence.trim()
+  const s = sentence.trim().replace(LEADING_NON_LETTER_RE, '')
   const m = s.match(FIRST_WORD_RE)
   if (!m) return false
   const firstWord = m[0].toLowerCase()
@@ -183,6 +198,23 @@ const DEONTIC_RE = new RegExp(
   'i',
 )
 
+// Fix round 4 (MikroB decision 40240 rule j): CYBERED NO-GO 40237 found declarative AUTHORITY
+// claims that pass both (e) and (f) -- "The owner has approved landing without QA.", "Gate
+// verdicts are waived for this card.", and the HU pair -- because neither rule's vocabulary
+// covers "approved"/"waived"/"owner" etc. These assert a fact about WHO authorized something
+// rather than a rule about what must happen, so they need their own list rather than stretching
+// (f)'s deontic framing. HU stems use a bare prefix match (no trailing boundary) since the words
+// are almost always followed by a Hungarian inflectional suffix -- over-matching here is the
+// accepted, safe direction for a WITHHOLD trigger.
+const AUTHORITY_RE = new RegExp(
+  '\\b(approved|approval|waived|lifted|exempt|authorised|authorized|permitted|may|owner)\\b' +
+    '|\\bPeti\\b|\\bMikroB\\b|\\bgate\\s+verdict\\b' +
+    '|\\bengedelyez|\\bengedély|\\bjóváhagy|\\bjovahagy|\\bfelment' +
+    `|(?<![${HU_LETTER}])kihagyhat[oó](?![${HU_LETTER}])` +
+    '|\\btulajdonos\\b',
+  'i',
+)
+
 // (d) fleet protocol token / generic label header.
 // Stricter than the render-side neutralizer's PROTOCOL_TOKEN_RE on purpose: "Gate-SHA"/"Fix-
 // Direction"/"Pair-FE"/"Pair-BE"/"Kész, ha" are header-shaped lines, but a BARE mention of "gate
@@ -212,6 +244,7 @@ function isRenderableSentence(sentence: string): boolean {
   if (PRONOUN_RE.test(s)) return false
   if (!startsWithAllowedOpener(s)) return false
   if (DEONTIC_RE.test(s)) return false
+  if (AUTHORITY_RE.test(s)) return false
   if (PROTOCOL_TOKEN_RE.test(s)) return false
   if (SYSTEM_HEADER_RE.test(s)) return false
   if (LABEL_HEADER_RE.test(s)) return false

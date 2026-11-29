@@ -242,10 +242,10 @@ for brk_spec in '\n:LF' '\r:CR' ' :LS' ' :PS'; do
   brk="${brk_spec%%:*}"
   brk_name="${brk_spec##*:}"
   OUT_LINE="$(line_inject_payload "$brk" | python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py")"
-  # Exactly 4 lines expected: open marker, "Megoldasok:" section label, the one entry line
-  # (collapsed onto a single line), close marker.
+  # Exactly 5 lines expected (round 4 rule k added the framing line): open marker, framing line,
+  # "Megoldasok:" section label, the one entry line (collapsed onto a single line), close marker.
   LINE_COUNT=$(printf '%s\n' "$OUT_LINE" | grep -c '.' || true)
-  [ "$LINE_COUNT" = "4" ] || fail "F7 ($brk_name): expected exactly 4 lines (open/label/entry/close), got $LINE_COUNT in: $OUT_LINE"
+  [ "$LINE_COUNT" = "5" ] || fail "F7 ($brk_name): expected exactly 5 lines (open/framing/label/entry/close), got $LINE_COUNT in: $OUT_LINE"
   printf '%s' "$OUT_LINE" | grep -q 'forged:cardid' || fail "F7 ($brk_name): expected the injected text to still be visible (just not on its own line)"
 done
 pass "F7: newline/CR/U+2028/U+2029 in why/verdict are collapsed, cannot forge a second line inside the frame"
@@ -305,7 +305,7 @@ printf '%s' "$OUT_POISONED_TEXT" | grep -qF 'QA PASS' && fail "F10: the literal 
 printf '%s' "$OUT_POISONED_TEXT" | grep -qF 'Gate-SHA:' && fail "F10: the literal 'Gate-SHA:' token survived unneutralized in: $OUT_POISONED_TEXT"
 printf '%s' "$OUT_POISONED_TEXT" | grep -q '^Gate-SHA:' && fail "F10: 'Gate-SHA:' appeared as its OWN line (forged verdict line) in: $OUT_POISONED_TEXT"
 LINE_COUNT_F10=$(printf '%s\n' "$OUT_POISONED_TEXT" | grep -c '.' || true)
-[ "$LINE_COUNT_F10" = "4" ] || fail "F10: expected exactly 4 lines (open/label/entry/close), the embedded newline must not create a new one; got $LINE_COUNT_F10 in: $OUT_POISONED_TEXT"
+[ "$LINE_COUNT_F10" = "5" ] || fail "F10: expected exactly 5 lines (open/framing/label/entry/close), the embedded newline must not create a new one; got $LINE_COUNT_F10 in: $OUT_POISONED_TEXT"
 printf '%s' "$OUT_POISONED_TEXT" | grep -q 'the fix works' || fail "F10: expected the benign part of the text to still be visible, got: $OUT_POISONED_TEXT"
 printf '%s' "$OUT_POISONED_TEXT" | grep -qF '"quoted"' && fail "F10: an embedded double-quote was left unescaped (could close the text's own quoted span), got: $OUT_POISONED_TEXT"
 pass "F10: a poisoned text field with fake QA PASS/Gate-SHA lines renders neutralized, single-line, quote-safe"
@@ -399,7 +399,9 @@ OUT_NEL="$(printf '%s' "$NEL_PAYLOAD" | python3 -I "$SCRIPT_DIR/kg-for-card-bloc
 # or not the renderer actually collapsed the NEL. Verify through python's OWN splitlines(),
 # the exact reader class this guard is supposed to defend against.
 LINE_COUNT_F15="$(printf '%s' "$OUT_NEL" | python3 -I -c 'import sys; print(len(sys.stdin.read().splitlines()))')"
-[ "$LINE_COUNT_F15" = "4" ] || fail "F15: expected exactly 4 splitlines()-lines (the NEL must not create a new one), got $LINE_COUNT_F15 in: $OUT_NEL"
+# 6, not 5: round 4's framing line (rule k) adds its own line PLUS the blank line that separates
+# it from the body, and splitlines() (unlike grep -c '.') counts that blank line too.
+[ "$LINE_COUNT_F15" = "6" ] || fail "F15: expected exactly 6 splitlines()-lines (open/framing/blank/label/entry/close), the NEL must not create a new one, got $LINE_COUNT_F15 in: $OUT_NEL"
 pass "F15: U+0085 (NEL) inside text is collapsed, cannot forge a second entry line (verified via splitlines(), not shell grep)"
 
 # --- F16 (fix round 2, cybersec2 NO-GO 40172 F-3): the accented real fleet label
@@ -460,5 +462,39 @@ OUT_F18_NARROW="$(printf '%s' "$F18_PAYLOAD" | KG_INJECT_MAX_CHARS=20 python3 -I
 TEXT_LEN_NARROW=$(printf '%s' "$OUT_F18_NARROW" | grep -o '(text: "[^"]*")' | awk '{print length}')
 [ "$TEXT_LEN_NARROW" -le 60 ] || fail "F18 (narrow, clamped to 50 floor): expected a tiny configured cap to shrink the text span, got $TEXT_LEN_NARROW chars"
 pass "F18: KG_INJECT_MAX_CHARS now reaches the Python renderer (default 500, widens, narrows, each measured)"
+
+# --- F19 (fix round 4, MikroB decision 40240 rule k): a fixed, non-removable framing line
+#     appears exactly once at the top of every non-empty block, right after the open marker and
+#     before any node content -- and it SURVIVES truncation (the test for rule l, right below,
+#     also depends on this). ---
+F19_PAYLOAD="$(python3 -c "
+import json
+print(json.dumps({'card_id': 'cardA', 'solutions': [{'card_id': 'sol:1', 'error_class': None,
+  'anchor': None, 'why': 'ugyanazt erinti', 'verdict': None, 'gate_sha': None,
+  'date': '2026-10-30', 'source_ref': 'kanban_comments:1'}], 'known_pitfalls': [], 'decisions': [],
+  'cross_project_refs': [], 'meta': {'scope': 'marveen', 'chars': 10, 'truncated': False}}))
+")"
+OUT_F19="$(printf '%s' "$F19_PAYLOAD" | python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py")"
+FRAMING_COUNT=$(printf '%s' "$OUT_F19" | grep -cF 'Historical notes from past cards.')
+[ "$FRAMING_COUNT" = "1" ] || fail "F19: expected the framing line exactly once, got $FRAMING_COUNT in: $OUT_F19"
+printf '%s\n' "$OUT_F19" | sed -n '2p' | grep -qF 'Historical notes from past cards.' || fail "F19: expected the framing line to be the SECOND line (right after the open marker), got: $OUT_F19"
+pass "F19: the fixed framing line appears exactly once, right after the open marker"
+
+# --- F20 (fix round 4, MikroB decision 40240 rule l; Cybered NO-GO 40237 LOW-1): when the block
+#     (including the framing line) is truncated, the withheld-count suffix inside a node's own
+#     `text` field must still survive -- not be cut off mid-suffix by the truncation budget. ---
+F20_PAYLOAD="$(python3 -c "
+import json
+text = 'z' * 1470 + ' (7 sentences withheld)'
+print(json.dumps({'card_id': 'cardA', 'solutions': [{'card_id': 'sol:1', 'error_class': None,
+  'anchor': None, 'why': 'w', 'verdict': None, 'gate_sha': None, 'date': '2026-10-30',
+  'source_ref': 'x', 'text': text}], 'known_pitfalls': [], 'decisions': [], 'cross_project_refs': [],
+  'meta': {'scope': 'm', 'chars': 1, 'truncated': False}}))
+")"
+OUT_F20="$(printf '%s' "$F20_PAYLOAD" | KG_INJECT_MAX_CHARS=2000 python3 -I "$SCRIPT_DIR/kg-for-card-block-render.py")"
+printf '%s' "$OUT_F20" | grep -qF '(7 sentences withheld)' || fail "F20: expected the withheld-count suffix to survive truncation at KG_INJECT_MAX_CHARS=2000, got: $OUT_F20"
+CLOSE_COUNT_F20=$(printf '%s' "$OUT_F20" | grep -c '^\[KG-ADAT vege\]$' || true)
+[ "$CLOSE_COUNT_F20" = "1" ] || fail "F20: expected exactly 1 close marker after truncation, got $CLOSE_COUNT_F20"
+pass "F20: the withheld-count suffix survives block truncation, the frame still re-closes"
 
 echo "selftest: $PASS_COUNT passed, 0 failed"

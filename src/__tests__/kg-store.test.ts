@@ -673,6 +673,43 @@ describe('kg store CRUD', () => {
     db.close()
   })
 
+  // Fix round 4 (MikroB decision 40240 rule l, Cybered NO-GO 40237 mutant S3): the generalized
+  // demotion rule (PR2 family above) is gated behind `!isProtected`, so an archived/superseded
+  // node is never even reached by the content-changed-\>draft logic -- but no test exercised
+  // "protected status + status-less re-upsert + CHANGED body" specifically, so removing the
+  // `!isProtected &&` guard stayed 112/112 green (Cybered's own measurement). This pins it.
+  it('upsertNode keeps an archived node archived on a status-less re-upsert with a CHANGED body (S3 pin)', () => {
+    const db = new Database(':memory:')
+    migrate(db)
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'original body',
+      status: 'active', source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    setNodeStatus(db, 'sol:1', 'archived', 'mikrob')
+    upsertNode(db, {
+      id: 'sol:1', type: 'solution', project: 'marveen', title: 't', body: 'CHANGED body',
+      source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual', // status deliberately omitted
+    })
+    expect(getNode(db, 'sol:1')?.status).toBe('archived')
+    db.close()
+  })
+
+  it('upsertNode keeps a superseded node superseded on a status-less re-upsert with a CHANGED body (S3 pin)', () => {
+    const db = new Database(':memory:')
+    migrate(db)
+    upsertNode(db, {
+      id: 'sol:2', type: 'solution', project: 'marveen', title: 't', body: 'original body',
+      status: 'active', source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual',
+    })
+    setNodeStatus(db, 'sol:2', 'superseded', 'mikrob')
+    upsertNode(db, {
+      id: 'sol:2', type: 'solution', project: 'marveen', title: 't', body: 'CHANGED body',
+      source_ref: 'x', gate_sha: 'deadbee', extractor: 'manual', // status deliberately omitted
+    })
+    expect(getNode(db, 'sol:2')?.status).toBe('superseded')
+    db.close()
+  })
+
   it('upsertNode on a re-import does NOT audit when the node was never archived', () => {
     const db = new Database(':memory:')
     migrate(db)
