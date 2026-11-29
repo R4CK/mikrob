@@ -36443,3 +36443,47 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+
+## 2026-11-29 -- Kártya f3dc1e58: agent-checkpoint.sh TOCTOU + fail-closed realpath (CYBERED GO 40028 LOW-1/LOW-2)
+
+A 9aee65a7 CYBERED GO 40028 két LOW lelete `store/agent-checkpoint.sh`-n.
+
+LOW-1 (TOCTOU, check-then-use): a korábbi kód a worktree-útvonalat KÉTSZER olvasta -- egyszer a
+megosztott-klón-ellenőrzéshez (`realpath -e "$wt"`), majd MÉG EGYSZER (az eredeti, FEL NEM OLDOTT
+`$wt` argumentumon) minden tényleges git-műveletnél (`rev-parse HEAD`, `add -A` stb.). Ha `$wt`
+egy symlinket tartalmazott, ami a két olvasás KÖZÖTT másik célra mutatott, az ellenőrzés egy
+biztonságos célt látott, a tényleges írás/olvasás viszont a már átirányított célt -- mérve:
+250 sandbox-futásból 117 a megosztott klónt pillanatképezte.
+
+JAVÍTÁS: a worktree-útvonal EGYSZER oldódik fel (`realpath -e`), és ezután MINDEN további
+git-hívás ezt a feloldott `$wt`-t használja, sosem az eredeti argumentumot. Ez strukturálisan zárja
+a réseket, nem egy időzítés-függő védelemmel.
+
+LOW-2 (fail-open realpath-hiba + MARVEEN_MAIN-horgony): a régi kód `realpath -e "$MAIN" 2>/dev/null
+|| true` formával nyelte el a hibát -- ha a `realpath` hiányzik vagy lefagy, `main_real` üres lesz,
+az `if [ -n "$main_real" ] && ...` feltétel pedig HAMIS, tehát az EGÉSZ ellenőrzés kimarad (4
+stub-variáns -- exit 1, exit 127, exit 137, üres-de-0-kóddal-visszatérő -- mindegyik átjutott).
+Emellett az ellenőrzés horgonya a `MARVEEN_MAIN` env-érték volt, nem a klón TÉNYLEGES azonossága --
+egy rossz/hiányzó env érvénytelenítette volna a teljes védelmet.
+
+JAVÍTÁS: (a) `realpath -e` hibája (nemnulla kilépés VAGY üres kimenet) most EXPLICIT elutasítás
+(kilépés 3), nem csendes kihagyás; (b) a megosztott-klón-azonosság ellenőrzése git-natív: egy
+LÁNCOLT (linked) worktree saját `--git-dir`-je (a privát `.git/worktrees/<név>` metaadat-mappa)
+SOSEM egyezik a `--git-common-dir`-rel (a megosztott repó valódi `.git`-je); a fő klón maga --
+vagy bármely önálló, nem-worktree repó -- a kettőt EGYEZŐNEK adja vissza. Ez a feloldott útvonal
+SAJÁT git-szerkezetének tulajdonsága, nem egy `MARVEEN_MAIN`-hez való string-összehasonlítás.
+
+TESZT (3x futtatva, stabil): a `--selftest` blokk 4 ÚJ realpath-stub esettel (mind elutasítva,
+kilépés 3) és egy 60-körös "flip-loop" próbával (egy háttér-folyamat folyamatosan átirányít egy
+symlinket a worktree és a fő klón között, míg 60 checkpoint-hívás fut át rajta) bővült -- a
+checkpoint-fa mindig tartalmazza a worktree-egyedi jelölőfájlt, SOSEM a fő klón tartalmát.
+
+LEVEZETÉS (mutáció-tesztelve, 3 irányban): (A) a `wt="$wt_real"` sor eltávolítása (a TOCTOU-javítás
+visszavonása) -- 26/60 flip-loop futás pillanatképezte a ROSSZ fát; (B) `realpath -e` -> `realpath
+-m` (a kártya saját nevezett mutánsa) -- 1/60 futás ugyanígy hibázott; (C) a git-dir/git-common-dir
+azonosság-ellenőrzés eltávolítása -- mind a 3 meglévő megosztott-klón-elutasítási eset ÉS 33/60
+flip-loop futás hibázott. Mindhárom visszaállítva, a teljes `--selftest` PASS.
+
+**Ki döntött:** fullstack, gate: QA + Cybered.
+**Hivatkozás:** kártya f3dc1e58; `store/agent-checkpoint.sh`; CYBERED GO 40028 (LOW-1/LOW-2) a
+9aee65a7 kártyán.
