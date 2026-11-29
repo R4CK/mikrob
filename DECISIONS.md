@@ -36178,3 +36178,46 @@ MikroB-nak nem volt szüksége külön dispatch-re (önjáró felvétel, kártya
 rám volt kiosztva).
 **Hivatkozás:** kártya 562698d4 komment 38028 (CYBERSEC GO, LOW-1/LOW-2/LOW-3); kártya c16cd98e
 (LOW-1 tényleges javítása); kártya e7e2d224.
+
+## 2026-11-29 -- upstream verified-recipient ledger (scripts/recipient-ledger.mjs) NOT adopted (card 251ba892)
+
+**Döntés:** NOT ADOPTED. Upstream's `scripts/recipient-ledger.mjs` (commit `46ee4e021`, "feat(email-gate):
+verified-recipient ledger for outbound addresses") backs an outbound-address allowlist: an agent runs
+`recipient-ledger.mjs add <address> --source <source>` with a self-declared evidence source
+(`mail:<id>` / `site:<url>` / `owner` / `crm:<ref>` / `order:<id>` / `doc:<ref>`), and from then on
+`email-send-gate.mjs` returns `{ deny: false }` for that address (verified in `upstream/main`'s
+`email-send-gate.mjs`, draft-mode branch, ~line 3660) -- no further human approval.
+
+**Miért:** the specific threat upstream's ledger targets (an agent inventing/guessing an address that
+was never verified) is already closed in this fork, more strongly, by `scripts/hooks/email-approval-gate.py`:
+every send to a non-standing address requires an explicit, content-hash-anchored (to+cc+bcc+subject+body),
+per-letter OWNER approval (EMAILALLANDOCIMZETT926 / SZAMONKERHETOSEG), default-deny, with no
+self-certification escape. Adopting upstream's ledger as an additional gate would open exactly that
+escape -- an agent could self-certify a source string and send to that address forever without the
+owner ever seeing it -- a net security regression for this fork, not an improvement.
+`scripts/hooks/outgoing-copy-gate.py` was also checked for overlap: it classifies CLI invocations (is
+this command an email-send), it does no address-level verification at all, so there is no overlap
+there either. Three fork test files share a name with upstream's recipient-ledger test files
+(`messages-post-system-recipient.test.ts`, `prod-tree-guard-recipient.test.ts`,
+`recipient-queue-state.test.ts`) -- diffed byte-identical to upstream's own files of the same name, but
+reading them shows they test an UNRELATED concept (inter-agent message recipient addressing /
+`SYSTEM_SENDER_IDS` / queue latency), not the outbound-email ledger -- confirmed false-positive name
+match, not a partial prior adoption.
+
+Recorded via `scripts/upstream-new.sh mark skipped 46ee4e021 "..."` (gitignored
+`store/upstream-ported.json`, the fork's own per-install ported/skipped ledger for upstream commits) --
+`src/fork-upstream/acknowledged-conflicts.ts` was checked and NOT used for this: its own guard test
+(`fork-upstream-conflict-guard.test.ts`, `classifyConflicts`) binds every entry to a REAL merge-dry-run
+conflict on an EXISTING fork file; `scripts/recipient-ledger.mjs` has no fork-side file to conflict
+with, so a key there would never be exercised by that guard and risks looking like dead/unused
+tracking in a file every agent shares. Flagged to MikroB: card 251ba892's own acceptance wording
+("if not adopted: reason recorded in acknowledged-conflicts.ts") names the wrong ledger for a
+brand-new, non-conflicting upstream file -- `upstream-new.sh`'s ported/skipped ledger is the
+purpose-built mechanism for this decision type.
+
+**Ki döntött:** backend3 (investigation + decision), gate: QA + Cybersec (card's own Gate line,
+outbound messaging surface).
+**Hivatkozás:** kártya 251ba892, fázis e5c46e87; upstream commit `46ee4e021`
+(`https://github.com/Szotasz/marveen` remote `upstream`, `scripts/recipient-ledger.mjs`,
+`scripts/email-send-gate.mjs`); fork files `scripts/hooks/email-approval-gate.py`,
+`scripts/hooks/outgoing-copy-gate.py`.
