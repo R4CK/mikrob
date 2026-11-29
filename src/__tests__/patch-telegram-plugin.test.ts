@@ -362,7 +362,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     const meta = new Function('ctx', `return {\n${line}\n}`)
     const tap = meta({ callbackQuery: { message: { message_id: 901 } } })
     expect(tap.message_id).toBe('901')
-    expect(Math.abs(Date.now() - Date.parse(tap.ts))).toBeLessThan(5000)
+    expect(Math.abs(Date.now() - Date.parse(tap.ts as string))).toBeLessThan(5000)
     expect(meta({ message: { message_id: 5, date: 1 } })).toEqual({})
     expect(meta({ callbackQuery: {} })).toEqual({})
   })

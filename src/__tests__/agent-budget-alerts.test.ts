@@ -60,7 +60,7 @@ describe('checkAgentBudgets', () => {
   it('prunes keys of older months', () => {
     writeFileSync(STATE, JSON.stringify({ sent: { 'agent-budget:b1:hard:2026-09': 1, 'agent-budget:b1:hard:2026-10': NOW } }))
     checkAgentBudgets(NOW, vi.fn(() => true), STATE)
-    const sent = JSON.parse(readFileSync(STATE, 'utf-8')).sent
+    const sent = JSON.parse(readFileSync(STATE, 'utf-8')).sent as Record<string, number>
     expect(Object.keys(sent)).toEqual(['agent-budget:b1:hard:2026-10'])
   })
 

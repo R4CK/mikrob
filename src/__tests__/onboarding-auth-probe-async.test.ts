@@ -120,7 +120,7 @@ async function call(method = 'GET', path = '/api/onboarding/status') {
     end(b?: string) { out = b ?? '' },
   }
   const url = new URL(`http://localhost${path}`)
-  await tryHandleOnboarding({ req, res, path: url.pathname, method, url } as any)
+  await tryHandleOnboarding({ req, res, path: url.pathname, method, url } as unknown as import('../web/routes/types.js').RouteContext)
   return { status, json: JSON.parse(out) }
 }
 
@@ -134,7 +134,7 @@ async function callWithBody(method: string, path: string, body: unknown) {
     end(b?: string) { out = b ?? '' },
   }
   const url = new URL(`http://localhost${path}`)
-  await tryHandleOnboarding({ req, res, path: url.pathname, method, url } as any)
+  await tryHandleOnboarding({ req, res, path: url.pathname, method, url } as unknown as import('../web/routes/types.js').RouteContext)
   return { status, json: JSON.parse(out) }
 }
 

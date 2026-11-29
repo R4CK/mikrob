@@ -81,7 +81,7 @@ describe('GET /api/schedules: prompts only on request (card 12b0f698)', () => {
   it('withoutPrompt keeps every other field', () => {
     const task = io.listScheduledTasks().find((t) => t.name === 'lista-proba')!
     const slim = routes.withoutPrompt(task)
-    const { prompt: _drop, ...rest } = task
+    const rest = Object.fromEntries(Object.entries(task).filter(([key]) => key !== 'prompt'))
     expect(slim).toEqual({ ...rest, promptLength: task.prompt.length, promptSha256: createHash('sha256').update(task.prompt).digest('hex') })
   })
 })

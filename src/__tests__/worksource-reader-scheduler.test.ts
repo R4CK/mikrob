@@ -44,7 +44,7 @@ describe('the worksource reader treats a scheduler item exactly like any routed 
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim()
         buf = buf.slice(nl + 1)
-        if (line) { try { inbox.push(JSON.parse(line)) } catch { /* framing noise */ } }
+        if (line) { try { inbox.push(JSON.parse(line) as JsonRpc) } catch { /* framing noise */ } }
       }
     })
     const send = (msg: unknown): void => { child?.stdin.write(JSON.stringify(msg) + '\n') }

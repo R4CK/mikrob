@@ -87,7 +87,7 @@ afterAll(() => {
 
 function makeRes() {
   const chunks: Buffer[] = []
-  const res = new Writable({ write(c, _e, cb) { chunks.push(Buffer.from(c)); cb() } }) as any
+  const res = new Writable({ write(c: Buffer, _e, cb) { chunks.push(Buffer.from(c)); cb() } }) as any
   res.statusCode = 200
   res.headers = {} as Record<string, unknown>
   res.setHeader = (k: string, v: unknown) => { res.headers[k.toLowerCase()] = v }
@@ -100,7 +100,7 @@ async function call(handler: typeof tryHandleSkills, method: string, path: strin
   const { res, chunks, done } = makeRes()
   const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { headers: {} })
   const url = new URL('http://localhost' + path)
-  await handler({ req, res, path: url.pathname, method, url, auth } as any)
+  await handler({ req, res, path: url.pathname, method, url, auth } as unknown as import('../web/routes/types.js').RouteContext)
   await done
   return { status: res.statusCode as number, body: Buffer.concat(chunks) }
 }

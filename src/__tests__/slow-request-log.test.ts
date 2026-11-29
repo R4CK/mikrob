@@ -42,7 +42,7 @@ function fakeRes() {
   res.getHeader = (name: string) => res.headers[name]
   res.write = () => true
   res.end = () => { res.writableFinished = true; res.emit('finish'); res.emit('close'); return res }
-  return res
+  return res as unknown as http.ServerResponse
 }
 
 describe('trackSlowRequest: one line when the request took 2 s or more', () => {
@@ -108,7 +108,7 @@ describe('on a real node:http server (card 12b0f698)', () => {
     const got = await new Promise<Buffer>((resolve, reject) => {
       http.get({ host: '127.0.0.1', port, path: '/api/kanban?status=done' }, (res) => {
         const chunks: Buffer[] = []
-        res.on('data', (c) => chunks.push(c)).on('end', () => resolve(Buffer.concat(chunks))).on('error', reject)
+        res.on('data', (c: Buffer) => chunks.push(c)).on('end', () => resolve(Buffer.concat(chunks))).on('error', reject)
       }).on('error', reject)
     })
     await new Promise((r) => setTimeout(r, 20))

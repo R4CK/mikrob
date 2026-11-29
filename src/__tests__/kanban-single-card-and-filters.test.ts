@@ -192,7 +192,7 @@ describe('GET /api/kanban filters: status, ids, fields (card 12b0f698)', () => {
   it('fields narrows every row to the named keys plus id, in the row order', async () => {
     const r = await call('/api/kanban?fields=title,status&status=planned')
     expect(r.body).toEqual([{ id: 'aaaa0001', title: 'Tervezett', status: 'planned' }])
-    expect(Object.keys(r.body[0])).toEqual(['id', 'title', 'status'])
+    expect(Object.keys(r.body[0] as Record<string, unknown>)).toEqual(['id', 'title', 'status'])
     const labels = await call('/api/kanban?fields=labels&ids=aaaa0002')
     expect(labels.body).toEqual([{ id: 'aaaa0002', labels: [expect.objectContaining({ id: 'lbl1' })] }])
   })

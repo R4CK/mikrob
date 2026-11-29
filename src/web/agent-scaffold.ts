@@ -10,7 +10,7 @@ import { atomicWriteFileSync } from './atomic-write.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
-import { agentDir, agentConfigRoot, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny } from './agent-config.js'
+import { agentDir, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny } from './agent-config.js'
 // profileWantsCredentialGate/agentGetsCredentialGate (Koteg 25, #2163's companion gate) NOT
 // adopted -- a new fleet-wide security gate, same standing refusal as the other new opt-in gates
 // in this file (see src/fork-upstream/acknowledged-conflicts.ts, RE-MEASURED 2026-10-17 round).

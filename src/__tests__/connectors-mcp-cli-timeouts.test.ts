@@ -102,7 +102,7 @@ async function call(method: string, path: string, body?: unknown) {
   let out = ''
   const res = { setHeader() {}, writeHead(s: number) { status = s }, end(b?: string) { out = b ?? '' } }
   const url = new URL('http://localhost' + path)
-  await tryHandleConnectors({ req, res, path: url.pathname, method, url } as any)
+  await tryHandleConnectors({ req, res, path: url.pathname, method, url } as unknown as import('../web/routes/types.js').RouteContext)
   return { status, json: out ? JSON.parse(out) : null }
 }
 
