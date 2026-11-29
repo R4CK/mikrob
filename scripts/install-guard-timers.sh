@@ -25,6 +25,10 @@
 #                                      item 6) -- it used to silently sit down for
 #                                      hours with only a quiet dashboard tile to show
 #                                      for it.
+#   mikrob-node-modules-integrity-guard (1 min) : spelling-independent write detector on the live
+#                                      clone's node_modules (card ddea2bb5, f39ce778 decision
+#                                      40112's "layer 2") -- alerts (inter-agent + direct Bot API)
+#                                      on an unsanctioned change, never auto-repairs.
 #   mikrob-build-freshness-guard (5 min) : alert (direct Bot API) when dist/ falls
 #                                      behind a landed src/ change (card 77075367) --
 #                                      a gated security fix sat inactive for ~1h with
@@ -166,6 +170,13 @@ write_timer   ollama-down-guard "Run the MikroB Ollama-down guard every 5 minute
 write_service build-freshness-guard "MikroB build-freshness guard (dist/ vs landed src/ -> alert on stale build)" build-freshness-guard.sh journal
 write_timer   build-freshness-guard "Run the MikroB build-freshness guard every 5 minutes"                                     90s  5min
 
+# Card ddea2bb5 (f39ce778 decision 40112, "layer 2"): spelling-independent, so the cadence just
+# needs to beat how long an interrupted npm ci leaves node_modules half-wiped before anyone
+# notices -- 60s matches disk-space-guard's own cadence for the same reason (a wedge that matters
+# in minutes, not hours).
+write_service node-modules-integrity-guard "MikroB node_modules integrity guard (spelling-independent write detector on the live clone)" node-modules-integrity-guard.sh journal
+write_timer   node-modules-integrity-guard "Run the MikroB node_modules integrity guard every minute"                                     90s  60s
+
 # Card edd8b398 (load-brake phase 19f3bbb5, Feladat 1's systemd wiring): a load spike needs a much
 # faster cadence than the other guards above, so it gets its own tighter timer. The script lives in
 # store/ (with the rest of the load-guard family), not scripts/ like the others -- write_service
@@ -198,7 +209,7 @@ echo "Rendered guard-timer units for MAIN_AGENT_ID=$MAIN_AGENT_ID into $UNIT_DIR
 # user session exists. Never hard-fail the caller (install-linux.sh) over this.
 if pidof systemd >/dev/null 2>&1 && "$SYSTEMCTL_BIN" --user status >/dev/null 2>&1; then
   "$SYSTEMCTL_BIN" --user daemon-reload || true
-  for t in channel-watchdog stuck-modal-guard disk-space-guard token-health-guard load-guard ollama-down-guard build-freshness-guard boot-reconcile; do
+  for t in channel-watchdog stuck-modal-guard disk-space-guard token-health-guard load-guard ollama-down-guard build-freshness-guard node-modules-integrity-guard boot-reconcile; do
     "$SYSTEMCTL_BIN" --user enable --now "${MAIN_AGENT_ID}-${t}.timer" || echo "  warn: could not enable ${MAIN_AGENT_ID}-${t}.timer"
   done
   # Card 5cb861e6 Cybersec NO-GO (F1, comment 26900): the tick makes real Gemini calls, and a

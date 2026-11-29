@@ -16,6 +16,11 @@ cd "$INSTALL_DIR"
 # for the identical symlink-vs-npm-ci decision. Overridable so a test can point it at a scratch
 # fixture without touching $INSTALL_DIR itself.
 NODE_MODULES_STALE_CHECK_PY="${NODE_MODULES_STALE_CHECK_PY:-$INSTALL_DIR/store/node-modules-stale-check.py}"
+# Card ddea2bb5: sanction every node_modules write this run might make for
+# scripts/node-modules-integrity-guard.sh, unconditionally and up front -- cheaper and lower
+# blast-radius on this already-sensitive script than tracking each individual npm ci call site
+# below. Never fails the run (best-effort touch only).
+touch "$INSTALL_DIR/store/.node-modules-sanctioned-write" 2>/dev/null || true
 # ── Language (saved by installer, falls back to HU) ──────────────────────────
 MARVEEN_LANG="$(cat "${INSTALL_DIR}/.lang" 2>/dev/null || echo hu)"
 export MARVEEN_LANG

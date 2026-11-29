@@ -36221,3 +36221,57 @@ outbound messaging surface).
 (`https://github.com/Szotasz/marveen` remote `upstream`, `scripts/recipient-ledger.mjs`,
 `scripts/email-send-gate.mjs`); fork files `scripts/hooks/email-approval-gate.py`,
 `scripts/hooks/outgoing-copy-gate.py`.
+
+## 2026-11-29 -- Kártya ddea2bb5: spelling-independens node_modules-ír-detektor (f39ce778 döntés 40112, "2. réteg")
+
+A f39ce778-on három kör (CYBERSEC 40090, 40091, 40108) mindig TALÁLT egy új írás-alakot, amit
+`npm-protect-guard.py` (sima Bash-parancs-regex) nem ismert fel: `bash -c` belső idézettel,
+heredoc, `bun`, csali `cd`-lánc, nem-Bash-eszközön át futó hívás. MikroB döntése (40112): a guard
+marad 1. rétegnek, de egy MÁSODIK, a parancs ALAKJÁTÓL FÜGGETLEN réteg kell, ami az EREDMÉNYT
+nézi, nem a parancsot.
+
+MECHANIZMUS-VÁLASZTÁS (GitHub-first, a kártya saját kérése): `inotify-tools` (inotifywait) olcsóbb
+lenne mint az időzített mintavétel, de nincs telepítve ezen a hoszton, és a telepítés root-lépés
+(apt-get), ami Peti jóváhagyását igényli (DevO saját infra-korlátja). Az időzített-mintavétel
+mechanizmus NEM igényel új csomagot, és pontosan a már élő guard-család (disk-space-guard,
+ollama-down-guard, build-freshness-guard) mintáját követi -- ugyanaz az `alert_owner` minta, ugyanaz
+a cooldown-bélyeg konvenció, ugyanaz a `scripts/install-guard-timers.sh` telepítési út. Ha az
+inotify-tools jóváhagyásra kerül, ennek a szkriptnek a pillanatkép/összehasonlítás-magja
+változatlanul újrahasználható egy inotifywait-hurok mögött -- ez egy KÖVETKEZŐ kártya, nem blokkolja
+ezt.
+
+MIT NÉZ (3 független jel, bármelyik eltérés riaszt):
+1. a `node_modules` KÖZVETLEN gyermekeinek halmaza (`name inode mtime`, nem rekurzív -- olcsó,
+   296 bejegyzés az élő telepítésen).
+2. a csomagkezelő állapotfájlja (pnpm `.modules.yaml` VAGY npm `.package-lock.json`, amelyik létezik).
+3. egy `better-sqlite3` füst-teszt (`new Database(':memory:')` + egy `SELECT 1`) -- ez a 2026-11-15
+   incidens KONKRÉT tünete, nem csak a fájlrendszer-állapot egy közvetett jele.
+
+SZANKCIONÁLT ÚT (3. követelmény): `store/.node-modules-sanctioned-write` jelölőfájl, legfeljebb
+`SANCTION_WINDOW_SEC` (30 perc) régi. Két író: `update.sh` (a saját eleje, feltétel nélkül, minden
+futáson -- alacsonyabb kockázat mint minden egyes `npm ci` hívási helyét külön követni egy már
+érzékeny szkriptben) és `scripts/sanction-node-modules-write.sh` (tudatos, kézi futás egy
+`MARVEEN_ALLOW_NPM_WRITE=1 npm ci` ELŐTT a fő klónban). A két guard (npm-protect-guard.py és ez)
+SZÁNDÉKOSAN független: az egyik módosítása sosem néma módosítása a másiknak. A jelölő FELHASZNÁLÁS
+UTÁN törlődik (nem marad nyitott ablak egy második, szankcionálatlan változásra ugyanabban az
+időablakban).
+
+RIASZTÁS: kettő, egymástól független (`scripts/agent-msg.sh` MikroB-nak, direkt Bot API Peti-nek,
+ugyanaz a minta mint `ollama-down-guard.sh`/`build-freshness-guard.sh`), cooldown-bélyeggel (1 óra)
+"egyszer-incidensenkét" jellegűen -- a bélyeg törlődik, amint az állapot megint egyezik a
+baseline-nal (vagy egy szankcionált újra-baseline-olás törli).
+
+TESZT (`scripts/__tests__/node-modules-integrity-guard.test.sh`, 18/18 zöld, mutáció-tesztelve):
+a `marker_is_fresh` kikapcsolása, a sqlite-ellenőrzés kivétele az egyezés-feltételből, és a jelölő
+nem-törlése mind PONTOSAN a hozzájuk tartozó eseteket viszi pirosra, semmi mást. A (j) eset VALÓDI
+`bash -c`, heredoc és `bun` paranccsal (nem csak `mkdir -p` proxyval) bizonyítja az
+alak-függetlenséget -- mind a három alak ugyanúgy riaszt, mert a detektor az EREDMÉNYT nézi.
+
+NYITOTT, EXPLICIT (nem ez a kártya dönt róluk): az inotify-tools-alapú, valós idejű változat (ha
+Peti jóváhagyja a telepítést); a csomagkezelő-állapotfájl listája bővíthető (pl. yarn saját
+state-fájlja, ha a fleet valaha yarn-ra vált).
+
+**Ki döntött:** fullstack, gate: QA + Cybersec + Cybered.
+**Hivatkozás:** kártya ddea2bb5; `scripts/node-modules-integrity-guard.sh`,
+`scripts/sanction-node-modules-write.sh`, `scripts/__tests__/node-modules-integrity-guard.test.sh`,
+`scripts/install-guard-timers.sh`, `update.sh`; f39ce778 MikroB döntés 40112.
