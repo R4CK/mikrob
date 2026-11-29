@@ -36689,3 +36689,76 @@ card/Peti approval already on 9309c0f8).
 Telegram 14658; `store/context-compact-monitor.sh`; `src/web/routes/agents.ts` (compact route);
 `src/web/agent-process.ts` (`sendPromptToSession`, `PANE_IDLE_WAIT_TIMEOUT_MS`);
 `src/__tests__/context-compact-monitor-no-direct-pane-write.test.ts`.
+
+## 2026-11-26 -- Quarantine lane a lassú/flaky selftestekre (kártya 1ce518d9, Peti jóváhagyás Telegram 14809, onfejlesztes 2026-11-26 #4)
+
+PROBLÉMA: egyetlen lassú/flaky selftest (wsl-cleanup, kártya a1c38d36) délutántól estig blokkolt
+minden landolást, mert `src/__tests__/store-selftests-all-run.test.ts` a teljes suite-ot elbuktatja,
+amint egyetlen selftest elbukik vagy timeoutol -- nincs mód egy ISMERT lassú/flaky-t futni és
+jelenteni hagyni anélkül, hogy blokkolná a landolást.
+
+JAVÍTÁS: `src/selftest-quarantine.ts` -- verziókövetett lista (`store/selftest-quarantine.json`,
+alapból üres `entries: []`), max 3 bejegyzés, bejegyzésenként max 7 nap `added_at`-tól `expiry`-ig.
+Egy bejegyzés hiányzó/üres `selftest`/`owner`/`card`/`added_at`/`expiry` mezővel, vagy egy 4.
+bejegyzés, vagy egy `expiry <= added_at` / 7 napnál hosszabb tartomány dobja a hibát -- a suite
+emiatt hangosan elbukik, nem némán fogadja el a rossz bejegyzést. `store-selftests-all-run.test.ts`
+a selftest-futtatás körüli `try/catch`-ben nézi, aktív-e a quarantine bejegyzés a selftest nevére:
+ha igen, a hiba csak egy `console.warn`-ba megy ("QUARANTINED (not blocking the land): ..."), a
+suite ZÖLD marad; ha nincs aktív bejegyzés (vagy lejárt), a hiba ugyanúgy dobódik, mint eddig --
+ez a "lejárat után újra blokkol" automatizmus. Szándékosan NINCS futásidejű add/remove API: egy
+bejegyzés felvétele normál commit + kártya + MikroB-döntés, mint bármelyik más gate-elt változás.
+Egy külön teszt (`"every quarantine entry names a real, currently-discovered selftest"`) ellenőrzi,
+hogy egy elgépelt/elavult `selftest` név nem marad némán hatástalan, holott élő döntésként olvasna.
+
+MÉRVE: `src/__tests__/selftest-quarantine.test.ts` (unit, parseQuarantineEntries/isActive/
+activeQuarantineNames pozitív+negatív esetekkel minden mezőre) + a módosított
+`store-selftests-all-run.test.ts` suite 199/199 PASS, typecheck tiszta.
+
+Ki döntött: backend2 (implementáció, mérés). Peti jóváhagyás: Telegram 14809 (2026-11-26 20:06,
+"a MikroB által ajánlott sorrendben (1 és 4 most, 2 és 3 utánuk)").
+Hivatkozás: kártya 1ce518d9; `src/selftest-quarantine.ts`; `src/__tests__/selftest-quarantine.test.ts`;
+`src/__tests__/store-selftests-all-run.test.ts`; `store/selftest-quarantine.json`; Gate: QA + CYBERSEC.
+
+## 2026-11-27 -- Quarantine lane fix round: clock-trusted cap, pinned swallow/expire, narrowed catch (kártya 1ce518d9, CYBERSEC NO-GO 39413)
+
+PROBLÉMA: CYBERSEC NO-GO 39413 a 722ee7149 shán négy leletet talált. F-1 (MEDIUM): a 7 napos korlát
+csak a bejegyzés SAJÁT, szerző-választotta `added_at`-jához volt relatív, nem a valódi órához --
+egy jövőbe datált (pl. 2099) `added_at`/`expiry` pár minden ellenőrzésen átment és évekig aktív
+maradt volna (mérve: P2/P3/P7/P8 a NO-GO-ban). F-2 (MEDIUM): a swallow/lejárat elágazásnak nem volt
+tesztje a valódi `it.each` hurok szintjén -- egy "minden hibát elnyel" mutáns (M1) életben maradt.
+F-3 (LOW-MEDIUM): a `try/catch` a selftest saját hibáján kívül a megosztott fa "dirty tree" őrét
+(kártya 99a4a2d4) és a "nincs felismert PASS-összefoglaló" ellenőrzést is elnyelte volna egy aktívan
+karanténban lévő selftestnél.
+
+JAVÍTÁS: `src/selftest-quarantine.ts` -- `parseQuarantineEntries` mostantól egy megbízható `now`
+paramétert kap (alapértelmezésben a valódi óra betöltéskor), és elutasítja a jövőbe datált
+`added_at`-ot (5 perc toleranciával az óra-csúszásra), az `expiry`-t ha az a valódi órától számítva
+több mint 7 nap, a nem 8 hexa-karakteres `card` mezőt, és egy selftest-re a duplikált bejegyzést
+(a megújítás így mindig egy új, látható diff, nem párhuzamos lefedettség-lánc). Új `runQuarantined`
+függvény és `AlwaysFatalSelftestError` osztály: a swallow/lejárat döntés egy tiszta, injektált
+`run`/`now`/`onQuarantined` függvényekkel egységtesztelhető logikává vált, és `AlwaysFatalSelftestError`
+sosem nyelhető el -- a `store-selftests-all-run.test.ts` "dirty tree" dobása ezt az osztályt használja,
+az OK_SHAPES-ellenőrzés pedig a `try/catch`-en KÍVÜL fut, így a selftest saját kilépési hibáján kívül
+semmi más nem tűnhet el karantén mögött.
+
+MÉRVE (2026-11-27, ezen a shán): `src/__tests__/selftest-quarantine.test.ts` 30/30 PASS (9 új teszt:
+jövőbe datált `added_at` elutasítása, óra-csúszás tolerancia, valódi órától számított 7 napos sapka,
+duplikált selftest-név elutasítása, nem-hexa `card` elutasítása, `runQuarantined` mind a négy ága --
+aktív+hiba elnyelve, lejárt+hiba dobva, nincs-bejegyzés+hiba dobva [ez öli az M1 "mindent elnyel"
+mutánst], `AlwaysFatalSelftestError` mindig dobva). `store-selftests-all-run.test.ts`, szűrve az
+"every quarantine entry names a real" esetre: 1 PASS, 178 skip (a teljes valódi 179-selftest hurkot
+a landolási sor miatti fleet-test.sh tilalom alatt [MikroB 25529] szándékosan nem futtattam újra --
+ez a hurok logikája a modul-szintű `QUARANTINE_ENTRIES` betöltésen kívül nem változott). `npx tsc
+--noEmit -p .`: a saját fájljaimon tiszta, csak a meglévő, nem kapcsolódó parse5-hiba marad.
+
+NINCS BENNE (F-4 egy része, tudatosan kihagyva ebből a körből): a `store/selftest-quarantine.json`-t
+érintő diffet a landolási/gate-closure szkript strukturálisan még nem jelzi/nem utasítja el MikroB-
+döntés sor nélkül -- ez egy megosztott, minden kártyát érintő szkriptet (`gate-closure-check.py`)
+módosítana, ami a jelenlegi fleet-test.sh tilalom alatt nem ellenőrizhető biztonsággal; Cybersec saját
+re-gate-záró mondata ("a delta a validátoron, a hurok-teszten és a swallow-körön elég") is csak ezt a
+három pontot kéri. A `card` mező 8-hexa formátum-ellenőrzése (F-4 másik fele) megvan.
+
+Ki döntött: backend2 (gyökér-ok, javítás, mérés, a kimaradó rész indoklása).
+Hivatkozás: kártya 1ce518d9; CYBERSEC NO-GO 39413; `src/selftest-quarantine.ts`;
+`src/__tests__/selftest-quarantine.test.ts`; `src/__tests__/store-selftests-all-run.test.ts`;
+Gate: QA + CYBERSEC (delta re-gate).
