@@ -391,6 +391,99 @@ describe('verifyCardLanding (real git, no mocks)', () => {
     if (!verdict.ok) expect(verdict.reason).toMatch(/first-parent/)
   })
 
+  // --- CYBERSEC NO-GO 40015 / CYBERED NO-GO 40020 (F-1/B-1 MEDIUM, card c9404974) -----------------
+
+  it('B-1 repro: a tag AND a branch named "origin/<branch>", with origin/HEAD deleted, cannot make a forged merge verify', async () => {
+    // The exact H0/H1/H1b probe both gates ran: delete origin/HEAD (defaultBranch() falls back
+    // to the configured name "develop"), then build a merge commit F that was NEVER pushed --
+    // first parent = the real origin/develop tip, second parent = a commit that never reached
+    // origin, message naming a victim card -- and give F's sha a TAG and a local BRANCH both
+    // named literally "origin/develop". Before the fix, isOnFirstParentLine() asked git to
+    // resolve the bare string "origin/develop", and git's own short-name resolution order
+    // (refs/, refs/tags/, refs/heads/, THEN refs/remotes/) hands back the tag/branch, not the
+    // real remote-tracking ref -- so F reads as being ON the real mainline.
+    process.env.MARVEEN_MAIN = workPath
+    const { verifyCardLanding } = await importFresh()
+
+    const realTip = git(workPath, ['rev-parse', 'develop'])
+    // A commit that is real and resolvable, but was never pushed to origin.
+    git(workPath, ['checkout', '-q', '-b', 'never-pushed'])
+    const neverPushed = commitFile(workPath, 'np.txt', 'x', 'never reaches origin')
+    git(workPath, ['checkout', '-q', 'develop'])
+
+    // Build the forged merge F directly (commit-tree, no checkout needed): first parent the
+    // real tip, second parent the never-pushed commit, message naming the victim.
+    const treeSha = git(workPath, ['rev-parse', `${realTip}^{tree}`])
+    const forged = git(workPath, [
+      'commit-tree', treeSha, '-p', realTip, '-p', neverPushed,
+      '-m', 'x eeeeeeee never landed',
+    ])
+
+    // F is genuinely not reachable from origin yet.
+    git(workPath, ['fetch', '-q', 'origin', 'develop'])
+    expect(() => git(workPath, ['merge-base', '--is-ancestor', forged, 'origin/develop'])).toThrow()
+
+    // H1/H1b: delete origin/HEAD, then create BOTH a tag and a local branch named
+    // "origin/develop" pointing at the forgery.
+    git(workPath, ['remote', 'set-head', 'origin', '-d'])
+    git(workPath, ['tag', 'origin/develop', forged])
+    git(workPath, ['branch', 'origin/develop', forged])
+
+    const verdict = await verifyCardLanding('marveen', 'eeeeeeee', neverPushed, forged)
+    expect(verdict.ok).toBe(false)
+
+    git(workPath, ['branch', '-D', 'origin/develop'])
+    git(workPath, ['tag', '-d', 'origin/develop'])
+    git(workPath, ['remote', 'set-head', 'origin', 'develop'])
+  })
+
+  it('B-1/H2 repro: a tag named "origin/<branch>" with origin/HEAD intact must not wedge a LEGITIMATE landing', async () => {
+    // Cybered's H2: `symbolic-ref --short refs/remotes/origin/HEAD` returns the SHORTEST
+    // unambiguous name -- once a tag also exists called "origin/develop", "origin/develop" is no
+    // longer unique, so git lengthens the short form (e.g. "remotes/origin/develop") to stay
+    // unambiguous. The old `.replace(/^origin\//, '')` then does not match, "branch" becomes the
+    // garbage ref name itself, and `git fetch origin remotes/origin/develop` fails for every
+    // landing, forging or not -- a board-wide denial of service from one local tag.
+    process.env.MARVEEN_MAIN = workPath
+    git(workPath, ['tag', 'origin/develop', 'develop'])
+    const { verifyCardLanding } = await importFresh()
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const verdict = await verifyCardLanding('marveen', 'c1111111', workSha, mergeSha)
+    expect(verdict.ok).toBe(true)
+    git(workPath, ['tag', '-d', 'origin/develop'])
+  })
+
+  // --- CYBERSEC NO-GO 40015 (F-3) / CYBERED NO-GO 40020 (LOW-1): rev-list output cap ------------
+
+  it('F-3 repro: a first-parent chain long enough to exceed the default 1 MiB execFile cap still verifies a legit landing', async () => {
+    // Built with `git fast-import`, not one `git commit-tree` call per commit -- 27000 commits
+    // one at a time would make this single test take the better part of a minute; fast-import
+    // does the same real objects in well under two seconds.
+    process.env.MARVEEN_MAIN = workPath
+    const N = 27000
+    const currentTip = git(workPath, ['rev-parse', 'develop'])
+    const lines: string[] = ['blob', 'mark :1', 'data 2', 'x']
+    for (let i = 0; i < N; i++) {
+      lines.push('commit refs/heads/develop')
+      lines.push(`mark :${i + 2}`)
+      lines.push('committer t <t@e.com> 0 +0000')
+      const msg = `pad ${i}`
+      lines.push(`data ${msg.length}`)
+      lines.push(msg)
+      lines.push(i === 0 ? `from ${currentTip}` : `from :${i + 1}`)
+      if (i === 0) lines.push('M 100644 :1 pad.txt')
+    }
+    execFileSync('git', ['-C', workPath, 'fast-import', '--quiet'], { input: lines.join('\n') + '\n' })
+    git(workPath, ['checkout', '-q', 'develop'])
+    git(workPath, ['reset', '-q', '--hard', 'develop'])
+    git(workPath, ['push', '-q', 'origin', 'develop'])
+
+    const { verifyCardLanding } = await importFresh()
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const verdict = await verifyCardLanding('marveen', 'c1111111', workSha, mergeSha)
+    expect(verdict.ok).toBe(true)
+  }, 30_000)
+
   it('CYBERSEC2 F7: an agent-mode merge carrying a "Cards:" trailer is bound by it (marveen-land.sh agent-mode shape)', async () => {
     // Agent-mode branches ("agent/<agent>/work") carry no card id in the branch name itself --
     // the F7 fix has marveen-land.sh write a "Cards: <id> <id>" trailer into the merge message it

@@ -84,15 +84,38 @@ export function knownRepos(): string[] {
   return ['marveen', 'mopsion']
 }
 
+// CYBERSEC NO-GO 40015 / CYBERED NO-GO 40020 (card c9404974, F-1/B-1): rev-list on a long
+// first-parent line can exceed Node's execFile default 1 MiB stdout cap (measured: ~27000
+// first-parent commits -> the overflow throws, isOnFirstParentLine's catch returns false, and a
+// perfectly legit landing reads as refused). marveen's own history is nowhere near that today
+// (3783 first-parent commits measured), but the failure direction under LANDING_GUARD=enforce
+// would be silent and fleet-wide. An explicit, generous cap (64 MiB) removes the dependency on
+// Node's default without changing anything else about how any call here behaves.
+const GIT_MAX_BUFFER = 64 * 1024 * 1024
+
 async function git(repoPath: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-C', repoPath, ...args], { timeout: gitTimeoutMs() })
+  const { stdout } = await execFileAsync('git', ['-C', repoPath, ...args], {
+    timeout: gitTimeoutMs(),
+    maxBuffer: GIT_MAX_BUFFER,
+  })
   return stdout.trim()
 }
 
+// CYBERSEC NO-GO 40015 (F-3) / CYBERED NO-GO 40020 (H2): `symbolic-ref --short` asks git to
+// print the SHORTEST ref name that still resolves unambiguously -- if a tag or local branch is
+// ALSO named "origin/<branch>", git's own disambiguation logic lengthens the short form (e.g.
+// "remotes/origin/develop" instead of "origin/develop") to stay unique, which `.replace(/^origin
+// \//, '')` then fails to strip, returning the garbage ref name itself as the "branch". Every
+// landing then refuses with "could not fetch origin/remotes/origin/develop" -- a board-wide
+// denial-of-service from one locally created tag, no push or shared-clone write needed. Reading
+// the FULL ref (no --short) instead of the shortened form and stripping a known, literal prefix
+// is immune to this: git never shortens or disambiguates an UNABBREVIATED symbolic-ref read, so
+// no tag or branch anywhere can change what this call returns.
 async function defaultBranch(repoPath: string, fallback: string): Promise<string> {
+  const prefix = 'refs/remotes/origin/'
   try {
-    const ref = await git(repoPath, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
-    return ref.replace(/^origin\//, '') || fallback
+    const ref = await git(repoPath, ['symbolic-ref', 'refs/remotes/origin/HEAD'])
+    return ref.startsWith(prefix) ? ref.slice(prefix.length) : fallback
   } catch {
     return fallback
   }
@@ -243,7 +266,16 @@ export async function verifyCardLanding(
   const resolvedWork = await resolveCommit(cfg.path, workSha)
   if (!resolvedWork) return { ok: false, reason: 'work_sha is not a real full-sha commit object' }
 
-  if (!(await isOnFirstParentLine(cfg.path, resolvedMerge, `origin/${branch}`))) {
+  // CYBERSEC NO-GO 40015 / CYBERED NO-GO 40020 (F-1/B-1, MEDIUM, blocking): a short ref like
+  // "origin/develop" is resolved by git against refs/, then refs/tags/, then refs/heads/, and
+  // only AFTER that against refs/remotes/ -- so a local tag or branch named "origin/develop"
+  // wins over the real remote-tracking ref of the same short name. Measured by both gates: with
+  // origin/HEAD deleted (falling back to the configured default branch name) and a tag or branch
+  // called "origin/<branch>" pointing at a forged merge, the short name resolved to the FORGERY,
+  // not to the actual remote-tracking ref, and the forged landing verified. The fully qualified
+  // `refs/remotes/origin/<branch>` is looked up directly with no shortname resolution at all, so
+  // no tag or branch anywhere in the repo can shift what this call sees.
+  if (!(await isOnFirstParentLine(cfg.path, resolvedMerge, `refs/remotes/origin/${branch}`))) {
     return {
       ok: false,
       reason: `merge_sha is not on origin/${branch}'s first-parent line (not a top-level landing merge)`,
