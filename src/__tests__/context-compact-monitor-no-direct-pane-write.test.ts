@@ -63,3 +63,39 @@ describe('context-compact-monitor.sh never writes into a pane directly (card 9cf
     expect(code).toContain('COOLDOWN')
   })
 })
+
+// Card 9309c0f8 (Prompty's 41-70%-of-turns-above-200k measurement): the compact POST used a 15s
+// client timeout (-m 15) against a route whose own server-side wait-for-idle-pane budget is 12s
+// (PANE_IDLE_WAIT_TIMEOUT_MS, agent-process.ts) plus lock-queue/overhead on top -- MEASURED from
+// context-compact-monitor.log: 468 of 667 historical SKIPs are curl exit 28, every single one at
+// exactly the 15000ms ceiling, across every agent. Raised to 60s, matching the budget this same
+// script already gives the token-usage/collect call just above it.
+describe('context-compact-monitor.sh gives the compact POST enough client-side budget (card 9309c0f8)', () => {
+  // Isolate the exact curl invocation that hits the compact endpoint, not the OTHER -m 15 calls
+  // in this file (the agents-list read and the MikroB alert) -- those are fast reads/writes with
+  // no pane-idle-wait behind them and are correctly left at 15s.
+  const compactCallBlock = (() => {
+    const idx = code.indexOf('/api/agents/${agent}/compact')
+    expect(idx, 'could not find the compact POST call to isolate it').toBeGreaterThan(-1)
+    // The curl invocation starts a line or two above the URL (resp="$(curl ... \<newline> -H ...)")
+    return code.slice(Math.max(0, idx - 200), idx + 50)
+  })()
+
+  it('the compact POST curl call budgets at least 60s, not the old insufficient 15s', () => {
+    expect(compactCallBlock, `expected '-m 60' near the compact call, got: ${compactCallBlock}`).toMatch(/-m 60\b/)
+    expect(compactCallBlock).not.toMatch(/-m 15\b/)
+  })
+
+  it('the OTHER curl calls in this script (fast reads/writes, no pane-idle-wait) are unchanged at -m 15', () => {
+    // Negative control: proves the fix is scoped to the one slow call, not a blanket timeout bump.
+    const agentsListIdx = code.indexOf('/api/agents"')
+    const agentsListBlock = code.slice(Math.max(0, agentsListIdx - 100), agentsListIdx)
+    expect(agentsListBlock).toMatch(/-m 15\b/)
+  })
+
+  it('the token-usage/collect call keeps its own pre-existing -m 60 (precedent this fix follows)', () => {
+    const idx = code.indexOf('token-usage/collect')
+    const block = code.slice(Math.max(0, idx - 100), idx)
+    expect(block).toMatch(/-m 60\b/)
+  })
+})
