@@ -36220,3 +36220,38 @@ gate-ra bocsátás állapotát rögzíti, nem a végleges landolást.
 (trust-boundary klauzula: auth, sender-gate, mail-gate, egress érintve a batch-ben).
 
 **Hivatkozás:** kártya 1535f7f9 (FÁZIS e5c46e87), Gate-SHA 860a5b1c4ac5a5cd8f4a30716af34791773debfa.
+
+## 2026-11-29 -- CYBERED NO-GO javítva: 93 elveszett send-invocation-case visszapótolva, union-zárral pinnelve (kártya 1535f7f9)
+
+**Döntés:** CYBERED NO-GO 40064 (Gate-SHA dbc3fec39) egy blokkoló tételt talált: a `scripts/hooks/send-invocation-cases.json`
+fájlon a develop-resync merge (a29537616) kézi konfliktus-feloldása a develop oldalát vette át
+teljesen, a kártya saját 352 esetéből 93-at (75 expected-true send-alakzat, 18 expected-false
+FLEETTOFLAG1025 kontroll) szó nélkül elvesztve. A `send-invocation-conformance.test.ts` forEach-es
+iterációja ezt nem buktatta el -- kevesebb teszt futott, nem egy piros --, és a fájl meglévő
+nem-vacuis ellenőrzése (`cases.length >= 20`) jóval a valódi szint alatt volt.
+
+Javítás: a fájl a develop struktúrája/`_comment`-je (frissebb, az INTERAGENTHOMOGLIF923 kapu
+befogadását is dokumentálja) plusz a teljes eset-unió (= a kártya saját 352 esete, sorrend-
+megtartóan, a develop 259 esete ugyanabban a relatív sorrendben bennük van) plusz a known_agents/
+known_agents_comment mezők. A fájl nettó patch-e develop-hez képest mostantól 473 sor, nem 2.
+Egy új, alsó-korlátos assert is bekerült a tesztbe (`cases.length >= 352`, `known_agents.length
+>= 5`), hogy egy jövőbeli csendes eset-vesztés piros tesztet adjon, ne csak kisebb suite-ot.
+
+**Miért:** a kódminőségi 7. elv (eltűnő/gyengülő teszt = FAIL) szerint az elveszett 93 eset
+lefedettség-vesztés volt, nem viselkedés-vesztés (a kódon a 352 eset mind lefutott volna), de ez
+pont a `guards-that-pin-behaviour` skill vacuis-guard osztálya: a guard futott, zölden, és mégsem
+pinnelt semmit.
+
+**Ellenőrzés:** mutáció mindkét irányban -- egy visszapótolt eset törlése az új korlát-assertet
+pirosra vitte (351 < 352); a `known_agents` kiürítése 17 meglévő per-eset assertet pirosra vitt
+(ez már a javítás előtt is így volt). Helyreállítva: `send-invocation-conformance.test.ts` 356/356
+zöld (355 eset-teszt + 1 új korlát-assert). `tsc --noEmit` tiszta. lint-ratchet változatlan, javult
+alapvonalon (15/15, 176/177, 82/84). Nincs fleet-test.sh futás -- delta re-gate (Peti 13846), csak
+ez a 2 fájl érintett.
+
+**Ki döntött:** backend2 (gyökér-ok vizsgálat + javítás), gate: delta re-gate CYBERED-től (+ QA/
+CYBERSEC carry-forward a dbc3fec39-en adott verdiktjeikből, mivel ez a delta sem trust-boundary
+fájlt, sem az ő korábbi gate-elésük területét nem érinti).
+
+**Hivatkozás:** kártya 1535f7f9 (FÁZIS e5c46e87), CYBERED NO-GO 40064, Gate-SHA
+1c8d6d1e9d50c81dade027ad5a18dc36098ee6c7.
