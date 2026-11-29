@@ -5,7 +5,8 @@ import { exportFleet, importFleet, MIN_VAULT_PASSWORD_LEN, UserFacingError, type
 import { findConsumableApproval, consumeApproval, findPendingApproval } from '../../db.js'
 import { createAndNotifyApproval } from './approvals.js'
 import { agentKeyToAgentId } from '../auth-device-keys.js'
-import { rejectIfNotHumanAuth } from './auth.js'
+import { serializeSkillsDir } from '../skills-dir-queue.js'
+import { mayIssueCredentials, OWNER_SESSION_REQUIRED, rejectIfNotHumanAuth } from './auth.js'
 import type { RouteContext } from './types.js'
 
 // Card 68254bd7 (RedHat NO-GO 14837, MikroB decision 14841): the 'session'/'device' kind-check
@@ -58,6 +59,14 @@ export function fleetImportApprovalDescription(bodyBytes: number, allowRiskyFiel
   return `${base} INCLUDING risky fields: toolDeny, securityProfile, capabilities, customProvider, settings.hooks.`
 }
 
+// FLEETIMPORTGATE1022: two of these calls take the owner's session (mayIssueCredentials, the
+// predicate that guards issuing credentials), because the fleet's one shared token reaches
+// them from every agent. An export with a vault password hands out the vault's master key and
+// every secret, encrypted with a password the caller chose. An applied import overwrites
+// store/autonomy-config.json (an agent could raise email_send to 3 and switch the mail approval
+// gate off), the agents' settings and the global skills. The plain export (no secrets) and
+// the dry run (writes nothing) stay on the token.
+
 export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method } = ctx
 
@@ -85,8 +94,13 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `X-Vault-Password must be at least ${MIN_VAULT_PASSWORD_LEN} characters.` }, 400)
       return true
     }
+    if (vaultPassword && !mayIssueCredentials(ctx.auth, req)) {
+      json(res, OWNER_SESSION_REQUIRED, 403)
+      return true
+    }
     try {
-      const exported: ExportedFleet = exportFleet({ vaultPassword: vaultPassword || undefined })
+      // The export reads skill directories; it waits for an assign's copy still running.
+      const exported: ExportedFleet = await serializeSkillsDir(() => exportFleet({ vaultPassword: vaultPassword || undefined }))
       const buf = Buffer.from(exported.data)
       res.writeHead(200, {
         'Content-Type': 'application/json',
@@ -136,6 +150,8 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
     // human, but an agent:<id> device key (card 9655494c) resolves to the same shape -- unlike
     // the export gate just above in this file (which already excludes it via isHumanDevice),
     // this one did not. rejectIfNotHumanAuth is the shared predicate for the same exclusion.
+    // (card 1535f7f9 develop-sync: HEAD's own `kind !== 'session' && kind !== 'device'` check
+    // was the vulnerable version this CYBERED finding describes -- not adopted.)
     if (apply && rejectIfNotHumanAuth(ctx)) return true
 
     // M1: check vault password length for import side too
@@ -202,7 +218,8 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
 
     // importFleet handles JSON parse (and encrypted blob detection) internally
     try {
-      const result = importFleet(rawBody, { vaultPassword: vaultPassword || undefined, apply, allowRiskyFields })
+      // The import writes skill directories; it waits for an export's zip or an assign's copy still running.
+      const result = await serializeSkillsDir(() => importFleet(rawBody, { vaultPassword: vaultPassword || undefined, apply, allowRiskyFields }))
       if ('dryRun' in result && result.errors.length > 0) {
         json(res, result, 400)
       } else {
