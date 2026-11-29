@@ -36178,3 +36178,77 @@ MikroB-nak nem volt szüksége külön dispatch-re (önjáró felvétel, kártya
 rám volt kiosztva).
 **Hivatkozás:** kártya 562698d4 komment 38028 (CYBERSEC GO, LOW-1/LOW-2/LOW-3); kártya c16cd98e
 (LOW-1 tényleges javítása); kártya e7e2d224.
+
+## 2026-11-29 -- Kártya f3ecb2a7: mail-gate LOW maradékok Koteg 23a után (bb562959 follow-up)
+
+**L1 (Cybersec 28430, Cybered azonos gyökér) -- JAVÍTVA:** `_EMAIL_SAFE_TOOL_RE` (három helyen:
+`scripts/hooks/outgoing-copy-gate.py`, `scripts/hooks/email-approval-gate.py`,
+`scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py` ugyanezt a regexet importálja
+az `outgoing-copy-gate.py`-ból, tehát azzal együtt javítva) a biztonságos verb-egyezést
+SUBSTRING-alapon végezte: a verb elé engedett prefix-osztály (`[A-Za-z0-9_-]*`, illetve a másik
+két fájlban `[A-Za-z0-9]*[-_]?`) nem követelt határolót a verb előtt, ezért egy sima angol szó,
+amelynek a VÉGE épp egy biztonságos verb-re hasonlít (`target_x`, `forget_x` -- mindkettő "get"-re
+végződik), biztonságos olvasásnak minősült. Javítás: a prefix, ha egyáltalán elfogy belőle valami,
+számjegyre vagy elválasztóra KELL végződnie (`(?:[A-Za-z0-9_-]*[0-9_-])?`) -- ez pontosan az a
+alak, amit minden valódi vendor-prefix (v2, v-2_, work-, shared_inbox_) már ma is felvesz, míg egy
+angol szó vége sosem. A `publish_get_x` eset már a javítás ELŐTT is helyesen auditált volt (a
+"publish" szó már szerepelt a veszélyes-szavak listáján egy korábbi körből) -- a selftest mindhárom
+nevet (`target_x`/`forget_x`/`publish_get_x`) felveszi kontrollesetként, plusz egy pozitív kontroll
+(`v2search_emails`, elválasztó nélküli, számjegyre végződő vendor-prefix), hogy a javítás ne törje
+el a szándékos, elválasztó nélküli alakot. Mind a négy python selftest (outgoing-copy-gate 304,
+email-approval-gate, credential-gate 154) és a két vitest-csomag (email-send-gate.test.ts 193,
+email-send-gate-scope.test.ts) zöld; mindhárom reprodukálva PIROSKÉNT a javítás előtti kódon
+(kézzel visszaállított, majd visszajavított fájlmásolattal), majd ZÖLDKÉNT utána.
+
+**L2 (Cybersec 28430 + Cybered 28421, azonos lelet) -- JAVÍTVA:** `outgoing-copy-gate.py`
+`manage_email` ágában egy ISMERETLEN/felsorolatlan `operation` (pl. `send_message`,
+`schedule_send`, `reply_to`, `compose`, `save_draft`), egy HIÁNYZÓ operation, vagy egy NEM-string
+operation (`str(['send'])` sosem egyezik semmilyen halmazzal) feltétel nélkül `sys.exit(0)`-ra
+ment -- fail-OPEN mindenre, amit a két felsorolt halmaz (`_MANAGE_EMAIL_OUTBOUND_OPS`,
+`_MANAGE_EMAIL_DRAFT_OPS`) nem nevezett meg. Javítás: megfordítva a logikát -- egy ÚJ, pozitív
+felsorolás (`_MANAGE_EMAIL_READ_OPS`: search/read/get/label/labels/list/archive/trash/modify/
+threads/triage/settings, a testvér-kapuk már ismert olvasási szókincse) adja meg, MIKOR biztos,
+hogy nincs saját szövegünk a hívásban -- minden más (ismert send, ismeretlen string, hiányzó,
+nem-string) a SEND-del megegyező útra kerül: ha van test, auditáljuk; ha nincs, a meglévő
+fail-closed "unreadable" ág tiltja. 12 új selftest-eset (5 ismeretlen op x 2 alak + hiányzó +
+nem-string), plusz a 12 ismert olvasási op kontrollja. Mind zöld; mind piros a visszaállított
+(pre-fix) kódon.
+
+**L3 (Cybered 28421) -- JAVÍTVA:** a Gmail API saját `users.messages.send`/draft alakja a TELJES
+RFC822 levelet base64url-kódolva adja át a `raw` mezőben (esetenként egy vendor-wrapper
+`requestBody.message.raw` alatt), amit a `collect_mcp_body()` korábban egyáltalán nem nézett --
+egy ilyen alakú levél teljesen megkerülte az auditot. Javítás: `_decode_raw_rfc822()` dekódolja a
+külső base64url réteget és a kapott szöveget a többi mező mellé adja az audithoz; sikertelen
+dekódolás (nem string, nem valós base64, nem UTF-8) semmit nem ad hozzá, tehát ha a `raw` volt az
+EGYETLEN mező, a meglévő "üres szöveg = fail-closed" ág lép életbe, nem egy új, külön hibaág. **Nem
+teljes körű**: csak a KÜLSŐ base64 réteget dekódolja, a belső MIME-részek (pl. egy
+quoted-printable vagy tovább base64-kódolt BODY PART egy multipart levélben) továbbra sem
+kerülnek dekódolásra -- ugyanaz a hiányosság-osztály, amit a harder-mail HTML/markdown render-út
+már lezárt, ide nem lett kiterjesztve (Cybered saját megjegyzése: ez egy meglévő, nem ezzel a
+javítással bővült rés). 4 új selftest-eset (dash/clean/nested/dekódolhatatlan), mind zöld.
+
+**L4 (Cybered 28421, a kártya saját kérdése) -- MEGVÁLASZOLVA, nincs retroaktív javítás:**
+IGEN, a HELYESÍRÁS-szabály (root CLAUDE.md, teljes ékezethasználat) a `DECISIONS.md`-re is
+vonatkozik -- a `docs/rules/szemelyiseg.md` kifejezetten felsorolja a Peti-facing csatornák
+között ("Telegram, daily log, morning brief, README feature list, DECISIONS.md,
+docs/USER-MANUAL.md"), és a saját agent-CLAUDE.md "Language" szekciója is megerősíti. Ellenőrizve:
+a `bb562959` kártya 2026-11-06-i bejegyzései (pl. "Ki dontott", "javitas", "kiegeszites",
+"korrekcio") valóban ékezet nélkül íródtak -- ez SZABÁLYSÉRTÉS volt, nem kivétel. NEM javítom
+visszamenőleg: a `DECISIONS.md` KÖTELEZŐEN append-only (root CLAUDE.md dontesnaplo szabály, "ÚJ
+bejegyzés KIZÁRÓLAG a fájl VÉGÉRE"), egy régi bejegyzés szövegének módosítása megsértené ezt, és
+kockázatos a `try_append_union`-alapú, több worktree-s összefésülő mechanizmusra is (lásd a
+`decisions-union-refuses-entries-without-hash-header` memória-bejegyzést a hasonló töréskockázatról).
+A helyes "javítás" ELŐRE néz: minden ÚJ bejegyzés (ez is) teljes ékezettel íródik -- ahogy már ez
+és az előző néhány kör bejegyzései is teszik, csak maga a `bb562959`-kör 2026-11-06-i bejegyzései
+maradtak ékezet nélkül a történelemben.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 304/304, `email-approval-gate.test.py` ALL PASS,
+`credential-gate.test.py` 154/154 ALL PASS, `email-send-gate.test.ts` + `email-send-gate-scope.test.ts`
+193/193, `tsc --noEmit` tiszta. Nincs teljes fleet-test futás (sebészi scope, egyetlen modul-
+klaszter + saját teszt-fájljaik).
+
+**Ki döntött:** backend3, Cybersec 28430 + Cybered (GO 7f7ff1243-on, komment 28421) leletei
+alapján. Gate ezen a kártyán: QA + Cybersec.
+**Hivatkozás:** kártya f3ecb2a7 (fázis e5c46e87); kártya bb562959 komment 28430 (Cybersec GO),
+28421 (Cybered GO); `scripts/hooks/outgoing-copy-gate.py`; `scripts/hooks/email-approval-gate.py`;
+`scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py`.

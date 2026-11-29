@@ -587,6 +587,55 @@ def main():
                                   rules_file=active)
         check("F1: manage_email update_draft with no body field is not a copy-audit target (exit 0)", code, 0)
 
+        # Card f3ecb2a7 (Cybersec GO LOW on bb562959, comment 28430, L2; Cybered 28421, L2): an
+        # unlisted/unknown manage_email operation used to sys.exit(0) unconditionally -- fail-OPEN
+        # on anything the two enumerated sets did not name, including a missing or non-string
+        # operation. Must now be fail-closed: a body-carrying unknown op is audited like a send,
+        # and a body-less unknown op (the measured bypass shape) hits the unreadable-text deny.
+        for op in ("send_message", "schedule_send", "reply_to", "compose", "save_draft"):
+            code, out, err = run_hook({"tool_name": "mcp__google-workspace__manage_email",
+                                       "tool_input": {"operation": op, "body": dash}},
+                                      rules_file=active)
+            check(f"L2: manage_email operation={op!r} (unlisted) with em dash blocks (exit 2)", code, 2)
+            code, out, err = run_hook({"tool_name": "mcp__google-workspace__manage_email",
+                                       "tool_input": {"operation": op}},
+                                      rules_file=active)
+            check(f"L2: manage_email operation={op!r} (unlisted) with no body is fail-closed (exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__google-workspace__manage_email",
+                                   "tool_input": {}}, rules_file=active)
+        check("L2: manage_email with no operation at all is fail-closed (exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__google-workspace__manage_email",
+                                   "tool_input": {"operation": ["send"]}}, rules_file=active)
+        check("L2: manage_email with a non-string operation is fail-closed (exit 2)", code, 2)
+        # Control: the known read ops must still pass untouched, never audited.
+        for op in ("search", "read", "get", "label", "labels", "list", "archive", "trash",
+                   "modify", "threads", "triage", "settings"):
+            code, out, err = run_hook({"tool_name": "mcp__google-workspace__manage_email",
+                                       "tool_input": {"operation": op, "query": "x"}},
+                                      rules_file=active)
+            check(f"L2 control: manage_email operation={op!r} (known read) still passes (exit 0)", code, 0)
+
+        # Card f3ecb2a7 (Cybered GO 28421, L3): Gmail API's own send shape carries the whole
+        # RFC822 message as base64url in `raw` (users.messages.send), instead of a separate
+        # body/subject field -- a letter built this way skipped the audit entirely.
+        raw_dash = "U3ViamVjdDogVGVzenQKClN6aWEsIGV6IGVneSB0ZXN6dCDigJQgZW0gZGFzaCB2YW4gYmVubmUu"
+        raw_clean = "U3ViamVjdDogVGVzenQKClN6aWEsIGV6IGVneSB0ZXN6dCwgbmluY3MgYmVubmUgc2VtbWkgZ29uZC4"
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": raw_dash}}, rules_file=active)
+        check("L3: send_message raw= (base64, decoded em dash) blocks (exit 2)", code, 2)
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": raw_clean}}, rules_file=active)
+        check("L3: send_message raw= (base64, decoded clean) passes (exit 0)", code, 0)
+        # The nested requestBody.message.raw shape some vendor wrappers use.
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"requestBody": {"message": {"raw": raw_dash}}}},
+                                  rules_file=active)
+        check("L3: send_message requestBody.message.raw (decoded em dash) blocks (exit 2)", code, 2)
+        # An unreadable raw= (not valid base64) must fail closed like any other unreadable letter.
+        code, out, err = run_hook({"tool_name": "mcp__gmail__send_message",
+                                   "tool_input": {"raw": "%%% not base64 %%%"}}, rules_file=active)
+        check("L3: send_message raw= (undecodable) is fail-closed (exit 2)", code, 2)
+
         # F2: a send/reply/forward word sitting in the PREFIX (before the matched safe verb) must
         # still be audited -- the negative lookahead used to only scan what comes AFTER the verb.
         for name in ("mcp__gmail__send_and_get_thread", "mcp__gmail__reply_and_list_thread",
@@ -600,6 +649,21 @@ def main():
         code, out, err = run_hook({"tool_name": "mcp__gmail__send_then_search", "tool_input": {"q": "x"}},
                                   rules_file=active)
         check("F2 control: send_then_search (never matched a safe verb) stays audited, unreadable body denies (exit 2)", code, 2)
+
+        # Card f3ecb2a7 (Cybersec GO LOW on bb562959, comment 28430, L1): the safe-verb match
+        # used to be a plain substring search, so an ordinary word whose TAIL happens to spell a
+        # safe verb (target_/forget_ both end in "get") read as a safe read, and so would
+        # publish_get_ had "publish" not already been on the danger list -- all three must stay
+        # audited after the token-boundary fix.
+        for name in ("mcp__gmail__target_x", "mcp__gmail__forget_x", "mcp__gmail__publish_get_x"):
+            code, out, err = run_hook({"tool_name": name, "tool_input": {"to": ["a@b.hu"], "body": dash}},
+                                      rules_file=active)
+            check(f"L1: {name} (verb embedded in a word, not a token) is audited and blocks (exit 2)", code, 2)
+        # Control: the legitimate no-separator vendor-prefix shape (a digit right before the
+        # verb) must still pass as a read -- the fix must not re-break this.
+        code, out, err = run_hook({"tool_name": "mcp__gmail__v2search_emails", "tool_input": {"q": "x"}},
+                                  rules_file=active)
+        check("L1 control: v2search_emails (digit-ended vendor prefix, no separator) still passes (exit 0)", code, 0)
 
         # F3: an off-brand server (no "gmail"/"resend" in the server segment) whose bare name has
         # "gmail" and a send-shaped verb in EITHER order must still be audited.

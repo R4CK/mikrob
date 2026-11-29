@@ -1126,7 +1126,15 @@ const EMAIL_SERVER_RE = /__[a-z0-9_-]*(?:gmail|resend)[a-z0-9_-]*__/i
 // a deny-list inside an allow-list, so a FUTURE unenumerated synonym is still a residual risk
 // (the durable fix the card points at is an explicit full-name allowlist, left as a separate,
 // larger change).
-const EMAIL_SAFE_TOOL_RE = /^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))[A-Za-z0-9]*[-_]?(?:search|get|list|read|draft)[-_]|^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))[A-Za-z0-9]*[-_]?create[-_]draft$/i
+//
+// Card f3ecb2a7 (Cybersec GO LOW on bb562959 @7f7ff1243, comment 28430, L1, same twin finding as
+// both Python gates' own fix above): `[A-Za-z0-9]*[-_]?` let the prefix end on an ordinary
+// LETTER right before the verb, so the verb match was a substring search, not a token match --
+// target_x/forget_x read as safe (deny:false) via the embedded "get". Fixed the same way: the
+// prefix, if consumed at all, must end in a digit or a separator -- the shape every real vendor
+// prefix in this file's own tests already has, while an English word whose tail merely spells a
+// verb never does.
+const EMAIL_SAFE_TOOL_RE = /^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))(?:[A-Za-z0-9]*[0-9_-])?(?:search|get|list|read|draft)[-_]|^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))(?:[A-Za-z0-9]*[0-9_-])?create[-_]draft$/i
 
 function bareToolName(qualifiedName) {
   const idx = qualifiedName.lastIndexOf('__')

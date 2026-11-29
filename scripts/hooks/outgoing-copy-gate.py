@@ -30,6 +30,7 @@ mean "let it through". The block message says how to make it inspectable.
 Contract: PreToolUse. Reads the hook payload on stdin, exit 0 = allow,
 exit 2 = block (stderr goes back to the model).
 """
+import base64
 import html
 import json
 import os
@@ -1807,11 +1808,44 @@ _FILE_BODY_FORMS = (
 )
 
 
+def _decode_raw_rfc822(raw_value) -> str:
+    """Card f3ecb2a7 (Cybered GO 28421, L3): Gmail API's own send/draft shape
+    (`users.messages.send`) carries the WHOLE RFC822 message as base64url in `raw`, instead of
+    a separate body/subject field -- a letter built this way skipped every check below. This
+    decodes the outer base64url layer only: it does NOT parse MIME parts, so a quoted-printable
+    or base64-encoded BODY PART inside a multipart message still hides from the dash/accent
+    checks the same way an un-rendered HTML/markdown body used to before the harder-mail render
+    path -- a pre-existing gap this does not close, noted, not fixed (Cybered's own residual).
+    Any decode failure (not a string, not valid base64, not valid UTF-8) returns "" rather than
+    raising -- if `raw` was the ONLY field present, the caller's existing empty-text
+    fail-closed path takes over, same as any other unreadable letter.
+    """
+    if not isinstance(raw_value, str) or not raw_value:
+        return ""
+    try:
+        padded = raw_value + "=" * (-len(raw_value) % 4)
+        return base64.urlsafe_b64decode(padded).decode("utf-8")
+    except Exception:
+        return ""
+
+
 def collect_mcp_body(tool_input: dict):
     # forwardText: the claude.ai Gmail connector's forward tool carries the
     # added note here, not in "text"/"body" (GMAILCONNECTOR914).
     fields = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
     got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
+    # requestBody.message.raw: some vendor wrappers mirror the Gmail REST API's own request
+    # envelope one level deeper than the direct `raw` field.
+    raw = tool_input.get("raw")
+    if raw is None:
+        request_body = tool_input.get("requestBody")
+        if isinstance(request_body, dict):
+            message = request_body.get("message")
+            if isinstance(message, dict):
+                raw = message.get("raw")
+    decoded = _decode_raw_rfc822(raw)
+    if decoded:
+        got.append(decoded)
     return "\n".join(got)
 
 
@@ -2730,9 +2764,25 @@ _EMAIL_SERVER_RE = re.compile(r"__[a-z0-9_-]*(?:gmail|resend)[a-z0-9_-]*__", re.
 # a deny-list inside an allow-list, so a FUTURE unenumerated synonym is still a residual risk
 # (the durable fix the card points at is an explicit full-name allowlist, left as a separate,
 # larger change).
+#
+# Card f3ecb2a7 (Cybersec GO LOW on bb562959 @7f7ff1243, comment 28430, L1): the prefix class
+# below used to be an unbounded `[A-Za-z0-9_-]*` with NO required boundary before the verb, so
+# the verb match was effectively a SUBSTRING search, not a token match -- target_x matched "get"
+# at "tar|get_", forget_x matched "get" at "for|get_", publish_get_x's own "get_" would have
+# matched too had "publish" not already been a danger word. Measured by Cybersec live (BASE vs
+# HEAD on 7f7ff1243): target_x and forget_x flip 2 -> 0 (copy gate), deny true -> false (mjs
+# twin), and credential-gate.py (which reuses THIS regex, see its own header comment) follows
+# the same classifier. Fixed by requiring the prefix, if any is consumed, to end in a digit or a
+# separator (`[0-9_-]`) -- exactly the shape every real vendor prefix in this file's own tests
+# already has (v2, v-2_, work-, shared_inbox_: each ends in a digit or a separator right before
+# the verb), while an ordinary English word whose tail happens to spell a verb (target, forget)
+# never does, because the character right before that embedded "get" is a plain letter. The
+# no-separator vendor-prefix shape (v2search_emails, tested explicitly below) still matches,
+# since "v2" ends in the digit '2'.
 _EMAIL_SAFE_TOOL_RE = re.compile(
     r"^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond"
-    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))[A-Za-z0-9_-]*(?:search|get|list|read|delete)[-_]",
+    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))(?:[A-Za-z0-9_-]*[0-9_-])?"
+    r"(?:search|get|list|read|delete)[-_]",
     re.I,
 )
 # Koteg 23a: two curated look-alikes whose SUFFIX names a real read/settings noun, not a send,
@@ -2789,6 +2839,22 @@ _MANAGE_EMAIL_OUTBOUND_OPS = {"send", "reply", "reply_all", "replyall", "forward
 # text means "nothing of ours yet" (an update may carry only the changed fields), not a
 # fail-closed deny -- same treatment _EMAIL_DRAFT_OPTIONAL_RE gives the direct-tool-name form.
 _MANAGE_EMAIL_DRAFT_OPS = {"create_draft", "update_draft", "draft_email", "draft"}
+# Card f3ecb2a7 (Cybersec GO LOW on bb562959 @7f7ff1243, comment 28430, L2; Cybered's own
+# comment 28421, L2, same finding): the branch below used to sys.exit(0) for EVERY operation
+# that was not in _MANAGE_EMAIL_OUTBOUND_OPS/_MANAGE_EMAIL_DRAFT_OPS -- fail-OPEN on anything
+# unlisted (send_message, schedule_send, reply_to, compose, save_draft), on a missing operation
+# (empty string), and on a non-string operation (str(['send']) never matches any set either).
+# This is a positive allowlist of the operations actually known to carry no outgoing text of
+# ours (the same read/settings vocabulary this file's own sibling gates already recognise for
+# manage_email: search/read/label/list/archive/trash/modify/threads/triage/get) -- an operation
+# NOT in this set falls through to the same text-collection + audit path a send gets, so an
+# unlisted op WITH a body is audited like any other send, and an unlisted op with NO body (the
+# shape every measured bypass above actually has) hits the existing fail-closed "unreadable"
+# branch instead of a silent exit 0.
+_MANAGE_EMAIL_READ_OPS = {
+    "search", "read", "get", "label", "labels", "list", "archive", "trash",
+    "modify", "threads", "triage", "settings",
+}
 # The kinds whose payload carries OUR text and is audited here. send_draft is
 # deliberately NOT one of them: it carries only a draftId, so there is no text
 # of ours in the call (the draft's text was audited when it was written), and
@@ -2853,9 +2919,13 @@ def main():
             if not text.strip():
                 sys.exit(0)  # a draft op whose body may legitimately be absent -- nothing to audit yet
             unreadable = None
-        elif op not in _MANAGE_EMAIL_OUTBOUND_OPS:
+        elif op in _MANAGE_EMAIL_READ_OPS:
             sys.exit(0)  # search/read/labels/trash...: no outgoing text of ours
         else:
+            # Everything else -- a known outbound op (_MANAGE_EMAIL_OUTBOUND_OPS), an unlisted
+            # string op, a missing operation, or a non-string operation -- is audited the same
+            # way a send is: a real body gets checked, no body hits the fail-closed "unreadable"
+            # branch below. Fail-closed on the unknown, not fail-open (card f3ecb2a7, L2).
             # A bare forward carries someone else's text and an EMPTY note: there is
             # nothing of ours to audit, and the fail-closed "unreadable" branch below
             # would block it for no reason.

@@ -719,6 +719,20 @@ with tempfile.TemporaryDirectory() as td:
         code, _, err = run_gate(store_l1, connector(synonym_name, to=["a@b.hu"], body="x"))
         check(f"connector {synonym_name} (sending-synonym bypass): DENIED at level 1",
               code == 2 and "szint 1" in err, f"exit={code}")
+
+    # --- Card f3ecb2a7 (Cybersec GO LOW on bb562959, comment 28430, L1) -------
+    # The safe-verb match used to be a plain substring search: an ordinary word whose TAIL
+    # happens to spell a safe verb (target_/forget_ both end in "get") read as a safe read.
+    for word_tail_name in ("target_x", "forget_x", "publish_get_x"):
+        code, _, err = run_gate(store_l1, connector(word_tail_name, to=["a@b.hu"], body="x"))
+        check(f"connector {word_tail_name} (verb embedded in a word, not a token): DENIED at level 1",
+              code == 2 and "szint 1" in err, f"exit={code}")
+    # Control: the legitimate no-separator vendor-prefix shape (digit right before the verb)
+    # must still pass as a read -- the fix must not re-break this.
+    code, _, _ = run_gate(store_l1, connector("v2search_emails", q="x"))
+    check("connector v2search_emails (digit-ended vendor prefix, no separator) still passes at level 1",
+          code == 0, f"exit={code}")
+
     # --- EMAILALLANDOCIMZETT926: allando cimzett-lista, CSAK level 2-n --------
     # A funkcio egyetlen dolga, hogy EGY cimre jovahagyas nelkul lehessen kuldeni,
     # ugy, hogy minden mas cimzett a regi uton maradjon. Ezert minden teszt parban
