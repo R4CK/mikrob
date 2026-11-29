@@ -50,7 +50,7 @@ function llmRouteRenderStages(stages) {
   tbody.innerHTML = list.map((s) => {
     const reasons = Array.isArray(s.failReasons) ? s.failReasons : []
     const reasonsText = reasons.length
-      ? reasons.map((r) => `${escapeHtml(r.reason)} (${llmRouteFmt(r.count)})`).join(', ')
+      ? reasons.map((r) => `${escapeHtml(r.reason)} (${escapeHtml(llmRouteFmt(r.count))})`).join(', ')
       : '—'
     return `
       <tr>

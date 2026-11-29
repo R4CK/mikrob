@@ -36560,3 +36560,25 @@ futtatva (nem `--root`, az ENOENT-eket az okozta) `lang-overlay-pilot-zero-drift
 **Hivatkozás:** kártya 133a9ec2; QA2 FAIL komment 40421; kártya `ee132dfc` (fork-overlay split,
 az eredeti architektúra-döntés, amit ez a regresszió megsértett); `web/lang/en.js`,
 `web/lang/hu.js`, `web/lang/fork-en.js`, `web/lang/fork-hu.js`.
+
+## 2026-11-29 -- Kártya 133a9ec2: land-merge NO-GO javítva, hiányzó escapeHtml a llmRouteFmt() egy hívásán
+
+A QA+QA2 PASS után a `marveen-land.sh` landolás a `src/__tests__/app-js-html-sinks.test.ts`
+tesztben piros volt az `origin/develop`-pal való merge-en (MikroB komment, fleet-test log
+`20261129T182627Z-22662-failure.log`): `llmRouteFmt::return::Number(n).toLocaleString()` el
+nem kerülő (nem escape-elt, nem allowlistelt) HTML-interpolációként jelent meg.
+
+**Ok:** `web/app-llm-route.js`-ben a `llmRouteFmt()` 7 hívási helye közül 6 `escapeHtml(...)`-be
+van csomagolva, de a `llmRouteRenderStages()` `reasonsText` ága (53. sor) nem:
+`reasons.map((r) => \`\${escapeHtml(r.reason)} (\${llmRouteFmt(r.count)})\`).join(', ')`.
+
+**Javítás (Fix-Direction szerint, escape -- nem allowlist):** a hiányzó hívás is
+`escapeHtml(...)`-be került, a többi hívási hellyel konzisztensen.
+
+**Mérés:** `npx vitest run src/__tests__/app-js-html-sinks.test.ts` a kártya-ágon (sha
+`9fc3fcd0f`): 978/978 zöld. A TÉNYLEGES `origin/develop` (bázis `6c6cd0503`) + `card/133a9ec2`
+merge-en (különálló, eldobott worktree, `DECISIONS.md` ütközés union-feloldva):
+`app-js-html-sinks.test.ts` + `lang-overlay-pilot-zero-drift.test.ts`: 984/984 zöld.
+
+**Ki döntött:** fron-ted (fix-kör MikroB Fix-Direction-je alapján).
+**Hivatkozás:** kártya 133a9ec2; MikroB kártya-komment (land-merge NO-GO); `web/app-llm-route.js`.
