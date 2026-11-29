@@ -62,21 +62,43 @@ agent_checkpoint() {
     wt="$(MARVEEN_MAIN="$MAIN" bash "$HERE/agent-worktree-marveen.sh" "$agent" --path)"
   fi
 
-  # C3 (card 9aee65a7, CYBERED GO 33001 on 06334c7d): the wt_override above can equal MARVEEN_MAIN
-  # itself (or a symlink to it, or "$MAIN/."), which the "$wt/.git exists" check below cannot
-  # catch -- $MAIN/.git exists too, because MAIN IS a valid git repo. realpath collapses a
-  # symlink and a trailing "/." to the same canonical path as a literal MARVEEN_MAIN before the
-  # comparison, closing exactly the bypass CYBERED demonstrated (sandbox: snapshot taken, exit 0).
-  local wt_real main_real
-  main_real="$(realpath -e "$MAIN" 2>/dev/null || true)"
-  if [ -n "$main_real" ] && wt_real="$(realpath -e "$wt" 2>/dev/null)" && [ "$wt_real" = "$main_real" ]; then
-    die 3 "worktree path refused: resolves to the shared clone ($main_real) -- never snapshot the shared clone (card 9aee65a7)"
+  # C3/LOW-1 (card 9aee65a7 CYBERED GO 33001; card f3dc1e58 CYBERED GO 40028 LOW-1): resolve the
+  # worktree path to its canonical form EXACTLY ONCE, right here, and use ONLY that resolved path
+  # ($wt) for every git operation below. The earlier version re-derived a canonical path just for
+  # the refusal comparison, then went on to run `git -C "$wt" ...` against the ORIGINAL,
+  # unresolved argument -- if "$wt" is a symlink (or passes through one) whose target flips
+  # between this check and the later git calls, the check can see a safe target while the actual
+  # snapshot reads through the flipped-to target instead (measured: 117/250 sandbox runs
+  # snapshotted the shared clone under a concurrent flip). Resolving once and rebinding $wt to the
+  # resolved value closes this structurally: nothing later ever re-reads the original, possibly
+  # now-different, symlink.
+  #
+  # LOW-2 (same CYBERED GO 40028): `realpath -e` missing or crashing must REFUSE, never silently
+  # continue as if the check could not run -- the old code's `|| true` on the MAIN-side resolve
+  # turned exactly that failure into "skip the check, fail open" (4 stub variants bypassed it).
+  # `-e` (not `-m`) is required: `-m` resolves a path that does not exist, which would let a
+  # not-yet-created or already-removed worktree through as if it were real.
+  local wt_real
+  if ! wt_real="$(realpath -e "$wt" 2>&1)" || [ -z "$wt_real" ]; then
+    die 3 "worktree path does not resolve to a real git worktree: $wt (realpath failed: $wt_real) -- run agent-worktree-marveen.sh $agent first; never falling back to the shared clone"
   fi
+  wt="$wt_real"
 
-  # The worktree path NOT resolving to a real git worktree must refuse, never fall back to
-  # running git against $MAIN -- a checkpoint "of the agent's state" taken against the SHARED
-  # clone would record some other agent's in-flight files under this agent's name.
-  [ -e "$wt/.git" ] || die 3 "worktree path does not resolve to a real git worktree: $wt (run agent-worktree-marveen.sh $agent first; never falling back to the shared clone)"
+  # Shared-clone identity (LOW-2 direction): a LINKED worktree's own git-dir (its private
+  # .git/worktrees/<name> metadata directory) is never the same path as its git-common-dir (the
+  # shared repository's real .git); the MAIN clone itself -- or any standalone, non-worktree repo
+  # -- has git-dir == git-common-dir. This is a property of the resolved path's OWN git structure,
+  # not a comparison against the MARVEEN_MAIN env var (which could itself be wrong, unset, or
+  # pointed somewhere other than the actual shared clone) -- the previous version's whole
+  # correctness depended on that one env value being right. A non-worktree path (not a git repo at
+  # all, or the shared clone) is refused the same way either git-dir call failing is.
+  local git_dir git_common_dir
+  if ! git_dir="$(git -C "$wt" rev-parse --git-dir 2>&1)" || ! git_common_dir="$(git -C "$wt" rev-parse --git-common-dir 2>&1)"; then
+    die 3 "worktree path does not resolve to a real git worktree: $wt (run agent-worktree-marveen.sh $agent first; never falling back to the shared clone)"
+  fi
+  if [ "$git_dir" = "$git_common_dir" ]; then
+    die 3 "worktree path refused: '$wt' is not a linked worktree (its git-dir equals its git-common-dir -- this is the shared clone itself, or a standalone repo, card f3dc1e58 LOW-2)"
+  fi
 
   local head
   head="$(git -C "$wt" rev-parse HEAD)"
@@ -594,6 +616,69 @@ if [ "${1:-}" = "--selftest" ]; then
   else
     no "--older-than-days 08 (leading zero) failed -- likely bash octal arithmetic"
   fi
+
+  # --- LOW-2 (card f3dc1e58, CYBERED GO 40028): realpath missing or crashing must REFUSE, -------
+  # --- never silently fail open. 4 stub variants, matching the finding's own count. -------------
+  fake_realpath_bin="$tmp/fake-realpath-bin"
+  mkdir -p "$fake_realpath_bin"
+  run_wt rpagent >/dev/null
+  rp_n=0
+  for variant in exit1 exit127 exit137 emptyok; do
+    rp_n=$((rp_n + 1))
+    case "$variant" in
+      exit1)   printf '#!/bin/sh\nexit 1\n'   > "$fake_realpath_bin/realpath" ;;
+      exit127) printf '#!/bin/sh\nexit 127\n' > "$fake_realpath_bin/realpath" ;;
+      exit137) printf '#!/bin/sh\nexit 137\n' > "$fake_realpath_bin/realpath" ;;
+      emptyok) printf '#!/bin/sh\nexit 0\n'   > "$fake_realpath_bin/realpath" ;;   # "succeeds", prints nothing
+    esac
+    chmod +x "$fake_realpath_bin/realpath"
+    if out="$(PATH="$fake_realpath_bin:$PATH" MARVEEN_MAIN="$TEST_MAIN" MARVEEN_WORKTREES="$TEST_ROOT" bash "$0" rpagent "deadbeef0$rp_n" 2>&1)"; then
+      no "realpath stub ($variant): expected refusal, got success: $out"
+    else
+      rc=$?
+      [ "$rc" = 3 ] && ok "realpath stub ($variant): refused (exit 3), not bypassed" \
+        || no "realpath stub ($variant): expected exit 3, got rc=$rc out=$out"
+    fi
+  done
+
+  # --- LOW-1 (card f3dc1e58, CYBERED GO 40028): TOCTOU -- a symlink repointed between the -------
+  # --- identity check and the actual git operations must NEVER make the checkpoint actually ----
+  # --- read through the shared clone, in either direction (never silent, never a wrong tree). --
+  run_wt flipagent >/dev/null
+  FLIPWT="$TEST_ROOT/flipagent"
+  echo flipmarker > "$FLIPWT/flip-marker.txt"
+  git -C "$FLIPWT" add flip-marker.txt
+  flip_link="$tmp/flip-link"
+  ln -sfn "$FLIPWT" "$flip_link"
+  flip_stop="$tmp/flip-stop"
+  rm -f "$flip_stop"
+  (
+    while [ ! -f "$flip_stop" ]; do
+      ln -sfn "$TEST_MAIN" "$flip_link" 2>/dev/null
+      ln -sfn "$FLIPWT" "$flip_link" 2>/dev/null
+    done
+  ) &
+  flipper_pid=$!
+
+  flip_wrong_tree=0
+  flip_runs=60
+  for i in $(seq 1 "$flip_runs"); do
+    if out="$(MARVEEN_MAIN="$TEST_MAIN" MARVEEN_WORKTREES="$TEST_ROOT" bash "$0" flipagent deadbeef1234 "$flip_link" 2>/dev/null)"; then
+      sha="$(echo "$out" | awk '{print $2}')"
+      # A genuine checkpoint of the worktree ALWAYS contains flip-marker.txt (the shared clone
+      # never does). If the TOCTOU bug ever let a run snapshot the shared clone through the
+      # flipped link, this file would be missing from that commit's tree.
+      git -C "$TEST_MAIN" cat-file -e "$sha:flip-marker.txt" 2>/dev/null || flip_wrong_tree=$((flip_wrong_tree + 1))
+    fi
+  done
+  touch "$flip_stop"
+  kill "$flipper_pid" 2>/dev/null || true
+  wait "$flipper_pid" 2>/dev/null || true
+  rm -f "$flip_link" 2>/dev/null || true
+
+  [ "$flip_wrong_tree" = 0 ] \
+    && ok "TOCTOU flip-loop: $flip_runs runs through a repointing symlink, 0 snapshotted the shared clone" \
+    || no "TOCTOU flip-loop: $flip_wrong_tree/$flip_runs run(s) snapshotted the WRONG tree (shared clone, not the worktree)"
 
   if [ "$fail" -eq 0 ]; then echo "selftest: PASS"; else echo "selftest: FAIL"; fi
   exit "$fail"
