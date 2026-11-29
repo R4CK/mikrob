@@ -36443,3 +36443,24 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+
+## 2026-11-29 -- Kártya b0c42cb2: "Jatek mod" FE kapcsoló -- globális widget, nem a Lokális LLM oldalon
+
+**Döntés:** a GPU-felszabadítás kapcsoló (be/kikapcsolás + mért VRAM/Ollama/modell-állapot) a
+dashboard MINDEN oldalán látható globális widget lett (`#gameModePanel`, `web/app-game-mode.js`),
+nem a Lokális LLM oldalba ágyazva. Ugyanaz az architektúra, mint a `#sideEffectHealthPanel`
+(kártya 2d9c0bb2): `<main>` tetején, page-switch-től függetlenül, saját poll-ciklussal. A "mit fog
+csinálni" elvárást (kötelező, Peti 14912/14914) egy mindig látható szöveges sor adja (mit csinál
+a KÖVETKEZŐ koppintás), nem egy blokkoló megerősítő dialógus -- az utóbbi megsértette volna a
+Kész-ha "egy koppintással" követelményét.
+**Miért:** a cél, hogy a GPU-t a játék ELŐTT bárhonnan, extra navigáció nélkül fel lehessen
+szabadítani -- a Lokális LLM oldalra ágyazás ezt a navigációs lépést pont visszahozta volna.
+Érintkeztető-bővítés nélkül, 44px-es hit-target BÁZIS CSS szinten (Rule 13), mobil 375px-en
+Playwright-tesztekkel mérve (`tests/browser/gamemodeb0c42cb2.spec.ts`).
+**Kontraktus:** `GET/POST /api/game-mode[/on|/off]`, kanban komment 40271 a 77f70f8f kártyán
+(fullstack, contract-first-codev). Backend még nem landolt a FE-kártya gate-idejéig; a widget
+404-en elrejti magát, és SOHA nem hívta a valós szervizt teszt közben (csak Playwright
+`page.route()` mock, a dispatch kikötése szerint).
+**Ki döntött:** fron-ted, gate: QA.
+**Hivatkozás:** kártya b0c42cb2 (Pair-BE 77f70f8f); mikrob dispatch msg_id:26403; Peti Telegram
+14912/14914.
