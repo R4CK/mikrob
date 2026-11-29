@@ -106,6 +106,10 @@ fi
 #                                      item 6) -- it used to silently sit down for
 #                                      hours with only a quiet dashboard tile to show
 #                                      for it.
+#   mikrob-node-modules-integrity-guard (1 min) : spelling-independent write detector on the live
+#                                      clone's node_modules (card ddea2bb5, f39ce778 decision
+#                                      40112's "layer 2") -- alerts (inter-agent + direct Bot API)
+#                                      on an unsanctioned change, never auto-repairs.
 #   mikrob-build-freshness-guard (5 min) : alert (direct Bot API) when dist/ falls
 #                                      behind a landed src/ change (card 77075367) --
 #                                      a gated security fix sat inactive for ~1h with
@@ -271,6 +275,13 @@ write_timer   ollama-down-guard "Run the MikroB Ollama-down guard every 5 minute
 write_service build-freshness-guard "MikroB build-freshness guard (dist/ vs landed src/ -> alert on stale build)" build-freshness-guard.sh journal
 write_timer   build-freshness-guard "Run the MikroB build-freshness guard every 5 minutes"                                     90s  5min
 
+# Card ddea2bb5 (f39ce778 decision 40112, "layer 2"): spelling-independent, so the cadence just
+# needs to beat how long an interrupted npm ci leaves node_modules half-wiped before anyone
+# notices -- 60s matches disk-space-guard's own cadence for the same reason (a wedge that matters
+# in minutes, not hours).
+write_service node-modules-integrity-guard "MikroB node_modules integrity guard (spelling-independent write detector on the live clone)" node-modules-integrity-guard.sh journal
+write_timer   node-modules-integrity-guard "Run the MikroB node_modules integrity guard every minute"                                     90s  60s
+
 # Card edd8b398 (load-brake phase 19f3bbb5, Feladat 1's systemd wiring): a load spike needs a much
 # faster cadence than the other guards above, so it gets its own tighter timer. The script lives in
 # store/ (with the rest of the load-guard family), not scripts/ like the others -- write_service
@@ -311,6 +322,16 @@ if pidof systemd >/dev/null 2>&1 && "$SYSTEMCTL_BIN" --user status >/dev/null 2>
     fi
     "$SYSTEMCTL_BIN" --user enable --now "${MAIN_AGENT_ID}-${t}.timer" || echo "  warn: could not enable ${MAIN_AGENT_ID}-${t}.timer"
   done
+  # Card ddea2bb5, MikroB decision 40229: CYBERSEC's hard conditions HC-1 (no --max-time/
+  # TimeoutStartSec, a wedged dashboard stalls the tick) and HC-2 (a dead timer goes unreported)
+  # are not fixed yet. The unit still gets written every pass (so it's a one-flag flip once
+  # HC-1/HC-2 land), but stays opt-in -- same shape as gemini-day-draft-tick below -- until Peti
+  # explicitly turns it on.
+  if [ "${NODE_MODULES_INTEGRITY_GUARD_ENABLE:-0}" = "1" ]; then
+    "$SYSTEMCTL_BIN" --user enable --now "${MAIN_AGENT_ID}-node-modules-integrity-guard.timer" || echo "  warn: could not enable ${MAIN_AGENT_ID}-node-modules-integrity-guard.timer"
+  else
+    echo "  node-modules-integrity-guard.timer: rendered but NOT enabled (opt-in -- set NODE_MODULES_INTEGRITY_GUARD_ENABLE=1 to enable)"
+  fi
   # Card 5cb861e6 Cybersec NO-GO (F1, comment 26900): the tick makes real Gemini calls, and a
   # 503-outage cap bug means this unit stays opt-in (off by default) until the fix is landed and
   # gated -- it must NOT auto-enable on every install/startup pass like the local-only guards above.
