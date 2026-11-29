@@ -129,16 +129,30 @@ fi
 mkdir -p "$LOCK_DIR" 2>/dev/null || true
 LOCK_FILE="$LOCK_DIR/$PARENT_ID.lock"
 exec 9>"$LOCK_FILE" || die 1 "could not open lock file $LOCK_FILE"
-if ! flock -n 9; then
-  echo "card-fanout: another card-fanout.sh run already holds the lock for parent $PARENT_ID -- not dispatching" >&2
+flock -n 9
+FLOCK_RC=$?
+if [ "$FLOCK_RC" -ne 0 ]; then
+  # CYBERED NO-GO 40044 (c): distinguish a clean "lock busy" refusal (flock's own documented
+  # non-zero exit for -n when it could not acquire the lock) from flock ITSELF crashing or being
+  # killed (rc >= 128 -- terminated by a signal) -- the two are different facts, and the old
+  # message claimed "another run holds the lock" even when that was not what happened.
+  if [ "$FLOCK_RC" -ge 128 ]; then
+    echo "card-fanout: flock crashed or was killed (rc=$FLOCK_RC) while acquiring the lock for parent $PARENT_ID -- treating as lock-busy, not dispatching" >&2
+  else
+    echo "card-fanout: another card-fanout.sh run already holds the lock for parent $PARENT_ID -- not dispatching" >&2
+  fi
   exit 4
 fi
 
 # --- pre-dispatch usage gate, ONCE for the whole batch, never per child --------------------------
 # Exact match to the literal "DISPATCH:OK" AND exit 0 required (card 678e7d41 fix round, CYBERSEC
 # NO-GO 40002 INFO-1) -- a glob like "DISPATCH:OK*" would also accept "DISPATCH:OKAY-whatever" or
-# an OK answer paired with a nonzero exit code from the gate script itself.
-GATE_OUT="$(bash "$PREDISPATCH_SCRIPT" </dev/null 2>/dev/null)"
+# an OK answer paired with a nonzero exit code from the gate script itself. `9>&-` here and on
+# every external stage below (CYBERED NO-GO 40044 INFO-B): fd 9 holds the lock for THIS process,
+# and bash does not close it for spawned children by default -- an external stage that outlives
+# this script (backgrounds itself, or hangs) would otherwise keep the lock held after this script
+# exits, blocking the next run for no reason visible on this process's own exit.
+GATE_OUT="$(bash "$PREDISPATCH_SCRIPT" </dev/null 2>/dev/null 9>&-)"
 GATE_RC=$?
 if [ "$GATE_RC" -eq 0 ] && [ "$GATE_OUT" = "DISPATCH:OK" ]; then
   :
@@ -167,7 +181,7 @@ while IFS= read -r CHILD_JSON <&3; do
   ASSIGNEE="$(printf '%s' "$CHILD_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["assignee"])')"
 
   # --- F4: per-card worktree -----------------------------------------------------------------
-  WT_OUT="$(bash "$WORKTREE_SCRIPT" "$ASSIGNEE" --card "$CHILD_ID" </dev/null 2>&1)"
+  WT_OUT="$(bash "$WORKTREE_SCRIPT" "$ASSIGNEE" --card "$CHILD_ID" </dev/null 2>&1 9>&-)"
   WT_RC=$?
   if [ "$WT_RC" -ne 0 ]; then
     echo "card-fanout: $CHILD_ID -> worktree creation FAILED (rc=$WT_RC): $WT_OUT" >&2
@@ -184,7 +198,7 @@ while IFS= read -r CHILD_JSON <&3; do
   fi
 
   # --- route + offload (binding addition 1) --------------------------------------------------
-  ROUTE_OUT="$(CARD_BUILD_ROUTE_DISPATCHER=card-fanout CARD_BUILD_ROUTE_SHOW_REASON=1 timeout "$ROUTE_TIMEOUT" bash "$ROUTE_SCRIPT" "$CHILD_ID" </dev/null 2>/dev/null)"
+  ROUTE_OUT="$(CARD_BUILD_ROUTE_DISPATCHER=card-fanout CARD_BUILD_ROUTE_SHOW_REASON=1 timeout "$ROUTE_TIMEOUT" bash "$ROUTE_SCRIPT" "$CHILD_ID" </dev/null 2>/dev/null 9>&-)"
   ROUTE_RC=$?
   read -r ROUTE_VERDICT ROUTE_REASON <<< "$ROUTE_OUT"
   case "$ROUTE_VERDICT" in
@@ -199,7 +213,7 @@ while IFS= read -r CHILD_JSON <&3; do
     # whole fan-out. Q3 (same finding): only trust the "posted local draft" marker if the offload
     # script itself exited 0 -- a stub/script that prints the marker and then crashes must not be
     # believed.
-    OFFLOAD_OUT="$(timeout "$OFFLOAD_TIMEOUT" bash "$OFFLOAD_SCRIPT" "$CHILD_ID" "$ASSIGNEE" </dev/null 2>/dev/null)"
+    OFFLOAD_OUT="$(timeout "$OFFLOAD_TIMEOUT" bash "$OFFLOAD_SCRIPT" "$CHILD_ID" "$ASSIGNEE" </dev/null 2>/dev/null 9>&-)"
     OFFLOAD_RC=$?
     if [ "$OFFLOAD_RC" -eq 0 ]; then
       case "$OFFLOAD_OUT" in
@@ -241,7 +255,7 @@ json.dump({"status": "in_progress", "actor": sys.argv[1], "expected_status": "pl
            "reason": f"fan-out from parent {sys.argv[2]} (card-fanout.sh)"}, open(sys.argv[3], "w"))
 ' "$ACTOR" "$PARENT_ID" "$MOVE_BODY"
   MOVE_RESP_FILE="$TMP/move-resp-$CHILD_ID.json"
-  MOVE_HTTP_CODE="$(curl -s -o "$MOVE_RESP_FILE" -w '%{http_code}' -H @"$HDR" -X POST "$API/api/kanban/$CHILD_ID/move" -H "Content-Type: application/json" --data-binary @"$MOVE_BODY")"
+  MOVE_HTTP_CODE="$(curl -s -o "$MOVE_RESP_FILE" -w '%{http_code}' -H @"$HDR" -X POST "$API/api/kanban/$CHILD_ID/move" -H "Content-Type: application/json" --data-binary @"$MOVE_BODY" 9>&-)"
   # Success requires BOTH a 2xx status AND body.ok === true (CYBERSEC NO-GO 40002 F-1 / CYBERED
   # NO-GO 40011 F2): ANY other combination -- any 4xx/5xx for any reason (bulk_attribution_required,
   # plan_grilling_required, dependency_blocked, status_conflict, ...), or a 2xx with no ok:true --
@@ -273,7 +287,7 @@ import json, sys
 json.dump({"from": sys.argv[1], "to": sys.argv[2], "content": sys.argv[3]}, open(sys.argv[4], "w"))
 ' "$ACTOR" "$ASSIGNEE" "$MESSAGE" "$MSG_BODY"
   MSG_RESP_FILE="$TMP/msg-resp-$CHILD_ID.json"
-  MSG_HTTP_CODE="$(curl -s -o "$MSG_RESP_FILE" -w '%{http_code}' -H @"$HDR" -X POST "$API/api/messages" -H "Content-Type: application/json" --data-binary @"$MSG_BODY")"
+  MSG_HTTP_CODE="$(curl -s -o "$MSG_RESP_FILE" -w '%{http_code}' -H @"$HDR" -X POST "$API/api/messages" -H "Content-Type: application/json" --data-binary @"$MSG_BODY" 9>&-)"
   # A failed message POST counts the child as failed EVEN THOUGH the move already succeeded
   # (CYBERED NO-GO 40011 F3): the card stays in_progress with no delivered dispatch, which is a
   # known residual gap this fix does not roll back -- it only stops the script from CLAIMING
