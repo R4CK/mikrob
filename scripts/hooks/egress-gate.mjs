@@ -261,6 +261,7 @@ const QUARANTINE_DENY_HOSTS = new Set([
   '[::]',
   '[::1]',
   'metadata.google.internal',
+  'metadata',
   'instance-data',
   // Card 8f1c9795 req 3: IPv6 alias names /etc/hosts ships by default on most Linux systems --
   // reachable the same way "localhost" is, without ever looking like a numeric address.
@@ -294,13 +295,18 @@ function isPrivateIPv4(host) {
 
 // Decodes a 32-bit value spread across two 16-bit hex groups (or a dotted-decimal tail) into an
 // IPv4 dotted string, the way every embedded-v4 IPv6 form below needs it. Returns null when the
-// tail is not one of those two recognised shapes, so each caller can decide fail-closed on an
+// tail is not one of those recognised shapes, so each caller can decide fail-closed on an
 // unrecognised tail (card 8f1c9795 requirement 5: this is the exact branch RedHat's mutation
 // battery found two copies of, both now routed through one function so a pin on this one covers
 // both call sites instead of two copies that can drift apart).
+// The optional leading "0:" group (card 1535f7f9 merge, EGRESSIPV6NEXT1025 follow-up) covers
+// IPv4-translated addresses (::ffff:0:HI:LO, RFC 2765/6052's ::ffff:0:0:0/96), which carry an
+// extra zero group before the embedded address that the plain 2-group form does not have --
+// without it, [::ffff:0:5db8:d822] (93.184.216.34, public) fell through to the unconditional
+// deny in the ::ffff: branch below (egress-gate-internal-names.test.ts).
 function decodeEmbeddedV4(rest) {
   if (rest.includes('.')) return /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rest) ? rest : null
-  const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest)
+  const hexPair = /^(?:0:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest)
   if (!hexPair) return null
   const hi = parseInt(hexPair[1], 16)
   const lo = parseInt(hexPair[2], 16)
@@ -330,7 +336,8 @@ function isPrivateIPv6(host) {
   // the remaining 80 bits.
   if (h.startsWith('64:ff9b:1:')) return true
   // IPv4-mapped ::ffff: in dotted-decimal (::ffff:10.0.0.1) OR pure-hex 32-bit
-  // (::ffff:0a00:0001). Both encode an IPv4 address; reuse the v4 rules.
+  // (::ffff:0a00:0001), and IPv4-translated ::ffff:0:HI:LO (see decodeEmbeddedV4 above). All
+  // three encode an IPv4 address; reuse the v4 rules.
   if (h.startsWith('::ffff:')) {
     const v4 = decodeEmbeddedV4(h.slice(7))
     return v4 === null ? true : isPrivateIPv4(v4) // unrecognised tail -- deny to be safe
@@ -391,6 +398,11 @@ export function isQuarantineDenied(url) {
   if (!host) return true
   if (QUARANTINE_DENY_HOSTS.has(host)) return true
   if (QUARANTINE_DENY_SUFFIXES.some((s) => host.endsWith(s))) return true
+  // be27524d: a dotless name is never a public site. The resolver turns it into an
+  // internal one: a machine's own name is a loopback address via /etc/hosts, any other bare machine
+  // name resolves through the tailnet search domain, and "metadata" is the cloud metadata short
+  // name. IPv6 literals ("[::1]", public ones too) carry no dot but have their own rule below.
+  if (!host.includes('.') && !host.includes(':')) return true
   if (isPrivateIPv4(host)) return true
   if (isPrivateIPv6(host)) return true
   // Single-label hosts (card 8f1c9795 req 4): a bare name like "metadata" can resolve to the

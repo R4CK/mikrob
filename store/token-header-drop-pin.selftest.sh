@@ -200,7 +200,7 @@ INSTALL_DIR=\"$WORK/ch1\"; mkdir -p \"\$INSTALL_DIR/store\"
 printf '%s' 'CHFAKE1' > \"\$INSTALL_DIR/store/.dashboard-token\"
 MAIN_AGENT_ID=marveen
 $(sed -n '/^_guard_sender() {/,/^}/p' "$REPO_ROOT/scripts/channels.sh")
-$(sed -n '1380,1395p' "$REPO_ROOT/scripts/channels.sh")
+$(sed -n '1403,1418p' "$REPO_ROOT/scripts/channels.sh")
 " "Authorization: Bearer CHFAKE1"
 
 check_site "scripts/channels.sh trigger-2 guard alert" "
@@ -208,7 +208,7 @@ INSTALL_DIR=\"$WORK/ch2\"; mkdir -p \"\$INSTALL_DIR/store\"
 printf '%s' 'CHFAKE2' > \"\$INSTALL_DIR/store/.dashboard-token\"
 MAIN_AGENT_ID=marveen
 $(sed -n '/^_guard_sender() {/,/^}/p' "$REPO_ROOT/scripts/channels.sh")
-$(sed -n '1409,1419p' "$REPO_ROOT/scripts/channels.sh")
+$(sed -n '1429,1442p' "$REPO_ROOT/scripts/channels.sh")
 " "Authorization: Bearer CHFAKE2"
 
 check_site "store/git-object-integrity-monitor.sh corruption alert" "

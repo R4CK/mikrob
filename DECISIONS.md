@@ -36342,3 +36342,80 @@ MikroB dispatch 26141 (fix-round, F-2/R-1 explicit döntés-opcióval).
 **Hivatkozás:** kártya c9404974; komment 40015 (CYBERSEC NO-GO), 40019 (QA2 PASS az előző shára),
 40020 (CYBERED NO-GO); kártya 4465c76c (F8 áttérés); `src/card-landing-ancestry.ts`;
 `src/__tests__/card-landings-route.test.ts`.
+## 2026-11-23 -- Koteg 28 upstream-sync REVIEW-ra kész, 3 valódi fleet-test red javítva (kártya 1535f7f9)
+
+**Döntés:** a 6b457343..baeb14a79 (50 commit) upstream-batch merge-eredményén (`card/1535f7f9` worktree)
+futtatott teljes `fleet-test.sh` run (1. mérés, commit 5f45b3b211dcc2c07d4277bcec0100d8caea6f9e) 4
+fájlban 10 red tesztet mutatott. Mind a 4-et gyökér-okig követtem (`sp-systematic-debugging`):
+
+1. `skills-dir-queue.test.ts` (5 teszt) -- NEM kódhiba, a teszt elvárása volt elavult: a batch
+   szándékosan landolt 3 fail-closed biztonsági kaput (`isPendingRoute` human-session gate,
+   `FLEET_IMPORT_APPLY_FAIL_CLOSED`, `SKILLS_ASSIGN_FAIL_CLOSED`, lásd kártyák 7c79badc/68254bd7/
+   54e6f4c8). A teszt javítva: hitelesítés hozzáadva a pending-queue híváshoz, a fleet
+   import/assign eseteket "hard-refused regardless of..." névre és 403-as elvárásra átírva.
+2. `slack-smoke-test-async.test.ts` (2 teszt) -- VALÓDI hiányosság: egy korábbi merge-döntés a
+   teljes upstream hunkot (szerializált smoke-test futás + stderr megtartása siker esetén) holt
+   kódnak kezelte, pedig kellett. Port: `smokeTestQueue`/`runSlackSmokeTest` a
+   `skills-dir-queue.ts` saját FIFO-mintáját utánozva, `src/web/routes/agents.ts`-ben.
+3. `context-guard-idle-flush-background-veto.test.ts` (2 teszt) -- a teszt `agent-config.js`
+   mockja hiányos volt: `checkAgent` (context-guard-runner.ts) 4 újabb exportot hív közvetlenül
+   (`agentConfigRoot`, `readAgentClaudePlan`, `readAgentClaudeConfigDir`,
+   `listRejectedAgentDirNames`), a hiányuk a belső try/catch-ben csendben elnyelődött, így az
+   ügynök sosem haladt tovább `idle`-ből. Pótolva a mockban.
+
+A javítást commitolva (`860a5b1c4ac5a5cd8f4a30716af34791773debfa`), 2. teljes `fleet-test.sh` futás
+ugyanezen a shán: **1 FAIL, 1467 passed, 3 skipped (1471 fájl); 1 FAIL, 47022 passed, 161 skipped
+(47184 teszt)**. A megmaradt 1 red (`store-selftests-all-run.test.ts` >
+`freellm-call-retry passes`, "left the shared tracked tree dirty: M CLAUDE.md") a már ismert,
+környezeti false-red osztály (kártya 329bda2d: egyidejű fleet-test futások piszkítják a megosztott
+fát) -- NEM ehhez a kártyához tartozó hiba, nem a diffemben érintett terület.
+
+**Miért:** a 4b/4d szabály szerint a mérést a tényleges shához kötve kell rögzíteni, és a 3 valódi
+piros közül kettő tényleg kódhiány volt (nem csak elavult teszt), tehát a javítás helyes volt, nem
+csak a teszt "igazítása" a kódhoz.
+
+**Ellenőrzés:** teljes `fleet-test.sh --ref 860a5b1c4ac5a5cd8f4a30716af34791773debfa`, a szemafor-
+szkripten át (17. szabály): Test Files 1 failed | 1467 passed | 3 skipped (1471); Tests 1 failed |
+47022 passed | 161 skipped (47184). A `git merge-base --is-ancestor baeb14a79 origin/develop`
+jelenleg FALSE -- a kártya 1. "Kész, ha" pontja landolás után teljesül, ez a bejegyzés a REVIEW/
+gate-ra bocsátás állapotát rögzíti, nem a végleges landolást.
+
+**Ki döntött:** backend2 (implementáció + gyökér-ok vizsgálat + fix), gate: QA + Cybersec + Cybered
+(trust-boundary klauzula: auth, sender-gate, mail-gate, egress érintve a batch-ben).
+
+**Hivatkozás:** kártya 1535f7f9 (FÁZIS e5c46e87), Gate-SHA 860a5b1c4ac5a5cd8f4a30716af34791773debfa.
+
+## 2026-11-29 -- CYBERED NO-GO javítva: 93 elveszett send-invocation-case visszapótolva, union-zárral pinnelve (kártya 1535f7f9)
+
+**Döntés:** CYBERED NO-GO 40064 (Gate-SHA dbc3fec39) egy blokkoló tételt talált: a `scripts/hooks/send-invocation-cases.json`
+fájlon a develop-resync merge (a29537616) kézi konfliktus-feloldása a develop oldalát vette át
+teljesen, a kártya saját 352 esetéből 93-at (75 expected-true send-alakzat, 18 expected-false
+FLEETTOFLAG1025 kontroll) szó nélkül elvesztve. A `send-invocation-conformance.test.ts` forEach-es
+iterációja ezt nem buktatta el -- kevesebb teszt futott, nem egy piros --, és a fájl meglévő
+nem-vacuis ellenőrzése (`cases.length >= 20`) jóval a valódi szint alatt volt.
+
+Javítás: a fájl a develop struktúrája/`_comment`-je (frissebb, az INTERAGENTHOMOGLIF923 kapu
+befogadását is dokumentálja) plusz a teljes eset-unió (= a kártya saját 352 esete, sorrend-
+megtartóan, a develop 259 esete ugyanabban a relatív sorrendben bennük van) plusz a known_agents/
+known_agents_comment mezők. A fájl nettó patch-e develop-hez képest mostantól 473 sor, nem 2.
+Egy új, alsó-korlátos assert is bekerült a tesztbe (`cases.length >= 352`, `known_agents.length
+>= 5`), hogy egy jövőbeli csendes eset-vesztés piros tesztet adjon, ne csak kisebb suite-ot.
+
+**Miért:** a kódminőségi 7. elv (eltűnő/gyengülő teszt = FAIL) szerint az elveszett 93 eset
+lefedettség-vesztés volt, nem viselkedés-vesztés (a kódon a 352 eset mind lefutott volna), de ez
+pont a `guards-that-pin-behaviour` skill vacuis-guard osztálya: a guard futott, zölden, és mégsem
+pinnelt semmit.
+
+**Ellenőrzés:** mutáció mindkét irányban -- egy visszapótolt eset törlése az új korlát-assertet
+pirosra vitte (351 < 352); a `known_agents` kiürítése 17 meglévő per-eset assertet pirosra vitt
+(ez már a javítás előtt is így volt). Helyreállítva: `send-invocation-conformance.test.ts` 356/356
+zöld (355 eset-teszt + 1 új korlát-assert). `tsc --noEmit` tiszta. lint-ratchet változatlan, javult
+alapvonalon (15/15, 176/177, 82/84). Nincs fleet-test.sh futás -- delta re-gate (Peti 13846), csak
+ez a 2 fájl érintett.
+
+**Ki döntött:** backend2 (gyökér-ok vizsgálat + javítás), gate: delta re-gate CYBERED-től (+ QA/
+CYBERSEC carry-forward a dbc3fec39-en adott verdiktjeikből, mivel ez a delta sem trust-boundary
+fájlt, sem az ő korábbi gate-elésük területét nem érinti).
+
+**Hivatkozás:** kártya 1535f7f9 (FÁZIS e5c46e87), CYBERED NO-GO 40064, Gate-SHA
+1c8d6d1e9d50c81dade027ad5a18dc36098ee6c7.
