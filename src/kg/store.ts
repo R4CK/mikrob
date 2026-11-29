@@ -779,11 +779,32 @@ export function upsertNode(db: Database.Database, input: KgNodeInput): void {
       | undefined
     const requestedStatus = input.status ?? 'active'
     const isProtected = existing?.status !== undefined && PROTECTED_STATUSES.has(existing.status)
-    const finalStatus = isProtected ? existing!.status : requestedStatus
+    let finalStatus = isProtected ? existing!.status : requestedStatus
     if (isProtected && requestedStatus !== existing!.status) {
       db.prepare(
         'INSERT INTO kg_audit (node_id, action, actor, before, after, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       ).run(input.id, 'import_reactivation_blocked', input.extractor, existing!.status, requestedStatus, now)
+    }
+
+    // Fix round 2 (MikroB decision 40149, binding point 4; Cybered NO-GO 40148 INFO-2): a caller
+    // that OMITS `status` falls through to the 'active' default above even on an UPDATE -- so a
+    // re-upsert of an EXISTING, already-'active' node that changes its body/snippet silently kept
+    // (or re-defaulted to) 'active' with no fresh verification at all. capture-pipeline.ts always
+    // passes `status` explicitly on every write (its own AGREE+done+gate_sha decision for THIS
+    // run), so this cannot fire for it; it only catches the omitted-status path. Scoped to
+    // body/snippet only (not title) so a title-only re-import of an unrelated reference/card node
+    // (no body ever set) is unaffected -- see "does NOT audit when the node was never archived"
+    // below, which relies on exactly that. Reset out of 'active' rather than re-verify here
+    // (re-verification needs the caller's own closure context, which this module does not have) --
+    // the next real capture/import run re-confirms it if it's still true.
+    if (
+      !isProtected &&
+      input.status === undefined &&
+      existing !== undefined &&
+      existing.status === 'active' &&
+      ((body ?? null) !== (existing.body ?? null) || (snippet ?? null) !== (existing.snippet ?? null))
+    ) {
+      finalStatus = 'draft'
     }
 
     textChanged =

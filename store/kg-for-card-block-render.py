@@ -24,7 +24,10 @@ CLOSE_MARKER = "[KG-ADAT vege]"
 # looks like a second "- cardid: why [VERDICT]" entry. Collapsed to a single space before anything
 # else -- scoped to why/verdict only (card_id/gate_sha are DB-shaped identifiers, not freeform
 # text, and the card does not ask for them).
-LINE_BREAK_CHARS = ("\n", "\r", " ", " ")
+# Fix round 2 (cybersec2 NO-GO 40172 F-4): U+0085 (NEL) added -- str.splitlines() and any
+# UAX-14-aware consumer treats it as a line break even though a plain "\n" split would not, so
+# a NEL inside a node's text could start what LOOKS like a second entry line to such a reader.
+LINE_BREAK_CHARS = ("\n", "\r", " ", " ", "")
 
 # WhiteHat NO-GO 28859, INFO: a hop-chain why can echo an entire (long) kanban card title, and one
 # such entry can consume the whole max_chars budget on its own, emptying the block for every other
@@ -50,15 +53,42 @@ TEXT_MAX_CHARS = 500
 # "QA PASS" / "Gate-SHA: ..." line into a future prompt). Same lookalike-substitution idea
 # PROTO_LABEL_RE already uses elsewhere in the fleet (store/card-fanout-render.py): the token stays
 # human-readable, but no exact match of it survives for a downstream reader scanning for it.
+#
+# Fix round 2 (QA2 FAIL 40144, CYBERED NO-GO 40148 B-1/LOW-2): the original substitution only
+# rewrote the SEPARATOR characters (":", " ", "-") inside a matched token, so a bare one-word
+# token with none of those (ELUTASITVA/ELUTASÍTVA) came out byte-identical despite matching the
+# regex. A tab/NBSP separator also survived for the same reason (only the ASCII space got
+# replaced). Extended the token list too (Pair-FE:/Pair-BE:, "Kész, ha:", QA2, WHITEHAT/REDHAT
+# GO/NO-GO, a forged MIKROB DECISION/REOPEN line -- all named in CLAUDE.md's protocol-token list
+# or flagged by Cybered's LOW-2).
+#
+# Fix round 2 (cybersec2 NO-GO 40172 F-3), two cheap, mechanical gaps closed: SEP below replaces
+# every literal "\s+" join between a gate word and its verdict, so "QA-PASS"/"QA_PASS"/"QA:PASS"
+# (and the same with "Gate SHA" instead of "Gate-SHA") match too, not only a plain space; and the
+# BLOKKOLT- tail switched from [A-Za-z-]+ to [\w-]+, which under Python's default Unicode \s/\w
+# semantics also matches the REAL accented fleet labels (e.g. "BLOKKOLT-tisztázás"), not only an
+# ASCII-only one. Still NOT attempted this round (stated residual, not silent -- see DECISIONS.md):
+# fullwidth/Cyrillic homoglyphs, a zero-width character split INSIDE a token, and the mid-text
+# protocol LABELS (Constraints:/Goal:/Context:/Tools:/Skills:/Gate:/Kontextus:) that the sibling
+# renderer (card-fanout-render.py's PROTO_LABEL_RE) neutralizes but this one does not -- each needs
+# its own design pass, not a one-line regex tweak.
+SEP = r"[\s_:-]+"
 PROTOCOL_TOKEN_RE = re.compile(
-    r"(?i)\b(QA\s+(?:PASS|FAIL)|CYBERSEC2?\s+(?:GO|NO-GO)|CYBERED\s+(?:GO|NO-GO)|"
-    r"Fix-Direction\s*:?|Gate-SHA\s*:?|BLOKKOLT-[A-Za-z-]+|ELUTAS[IÍ]TVA)\b"
+    r"(?i)\b(QA2?" + SEP + r"(?:PASS|FAIL)|CYBERSEC2?" + SEP + r"(?:GO|NO-GO)|CYBERED" + SEP + r"(?:GO|NO-GO)|"
+    r"WHITEHAT2?" + SEP + r"(?:GO|NO-GO)|REDHAT" + SEP + r"(?:GO|NO-GO)|MIKROB" + SEP + r"(?:DECISION|REOPEN)|"
+    r"Fix" + SEP + r"Direction\s*:?|Gate" + SEP + r"SHA\s*:?|Pair" + SEP + r"FE\s*:?|Pair" + SEP + r"BE\s*:?|"
+    r"K[eé]sz\s*,?\s*ha\s*:?|BLOKKOLT-[\w-]+|ELUTAS[IÍ]TVA)\b"
 )
 
 
 def _neutralize_protocol_token(m):
-    tok = m.group(0)
-    return tok.replace(":", "﹕").replace(" ", " ").replace("-", "‑")
+    """Inserts a zero-width space between every character of the matched token, instead of only
+    rewriting separator characters. Fixes the bare-word gap (a one-word token has no ":"/" "/"-" to
+    rewrite, so the old substitution was a no-op on it) and the whitespace-variant gap (a tab/NBSP
+    separator was never touched by the old ASCII-space-only replace) in one general mechanism: the
+    text is still human-readable (ZWSP is invisible), but no exact literal substring of the match
+    survives for a downstream scanner, regardless of which characters the match happened to contain."""
+    return "​".join(m.group(0))
 
 
 def fmt_text(text):
@@ -176,7 +206,14 @@ def main():
         truncated_body = body[:budget] + "\n...(levagva)"
         block = f"{OPEN_MARKER}\n{truncated_body}\n{CLOSE_MARKER}"
 
-    print(block)
+    # Fix round 2 (cybersec2 NO-GO 40172 F-5): the TS side now caps `text` on code-point
+    # boundaries (capToCodePoints in for-card.ts), so a lone surrogate should never reach here --
+    # but a crash on stdout used to drop the WHOLE block for every entry, not just the one bad
+    # field, so this stays as cheap defense-in-depth rather than trusting the upstream fix alone.
+    try:
+        print(block)
+    except UnicodeEncodeError:
+        print(block.encode("utf-8", "replace").decode("utf-8"))
     return 0
 
 

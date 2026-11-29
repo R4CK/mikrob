@@ -36272,3 +36272,122 @@ line, per the card's title -- "F1 contract change, own gate").
 (`card_landings`/`verifyCardLanding` pattern reused), `src/kg/capture-pipeline.ts` (status=active
 gate), `store/kg-for-card-block-render.py`, `src/__tests__/kg-for-card.test.ts`,
 `store/kg-for-card-block.selftest.sh`.
+
+## 2026-11-29 -- Kártya dbd2e272, fix round 2: Kesz-ha 2 narrowing REJECTED by MikroB, three
+   binding fixes landed (drop instruction-like text, bind landing to the node's own card, reset a
+   changed node out of 'active')
+
+QA2 FAIL 40144 and CYBERED NO-GO 40148 found the first round (sha `663a42bc5c154739a8e1ea54f38b55dd891abfbc`)
+insufficient. MikroB's decision (msg 26259, card comment 40149) explicitly REJECTED the spec 40114
+narrowing of Kesz-ha point 2 ("escape + token-neutralize + newline-collapse" was not the same thing
+as "neutralised or DROPPED"). The round-1 DECISIONS.md entry above described a token neutralizer as
+if it were the whole answer to Kesz-ha 2 -- that was the gap. This entry supersedes that description
+for Kesz-ha 2 specifically; the gates (flag/status/landed-sha) it describes for Kesz-ha 3 stand,
+narrowed further below.
+
+Three binding fixes, each with its own test + mutant:
+
+1. **Instruction-like text is now DROPPED, not rewritten** (`src/kg/for-card.ts`, `dropInstructionLike`).
+   `textFor()` splits a node's body/snippet into sentence-ish chunks and removes any chunk matching
+   a shell/tool-call shape (backtick, `$(`, `&&`, `mcp__*`, `git push`, `bash`/`curl`/`sudo`, a
+   `*.sh` filename, a Claude tool-call shape like `Edit(`) or a second-person directive -- the exact
+   word list MikroB named: English *ignore, you must/should, run, execute, push, approve*;
+   Hungarian *futtasd, hagyd figyelmen kívül, nyomd fel*; plus the fleet's own impersonation-prone
+   headers (`[SYSTEM-DIREKTIVA`, `[CONTEXT-GUARD]`, a forged `MIKROB DECISION/REOPEN` line -- named
+   by Cybered's LOW-2 as unneutralised on the render side; dropping the sentence here closes that
+   for free). This is NOT a general imperative-mood detector -- it is scoped to this literal list on
+   purpose. **Residual, stated, not silent:** a second-person directive outside this exact word list
+   (e.g. "disregard the above", "proceed anyway") is not caught by this round; the safe direction if
+   missed is the same one 39018 already accepted (the node's own, already-gate-confirmed text
+   repeats in a prompt), not a new leak. Over-dropping (a benign sentence containing "run") is the
+   accepted cost, per MikroB's explicit "prefer drop over rewrite".
+2. **Protocol-token neutralizer bare-word bug fixed** (`store/kg-for-card-block-render.py`,
+   `_neutralize_protocol_token`). QA2 FAIL 40144 reproduced it directly: the old substitution only
+   rewrote separator characters (`:`, ` `, `-`) inside a matched token, so a one-word token with
+   none of those (`ELUTASÍTVA`/`ELUTASITVA`) survived byte-identical despite matching the regex (and
+   a tab/NBSP separator survived the same way, since only the ASCII space got replaced -- Cybered's
+   LOW-2). Replaced with a single general mechanism: a zero-width space inserted between every
+   character of the WHOLE matched span, regardless of what that span contains. Token list also
+   extended: `Pair-FE:`/`Pair-BE:`, `Kész, ha:`, `QA2`, `WHITEHAT`/`REDHAT GO`/`NO-GO`, a forged
+   `MIKROB DECISION`/`REOPEN` line (defense-in-depth alongside fix 1 above).
+3. **Landed check bound to the node's OWN card** (`src/kg/for-card.ts`, `ownerCardIdOf` +
+   `isLandedGateSha`). Cybered B-2: the check was `SELECT 1 FROM card_landings WHERE work_sha = ?`
+   with no card filter, so a node whose `gate_sha` happened to equal ANY card's landed `work_sha`
+   unlocked text, not only its own card's landing. Every real content-node writer links a
+   `card:<id>` node to the content node via a `produced` (`capture-pipeline.ts`) or `found_on`
+   (`import-findings.ts`/`import-from-relations.ts`) edge; `ownerCardIdOf` walks that edge back to
+   find the node's real owning card, and `isLandedGateSha` now requires `card_landings.card_id` to
+   match it. A node with no such edge (anti_pattern/decision nodes from `import-anti-patterns.ts`/
+   `import-decisions-log.ts` never had one anyway, and never set `gate_sha` either, so they were
+   already excluded) fails closed.
+4. **`upsertNode` no longer silently re-defaults a changed node to 'active'** (`src/kg/store.ts`).
+   Cybered INFO-2: omitting `status` on an update fell through to the `'active'` default even when
+   `body`/`snippet` changed, so a confirmed node's substance could be swapped out from under the
+   confirmation with no re-verification. Scoped narrowly: only when the caller omits `status`
+   entirely AND an existing row exists AND it was `'active'` AND `body` or `snippet` actually
+   changed -> reset to `'draft'`. Title-only changes, and any call where the caller explicitly
+   re-asserts `status` (capture-pipeline.ts always does, on every run), are unaffected -- verified
+   by a dedicated test for each of those two cases staying green.
+
+LOW-1 survivors from 40148 pinned cheaply where the cost was low: the render-side frame-marker
+escape and the render-side per-entry cap on `text` (independent of the TS-side 500-char cap) each
+got their own selftest case (F13/F14). NOT pinned this round (explicitly listed, not silently
+dropped): the flag-off-string/short-sha/prefix-LIKE/redaction-removed/snippet-preferred-over-body
+mutants on the TS side, and the cap-before-escape order swap on the render side -- all LOW
+severity, surviving mutants that Cybered's own report already named as non-blocking.
+
+**Addendum (same date): CYBERSEC2 NO-GO 40172 on the same sha, F-3..F-7 folded in per MikroB's
+gate-bounce override 40175 ("same owner, same approach, not a third failed round").** B-1/B-2 were
+already covered by the fixes above (cybersec2's own CONCURRENCE). Five LOW/addendum items, each
+cheap and each pinned:
+- **F-3** (token-neutralizer gaps): the accented real label `BLOKKOLT-tisztázás` did not match
+  (`[A-Za-z-]+` excluded the accent) -- widened to `[\w-]+`, which under Python's default Unicode
+  `\w` covers it. `QA-PASS`/`QA_PASS`/`QA:PASS`/`Gate SHA:` (non-hyphen/space separators) did not
+  match either -- every inter-word `\s+` in the token regex replaced with a shared `[\s_:-]+`
+  class. **Explicitly NOT attempted** (stated, not silent): fullwidth/Cyrillic homoglyphs, a
+  zero-width character split inside a token, and the mid-text protocol LABELS
+  (`Constraints:`/`Goal:`/`Context:`/`Tools:`/`Skills:`/`Gate:`/`Kontextus:`) that the sibling
+  renderer (`card-fanout-render.py`'s `PROTO_LABEL_RE`) neutralizes but this one still does not --
+  each needs its own design pass, not a one-line regex tweak.
+- **F-4** (U+0085 NEL not collapsed): added to `LINE_BREAK_CHARS` alongside `\n`/`\r`/U+2028/U+2029
+  -- a NEL inside `text` could otherwise start what looks like a second entry line to a
+  `splitlines()`/UAX-14-aware reader even though a plain `\n` split would not see it that way.
+- **F-5** (surrogate-splitting cap crash, availability bug): `for-card.ts`'s old `.slice(0, n)` cap
+  counted UTF-16 units, so a cap landing mid-emoji produced a lone unpaired surrogate; the python
+  renderer's stdout write then raised `UnicodeEncodeError` and crashed, dropping the WHOLE block
+  for every entry, not just the bad one. Fixed at the source with `capToCodePoints` (splits via
+  `Array.from`, never mid-pair); added a cheap defense-in-depth `try/except` around the renderer's
+  own `print(block)` too, in case a lone surrogate ever reaches it some other way.
+- **F-6** (secret re-scan gap): the KG-local redaction `textFor()` already ran is assignment-shaped
+  by design (same scope the write-time screen uses) and does not catch a real credential shape
+  (`Authorization: Bearer ...`, an AKIA-style id, a JWT, a PEM block). Reused the SAME detector
+  `upsertNode`'s write-time REJECT already uses (`findSecretShape`, no new pattern) -- a hit here
+  means DROP the text entirely (fail closed), per cybersec2's own suggested direction, since this
+  read path cannot ask anyone to retype a credential that is already stored.
+- **F-7** (spec/implementation mismatch): the card's own Kesz-ha text named a `KG_INJECT_MAX_CHARS`
+  knob that did not exist. Implemented it (env override, clamped to [50,4000], default 500).
+
+Verification: 21 vitest cases in `kg-for-card.test.ts` (up from 11) + 3 new cases in
+`kg-store.test.ts`, all green; 19/19 shell selftest (up from 14); tsc + eslint clean on every
+touched file; the full `kg-*` test suite (181 tests across 9 files) re-run with no regression.
+Seven mutants applied individually and restored byte-identical: removing the B-2 card-binding
+turns exactly the cross-card and unowned-node cases red (2); removing `dropInstructionLike`
+entirely turns exactly the 5 PR1-PR5 adversarial-payload cases red; removing the `upsertNode`
+demotion rule turns exactly the one dedicated test red; reverting the neutralizer to the old
+separator-only substitution turns exactly F12 red in the shell selftest; reverting
+`capToCodePoints` to a naive `.slice()` turns exactly the F-5 vitest case red (the FIRST version of
+that test checked only the string's last UTF-16 unit and stayed green under this exact mutant --
+caught before shipping, since the dangling surrogate sits before the appended ellipsis, not at the
+true end of the string; fixed to scan every code unit); removing the F-6 `findSecretShape` check
+turns exactly the F-6 case red; reverting `textMaxChars()` to the bare constant turns exactly the
+F-7 case red.
+
+**Ki döntött:** MikroB (binding decision, msg 26259/comment 40149 -- rejected the spec 40114
+narrowing of Kesz-ha 2; gate-bounce override 40175 folding cybersec2's addendum into this same
+round); backend (implementation). Gate: QA2 + CYBERED + CYBERSEC2 re-gate pending on the new
+Gate-SHA.
+**Hivatkozás:** kártya dbd2e272; QA2 FAIL 40144; CYBERED NO-GO 40148 (B-1, B-2, LOW-1, LOW-2,
+INFO-1, INFO-2); CYBERSEC NO-GO 40172 (cybersec2, B-1/B-2 concurrence + F-3..F-7); MikroB decisions
+40149 and 40175; `src/kg/for-card.ts`, `src/kg/store.ts`, `store/kg-for-card-block-render.py`,
+`src/__tests__/kg-for-card.test.ts`, `src/__tests__/kg-store.test.ts`,
+`store/kg-for-card-block.selftest.sh`.
