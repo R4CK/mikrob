@@ -32,6 +32,7 @@ exit 2 = block (stderr goes back to the model).
 """
 import base64
 import email
+import email.policy
 import html
 import json
 import os
@@ -40,7 +41,6 @@ import stat
 import sys
 import threading
 import time
-from email.header import decode_header, make_header
 
 # ADOPTED FROM UPSTREAM VERBATIM (card 3ec64c96, 2026-08-25): upstream independently built
 # this exact same class of fix (KAPUHATOKOR822, its own four-false-positive incident,
@@ -1810,12 +1810,43 @@ _FILE_BODY_FORMS = (
 )
 
 
+_KNOWN_CTE = {"", "7bit", "8bit", "binary", "quoted-printable", "base64"}
+
+
 def _decode_mime_part(part):
     """Decode ONE non-multipart MIME part's payload using ITS OWN Content-Transfer-Encoding
-    (handled by get_payload(decode=True), i.e. base64/quoted-printable are undone here) and
-    charset. Returns (text, ok); ok=False means the payload could not be decoded (unknown or
-    missing charset, corrupt encoding) -- the caller treats this as UNREADABLE, not empty.
+    and charset. Returns (text, ok); ok=False means UNREADABLE, not empty -- the caller must
+    deny, never fall back to treating it as nothing-to-check.
+
+    Cybersec2 40103 F-3 widened what counts as unreadable past "raised an exception":
+      - An UNKNOWN Content-Transfer-Encoding (anything outside _KNOWN_CTE) denies outright --
+        get_payload(decode=True) silently returns an unknown CTE's payload UNDECODED (measured:
+        a bogus CTE label next to a base64 body stayed allow, 0->0).
+      - A base64 part is re-validated with base64.b64decode(..., validate=True) BEFORE trusting
+        get_payload(decode=True): Python's own base64 decoder is lenient on a malformed tail (a
+        few stray characters past valid padding, or a mid-quad truncation) and silently keeps
+        the undecoded leftover as literal bytes instead of raising -- the dash/accent text
+        earlier in the body still read as clean (measured: 0->0 on both a corrupted-tail and a
+        truncated-mid-quad raw, while a cut exactly on a 4-char boundary already denied).
+      - After a successful strict-charset decode, a C1 control character (U+0080-U+009F) in the
+        result denies too: these never appear legitimately in prose, and are the exact
+        fingerprint of a charset LABEL that does not match what the sender meant (a declared
+        iso-8859-1/iso-8859-2 part whose byte 0x97 is really cp1252's em dash decodes, per the
+        DECLARED charset, to U+0097 -- a real decode, not an error, but not the actual text
+        either; measured 2->0). The gate cannot tell what the sender meant, so it does not
+        answer "clean" for it.
     """
+    cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
+    if cte not in _KNOWN_CTE:
+        return "", False
+    if cte == "base64":
+        raw_text = part.get_payload(decode=False)
+        if not isinstance(raw_text, str):
+            return "", False
+        try:
+            base64.b64decode(re.sub(r"\s+", "", raw_text), validate=True)
+        except Exception:
+            return "", False
     try:
         payload = part.get_payload(decode=True)
     except Exception:
@@ -1824,32 +1855,55 @@ def _decode_mime_part(part):
         return "", True  # no body on this part -- legitimately empty, not an error
     charset = part.get_content_charset() or "utf-8"
     try:
-        return payload.decode(charset, errors="strict"), True
+        text = payload.decode(charset, errors="strict")
     except (LookupError, UnicodeDecodeError):
         return "", False
+    if any(0x80 <= ord(c) <= 0x9F for c in text):
+        return "", False
+    return text, True
+
+
+def _decode_header_text(msg, header_name):
+    """Read one header with email.policy.default (which decodes RFC 2047 encoded-words AND
+    literal 8-bit UTF-8 bytes to real text on its own -- Cybersec2 40103 F-2: the previous
+    compat32 parser kept 8-bit header bytes as surrogate escapes, so a hand-built 8-bit UTF-8
+    Subject/To decoded to mangled noise with no em dash in it, a REGRESSION against the base
+    gate which denied it via the empty-text path). Returns (text, ok); ok=False means a
+    Unicode replacement character (U+FFFD) is in the result -- policy.default swallows
+    undecodable header bytes into U+FFFD instead of raising, which would otherwise look like a
+    clean, if odd, Subject line.
+    """
+    value = msg.get(header_name)
+    if not value:
+        return "", True
+    text = str(value)
+    if "�" in text:
+        return "", False
+    return text, True
 
 
 def _decode_raw_rfc822(raw_value):
-    """Card f3ecb2a7 L3 (Cybered GO 28421) + Cybersec2 NO-GO 40068 F-1: Gmail API's own
-    send/draft shape (`users.messages.send`) carries the WHOLE RFC822 message as base64url in
-    `raw`, instead of a separate body/subject field -- a letter built this way skipped every
-    check below. The FIRST version of this fix only decoded the OUTER base64url layer and
-    audited the raw bytes as one text blob -- a MEASURED REGRESSION: any text/* part that
-    itself carries a Content-Transfer-Encoding (base64 or quoted-printable, which is what
-    email.mime.text.MIMEText emits BY DEFAULT for any non-ASCII body, i.e. the normal shape of
-    a Hungarian letter) decoded to noise, so the exact shape the fix exists for passed
-    unaudited -- the PRE-fix gate denied this shape via the empty-text fail-closed path, this
-    one allowed it (cybersec2 comment 40068, probed with a real MIMEText body).
-    Fixed: parse the decoded bytes as a real RFC822 message (stdlib email parser), walk every
-    part, and decode each text/* part by ITS OWN Content-Transfer-Encoding and charset -- the
-    same thing an MUA does to render the letter. Subject/To/Cc/Bcc headers are decoded (RFC
-    2047 encoded-words) and audited too, since a dangerous Subject line is as real as a
-    dangerous body.
+    """Card f3ecb2a7 L3 (Cybered GO 28421) + Cybersec2 NO-GO 40068/40103 F-1/F-2/F-3: Gmail
+    API's own send/draft shape (`users.messages.send`, `drafts.create`) carries the WHOLE
+    RFC822 message as base64url in `raw`, instead of a separate body/subject field -- a letter
+    built this way skipped every check below. Binding design rule (MikroB, round 3): this gate
+    may only answer "clean" for a raw message it FULLY read; anything it could not fully read
+    is denied, never allowed.
+    Parses the decoded bytes as a real RFC822 message with email.policy.default (not the
+    legacy compat32 default -- see _decode_header_text for why), walks every part, and decodes
+    each text/* part by ITS OWN Content-Transfer-Encoding and charset (_decode_mime_part) --
+    the same thing an MUA does to render the letter. Subject/To/Cc/Bcc headers are decoded and
+    audited too, since a dangerous Subject line is as real as a dangerous body. A parser
+    DEFECT anywhere -- the top-level message or any part (bad base64 padding/length inside a
+    header encoded-word, a multipart with no boundary, an invalid header) -- denies outright:
+    email's own parser records these instead of raising, so trusting "no exception" alone
+    missed them (measured: a multipart/mixed with no boundary parameter audited only its
+    Subject and allowed, 2->0).
     Returns (text, ok). ok=False means the call is UNREADABLE (undecodable outer base64url
-    layer, unparseable RFC822 message, or any part/header whose encoding cannot be decoded) --
-    the caller must fail closed on this, EVEN WHEN a sibling field in the same call carries a
-    clean body: an undecodable raw part can hide anything, and a clean sibling field does not
-    vouch for it (cybersec2's "clean body next to undecodable raw" acceptance criterion).
+    layer, unparseable RFC822 message, any parser defect, or any part/header that
+    _decode_mime_part/_decode_header_text could not fully read) -- the caller must fail closed
+    on this, EVEN WHEN a sibling field in the same call carries a clean body: an undecodable
+    raw part can hide anything, and a clean sibling field does not vouch for it.
     """
     if raw_value is None:
         return "", True  # no raw field at all -- nothing to decode, not an error
@@ -1861,19 +1915,19 @@ def _decode_raw_rfc822(raw_value):
     except Exception:
         return "", False
     try:
-        msg = email.message_from_bytes(raw_bytes)
+        msg = email.message_from_bytes(raw_bytes, policy=email.policy.default)
     except Exception:
         return "", False
     chunks = []
     for header_name in ("Subject", "To", "Cc", "Bcc"):
-        value = msg.get(header_name)
-        if not value:
-            continue
-        try:
-            chunks.append(str(make_header(decode_header(value))))
-        except Exception:
+        text, ok = _decode_header_text(msg, header_name)
+        if not ok:
             return "", False
+        if text:
+            chunks.append(text)
     for part in msg.walk():
+        if part.defects:
+            return "", False
         if part.is_multipart():
             continue
         if not part.get_content_type().startswith("text/"):
@@ -1886,29 +1940,52 @@ def _decode_raw_rfc822(raw_value):
     return "\n".join(chunks), True
 
 
+def _find_raw_rfc822(tool_input):
+    """Locate a `raw` RFC822 value across every nesting shape the real Gmail/MCP tool schemas
+    use (Cybersec2 40103 F-1): top-level `raw` (users.messages.send), bare `message.raw`
+    (drafts.create's OWN documented request shape, {"message": {"raw": ...}} -- measured:
+    this was the one shape round 2 still missed, 0->0 on an em-dash create_draft), and
+    `requestBody.message.raw` (vendor wrappers that mirror the full REST envelope one level
+    deeper). Returns the raw value, or None if none of these carry one.
+    """
+    raw = tool_input.get("raw")
+    if raw is not None:
+        return raw
+    message = tool_input.get("message")
+    if isinstance(message, dict):
+        raw = message.get("raw")
+        if raw is not None:
+            return raw
+    request_body = tool_input.get("requestBody")
+    if isinstance(request_body, dict):
+        message = request_body.get("message")
+        if isinstance(message, dict):
+            raw = message.get("raw")
+            if raw is not None:
+                return raw
+    return None
+
+
 def collect_mcp_body(tool_input: dict):
     # forwardText: the claude.ai Gmail connector's forward tool carries the
     # added note here, not in "text"/"body" (GMAILCONNECTOR914).
     fields = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
-    got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
-    # requestBody.message.raw: some vendor wrappers mirror the Gmail REST API's own request
-    # envelope one level deeper than the direct `raw` field.
-    raw = tool_input.get("raw")
-    if raw is None:
-        request_body = tool_input.get("requestBody")
-        if isinstance(request_body, dict):
-            message = request_body.get("message")
-            if isinstance(message, dict):
-                raw = message.get("raw")
-    decoded, raw_ok = _decode_raw_rfc822(raw)
+    # Cybersec2 40103 F-1: a field whose VALUE is a dict (drafts.create's own
+    # {"message": {"raw": ...}} shape) is a request ENVELOPE, not prose -- str(dict) on it
+    # audited base64 noise as if it were a clean literal field, which hid the real raw lookup
+    # below from ever running for this shape. Skip dict values here; _find_raw_rfc822 looks
+    # inside them properly.
+    got = [str(tool_input[f]) for f in fields
+           if tool_input.get(f) and not isinstance(tool_input.get(f), dict)]
+    decoded, raw_ok = _decode_raw_rfc822(_find_raw_rfc822(tool_input))
     if not raw_ok:
-        # F-1: an undecodable raw is unreadable ON ITS OWN TERMS -- do not fall back to
-        # auditing only a clean sibling field (body/text/...), which would silently hide
-        # whatever the raw part cannot be read as.
+        # F-1/F-2/F-3: an undecodable/unreadable raw is unreadable ON ITS OWN TERMS -- do not
+        # fall back to auditing only a clean sibling field (body/text/...), which would
+        # silently hide whatever the raw part cannot be fully read as.
         return "\n".join(got), (
-            "a `raw` mezot (RFC822 szintu) nem tudtam dekodolni -- ismeretlen kodolas vagy "
-            "serult base64, es ez onmagaban tiltas, meg akkor is, ha egy masik mezo tiszta "
-            "szoveget hordoz"
+            "a `raw` mezot (RFC822 szintu) nem tudtam teljesen elolvasni -- ismeretlen "
+            "kodolas, serult base64, parser-hiba, vagy nem-dekodolhato fejsor/resz, es ez "
+            "onmagaban tiltas, meg akkor is, ha egy masik mezo tiszta szoveget hordoz"
         )
     if decoded:
         got.append(decoded)
