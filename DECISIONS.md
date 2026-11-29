@@ -36443,3 +36443,73 @@ DÖNTÉS: NO-OP. A vendorolt másolat marad `2fd153c6`-on (`skills/caveman` alma
 **Ki döntött:** fullstack, gate: QA + Cybersec.
 **Hivatkozás:** kártya f5616577; `store/watched-repos.json`; upstream JuliusBrussee/caveman
 `b4ee71d5`..`dff9016e`.
+
+## 2026-11-29 -- Kártya 133a9ec2: LLM route nézet + egyesített "Call log and cost" oldal (3-4. tétel, f1e33cfb felbontás)
+
+A `f1e33cfb` LLM-oldal átrendezés 3-5. tétele (R1 utáni rész, backend: `954a6a93`, `/api/llm/chain`):
+az 5. tétel (overview "LLM today" csempe a lánc-számokra váltva + LOCAL/ONLINE szám az
+aggresszivitás-csúszka mellett) egy korábbi sessionben már elkészült. Ebben a kártyában a 3. és
+4. tétel:
+
+1. Új **"LLM route"** nézet (`web/app-llm-route.js` + `#llmRoutePage` markup): lépésenkénti (local
+   -> FreeLLM -> online) hívásszám és hiba-ok tábla, routing-okok tábla, Draft-Review verdikt
+   összesítő, becsült lánc-költség sor -- minden a `GET /api/llm/chain` válaszból, 24h/7d
+   ablakváltóval és teszt-forgalom be/ki kapcsolóval.
+2. Az **"LLM Ledger"** (hívásnapló) és a korábbi önálló **"Token Monitor"** oldal **egyesítve**:
+   `#llmLedgerPage` most kettő fület hordoz (`#llmLedgerTabNav`, "Call log" / "Cost"), a Cost fül a
+   régi tokenUsage tartalmat (`#tokenUsagePage` canvas-ait) jeleníti meg, lazy-load-olva (csak
+   akkor hívja a `loadTokenUsage()`/`loadLlmLedgerCostEstimate()`-t, amikor a felhasználó a Cost
+   fülre kattint). A régi `tokenUsage` route/hash deep-link megmaradt, de most a Call log oldalra
+   navigál és automatikusan a Cost fülre vált -- nincs törött link.
+   - **Hiba, amit a tesztelés közben találtam és javítottam:** a Cost fül canvas-ai nulla
+     szélességgel renderelődtek, amikor a fül `hidden`-ről `visible`-re váltott, mert a
+     Chart.js-híváshoz a canvas DOM-szélessége a váltás PILLANATÁBAN 0 volt (még `display:none`
+     alatt mérve). Javítás: a canvas-rajzolást a fülváltás callback-jébe tettem, nem a lap-betöltés
+     elejére.
+   - **Másik hiba:** a mock-alapú tesztben a `tokenUsage` API válasz `.sort()`-ot hívott egy plain
+     objektumon, amit a mock `{}` alakja nem tűrt (a valódi backend mindig tömböt ad ezeken a
+     végpontokon) -- a mock alakját igazítottam a valódi kontraktushoz, nem a kódot a mockhoz.
+
+**Minden szám forrása megnevezve:** a kártya "Kész, ha:" pontja szerint minden szám a `/api/llm/chain`
+válasz `source` mezőjét jeleníti meg a tábla fejlécében vagy tooltipjében (pl. `llm_ledger`,
+`card_build_route_log`, `token_usage`, `config`) -- nincs demo-adat, nincs kitalált szám.
+
+**Valós-forgalom szűrés és becslés-jelölés:** a Call log és a költség-sor alapértelmezésben
+KIZÁRJA a teszt-forgalmat (a chain endpoint `testTrafficIncluded:false` paraméterrel hívva), és
+minden költség-szám `(estimate)`/`(becslés)` jelzést kap a szövegben, mivel a tényleges USD-érték
+a `token_usage` tábla token-számából származtatott becslés, nem mért tényleges számla.
+
+**44px touch target + reszponzivitás:** a `#llmRouteWindow24h`/`#llmRouteWindow7d`/
+`#llmRouteRefreshBtn` gombok és a `#llmLedgerTabNav` fülgombok a megosztott `.btn-compact`/`.tab-btn`
+osztályt öröklik, amelyek padding-je önmagában NEM garantál 44px-et minden töréspontnál -- ezért egy
+szűk hatókörű (`.llm-ledger-toolbar .btn-compact`, `#llmLedgerTabNav .tab-btn`) `min-height: 44px`
+szabályt adtam hozzá a megosztott osztályok módosítása helyett (blast-radius elv). A
+`llmRouteIncludeTest` checkbox esetén a tényleges koppintható terület a becsomagoló `<label>`,
+nem a nyers `<input>` -- a labelre tettem a `min-height:44px`-et, és egy Playwright-teszt méri
+375px szélességben (`tests/browser/llmroute133a9ec2.spec.ts`, "rule 13: 44px touch targets at
+phone width" leírás, 2 teszt) mind a négy `llmRoute` vezérlőt és mindkét `llmLedger` fület --
+mind a 2 teszt zöld.
+
+**i18n-paritás:** a `lang-overlay-pilot-zero-drift.test.ts` (base+overlay split pontos
+reprodukcióját pinneli egy fagyasztott snapshot-hoz) elsőre elbukott, mert a snapshot
+(`src/__tests__/fixtures/lang-overlay-pilot-snapshot-{hu,en}.json`) nem tartalmazta az új
+`llmRoute.*`/`llmLedger.tab.*`/`llmLedger.cost_estimate` kulcsokat, és a `nav.llmLedger`/
+`llmLedger.title`/`llmLedger.subtitle` kulcsok értéke szándékosan megváltozott (az oldal
+átnevezése miatt, "Hívásnapló" -> "Hívásnapló és költség"). A snapshot fájlokat frissítettem a
+tényleges, landolt kulcsokra és értékekre -- ez a teszt pontosan ezt a karbantartást várja el
+minden legit i18n-bővítésnél, nem egy örök-fagyasztást.
+
+**Mérés:** `tests/browser/llmroute133a9ec2.spec.ts` 10/10 zöld (3 LLM route + 5 Call log/cost +
+2 touch-target teszt). `npm run browser-verify` teljes suite: 11 zöld, 8 bukás -- ugyanaz a
+korábban (más kártyán) mért, ettől a változástól független alapvonal (`bridgehu813.spec.ts` x2,
+`devkeymint1022.spec.ts` x2, `killswitch1022.spec.ts` x2, `setuptokenwiz-owner.spec.ts` x2). `npm
+test` (vitest, teljes repo): 1516 fájlból 14 bukott, 53978 tesztből 21 bukott -- az i18n-snapshot
+javítás UTÁN futtatva ebből 0 a 133a9ec2-höz köthető; a 21 bukásból egy sem nevezi meg az
+`llm-chain`/`llm-route`/`llmLedger`/`tokenUsage` fájlokat, a maradék fleet-infra/CI-környezeti
+flake (hamis tmux-bináris, worker-timeout, lint-ratchet scratch, memory-lookup-nudge
+token-számláló stb.), amiket nem ez a kártya okozott.
+
+**Ki döntött:** fron-ted (implementáció + önteszt), gate: QA (kártya `Gate: QA`).
+**Hivatkozás:** kártya 133a9ec2 (szülő `f1e33cfb`, Pair-BE 954a6a93); `web/app-llm-route.js`,
+`web/app-page-switch.js`, `web/app-llm-chain.js`, `web/index.html`,
+`tests/browser/llmroute133a9ec2.spec.ts`.

@@ -1,11 +1,11 @@
 // Card 133a9ec2 (MikroB dispatch msg 23788, rule 8b: BE+FE parallel) -- contract-first client for
-// the not-yet-live GET /api/llm/chain (Pair-BE 954a6a93, still `planned`). The proposed response
-// shape is posted as a CONTRACT-PROPOSAL comment on 954a6a93 (comment 37917); this file degrades
-// honestly (hidden/fallback, never fabricated numbers) until the real endpoint exists, and should
-// start working the moment it lands with NO code change here (classic-script-modularisation
-// pattern, same as every other /api/kg/* consumer on this page before its backend landed).
+// GET /api/llm/chain (Pair-BE 954a6a93, now `done`, response shape confirmed in comment 37945).
+// Feeds: the offload-slider chain summary (below), the overview "LLM today" tile swap
+// (app-overview.js), the merged Call-log-and-cost page's cost strip (below), and the standalone
+// LLM route page (app-llm-route.js, item 3). Still degrades honestly (hidden, never a fabricated
+// number) on a transient fetch failure -- not because the endpoint might not exist any more.
 //
-// Proposed shape (see 954a6a93 comment 37917 for the full contract + open questions):
+// Response shape (confirmed, 954a6a93 comment 37945):
 //   GET /api/llm/chain?window=24h|7d&includeTest=false
 //   -> { window, generatedAt, testTrafficIncluded,
 //        stages: [{ stage: 'local'|'freellm'|'online', calls, ok, failReasons, avgLatencyMs, source }],
@@ -56,6 +56,27 @@ async function loadLlmOffloadChainSummary() {
   }
 }
 
+// Card 133a9ec2 item 4: a small, honestly-labelled cost-estimate strip for the merged
+// "Call log and cost" page's Cost tab -- real traffic only (default excludeTest), the chain
+// endpoint's own cost.usd (already an estimate per the BE contract, comment 37945 point 4).
+// Hidden, not an error banner, while the endpoint has nothing to say (progressive enhancement
+// next to the pre-existing Token Monitor content, same idiom as loadLlmOffloadChainSummary).
+async function loadLlmLedgerCostEstimate() {
+  const el = document.getElementById('llmLedgerCostEstimate')
+  if (!el) return
+  try {
+    const res = await llmChainFetch('24h')
+    if (!res.ok) { el.hidden = true; return }
+    const data = await res.json()
+    if (!data || !data.cost || typeof data.cost.usd !== 'number') { el.hidden = true; return }
+    el.hidden = false
+    el.textContent = t('llmLedger.cost_estimate', { usd: data.cost.usd.toFixed(2) })
+  } catch {
+    el.hidden = true
+  }
+}
+
 window.llmChainTotals = llmChainTotals
 window.llmChainFetch = llmChainFetch
 window.loadLlmOffloadChainSummary = loadLlmOffloadChainSummary
+window.loadLlmLedgerCostEstimate = loadLlmLedgerCostEstimate

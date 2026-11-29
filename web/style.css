@@ -11707,6 +11707,13 @@ body {
   display: flex;
   gap: 4px;
 }
+/* Rule 13: the toolbar reuses .btn-compact/.btn-secondary, whose padding alone
+   does not clear 44px at every breakpoint -- pin it here instead of widening
+   those shared classes (card 133a9ec2). */
+.llm-ledger-toolbar .btn-compact,
+#llmLedgerTabNav .tab-btn {
+  min-height: 44px;
+}
 .llm-ledger-loading,
 .llm-ledger-error,
 .llm-ledger-empty {
