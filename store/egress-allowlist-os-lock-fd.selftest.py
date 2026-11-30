@@ -236,4 +236,14 @@ class OwnerPrecondition(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    # Card 4d923262 round-3 follow-up: plain unittest.main() prints a bare "OK"/"FAILED" summary,
+    # which matches none of store-selftests-all-run.test.ts's OK_SHAPES -- the shape that style
+    # recognizes (store/freellm-catalog-sync.selftest.sh) is the same "PASS=N FAIL=0" line, so
+    # this follows it rather than inventing a new one.
+    _runner = unittest.TextTestRunner(verbosity=2)
+    _suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    _result = _runner.run(_suite)
+    _failed = len(_result.failures) + len(_result.errors)
+    _passed = _result.testsRun - _failed
+    print(f"PASS={_passed} FAIL={_failed}")
+    sys.exit(0 if _failed == 0 else 1)

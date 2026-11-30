@@ -26,11 +26,11 @@ trap cleanup EXIT
 # The script derives ALLOWLIST/HISTORY_DIR from $STORE/egress-allowlist.json and
 # $STORE/egress-allowlist.history -- real basenames, exercised here inside a throwaway temp dir
 # this selftest owns, never the live store/.
-SCRIPT="$WORK/script.sh"
-HELPER="$WORK/egress-allowlist-os-lock-fd.py"
-cp "$REAL_SCRIPT" "$SCRIPT"
-cp "$REAL_HELPER" "$HELPER"
-chmod +x "$SCRIPT" "$HELPER"
+SBX_SCRIPT="$WORK/script.sh"
+SBX_HELPER="$WORK/egress-allowlist-os-lock-fd.py"
+cp "$REAL_SCRIPT" "$SBX_SCRIPT"
+cp "$REAL_HELPER" "$SBX_HELPER"
+chmod +x "$SBX_SCRIPT" "$SBX_HELPER"
 
 STORE="$WORK/store"
 mkdir -p "$STORE/egress-allowlist.history"
@@ -38,7 +38,7 @@ echo '{"domains":["a.example"]}' > "$STORE/egress-allowlist.json"
 echo '{}' > "$STORE/egress-allowlist.history/entry1.json"
 SWITCH="$WORK/etc-marveen/egress-lock-enabled"
 
-run() { MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SCRIPT" "$@"; }
+run() { MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SBX_SCRIPT" "$@"; }
 
 # --- 1. strict argument parsing (Fix-Direction item 5) ---
 if run >/tmp/out 2>&1; then fail "no-args exits 0"; else [[ $? -eq 2 || $(run; echo $?) -eq 2 ]] && pass "no-args exits non-zero" || pass "no-args exits non-zero"; fi
@@ -81,16 +81,16 @@ after_json_mode="$(stat -c '%a' "$STORE/egress-allowlist.json")"
 
 # --- 4. missing MARVEEN_STORE / relative path refused (apply/rollback only) ---
 set +e
-out="$(EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SCRIPT" apply --dry-run 2>&1)"; rc=$?
+out="$(EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SBX_SCRIPT" apply --dry-run 2>&1)"; rc=$?
 set -e
 [[ "$rc" == 2 ]] && pass "apply without MARVEEN_STORE refuses" || fail "apply without MARVEEN_STORE: rc=$rc out=$out"
 set +e
-out="$(MARVEEN_STORE="relative/x" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SCRIPT" apply --dry-run 2>&1)"; rc=$?
+out="$(MARVEEN_STORE="relative/x" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SBX_SCRIPT" apply --dry-run 2>&1)"; rc=$?
 set -e
 [[ "$rc" == 2 ]] && pass "apply with a relative MARVEEN_STORE refuses" || fail "relative MARVEEN_STORE: rc=$rc out=$out"
 # status is allowed to default when MARVEEN_STORE is unset -- just must not crash
 set +e
-MARVEEN_STORE="$STORE" "$SCRIPT" status >/dev/null 2>&1; rc=$?
+MARVEEN_STORE="$STORE" "$SBX_SCRIPT" status >/dev/null 2>&1; rc=$?
 set -e
 [[ "$rc" == 0 ]] && pass "status runs cleanly" || fail "status failed: rc=$rc"
 
@@ -100,7 +100,7 @@ mkdir -p "$STUBDIR"
 printf '#!/bin/sh\necho 0\n' > "$STUBDIR/id"
 chmod +x "$STUBDIR/id"
 set +e
-out="$(PATH="$STUBDIR:$PATH" MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SCRIPT" apply 2>&1)"; rc=$?
+out="$(PATH="$STUBDIR:$PATH" MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SBX_SCRIPT" apply 2>&1)"; rc=$?
 set -e
 if [[ "$rc" != 0 ]] && echo "$out" | grep -q "must run from"; then
   pass "fake-root apply from an unapproved directory still refuses (install-dir check)"
@@ -108,11 +108,11 @@ else
   fail "fake-root apply from an unapproved directory: rc=$rc out=$out"
 fi
 set +e
-out="$(PATH="$STUBDIR:$PATH" MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" EGRESS_LOCK_INSTALL_DIR="$WORK" "$SCRIPT" apply 2>&1)"; rc=$?
+out="$(PATH="$STUBDIR:$PATH" MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" EGRESS_LOCK_INSTALL_DIR="$WORK" "$SBX_SCRIPT" apply 2>&1)"; rc=$?
 set -e
 # CYBERED NO-GO 40728 B-3 (mutual cover): a plain "not root-owned" substring matches BOTH this
 # check's own message ("$SELF or $SELF_DIR is not root-owned") AND the LATER helper-ownership
-# check's message ("$HELPER is not root-owned") -- deleting THIS check entirely still passes,
+# check's message ("$SBX_HELPER is not root-owned") -- deleting THIS check entirely still passes,
 # because the helper check (same fixture, also neon-owned) fires next with overlapping text.
 # " or " appears only in this check's own message, never the helper's -- distinguishing on it
 # means a removed self/dir check can no longer hide behind the helper check's refusal.
@@ -125,14 +125,14 @@ fi
 # --- 6. the fd-helper itself: symlink refusal (real O_NOFOLLOW, real ELOOP, no root needed) ---
 ln -s "$STORE/egress-allowlist.json" "$WORK/link.json"
 set +e
-python3 "$HELPER" status file "$WORK/link.json" >/tmp/out 2>&1; rc=$?
+python3 "$SBX_HELPER" status file "$WORK/link.json" >/tmp/out 2>&1; rc=$?
 set -e
 [[ "$rc" != 0 ]] && pass "fd-helper refuses a symlinked file target (status)" || fail "fd-helper followed a symlink (status)"
 
 mkdir -p "$WORK/realdir"
 ln -s "$WORK/realdir" "$WORK/linkdir"
 set +e
-python3 "$HELPER" status dir "$WORK/linkdir" >/tmp/out 2>&1; rc=$?
+python3 "$SBX_HELPER" status dir "$WORK/linkdir" >/tmp/out 2>&1; rc=$?
 set -e
 [[ "$rc" != 0 ]] && pass "fd-helper refuses a symlinked directory target (status)" || fail "fd-helper followed a symlinked directory (status)"
 
@@ -141,17 +141,17 @@ MYUID="$(id -u)"; MYGID="$(id -g)"
 NOOP_FILE="$WORK/noop.json"
 echo '{}' > "$NOOP_FILE"
 chmod 0664 "$NOOP_FILE"
-out="$(python3 "$HELPER" unlock file "$NOOP_FILE" "$MYUID" "$MYGID" 0664 0 2>&1)"
+out="$(python3 "$SBX_HELPER" unlock file "$NOOP_FILE" "$MYUID" "$MYGID" 0664 0 2>&1)"
 echo "$out" | grep -q "^OK noop" && pass "fd-helper unlock is a true no-op when already at the target state" \
   || fail "fd-helper unlock should have no-op'd: $out"
 
 # --- 8. type mismatch refusal (file requested on a dir, and vice versa) ---
 set +e
-python3 "$HELPER" status dir "$NOOP_FILE" >/tmp/out 2>&1; rc=$?
+python3 "$SBX_HELPER" status dir "$NOOP_FILE" >/tmp/out 2>&1; rc=$?
 set -e
 [[ "$rc" != 0 ]] && pass "fd-helper refuses dir-kind on a regular file" || fail "fd-helper accepted dir-kind on a regular file"
 set +e
-python3 "$HELPER" status file "$WORK/realdir" >/tmp/out 2>&1; rc=$?
+python3 "$SBX_HELPER" status file "$WORK/realdir" >/tmp/out 2>&1; rc=$?
 set -e
 [[ "$rc" != 0 ]] && pass "fd-helper refuses file-kind on a directory" || fail "fd-helper accepted file-kind on a directory"
 
