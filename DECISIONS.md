@@ -38146,3 +38146,132 @@ bejegyzések a fájl VÉGÉRE kerülnek, az `afdd60f9` bejegyzés mögé.
 sem változott, csak a fájlbeli sorrend).
 **Hivatkozás:** kártya f3ecb2a7; merge `origin/develop` (tip `6c6cd0503`); korábbi tail-append
 javítás: lásd a fent idézett "round-7" bejegyzés ugyanezen a kártyán.
+
+## 2026-11-29 -- Kártya f3dc1e58: agent-checkpoint.sh TOCTOU + fail-closed realpath (CYBERED GO 40028 LOW-1/LOW-2)
+
+A 9aee65a7 CYBERED GO 40028 két LOW lelete `store/agent-checkpoint.sh`-n.
+
+LOW-1 (TOCTOU, check-then-use): a korábbi kód a worktree-útvonalat KÉTSZER olvasta -- egyszer a
+megosztott-klón-ellenőrzéshez (`realpath -e "$wt"`), majd MÉG EGYSZER (az eredeti, FEL NEM OLDOTT
+`$wt` argumentumon) minden tényleges git-műveletnél (`rev-parse HEAD`, `add -A` stb.). Ha `$wt`
+egy symlinket tartalmazott, ami a két olvasás KÖZÖTT másik célra mutatott, az ellenőrzés egy
+biztonságos célt látott, a tényleges írás/olvasás viszont a már átirányított célt -- mérve:
+250 sandbox-futásból 117 a megosztott klónt pillanatképezte.
+
+JAVÍTÁS: a worktree-útvonal EGYSZER oldódik fel (`realpath -e`), és ezután MINDEN további
+git-hívás ezt a feloldott `$wt`-t használja, sosem az eredeti argumentumot. Ez strukturálisan zárja
+a réseket, nem egy időzítés-függő védelemmel.
+
+LOW-2 (fail-open realpath-hiba + MARVEEN_MAIN-horgony): a régi kód `realpath -e "$MAIN" 2>/dev/null
+|| true` formával nyelte el a hibát -- ha a `realpath` hiányzik vagy lefagy, `main_real` üres lesz,
+az `if [ -n "$main_real" ] && ...` feltétel pedig HAMIS, tehát az EGÉSZ ellenőrzés kimarad (4
+stub-variáns -- exit 1, exit 127, exit 137, üres-de-0-kóddal-visszatérő -- mindegyik átjutott).
+Emellett az ellenőrzés horgonya a `MARVEEN_MAIN` env-érték volt, nem a klón TÉNYLEGES azonossága --
+egy rossz/hiányzó env érvénytelenítette volna a teljes védelmet.
+
+JAVÍTÁS: (a) `realpath -e` hibája (nemnulla kilépés VAGY üres kimenet) most EXPLICIT elutasítás
+(kilépés 3), nem csendes kihagyás; (b) a megosztott-klón-azonosság ellenőrzése git-natív: egy
+LÁNCOLT (linked) worktree saját `--git-dir`-je (a privát `.git/worktrees/<név>` metaadat-mappa)
+SOSEM egyezik a `--git-common-dir`-rel (a megosztott repó valódi `.git`-je); a fő klón maga --
+vagy bármely önálló, nem-worktree repó -- a kettőt EGYEZŐNEK adja vissza. Ez a feloldott útvonal
+SAJÁT git-szerkezetének tulajdonsága, nem egy `MARVEEN_MAIN`-hez való string-összehasonlítás.
+
+TESZT (3x futtatva, stabil): a `--selftest` blokk 4 ÚJ realpath-stub esettel (mind elutasítva,
+kilépés 3) és egy 60-körös "flip-loop" próbával (egy háttér-folyamat folyamatosan átirányít egy
+symlinket a worktree és a fő klón között, míg 60 checkpoint-hívás fut át rajta) bővült -- a
+checkpoint-fa mindig tartalmazza a worktree-egyedi jelölőfájlt, SOSEM a fő klón tartalmát.
+
+LEVEZETÉS (mutáció-tesztelve, 3 irányban): (A) a `wt="$wt_real"` sor eltávolítása (a TOCTOU-javítás
+visszavonása) -- 26/60 flip-loop futás pillanatképezte a ROSSZ fát; (B) `realpath -e` -> `realpath
+-m` (a kártya saját nevezett mutánsa) -- 1/60 futás ugyanígy hibázott; (C) a git-dir/git-common-dir
+azonosság-ellenőrzés eltávolítása -- mind a 3 meglévő megosztott-klón-elutasítási eset ÉS 33/60
+flip-loop futás hibázott. Mindhárom visszaállítva, a teljes `--selftest` PASS.
+
+**Ki döntött:** fullstack, gate: QA + Cybered.
+**Hivatkozás:** kártya f3dc1e58; `store/agent-checkpoint.sh`; CYBERED GO 40028 (LOW-1/LOW-2) a
+9aee65a7 kártyán.
+
+---
+
+## 2026-11-29 -- Kártya f3dc1e58: CYBERED NO-GO 40327 javítás (git-dir/git-common-dir string-compare regresszió + LOW-1 lying-realpath)
+
+A CYBERED NO-GO 40327 (Gate-SHA `b28d8db7e337f93c6e7a0a3395ab62155708476a`) egy REGRESSZIÓT talált
+a korábbi CYBERED GO 40028 javításban: a két névvel megadott LOW (TOCTOU flip-loop, fail-closed
+realpath hiba/crash-esetek) javítva és pinnelve maradt, de az ÚJ git-dir vs git-common-dir
+string-összehasonlítás egy SUBDIRECTORY-t a megosztott klónon belül átengedett.
+
+**Gyökér-ok (MEGFIGYELES, cybered mérése):** `git rev-parse --git-dir` ABSZOLÚT útvonalat ad, de
+`git rev-parse --git-common-dir` a JELENLEGI KÖNYVTÁRHOZ VISZONYÍTOTT relatív útvonalat (a klón
+gyökeréből `.git`, egy alkönyvtárból `../.git`) -- a két nyers string sosem egyezik egy
+alkönyvtárból futtatva, tehát a "git-dir == git-common-dir -> ez a megosztott klón, refuse" teszt
+soha nem sült el egy alkönyvtárra. A régi (40028 előtti) kód ezt csak VÉLETLENÜL utasította el
+(egy alkönyvtárnak nincs saját `.git` bejegyzése); a 40028 javítás ezt a véletlen védelmet
+eltávolította anélkül, hogy a géppel egyenértékű, szándékos védelmet tett volna a helyére.
+
+**Javítás:** mindkét git-hívás `--path-format=absolute`-tal megy (`git rev-parse
+--path-format=absolute --git-dir` / `--git-common-dir`, git >= 2.31), így az összehasonlítás
+mindkét oldalon abszolút formát lát, függetlenül attól, melyik alkönyvtárból fut a script.
+
+**LOW-1 (nem blokkoló, de olcsón zárható -- cybered explicit felkérése "fix it if it's cheap"):**
+a korábbi `realpath -e` egy KÜLSŐ binárist keresett a PATH-on, tehát egy azonos-user, azonos-PATH
+HAZUG stub (exit 0, visszaechózza az eredeti, még flip-elhető symlinket) a régi TOCTOU-t
+visszanyitotta (cybered mérése: 29/60 wrong-tree). JAVÍTÁS: a resolve mostantól `cd -P --
+"$wt" && pwd -P` -- ezek SHELL BUILTIN-ok, sosem a PATH-ról jönnek egy sima (nem `command`/abszolút
+úttal hívott) `cd`/`pwd` hívásnál, tehát egy PATH-ra tett hazug `cd`/`realpath`/`pwd` bináris
+hatástalan. A `cd -P` a nem létező útvonalra is elutasít (ugyanaz a fail-closed tulajdonság, mint
+a `realpath -e`-nél volt).
+
+**Teszt-gyomlálás:** a selftest korábbi 4 "realpath stub" sora (exit1/exit127/exit137/emptyok) a
+javítás után VAKON zöld maradt volna (a kód többé nem hívja a `realpath`-ot, tehát a stub soha nem
+futott volna) -- ez pont a `guards-that-pin-behaviour` skill által leírt csapda. Lecserélve egy
+5-soros blokkra, ami egy valódi worktree-re futtatja a checkpointot HAZUG `realpath`/`cd`/`pwd`
+PATH-bejegyzésekkel (beleértve egy olyan hazug `realpath`-ot, ami épp a 40327 előtti sebezhető
+útvonalat adná vissza): minden sor SIKERT vár (a hazug binárisnak nincs hatása), nem elutasítást.
+Két új selftest-sor a szándékos szabálysértésre: egy ALKÖNYVTÁR a megosztott klónon belül, és egy
+SYMLINK egy ilyen alkönyvtárra -- mindkettő elutasítást (exit 3) vár.
+
+**Mutáció-ellenőrzés:** a `--path-format=absolute` flag eltávolítása (visszaállítás a nyers
+string-összehasonlításra) a két új alkönyvtár-sort és a "no trace" számlálót pirosra viszi. A
+`cd -P`/`pwd -P` visszaállítása `realpath -e`-re a hazug-`realpath` és a két exit-kódos sort
+pirosra viszi (más-más hibaüzenettel, mert a shared-clone identity check egy másik ponton fogja
+el); a `cd-lies`/`pwd-lies` sorok NEM változnak ezen a mutánson, mert a mutáns csak a `wt_real`
+resolve-ot érinti, nem a git-dir/common-dir összehasonlítást -- ez a mutáns-izoláció elvárt alakja.
+
+**Ellenőrzés:** `store/agent-checkpoint.sh --selftest` teljes futás PASS, friss futtatással (minden
+korábbi eset + 2 új alkönyvtár-sor + 5 átírt PATH-stub sor + a meglévő TOCTOU flip-loop 0/60).
+`bash -n` tiszta. Mindkét mutáns (string-compare visszaállítása, `realpath` visszaállítása) a
+hozzá tartozó sorokat pirosra viszi, a nem kapcsolódó sorokat zölden hagyja. Nincs valódi git
+repo/worktree a megosztott klónon kívül érintve -- minden teszt egy `mktemp`-es scratch fában fut,
+a `--selftest` saját, elkülönített `TEST_MAIN`/`TEST_ROOT` fáival.
+
+**Ki döntött:** fullstack, gate: QA + Cybered delta re-gate (ugyanaz a kártya, NO-GO 40327 utáni kör).
+**Hivatkozás:** kártya f3dc1e58; CYBERED NO-GO 40327 (Gate-SHA `b28d8db7e337f93c6e7a0a3395ab62155708476a`);
+CYBERED GO 40028 (LOW-1/LOW-2, a mostani kör előzménye).
+
+## 2026-11-29 -- Kártya f3dc1e58: post-review.selftest.sh fixture-javítás (backend3 két azonos marveen-land.sh refúziója után)
+
+backend3 kétszer, azonosan kapott refúziót a merge-eredményen (post-review.sh selftest, a
+store-selftests-all-run.test.ts-en át): "real checkpoint did not record the card worktree's
+HEAD" + "checkpoint commit does not match the recorded head_sha's own tree". Gyökérok:
+EZ a kártya korábban (CYBERED NO-GO 40327, LOW-2) agent-checkpoint.sh-t úgy javította, hogy
+MINDEN olyan útvonalat elutasít (exit 3), amelynek git-dir-je egyenlő a git-common-dir-jével
+(a megosztott klón maga, annak alkönyvtára, vagy bármilyen standalone repó). A
+post-review.selftest.sh saját "valódi card worktree" fixture-je (a CYBERED C2/NO-GO 32965
+feltétel 1-hez adva) egy sima `git init`-es standalone repót használt -- amit ez a saját
+refúzió most helyesen elutasít; a checkpoint-hívás ekkor csendben no-op-ol (szándékosan
+nem-fatális), és nincs ref/sor, amit a selftest megtalálna. Nem flake, nem élesben
+regresszió: standalone repón direktben reprodukálva (ugyanaz az exit 3 + üzenet), és
+mutáció-ellenőrizve (a fixture visszaállítása `git init`-re pontosan visszahozza mindkét
+eredeti FAIL sort; a javítás visszaállítása után 44/44 zöld).
+
+Javítás: a fixture-t valódi `git worktree add`-dal építjük a default fixture-repó alól, azt
+utánozva, amit agent-worktree-marveen.sh tényleg ad az éles kódnak (store/post-review.selftest.sh,
+7 sor hozzáadva / 3 törölve).
+
+**Ellenőrzés:** `bash store/post-review.selftest.sh` 44/44 "ok" ("selftest: PASS"). Teljes
+suite a szemafor-szkripten át (17. munkavégzési szabály): `bash store/fleet-test.sh --ref
+<ez a commit> src/__tests__/store-selftests-all-run.test.ts` -> 1 fájl, 188/188 teszt, exit 0.
+
+**Ki döntött:** fullstack, MikroB dispatch (comment 40502) alapján.
+**Hivatkozás:** kártya f3dc1e58; backend3 land-refúziói (msg 26537, 26568); CYBERED NO-GO 40327
+(a jelen fixture-bug gyökeroka); CYBERED GO 40028/40339 (a megelőző LOW-1/LOW-2 kör).
