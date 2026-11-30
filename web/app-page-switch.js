@@ -46,6 +46,33 @@ function _switchLocalLlmSubTab(tab) {
   })
 })()
 
+// === LLM Ledger page tabs (card 133a9ec2 item 4): "Call log" (former llmLedger content) /
+// "Cost" (former standalone tokenUsagePage, id unchanged -- app-token-usage.js needs no change).
+// Same toggle-by-data-attribute pattern as _switchProviderTab. ===
+function _switchLedgerTab(tab) {
+  const nav = document.getElementById('llmLedgerTabNav')
+  if (nav) nav.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.ledgerTab === tab))
+  const panels = { calls: 'tabLedgerCalls', cost: 'tokenUsagePage' }
+  Object.keys(panels).forEach((key) => {
+    const el = document.getElementById(panels[key])
+    if (el) el.hidden = key !== tab
+  })
+  // Cost tab loads lazily on first (and every) switch INTO it, not eagerly on page entry: its
+  // timeline chart measures its canvas's clientWidth, which is 0 while the tab-panel is still
+  // hidden -- measured regression while merging this tab into the page (card 133a9ec2 item 4).
+  if (tab === 'cost') {
+    if (typeof loadTokenUsage === 'function') void loadTokenUsage()
+    if (typeof loadLlmLedgerCostEstimate === 'function') void loadLlmLedgerCostEstimate()
+  }
+}
+;(function wireLedgerTabs() {
+  const outer = document.getElementById('llmLedgerTabNav')
+  if (outer) outer.addEventListener('click', (e) => {
+    const btn = e.target.closest('.tab-btn')
+    if (btn) _switchLedgerTab(btn.dataset.ledgerTab)
+  })
+})()
+
 function confirmSettingsLeave() {
   if (settingsDirty.size === 0) return true
   return window.confirm(t('settings.unsaved_warning'))
@@ -61,6 +88,12 @@ function switchPage(pageId) {
     const tab = pageId === 'localLlm' ? 'local' : pageId === 'freellm' ? 'freellm' : 'gemini'
     pageId = 'providers'
     if (typeof _switchProviderTab === 'function') _switchProviderTab(tab)
+  }
+  // 'tokenUsage' merged into 'llmLedger' as its Cost tab (card 133a9ec2 item 4) -- same
+  // old-anchor-redirect safety window as the providers merge above.
+  if (pageId === 'tokenUsage') {
+    pageId = 'llmLedger'
+    if (typeof _switchLedgerTab === 'function') _switchLedgerTab('cost')
   }
   // Guard unsaved settings before leaving the settings page
   if (!document.getElementById('settingsPage').hidden && pageId !== 'settings' && !confirmSettingsLeave()) return
@@ -107,7 +140,6 @@ function switchPage(pageId) {
   if (pageId === 'repos') loadReposPage()
   // 'team' page is merged into 'agents' -- redirect for any lingering deep-links
   if (pageId === 'messages') loadMessagesPage()
-  if (pageId === 'tokenUsage') loadTokenUsage()
   if (pageId === 'costs') loadCosts()
   // Card f1e33cfb ("Live load" page): the GPU-spectrum canvas + model-distribution swimlane,
   // relocated here from Overview, keep their own 5s/15s polls alongside loadLlmMonitor()'s
@@ -115,7 +147,12 @@ function switchPage(pageId) {
   if (pageId !== 'llmMonitor') { stopOvwSpectrum(); stopOvwLlmDist() }
   if (pageId === 'llmMonitor') { loadLlmMonitor(); startOvwSpectrum(); startOvwLlmDist() }
   if (pageId === 'kg') loadKgPage()
+  // Card 133a9ec2 item 4: llmLedger page now also hosts the former tokenUsage page as its Cost
+  // tab. Only the default (Calls) tab's data loads here -- the Cost tab loads lazily in
+  // _switchLedgerTab, since its chart needs to be visible (non-zero width) to render correctly.
   if (pageId === 'llmLedger') initLlmLedgerPage()
+  // Card 133a9ec2 item 3: LLM route page (chain stages, routing reasons, Draft-Review rates).
+  if (pageId === 'llmRoute') loadLlmRoutePage()
   if (pageId === 'ideas') loadIdeasPage()
   if (pageId === 'archived') loadArchivedPage()
   if (pageId === 'naplo') loadNaplo()
