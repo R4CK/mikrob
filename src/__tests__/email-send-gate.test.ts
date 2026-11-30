@@ -141,6 +141,18 @@ describe('gateDecision', () => {
     }
   })
 
+  // Card f3ecb2a7 (Cybersec GO LOW on bb562959, comment 28430, L1): the safe-verb match used to
+  // be a plain substring search, so an ordinary word whose TAIL happens to spell a safe verb
+  // (target_/forget_ both end in "get") read as a safe read -- deny:false, not true.
+  it('does NOT let a verb embedded in an ordinary word (not a token) read as a safe verb (canary)', () => {
+    expect(gateDecision('mcp__gmail__target_x', {}).deny).toBe(true)
+    expect(gateDecision('mcp__gmail__forget_x', {}).deny).toBe(true)
+    expect(gateDecision('mcp__gmail__publish_get_x', {}).deny).toBe(true)
+    // Control: the legitimate no-separator vendor-prefix shape (digit right before the verb)
+    // must still pass as a read -- the fix must not re-break this.
+    expect(gateDecision('mcp__gmail__v2search_emails', {}).deny).toBe(false)
+  })
+
   // @aaronsb/google-workspace-mcp multiplexes read/draft/send behind one tool,
   // so the gate has to read the operation + draft flag, not just the name.
   // This replaces the server's draft-only-email policy, which blocks drafting too.

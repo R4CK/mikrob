@@ -37877,3 +37877,917 @@ pirosra fordította, majd visszaállítva zöldre.
 **Ki döntött:** MikroB (kötelező Fix-Direction, komment 40729, 2026-11-30, a CYBERED NO-GO 40728
 leletére válaszul); fullstack (fd-alapú javítás + mutáció-tesztelt pinnelés).
 **Hivatkozás:** kártya 4d923262; CYBERED NO-GO 40728; MikroB Fix-Direction 40729; REVIEW 40748.
+
+## 2026-11-29 -- Kártya 133a9ec2: LLM route nézet + egyesített "Call log and cost" oldal (3-4. tétel, f1e33cfb felbontás)
+
+A `f1e33cfb` LLM-oldal átrendezés 3-5. tétele (R1 utáni rész, backend: `954a6a93`, `/api/llm/chain`):
+az 5. tétel (overview "LLM today" csempe a lánc-számokra váltva + LOCAL/ONLINE szám az
+aggresszivitás-csúszka mellett) egy korábbi sessionben már elkészült. Ebben a kártyában a 3. és
+4. tétel:
+
+1. Új **"LLM route"** nézet (`web/app-llm-route.js` + `#llmRoutePage` markup): lépésenkénti (local
+   -> FreeLLM -> online) hívásszám és hiba-ok tábla, routing-okok tábla, Draft-Review verdikt
+   összesítő, becsült lánc-költség sor -- minden a `GET /api/llm/chain` válaszból, 24h/7d
+   ablakváltóval és teszt-forgalom be/ki kapcsolóval.
+2. Az **"LLM Ledger"** (hívásnapló) és a korábbi önálló **"Token Monitor"** oldal **egyesítve**:
+   `#llmLedgerPage` most kettő fület hordoz (`#llmLedgerTabNav`, "Call log" / "Cost"), a Cost fül a
+   régi tokenUsage tartalmat (`#tokenUsagePage` canvas-ait) jeleníti meg, lazy-load-olva (csak
+   akkor hívja a `loadTokenUsage()`/`loadLlmLedgerCostEstimate()`-t, amikor a felhasználó a Cost
+   fülre kattint). A régi `tokenUsage` route/hash deep-link megmaradt, de most a Call log oldalra
+   navigál és automatikusan a Cost fülre vált -- nincs törött link.
+   - **Hiba, amit a tesztelés közben találtam és javítottam:** a Cost fül canvas-ai nulla
+     szélességgel renderelődtek, amikor a fül `hidden`-ről `visible`-re váltott, mert a
+     Chart.js-híváshoz a canvas DOM-szélessége a váltás PILLANATÁBAN 0 volt (még `display:none`
+     alatt mérve). Javítás: a canvas-rajzolást a fülváltás callback-jébe tettem, nem a lap-betöltés
+     elejére.
+   - **Másik hiba:** a mock-alapú tesztben a `tokenUsage` API válasz `.sort()`-ot hívott egy plain
+     objektumon, amit a mock `{}` alakja nem tűrt (a valódi backend mindig tömböt ad ezeken a
+     végpontokon) -- a mock alakját igazítottam a valódi kontraktushoz, nem a kódot a mockhoz.
+
+**Minden szám forrása megnevezve:** a kártya "Kész, ha:" pontja szerint minden szám a `/api/llm/chain`
+válasz `source` mezőjét jeleníti meg a tábla fejlécében vagy tooltipjében (pl. `llm_ledger`,
+`card_build_route_log`, `token_usage`, `config`) -- nincs demo-adat, nincs kitalált szám.
+
+**Valós-forgalom szűrés és becslés-jelölés:** a Call log és a költség-sor alapértelmezésben
+KIZÁRJA a teszt-forgalmat (a chain endpoint `testTrafficIncluded:false` paraméterrel hívva), és
+minden költség-szám `(estimate)`/`(becslés)` jelzést kap a szövegben, mivel a tényleges USD-érték
+a `token_usage` tábla token-számából származtatott becslés, nem mért tényleges számla.
+
+**44px touch target + reszponzivitás:** a `#llmRouteWindow24h`/`#llmRouteWindow7d`/
+`#llmRouteRefreshBtn` gombok és a `#llmLedgerTabNav` fülgombok a megosztott `.btn-compact`/`.tab-btn`
+osztályt öröklik, amelyek padding-je önmagában NEM garantál 44px-et minden töréspontnál -- ezért egy
+szűk hatókörű (`.llm-ledger-toolbar .btn-compact`, `#llmLedgerTabNav .tab-btn`) `min-height: 44px`
+szabályt adtam hozzá a megosztott osztályok módosítása helyett (blast-radius elv). A
+`llmRouteIncludeTest` checkbox esetén a tényleges koppintható terület a becsomagoló `<label>`,
+nem a nyers `<input>` -- a labelre tettem a `min-height:44px`-et, és egy Playwright-teszt méri
+375px szélességben (`tests/browser/llmroute133a9ec2.spec.ts`, "rule 13: 44px touch targets at
+phone width" leírás, 2 teszt) mind a négy `llmRoute` vezérlőt és mindkét `llmLedger` fület --
+mind a 2 teszt zöld.
+
+**i18n-paritás:** a `lang-overlay-pilot-zero-drift.test.ts` (base+overlay split pontos
+reprodukcióját pinneli egy fagyasztott snapshot-hoz) elsőre elbukott, mert a snapshot
+(`src/__tests__/fixtures/lang-overlay-pilot-snapshot-{hu,en}.json`) nem tartalmazta az új
+`llmRoute.*`/`llmLedger.tab.*`/`llmLedger.cost_estimate` kulcsokat, és a `nav.llmLedger`/
+`llmLedger.title`/`llmLedger.subtitle` kulcsok értéke szándékosan megváltozott (az oldal
+átnevezése miatt, "Hívásnapló" -> "Hívásnapló és költség"). A snapshot fájlokat frissítettem a
+tényleges, landolt kulcsokra és értékekre -- ez a teszt pontosan ezt a karbantartást várja el
+minden legit i18n-bővítésnél, nem egy örök-fagyasztást.
+
+**Mérés:** `tests/browser/llmroute133a9ec2.spec.ts` 10/10 zöld (3 LLM route + 5 Call log/cost +
+2 touch-target teszt). `npm run browser-verify` teljes suite: 11 zöld, 8 bukás -- ugyanaz a
+korábban (más kártyán) mért, ettől a változástól független alapvonal (`bridgehu813.spec.ts` x2,
+`devkeymint1022.spec.ts` x2, `killswitch1022.spec.ts` x2, `setuptokenwiz-owner.spec.ts` x2). `npm
+test` (vitest, teljes repo): 1516 fájlból 14 bukott, 53978 tesztből 21 bukott -- az i18n-snapshot
+javítás UTÁN futtatva ebből 0 a 133a9ec2-höz köthető; a 21 bukásból egy sem nevezi meg az
+`llm-chain`/`llm-route`/`llmLedger`/`tokenUsage` fájlokat, a maradék fleet-infra/CI-környezeti
+flake (hamis tmux-bináris, worker-timeout, lint-ratchet scratch, memory-lookup-nudge
+token-számláló stb.), amiket nem ez a kártya okozott.
+
+**Ki döntött:** fron-ted (implementáció + önteszt), gate: QA (kártya `Gate: QA`).
+**Hivatkozás:** kártya 133a9ec2 (szülő `f1e33cfb`, Pair-BE 954a6a93); `web/app-llm-route.js`,
+`web/app-page-switch.js`, `web/app-llm-chain.js`, `web/index.html`,
+`tests/browser/llmroute133a9ec2.spec.ts`.
+
+## 2026-11-29 -- Kártya 133a9ec2 fix-kör: QA2 FAIL 40421 (fork-overlay duplikáció) javítva
+
+QA2 FAIL (komment 40421, Gate-SHA `e2e708b76`) azt találta, hogy a kártya `c065325a7` lineage-e
+(2026-11-23-i branch, item 5) egy ELAVULT `a334670a1`-előtti pontból ágazott el -- régebbi, mint a
+`2d70d936d` (kártya `ee132dfc`, "fork-overlay pilot item 2") split-commit, ami a `providers.*`/
+`localLlm.*` i18n-kulcsokat kiszervezte `en.js`/`hu.js`-ből `fork-en.js`/`fork-hu.js`-be (hogy a
+bázis lang-fájlok tiszták maradjanak az upstream mergehez). A `6f945c73f` merge-commit ezt a régi,
+osztatlan tartalmat 3-way merge-ként ÚJ tartalomnak látta, és szó szerint visszahozta `en.js`/
+`hu.js`-be (354 kulcs duplikálva a `fork-*`-tal).
+
+**Saját vizsgálat, QA2-n túlmenően:** QA2 csak az első (`providers.*`/`localLlm.*`, 608-968. sor)
+blokkot nevezte meg. Teljes `git diff --stat a334670a1` átvizsgálással találtam egy MÁSODIK,
+ugyanabból az elavult merge-ből eredő duplikált blokkot (`overview.llmToday.*` egy része,
+`overview.spectrum.*`, `overview.cost.*`, `overview.gemini.*`/`geminiCalls.*`, `llmMon.*`,
+`overview.llmDist.*` -- további 150 kulcs), amit a `lang-overlay-pilot-zero-drift.test.ts` NEM vett
+észre (a teszt csak a MERGELT végeredményt nézi a fagyott snapshot ellen, és mivel a duplikált
+tartalom byte-azonos az eredeti `fork-*` értékekkel, az `Object.assign`-overlay ugyanazt az értéket
+írja felül -- a teszt saját dokumentáció-megjegyzése túlígéri a lefedettséget ebben a konkrét
+esetben).
+
+**Javítás (Fix-Direction szerint):** mind a két blokkot kivettem `en.js`/`hu.js`-ből. Két kulcs
+VALÓDI ÚJ tartalom volt ebben a tartományban, nem duplikátum: `localLlm.offload.chain_summary` (az
+5. tétel saját kulcsa) és a `llmRoute.*`/`llmLedger.cost_estimate`/`overview.llmToday.chain_calls`
+csoport (ez a kártya 3. tételének saját kulcsai) -- ezeket a `providers.*`/`localLlm.*`/
+`overview.llmToday.*` testvér-kulcsaikkal KONZISZTENSEN `fork-en.js`/`fork-hu.js`-be helyeztem át
+(nem a bázis `en.js`/`hu.js`-be, ahova eredetileg -- a build eredeti elhelyezési hibája volt, nem
+csak a merge okozta: a `nav.llmLedger`/`llmLedger.title`/`llmLedger.tab.*` testvér-kulcsok már
+helyesen `fork-*`-ban voltak).
+
+**Mérés (saját ellenőrzés, 32 átfedő kulcs maradt `en.js`/`fork-en.js` között, de ezek MIND
+bizonyítottan a `a334670a1` bázison is megvoltak -- `git show a334670a1:web/lang/en.js` vs
+`fork-en.js` kulcshalmaz-metszet, 32, pontosan egyező lista -- tehát a kártyától független,
+előzetes állapot, nem ebben a körben javítandó). A javítás utáni `git diff --stat a334670a1` a
+`en.js`/`hu.js`-re NULLA (0 insertions/0 deletions), `fork-en.js`/`fork-hu.js`-re +34/-6 mindkettőn.
+
+Tesztek (sha-ra még nem commitolt munkafa, a tényleges Gate-SHA a következő commité): saját cwd-ből
+futtatva (nem `--root`, az ENOENT-eket az okozta) `lang-overlay-pilot-zero-drift.test.ts` +
+`fork-upstream-drift-check.test.ts` + `fork-upstream-conflict-guard.test.ts` + `lang-parity.test.ts`
++ `llm-chain-module.test.ts` + `bridge-pairing-i18n.test.ts` + `brand-completeness.test.ts` +
+`freellm-error-section-visibility.test.ts`: 8 fájl, 129/129 zöld. `npx tsc --noEmit -p .`: tiszta.
+`tests/browser/llmroute133a9ec2.spec.ts` (Playwright, saját statikus harness): 10/10 zöld.
+
+**Ki döntött:** fron-ted (fix-kör a QA2 FAIL 40421 alapján + saját kiterjesztett vizsgálat).
+**Hivatkozás:** kártya 133a9ec2; QA2 FAIL komment 40421; kártya `ee132dfc` (fork-overlay split,
+az eredeti architektúra-döntés, amit ez a regresszió megsértett); `web/lang/en.js`,
+`web/lang/hu.js`, `web/lang/fork-en.js`, `web/lang/fork-hu.js`.
+
+## 2026-11-29 -- Kártya 133a9ec2: land-merge NO-GO javítva, hiányzó escapeHtml a llmRouteFmt() egy hívásán
+
+A QA+QA2 PASS után a `marveen-land.sh` landolás a `src/__tests__/app-js-html-sinks.test.ts`
+tesztben piros volt az `origin/develop`-pal való merge-en (MikroB komment, fleet-test log
+`20261129T182627Z-22662-failure.log`): `llmRouteFmt::return::Number(n).toLocaleString()` el
+nem kerülő (nem escape-elt, nem allowlistelt) HTML-interpolációként jelent meg.
+
+**Ok:** `web/app-llm-route.js`-ben a `llmRouteFmt()` 7 hívási helye közül 6 `escapeHtml(...)`-be
+van csomagolva, de a `llmRouteRenderStages()` `reasonsText` ága (53. sor) nem:
+`reasons.map((r) => \`\${escapeHtml(r.reason)} (\${llmRouteFmt(r.count)})\`).join(', ')`.
+
+**Javítás (Fix-Direction szerint, escape -- nem allowlist):** a hiányzó hívás is
+`escapeHtml(...)`-be került, a többi hívási hellyel konzisztensen.
+
+**Mérés:** `npx vitest run src/__tests__/app-js-html-sinks.test.ts` a kártya-ágon (sha
+`9fc3fcd0f`): 978/978 zöld. A TÉNYLEGES `origin/develop` (bázis `6c6cd0503`) + `card/133a9ec2`
+merge-en (különálló, eldobott worktree, `DECISIONS.md` ütközés union-feloldva):
+`app-js-html-sinks.test.ts` + `lang-overlay-pilot-zero-drift.test.ts`: 984/984 zöld.
+
+**Ki döntött:** fron-ted (fix-kör MikroB Fix-Direction-je alapján).
+**Hivatkozás:** kártya 133a9ec2; MikroB kártya-komment (land-merge NO-GO); `web/app-llm-route.js`.
+## 2026-11-29 -- Kártya f3ecb2a7: mail-gate LOW maradékok Koteg 23a után (bb562959 follow-up)
+
+**L1 (Cybersec 28430, Cybered azonos gyökér) -- JAVÍTVA:** `_EMAIL_SAFE_TOOL_RE` (három helyen:
+`scripts/hooks/outgoing-copy-gate.py`, `scripts/hooks/email-approval-gate.py`,
+`scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py` ugyanezt a regexet importálja
+az `outgoing-copy-gate.py`-ból, tehát azzal együtt javítva) a biztonságos verb-egyezést
+SUBSTRING-alapon végezte: a verb elé engedett prefix-osztály (`[A-Za-z0-9_-]*`, illetve a másik
+két fájlban `[A-Za-z0-9]*[-_]?`) nem követelt határolót a verb előtt, ezért egy sima angol szó,
+amelynek a VÉGE épp egy biztonságos verb-re hasonlít (`target_x`, `forget_x` -- mindkettő "get"-re
+végződik), biztonságos olvasásnak minősült. Javítás: a prefix, ha egyáltalán elfogy belőle valami,
+számjegyre vagy elválasztóra KELL végződnie (`(?:[A-Za-z0-9_-]*[0-9_-])?`) -- ez pontosan az a
+alak, amit minden valódi vendor-prefix (v2, v-2_, work-, shared_inbox_) már ma is felvesz, míg egy
+angol szó vége sosem. A `publish_get_x` eset már a javítás ELŐTT is helyesen auditált volt (a
+"publish" szó már szerepelt a veszélyes-szavak listáján egy korábbi körből) -- a selftest mindhárom
+nevet (`target_x`/`forget_x`/`publish_get_x`) felveszi kontrollesetként, plusz egy pozitív kontroll
+(`v2search_emails`, elválasztó nélküli, számjegyre végződő vendor-prefix), hogy a javítás ne törje
+el a szándékos, elválasztó nélküli alakot. Mind a négy python selftest (outgoing-copy-gate 304,
+email-approval-gate, credential-gate 154) és a két vitest-csomag (email-send-gate.test.ts 193,
+email-send-gate-scope.test.ts) zöld; mindhárom reprodukálva PIROSKÉNT a javítás előtti kódon
+(kézzel visszaállított, majd visszajavított fájlmásolattal), majd ZÖLDKÉNT utána.
+
+**L2 (Cybersec 28430 + Cybered 28421, azonos lelet) -- JAVÍTVA:** `outgoing-copy-gate.py`
+`manage_email` ágában egy ISMERETLEN/felsorolatlan `operation` (pl. `send_message`,
+`schedule_send`, `reply_to`, `compose`, `save_draft`), egy HIÁNYZÓ operation, vagy egy NEM-string
+operation (`str(['send'])` sosem egyezik semmilyen halmazzal) feltétel nélkül `sys.exit(0)`-ra
+ment -- fail-OPEN mindenre, amit a két felsorolt halmaz (`_MANAGE_EMAIL_OUTBOUND_OPS`,
+`_MANAGE_EMAIL_DRAFT_OPS`) nem nevezett meg. Javítás: megfordítva a logikát -- egy ÚJ, pozitív
+felsorolás (`_MANAGE_EMAIL_READ_OPS`: search/read/get/label/labels/list/archive/trash/modify/
+threads/triage/settings, a testvér-kapuk már ismert olvasási szókincse) adja meg, MIKOR biztos,
+hogy nincs saját szövegünk a hívásban -- minden más (ismert send, ismeretlen string, hiányzó,
+nem-string) a SEND-del megegyező útra kerül: ha van test, auditáljuk; ha nincs, a meglévő
+fail-closed "unreadable" ág tiltja. 12 új selftest-eset (5 ismeretlen op x 2 alak + hiányzó +
+nem-string), plusz a 12 ismert olvasási op kontrollja. Mind zöld; mind piros a visszaállított
+(pre-fix) kódon.
+
+**L3 (Cybered 28421) -- JAVÍTVA:** a Gmail API saját `users.messages.send`/draft alakja a TELJES
+RFC822 levelet base64url-kódolva adja át a `raw` mezőben (esetenként egy vendor-wrapper
+`requestBody.message.raw` alatt), amit a `collect_mcp_body()` korábban egyáltalán nem nézett --
+egy ilyen alakú levél teljesen megkerülte az auditot. Javítás: `_decode_raw_rfc822()` dekódolja a
+külső base64url réteget és a kapott szöveget a többi mező mellé adja az audithoz; sikertelen
+dekódolás (nem string, nem valós base64, nem UTF-8) semmit nem ad hozzá, tehát ha a `raw` volt az
+EGYETLEN mező, a meglévő "üres szöveg = fail-closed" ág lép életbe, nem egy új, külön hibaág. **Nem
+teljes körű**: csak a KÜLSŐ base64 réteget dekódolja, a belső MIME-részek (pl. egy
+quoted-printable vagy tovább base64-kódolt BODY PART egy multipart levélben) továbbra sem
+kerülnek dekódolásra -- ugyanaz a hiányosság-osztály, amit a harder-mail HTML/markdown render-út
+már lezárt, ide nem lett kiterjesztve (Cybered saját megjegyzése: ez egy meglévő, nem ezzel a
+javítással bővült rés). 4 új selftest-eset (dash/clean/nested/dekódolhatatlan), mind zöld.
+
+**L4 (Cybered 28421, a kártya saját kérdése) -- MEGVÁLASZOLVA, nincs retroaktív javítás:**
+IGEN, a HELYESÍRÁS-szabály (root CLAUDE.md, teljes ékezethasználat) a `DECISIONS.md`-re is
+vonatkozik -- a `docs/rules/szemelyiseg.md` kifejezetten felsorolja a Peti-facing csatornák
+között ("Telegram, daily log, morning brief, README feature list, DECISIONS.md,
+docs/USER-MANUAL.md"), és a saját agent-CLAUDE.md "Language" szekciója is megerősíti. Ellenőrizve:
+a `bb562959` kártya 2026-11-06-i bejegyzései (pl. "Ki dontott", "javitas", "kiegeszites",
+"korrekcio") valóban ékezet nélkül íródtak -- ez SZABÁLYSÉRTÉS volt, nem kivétel. NEM javítom
+visszamenőleg: a `DECISIONS.md` KÖTELEZŐEN append-only (root CLAUDE.md dontesnaplo szabály, "ÚJ
+bejegyzés KIZÁRÓLAG a fájl VÉGÉRE"), egy régi bejegyzés szövegének módosítása megsértené ezt, és
+kockázatos a `try_append_union`-alapú, több worktree-s összefésülő mechanizmusra is (lásd a
+`decisions-union-refuses-entries-without-hash-header` memória-bejegyzést a hasonló töréskockázatról).
+A helyes "javítás" ELŐRE néz: minden ÚJ bejegyzés (ez is) teljes ékezettel íródik -- ahogy már ez
+és az előző néhány kör bejegyzései is teszik, csak maga a `bb562959`-kör 2026-11-06-i bejegyzései
+maradtak ékezet nélkül a történelemben.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 304/304, `email-approval-gate.test.py` ALL PASS,
+`credential-gate.test.py` 154/154 ALL PASS, `email-send-gate.test.ts` + `email-send-gate-scope.test.ts`
+193/193, `tsc --noEmit` tiszta. Nincs teljes fleet-test futás (sebészi scope, egyetlen modul-
+klaszter + saját teszt-fájljaik).
+
+**Ki döntött:** backend3, Cybersec 28430 + Cybered (GO 7f7ff1243-on, komment 28421) leletei
+alapján. Gate ezen a kártyán: QA + Cybersec.
+**Hivatkozás:** kártya f3ecb2a7 (fázis e5c46e87); kártya bb562959 komment 28430 (Cybersec GO),
+28421 (Cybered GO); `scripts/hooks/outgoing-copy-gate.py`; `scripts/hooks/email-approval-gate.py`;
+`scripts/email-send-gate.mjs`; `scripts/hooks/credential-gate.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (2. kör): a `raw` RFC822 levél MIME-részeinek dekódolása, nem a nyers blob
+
+Cybersec2 CYBERSEC NO-GO 40068 az előző bejegyzés L3-javítását (fent) állította vissza -- F-1,
+MEDIUM, a kapu gyengébb lett, mint az alap: az előző `_decode_raw_rfc822()` csak a KÜLSŐ
+base64url réteget dekódolta, és a kapott bájtokat EGY szöveg-blobként auditálta. Egy valódi
+Gmail-alakú `raw` levél szöveg-része viszont saját Content-Transfer-Encodingot visel (base64
+vagy quoted-printable) -- pontosan ezt adja az `email.mime.text.MIMEText` ALAPÉRTELMEZETTEN
+minden nem-ASCII (pl. magyar ékezetes) szövegre --, és ez a belső réteg dekódolás nélkül
+olvashatatlan zajjá vált az audit számára. Mérve: egy valódi `MIMEText`-tel épített, em
+dash-es vagy ékezet nélküli magyar levél, amit az ALAP (javítás előtti) kapu még tiltott az
+"üres szöveg" fail-closed ágon, az előző kör javítása átengedte.
+
+**JAVÍTVA:** `_decode_raw_rfc822()` most a dekódolt bájtokat VALÓDI RFC822 üzenetként
+tölgyezi (stdlib `email` modul), és minden `text/*` MIME-részt a SAJÁT Content-Transfer-
+Encodingja és karakterkészlete szerint dekódol (`get_payload(decode=True)` +
+`get_content_charset()`) -- ugyanazt teszi, amit egy valódi levelezőkliens tenne a levél
+megjelenítésekor. A Subject/To/Cc/Bcc fejsorokat is dekódolja (RFC 2047 encoded-word) és
+auditálja, mert egy veszélyes Subject ugyanolyan valós, mint egy veszélyes body.
+
+Az "olvashatatlan" eset élesen elválik az "üres" esettől: egy dekódolhatatlan `raw` (rossz
+base64, nem elemezhető üzenet, ismeretlen karakterkészlet) a hívást ÖNMAGÁBAN olvashatatlanná
+teszi, és TILT, még akkor is, ha egy másik mező (pl. `body`) tiszta szöveget hordoz -- egy
+tiszta testvér-mező nem vállal kezességet egy olyan `raw` részért, amit egyáltalán nem
+sikerült elolvasni. Ez volt Cybersec2 kifejezett elfogadási kritériuma, most selftest-eset is,
+nem csak kódkommentár.
+
+Az L3-selftestet VALÓDI `MIMEText`/`MIMEMultipart` üzenetekre építettem át (nem kézzel írt
+base64-blobra, mint az előző körben) -- Cybersec2 saját mutánsa (dekódolás kikapcsolva) a
+régi suite 4 esetéből 3-at zölden hagyott, azaz a suite nem a tényleges javítást pinnelte. Az
+új suite egy mutáns-tesztet is tartalmaz: a hook egy másolatán a MIME-rész-dekódolást
+kikapcsolva, minden a javítástól függő eset pirosra vált.
+
+A manage_email read-allowlist vs. a valós szerver-oldali művelet-lista kérdése (F-2) nem
+blokkoló, és ebben a körben csak leírás, nem kódváltozás -- a valós google-workspace/gmail
+manage_email-végpont művelet-szótára nem ismert innen.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 346/346 (volt 336, +10 új/átépített L3-eset
++ 3 mutáns-ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL
+PASS -- mindkettő érintetlen, regresszió-ellenőrzésként futtatva. RED->GREEN igazolva: a 6 új
+F-1-eset mind pirosra váltott az előző (51ef2fc9) kódon, majd zöldre a javítással.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO 40068 lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; komment 40068 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (3. kör): a kapu csak a VÉGIG elolvasott `raw` levélre mondhat "tiszta"-t
+
+MikroB kötött elve ehhez a körhöz: a kapu KIZÁRÓLAG olyan `raw` levélre válaszolhat "tiszta"-val,
+amit VÉGIG el tudott olvasni; amit nem tudott végig elolvasni, azt TILTANI kell, sosem átengedni.
+Cybersec2 CYBERSEC NO-GO 40103 a 2. kör javítását (fent) 3 ponton törte: F-1, F-2, F-3 (mind
+MEDIUM, blokkoló).
+
+**F-1 -- JAVÍTVA:** a Gmail `drafts.create` saját, dokumentált `{"message": {"raw": ...}}`
+alakja még nem volt dekódolva -- a 2. kör csak a `requestBody.message.raw` alakot találta meg,
+a sima `message` mezőt pedig, ha dict volt, szó szerint szöveggé (`str(dict)`) alakította, ami
+base64-zajt auditált tiszta szövegként, és SOHA nem jutott el a benne lévő `raw` kereséséhez.
+Új `_find_raw_rfc822()` mindhárom alakot megkeresi (`raw`, `message.raw`,
+`requestBody.message.raw`); a `collect_mcp_body()` dict-értékű mezőt mostantól nem szöveggé
+alakítja.
+
+**F-2 -- JAVÍTVA (regresszió a 2. körhöz):** egy kézzel épített `raw`, amelynek fejsora (Subject,
+To megjelenítendő név) NYERS 8-bites UTF-8 bájtokat hordoz (nem RFC 2047 encoded-word), a 2. kör
+`compat32` elemzőjén összezavarodott szöveggé (surrogate-escape) dekódolt -- a valódi szöveg
+(benne az em dash-sel) elveszett. Az alap (javítás előtti) kapu ezt az "üres szöveg"
+fail-closed ágon TILTOTTA, a 2. kör ÁTENGEDTE. A `email.policy.default` policy-val futó elemzés
+mind az RFC 2047, mind a nyers 8-bites UTF-8 fejsort valós szöveggé dekódolja magától;
+`_decode_header_text()` csak akkor tilt, ha az eredmény U+FFFD (nem-dekódolható bájt jele)
+csere-karaktert tartalmaz.
+
+**F-3 -- JAVÍTVA:** három alak, ahol a kapu "tiszta"-t válaszolt, anélkül, hogy valóban VÉGIG
+elolvasta volna a levelet: (a) base64 testrész hossz-hibával (pár eltévedt karakter a padding
+után, vagy egy base64-négyes közepén megszakított `raw`) -- a `get_payload(decode=True)`
+csendben megtartja a dekódolhatatlan maradékot nyers bájtként, nem dob hibát; mostantól
+`base64.b64decode(..., validate=True)`-dal előre ellenőrzött; (b) `multipart/*` boundary
+paraméter nélkül -- ez nem `text/*`, tehát semmilyen rész nem auditálódott, a Subject viszont
+életben tartotta az "üres szöveg" fail-closed ágat, így átengedte; mostantól a `msg.defects`
+VAGY bármelyik rész saját `.defects`-je önmagában tilt; (c) egy rész hiba nélkül dekódolódik egy
+deklarált karakterkészlet (iso-8859-1/-2) szerint, de pont a C1-vezérlő-tartományba (U+0080-
+U+009F) esik -- ide esik a cp1252 em dash/idézőjel blokkja is; a dekódolás technikailag valódi,
+csak nem biztos, hogy a küldő ezt akarta, és ezt a kapu nem tudja eldönteni, tehát tilt. Egy
+ISMERETLEN Content-Transfer-Encoding is önmagában tilt (a `get_payload(decode=True)` egy
+ismeretlen CTE testét dekódolás NÉLKÜL adja vissza, nem hibával).
+
+Minden eset VALÓDI `email.mime.text.MIMEText`-tel vagy kézzel épített RFC822-bájtokkal épült
+teszt, plusz egy-egy mutáns a Cybersec2 által megnevezett három kódhelyre (`raw_ok` halottá
+téve, fejsor-audit ciklus kiürítve, rész-szintű olvashatatlan-jelzés figyelmen kívül hagyva) --
+mindegyik egy megnevezett tesztet pirosra vált. RED->GREEN igazolva a 93a18536-on minden új
+F-1/F-2/F-3 esetre, a "veszélyes Subject, tiszta body" kontroll kivételével (az már a 2. körön
+is zöld volt -- az RFC 2047 dekódolás ott is működött -- ez a teszt a fejsor-audit ÖNÁLLÓ
+ellenőrzését rögzíti, nem egy regressziót).
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 361/361 (volt 346, +15 új eset + mutáns-
+ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS --
+mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO 40103 lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; komment 40103 (Cybersec2 NO-GO); `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (4. kör): beágyazott szöveg bejárása, minden `raw` auditálása, fejsor-paritás
+
+Cybersec2 CYBERSEC NO-GO (4. kör) a 3. kör saját javítását törte két ponton -- mindkettő
+REGRESSZIÓ a 3. körhöz --, plusz egy rés, amit a body-ág már lezárt, de a fejsor-ág nem.
+
+**F-1 (REGRESSZIÓ) -- JAVÍTVA:** a 3. kör `collect_mcp_body()`-ja egyszerűen KIHAGYOTT minden
+mezőt, amelynek értéke dict volt (hogy a `drafts.create` saját `{"message": {"raw": ...}}`
+borítékja ne menjen szövegként az auditba) -- ez viszont a dict EGY SZINTTEL BELÜL lévő valódi
+szöveget is csendben elvesztette (`{"body": {"text": <veszélyes>}}` vagy
+`{"message": {"text": <veszélyes>}}`), ha egy másik mező életben tartotta az összesített
+szöveget. A kihagyást `_collect_nested_strings()` váltja: egy korlátozott mélységű (4 szint)
+rekurzív bejárás, amely MINDEN string-levelet összegyűjt egy dict/list értékből, nem dob el
+semmit.
+
+**F-2 (REGRESSZIÓ) -- JAVÍTVA:** a `_find_raw_rfc822()` csak az ELSŐ `raw`-ot találta meg a
+három beágyazási alak közül -- egy hívás, amely egy helyen tiszta, egy MÁSIK helyen veszélyes
+`raw`-ot hordoz (`{"raw": tiszta, "message": {"raw": <em dash>}}`), a veszélyest átengedte,
+pontosan azt, amit a 3. kör saját kötött szabálya (40106) megtilt. `_find_all_raw_rfc822()`-re
+cserélve: MINDEN megtalált `raw`-ot dekódol és auditál, a legszigorúbb verdikt nyer.
+
+**F-3 -- JAVÍTVA:** a fejsor-ág (`_decode_header_text`) csak egy U+FFFD csere-karaktert
+keresett, így egy RFC 2047 encoded-word ISMERETLEN karakterkészlettel, amelynek tartalma
+csak ASCII (nincs hiba, nincs csere-karakter), "tisztának" dekódolódott, és egy iso-8859-1/-2
+encoded-word, amely a C1-vezérlő-tartományba esik (0x97, ahol a cp1252 em dash/idézőjel blokkja
+él), ugyanúgy átment, ahogy a body-ág ugyanezen bájtja a jelen kör ELŐTT átment volna. Az
+`_decode_header_text()` most `email.header.decode_header()`-rel dolgozik a nyers fejsor-
+értéken, amely minden encoded-word VALÓDI bájtjait és deklarált karakterkészletét adja vissza
+(vagy 'unknown-8bit'-et egy nyers 8-bites, nem encoded-word futásra -- ezt RFC 6532 szerint
+UTF-8-ként olvassuk): ismeretlen karakterkészlet-név (`codecs.lookup` hibát dob), a saját
+karakterkészlete szerint nem dekódolható bájtok, vagy egy dekódolt darab a C1-tartományban mind
+tilt, pontosan úgy, mint a body-ágon. Ez lehetővé tette az `email.policy.default` teljes
+elhagyását (a kézi fejsor-dekódolás mellett már nem kellett), vissza a sima `compat32`
+elemzőre.
+
+A valódi magyar levelek tovább mennek: tiszta iso-8859-2/cp1250/utf-8 body és egy tiszta
+iso-8859-2 Subject (valós ékezetes betűkkel, a C1-tartományon kívül) is átmegy.
+
+16 új teszt, mind valódi `MIMEText`/`email.header.Header` objektumból vagy kézzel épített
+RFC822-bájtokból, plusz 4 új mutáns, amely pontosan a NO-GO-ban megnevezett regressziókat és
+réseket célozza (dict-kihagyás visszaállítva, fejsor strict-dekódolás meglazítva, raw-keresés
+visszaállítva csak-az-elsőre, fejsor C1-ellenőrzés eltávolítva) -- mindegyik egy megnevezett
+tesztet vált pirosra. RED->GREEN igazolva az előző (ab5e2e78) kódon mind a 8 regresszió-
+reprodukcióra.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 377/377 (volt 361, +16 új eset + mutáns-
+ellenőrzés), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS --
+mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (5. kör): a beágyazott-szöveg bejárás mélység-korlátja is tiltson, ne üresen térjen vissza
+
+Cybersec2 NO-GO a 4. kör Gate-SHA-ján (dcc24052): mindegyik 40163-tétel zárva, teljes
+kétirányú regressziós söpréssel minden kör mentén (0 engedélyezett->tiltott eset; 240 tiszta
+magyar `raw` levél, 0 hamis tiltás) -- egyetlen tétel maradt.
+
+**F-1 (REGRESSZIÓ) -- JAVÍTVA:** a `_collect_nested_strings()` a mélység-korlát elérésekor
+ÜRES listát (`[]`) adott vissza, így egy dict vagy list, amely egy sima mező (body/text/
+message/...) alatt 4 vagy több szinttel ágyazott be, némán eltűnt -- pontosan az a hiba, amit
+a 3. kör saját dict-kihagyása okozott, csak egy határral odébb. A kötött szabály (MikroB
+40106) szerint a kapu csak a VÉGIG elolvasott tartalomra mondhat "tiszta"-t; egy a korlát alatt
+olvasatlanul maradt ág ugyanaz a "nem tudtam végig elolvasni" eset, amire a `raw`-ág már
+tiltással válaszol, nem egy néma átengedés. A korlát-elérés ágát `[str(value)]`-re
+cseréltük (Cybersec2 saját mért változata, amely minden sort tilt, 377/377 zöld): Python saját
+`str()`/`repr()`-je a visszamaradó dict/list-et úgy írja ki, hogy a benne ágyazott veszélyes
+szöveg részszövegként megmarad -- a felismerés tehát nem attól függ, pontosan hol ér a korlát.
+
+4 új viselkedési teszt (dict/list 5 szinttel ágyazva, veszélyes és tiszta kontroll), plusz a
+korlát tényleges feloldott ÉRTÉKÉNEK közvetlen rögzítése (4, nem szélesítve) -- ez utóbbi a
+"kérdezd meg a feloldott értéket" elvet követi (guards-that-pin-behaviour 1. lépés), mert a
+korlát-elérés fail-closed `str(value)` ága miatt egy SZÉLESEBB korlát önmagában nem nyit újra
+hamis-engedélyt (a részszöveg-megőrzés bármely korlátnál megmarad), de visszanyitja a
+korlátlan-rekurzió kockázatát, amit a korlát éppen hivatott zárni. 2 új mutáns: egyik a
+korlát-elérés ágát visszaállítja `[]`-re (az 5-szintű beágyazás-teszteket pirosra váltja), a
+másik a korlátot 4-ről 40-re szélesíti (a közvetlen érték-rögzítő tesztet pirosra váltja).
+RED->GREEN igazolva az előző (dcc24052) kódon mind a dict, mind a list regresszió-reprodukcióra.
+
+Selftest-összesítés: `outgoing-copy-gate.test.py` 385/385 (volt 377, +8 új eset), `email-approval-gate.test.py` ALL PASS, `credential-gate.test.py` ALL PASS -- mindkettő érintetlen, regresszió-ellenőrzésként futtatva.
+
+**Ki döntött:** backend3, Cybersec2 NO-GO lelete alapján (fix round, nem új termékdöntés).
+**Hivatkozás:** kártya f3ecb2a7; `scripts/hooks/outgoing-copy-gate.py`;
+`scripts/__tests__/outgoing-copy-gate.test.py`.
+
+## 2026-11-29 -- f3ecb2a7 6. kör: re-szinkron origin/develop-pel, merge-ütközés feloldása
+
+A kártya `86ef14d3a` sháján (5. kör, minden gate AGREE) a landolást a `marveen-land.sh`
+visszadobta: a 28. koteg (kártya `1535f7f9`) kb. egy órával korábban landolt egy upstream
+gate-uniót (`085d4cf16`, `5d68b7dce`) ugyanabba a fájlba (`scripts/hooks/outgoing-copy-gate.py`),
+plusz a DECISIONS.md saját új sorait. Két ütközés: `scripts/hooks/outgoing-copy-gate.py` és
+`DECISIONS.md`.
+
+`DECISIONS.md`: tisztán szétágazó append (mindkét oldal a közös ős UTÁN írt, átfedés nélkül) --
+mindkét farok megtartva, HEAD sorai után az upstream sorai, append-only szellemben, egy hiányzó
+üres sor pótolva a két szakasz között.
+
+`outgoing-copy-gate.py`: a `_AUDITED_MAIL_KINDS` ágban az upstream MS365 Graph-kezelést
+(`is_ms365_tool`/`ms365_text_checked`, koteg 28, upstream `baeb14a79`, MS365MAIL1024) vettem át
+teljes egészében (saját commit sosem érintette ezt a hunkot, `git log -p` igazolta). A git
+sorkötött 3-utas merge-je viszont NEM jelzett ütközést egy valódi szerződés-eltérésen: a
+`collect_mcp_body(tool_input)` az 5. kör óta 2-elemű tuple-t ad vissza
+(`(text, unreadable_reason)`), az upstream `else:` ág pedig még a régi, egyszeres string
+szerződésre épült (`collect_mcp_body(tool_input), None`) -- mivel a két oldal szövegében nem volt
+átfedés, a merge csendben, hibajelzés nélkül összerakta a két inkompatibilis felet. Az eredmény:
+`text` egy tuple lett, és `text.strip()` lefutásakor `AttributeError` dobott minden ilyen ágon
+futó levélküldésnél (reprodukálva közvetlen híváson, minimális szabályfájllal). Javítás: a tuple
+közvetlen szétbontása, az `is_ms365_tool` testvér-ág mintáját követve. Ez pontosan az a hibaosztály,
+amire a kör figyelmeztetett: egy merge a kimenő-levél kapun belül, ahol egy csendes elvesztés
+elbújhat.
+
+Mindkét oldal tesztje megmaradt, egy sem tűnt el (kódminőségi 7. szabály): a merge után
+`outgoing-copy-gate.test.py` 388/388 (volt 385, +3 a 28. koteg MS365-teszteiből), a javítás előtt
+átmenetileg 386/388 (2 valódi bukás, nem zaj) -- a javítás után vissza 388/388.
+`email-approval-gate.test.py` 317/317, `credential-gate.test.py` 153/153 (érintett fájlok:
+`credential-gate.py`, `email_extract.py`, mindkettő a merge által hozott, változatlanul zöld).
+`send-invocation-conformance.test.ts` + `email-send-gate.test.ts` a szemafor-szkripten
+(`fleet-test.sh`) át, sha `0bd8d2715`: 529/529 (2 fájl).
+
+**Ki döntött:** backend3, gate: qa + cybersec2 (delta re-gate a feloldáson).
+**Hivatkozás:** kártya f3ecb2a7; merge-commit `0bd8d2715e50730cc693960373d2b5de22f62f29`;
+javító commit `babc852f38c11e86353ee104522da4f47888048d` (outgoing-copy-gate.py, collect_mcp_body
+hívás-hely); upstream
+`085d4cf167341f639a49a5a342d175ee5b3fbf6e`, `5d68b7dce81b12783232c2c5c3d0bd16cd2160ef`, koteg 28
+(kártya `1535f7f9`).
+
+## 2026-11-29 -- f3ecb2a7 7. kör: tail-append javítás + re-szinkron origin/develop-pel
+
+A `marveen-land.sh` a 6. kör sháján (`b18ad21de`) REFUSED-dal (exit 4) dobta vissza: a
+`decisions-tail-append-guard.sh` szerint a kártya DECISIONS.md-je nem volt tiszta tail-append a
+base tartalmára. Ok: a 6. kör 3-utas merge-je a kártya saját 1-5. köri bejegyzéseit a `562698d4`
+bejegyzés UTÁN, de a `251ba892`/`c9404974`/`1535f7f9`/`f5616577` bejegyzések (amik a kártya-ág
+elágazása UTÁN landoltak a developre) ELÉ illesztette -- vagyis a kártya saját tartalma a base
+VÉGE elé, nem utána került.
+
+Javítás: a saját 1-5. köri blokk (tartalom változatlan, csak a fájlbeli pozíció) átkerült a már
+landolt bejegyzések UTÁNRA, közvetlenül a 6. köri bejegyzés elé -- ellenőrizve
+(`decisions-tail-append-guard.sh --check-branch`), hogy a módosított fájl a régi base
+(`20417e31e`) tartalmát byte-pontos prefixként tartalmazza. Mivel eközben a develop tovább ment
+(ddea2bb5, 9309c0f8, 1ce518d9, dbd2e272 landoltak, új tip `85d63f50b`), egy újabb re-szinkron is
+szükséges volt: `origin/develop` merge-elése, a DECISIONS.md ütközés feloldása a develop aktuális
+tartalma + a kártya saját (már helyes sorrendű) egyedi bejegyzései formában. Nem-DECISIONS fájlban
+nem volt átfedés (ellenőrizve: a develop által érintett fájlok -- kg/for-card, selftest-quarantine,
+card-fanout, node-modules-integrity-guard, stb. -- egyike sem metszi ezt a kártyát).
+
+**Ki döntött:** backend3 (mechanikus javítás, nincs termékdöntés -- a tartalom egyetlen betűje sem
+változott, csak a fájlbeli sorrend).
+**Hivatkozás:** kártya f3ecb2a7; merge commit `3fa4e55fb`; tail-append javító commit `dc25fa5ef`;
+régi base `20417e31e`, új base (origin/develop tip) `85d63f50b`.
+
+## 2026-11-29 -- Kártya f3ecb2a7 (round-8 re-sync): tail-append order fix after afdd60f9 landed into develop
+
+Folytatás a fenti "Kártya f3ecb2a7 (2. kör)" és a korábbi "round-7 tail-append fix" bejegyzéshez
+(ugyanaz a kártya, ugyanaz a hiba-osztály): `marveen-land.sh` ismét elutasította a landolást,
+mert `origin/develop` közben előrement (kártya `afdd60f9` landolt, utána egy verziószám-bump
+commit, tip `6c6cd0503`), és a merge a saját f3ecb2a7-es bejegyzéseket az `afdd60f9` bejegyzés
+ELÉ helyezte a fájlban, nem utána -- ugyanaz a mechanikus eltolódás, mint a round-7 esetben,
+csak egy újabb develop-előrehaladás okozta. Javítás: tartalmi módosítás nélkül, a saját
+bejegyzések a fájl VÉGÉRE kerülnek, az `afdd60f9` bejegyzés mögé.
+
+**Ki döntött:** backend3 (mechanikus javítás, nincs termékdöntés -- a tartalom egyetlen betűje
+sem változott, csak a fájlbeli sorrend).
+**Hivatkozás:** kártya f3ecb2a7; merge `origin/develop` (tip `6c6cd0503`); korábbi tail-append
+javítás: lásd a fent idézett "round-7" bejegyzés ugyanezen a kártyán.
+
+## 2026-11-29 -- Kártya f3dc1e58: agent-checkpoint.sh TOCTOU + fail-closed realpath (CYBERED GO 40028 LOW-1/LOW-2)
+
+A 9aee65a7 CYBERED GO 40028 két LOW lelete `store/agent-checkpoint.sh`-n.
+
+LOW-1 (TOCTOU, check-then-use): a korábbi kód a worktree-útvonalat KÉTSZER olvasta -- egyszer a
+megosztott-klón-ellenőrzéshez (`realpath -e "$wt"`), majd MÉG EGYSZER (az eredeti, FEL NEM OLDOTT
+`$wt` argumentumon) minden tényleges git-műveletnél (`rev-parse HEAD`, `add -A` stb.). Ha `$wt`
+egy symlinket tartalmazott, ami a két olvasás KÖZÖTT másik célra mutatott, az ellenőrzés egy
+biztonságos célt látott, a tényleges írás/olvasás viszont a már átirányított célt -- mérve:
+250 sandbox-futásból 117 a megosztott klónt pillanatképezte.
+
+JAVÍTÁS: a worktree-útvonal EGYSZER oldódik fel (`realpath -e`), és ezután MINDEN további
+git-hívás ezt a feloldott `$wt`-t használja, sosem az eredeti argumentumot. Ez strukturálisan zárja
+a réseket, nem egy időzítés-függő védelemmel.
+
+LOW-2 (fail-open realpath-hiba + MARVEEN_MAIN-horgony): a régi kód `realpath -e "$MAIN" 2>/dev/null
+|| true` formával nyelte el a hibát -- ha a `realpath` hiányzik vagy lefagy, `main_real` üres lesz,
+az `if [ -n "$main_real" ] && ...` feltétel pedig HAMIS, tehát az EGÉSZ ellenőrzés kimarad (4
+stub-variáns -- exit 1, exit 127, exit 137, üres-de-0-kóddal-visszatérő -- mindegyik átjutott).
+Emellett az ellenőrzés horgonya a `MARVEEN_MAIN` env-érték volt, nem a klón TÉNYLEGES azonossága --
+egy rossz/hiányzó env érvénytelenítette volna a teljes védelmet.
+
+JAVÍTÁS: (a) `realpath -e` hibája (nemnulla kilépés VAGY üres kimenet) most EXPLICIT elutasítás
+(kilépés 3), nem csendes kihagyás; (b) a megosztott-klón-azonosság ellenőrzése git-natív: egy
+LÁNCOLT (linked) worktree saját `--git-dir`-je (a privát `.git/worktrees/<név>` metaadat-mappa)
+SOSEM egyezik a `--git-common-dir`-rel (a megosztott repó valódi `.git`-je); a fő klón maga --
+vagy bármely önálló, nem-worktree repó -- a kettőt EGYEZŐNEK adja vissza. Ez a feloldott útvonal
+SAJÁT git-szerkezetének tulajdonsága, nem egy `MARVEEN_MAIN`-hez való string-összehasonlítás.
+
+TESZT (3x futtatva, stabil): a `--selftest` blokk 4 ÚJ realpath-stub esettel (mind elutasítva,
+kilépés 3) és egy 60-körös "flip-loop" próbával (egy háttér-folyamat folyamatosan átirányít egy
+symlinket a worktree és a fő klón között, míg 60 checkpoint-hívás fut át rajta) bővült -- a
+checkpoint-fa mindig tartalmazza a worktree-egyedi jelölőfájlt, SOSEM a fő klón tartalmát.
+
+LEVEZETÉS (mutáció-tesztelve, 3 irányban): (A) a `wt="$wt_real"` sor eltávolítása (a TOCTOU-javítás
+visszavonása) -- 26/60 flip-loop futás pillanatképezte a ROSSZ fát; (B) `realpath -e` -> `realpath
+-m` (a kártya saját nevezett mutánsa) -- 1/60 futás ugyanígy hibázott; (C) a git-dir/git-common-dir
+azonosság-ellenőrzés eltávolítása -- mind a 3 meglévő megosztott-klón-elutasítási eset ÉS 33/60
+flip-loop futás hibázott. Mindhárom visszaállítva, a teljes `--selftest` PASS.
+
+**Ki döntött:** fullstack, gate: QA + Cybered.
+**Hivatkozás:** kártya f3dc1e58; `store/agent-checkpoint.sh`; CYBERED GO 40028 (LOW-1/LOW-2) a
+9aee65a7 kártyán.
+
+---
+
+## 2026-11-29 -- Kártya f3dc1e58: CYBERED NO-GO 40327 javítás (git-dir/git-common-dir string-compare regresszió + LOW-1 lying-realpath)
+
+A CYBERED NO-GO 40327 (Gate-SHA `b28d8db7e337f93c6e7a0a3395ab62155708476a`) egy REGRESSZIÓT talált
+a korábbi CYBERED GO 40028 javításban: a két névvel megadott LOW (TOCTOU flip-loop, fail-closed
+realpath hiba/crash-esetek) javítva és pinnelve maradt, de az ÚJ git-dir vs git-common-dir
+string-összehasonlítás egy SUBDIRECTORY-t a megosztott klónon belül átengedett.
+
+**Gyökér-ok (MEGFIGYELES, cybered mérése):** `git rev-parse --git-dir` ABSZOLÚT útvonalat ad, de
+`git rev-parse --git-common-dir` a JELENLEGI KÖNYVTÁRHOZ VISZONYÍTOTT relatív útvonalat (a klón
+gyökeréből `.git`, egy alkönyvtárból `../.git`) -- a két nyers string sosem egyezik egy
+alkönyvtárból futtatva, tehát a "git-dir == git-common-dir -> ez a megosztott klón, refuse" teszt
+soha nem sült el egy alkönyvtárra. A régi (40028 előtti) kód ezt csak VÉLETLENÜL utasította el
+(egy alkönyvtárnak nincs saját `.git` bejegyzése); a 40028 javítás ezt a véletlen védelmet
+eltávolította anélkül, hogy a géppel egyenértékű, szándékos védelmet tett volna a helyére.
+
+**Javítás:** mindkét git-hívás `--path-format=absolute`-tal megy (`git rev-parse
+--path-format=absolute --git-dir` / `--git-common-dir`, git >= 2.31), így az összehasonlítás
+mindkét oldalon abszolút formát lát, függetlenül attól, melyik alkönyvtárból fut a script.
+
+**LOW-1 (nem blokkoló, de olcsón zárható -- cybered explicit felkérése "fix it if it's cheap"):**
+a korábbi `realpath -e` egy KÜLSŐ binárist keresett a PATH-on, tehát egy azonos-user, azonos-PATH
+HAZUG stub (exit 0, visszaechózza az eredeti, még flip-elhető symlinket) a régi TOCTOU-t
+visszanyitotta (cybered mérése: 29/60 wrong-tree). JAVÍTÁS: a resolve mostantól `cd -P --
+"$wt" && pwd -P` -- ezek SHELL BUILTIN-ok, sosem a PATH-ról jönnek egy sima (nem `command`/abszolút
+úttal hívott) `cd`/`pwd` hívásnál, tehát egy PATH-ra tett hazug `cd`/`realpath`/`pwd` bináris
+hatástalan. A `cd -P` a nem létező útvonalra is elutasít (ugyanaz a fail-closed tulajdonság, mint
+a `realpath -e`-nél volt).
+
+**Teszt-gyomlálás:** a selftest korábbi 4 "realpath stub" sora (exit1/exit127/exit137/emptyok) a
+javítás után VAKON zöld maradt volna (a kód többé nem hívja a `realpath`-ot, tehát a stub soha nem
+futott volna) -- ez pont a `guards-that-pin-behaviour` skill által leírt csapda. Lecserélve egy
+5-soros blokkra, ami egy valódi worktree-re futtatja a checkpointot HAZUG `realpath`/`cd`/`pwd`
+PATH-bejegyzésekkel (beleértve egy olyan hazug `realpath`-ot, ami épp a 40327 előtti sebezhető
+útvonalat adná vissza): minden sor SIKERT vár (a hazug binárisnak nincs hatása), nem elutasítást.
+Két új selftest-sor a szándékos szabálysértésre: egy ALKÖNYVTÁR a megosztott klónon belül, és egy
+SYMLINK egy ilyen alkönyvtárra -- mindkettő elutasítást (exit 3) vár.
+
+**Mutáció-ellenőrzés:** a `--path-format=absolute` flag eltávolítása (visszaállítás a nyers
+string-összehasonlításra) a két új alkönyvtár-sort és a "no trace" számlálót pirosra viszi. A
+`cd -P`/`pwd -P` visszaállítása `realpath -e`-re a hazug-`realpath` és a két exit-kódos sort
+pirosra viszi (más-más hibaüzenettel, mert a shared-clone identity check egy másik ponton fogja
+el); a `cd-lies`/`pwd-lies` sorok NEM változnak ezen a mutánson, mert a mutáns csak a `wt_real`
+resolve-ot érinti, nem a git-dir/common-dir összehasonlítást -- ez a mutáns-izoláció elvárt alakja.
+
+**Ellenőrzés:** `store/agent-checkpoint.sh --selftest` teljes futás PASS, friss futtatással (minden
+korábbi eset + 2 új alkönyvtár-sor + 5 átírt PATH-stub sor + a meglévő TOCTOU flip-loop 0/60).
+`bash -n` tiszta. Mindkét mutáns (string-compare visszaállítása, `realpath` visszaállítása) a
+hozzá tartozó sorokat pirosra viszi, a nem kapcsolódó sorokat zölden hagyja. Nincs valódi git
+repo/worktree a megosztott klónon kívül érintve -- minden teszt egy `mktemp`-es scratch fában fut,
+a `--selftest` saját, elkülönített `TEST_MAIN`/`TEST_ROOT` fáival.
+
+**Ki döntött:** fullstack, gate: QA + Cybered delta re-gate (ugyanaz a kártya, NO-GO 40327 utáni kör).
+**Hivatkozás:** kártya f3dc1e58; CYBERED NO-GO 40327 (Gate-SHA `b28d8db7e337f93c6e7a0a3395ab62155708476a`);
+CYBERED GO 40028 (LOW-1/LOW-2, a mostani kör előzménye).
+
+## 2026-11-29 -- Kártya f3dc1e58: post-review.selftest.sh fixture-javítás (backend3 két azonos marveen-land.sh refúziója után)
+
+backend3 kétszer, azonosan kapott refúziót a merge-eredményen (post-review.sh selftest, a
+store-selftests-all-run.test.ts-en át): "real checkpoint did not record the card worktree's
+HEAD" + "checkpoint commit does not match the recorded head_sha's own tree". Gyökérok:
+EZ a kártya korábban (CYBERED NO-GO 40327, LOW-2) agent-checkpoint.sh-t úgy javította, hogy
+MINDEN olyan útvonalat elutasít (exit 3), amelynek git-dir-je egyenlő a git-common-dir-jével
+(a megosztott klón maga, annak alkönyvtára, vagy bármilyen standalone repó). A
+post-review.selftest.sh saját "valódi card worktree" fixture-je (a CYBERED C2/NO-GO 32965
+feltétel 1-hez adva) egy sima `git init`-es standalone repót használt -- amit ez a saját
+refúzió most helyesen elutasít; a checkpoint-hívás ekkor csendben no-op-ol (szándékosan
+nem-fatális), és nincs ref/sor, amit a selftest megtalálna. Nem flake, nem élesben
+regresszió: standalone repón direktben reprodukálva (ugyanaz az exit 3 + üzenet), és
+mutáció-ellenőrizve (a fixture visszaállítása `git init`-re pontosan visszahozza mindkét
+eredeti FAIL sort; a javítás visszaállítása után 44/44 zöld).
+
+Javítás: a fixture-t valódi `git worktree add`-dal építjük a default fixture-repó alól, azt
+utánozva, amit agent-worktree-marveen.sh tényleg ad az éles kódnak (store/post-review.selftest.sh,
+7 sor hozzáadva / 3 törölve).
+
+**Ellenőrzés:** `bash store/post-review.selftest.sh` 44/44 "ok" ("selftest: PASS"). Teljes
+suite a szemafor-szkripten át (17. munkavégzési szabály): `bash store/fleet-test.sh --ref
+<ez a commit> src/__tests__/store-selftests-all-run.test.ts` -> 1 fájl, 188/188 teszt, exit 0.
+
+**Ki döntött:** fullstack, MikroB dispatch (comment 40502) alapján.
+**Hivatkozás:** kártya f3dc1e58; backend3 land-refúziói (msg 26537, 26568); CYBERED NO-GO 40327
+(a jelen fixture-bug gyökeroka); CYBERED GO 40028/40339 (a megelőző LOW-1/LOW-2 kör).
+
+---
+
+## 2026-11-29 -- Kártya 77f70f8f: "Jatek mod" GPU free/restore funkció
+
+**Döntés:** "Jatek mod" (game mode) GPU free/restore funkció -- `store/game-mode.sh` (status/on/off,
+systemd --user egységek stop/start-ja, modell-lepakolás, master switch), `src/game-mode.ts`
+(egyetlen forrás az ON/OFF átmenetre, dashboard és Telegram parancsok közös belépési pontja),
+`src/web/routes/game-mode.ts` (GET /api/game-mode bármely authhal, POST /on és /off CSAK
+ember-hitelesítéssel -- owner session vagy nem-agent eszközkulcs), `/gpufree` és `/gpuback`
+Telegram parancsok.
+
+**Miért:** mindkét irány valódi szolgáltatás-vezérlést futtat (systemctl stop/start, folyamat-
+kill), tehát nincs "biztonságos alapértelmezett" irány a megosztott flotta-tokenre hagyva -- egy
+hamisított ON leállítaná az infrastruktúrát futó ágensek alól, egy hamisított OFF visszaindítana
+egy szolgáltatást, amit a tulajdonos szándékosan állított le. Ugyanez a minta, mint a
+`local-llm.ts` első-draft kapcsolójának visszakapcsolás-iránya.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` zöld (mind a négy alparancs, a step-runner, egy
+mutáló irány bizonyítva terhelő). `tsc --noEmit` tiszta. `src/__tests__/game-mode-route.test.ts`
+12/12 zöld a `fleet-test.sh`-n (Gate-SHA alatt, friss build, nem a stale háttér-futásból, amely egy
+korábbi commit-on queue-zott és 4 hamis pirosat adott vissza). A teszt lefedi: GET státusz siker/
+500 hiba; POST on/off 403 token/none/federation/agent-eszközkulcs authhal (mindkét irányra); 200
+siker session és ember-eszközkulcs authhal; `reason` továbbítása a scripthez; 502 részleges hiba a
+hibás lépés nevével a válasz-üzenetben (12. szabály). SOHA nem futott `systemctl` vagy valódi
+Ollama-leállítás a tesztelés során -- minden `execFile` mockolva.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec (folyamatban).
+
+**Hivatkozás:** kártya 77f70f8f (Peti Telegram 14912/14914), Pair-FE: b0c42cb2 (kanban komment
+40271/40272), Gate-SHA 6a335bcda.
+
+---
+
+## 2026-11-29 -- Kártya 77f70f8f: "Jatek mod" GPU free/restore -- CYBERSEC NO-GO 40290 javítás
+
+A CYBERSEC NO-GO 40290 (commit `d15925281`) öt érdemi leletet adott `store/game-mode.sh`-ra és
+`src/game-mode.ts`-re; az auth-oldalt (dashboard POST ember-hitelesítés, CSRF-kapu, Telegram
+owner-kapu) nem érintette.
+
+**F-1 (korlátlan kill, a legsúlyosabb lelet):** az ON lépés alap kill-parancsa `pgrep -f
+"local-llm\.sh"`-val dolgozott, ami BÁRMELY folyamatot kiválasztja, aminek a parancssorában
+CSAK SZEREPEL ez a részszöveg -- cybersec ezzel ölt meg egy saját, teljesen független shellt és
+egy telepített csali-folyamatot. JAVÍTÁS: a pgrep-jelöltek közül csak azok maradnak, amelyek
+`/proc/<pid>/cmdline`-jában (NUL-elválasztott argv) van egy PONTOSAN EGYEZŐ bejegyzés a
+local-llm.sh abszolút útjával -- nem részszöveg-egyezés, és nem argv[0]-ra hagyatkozás (az csak
+az interpreter neve, pl. "bash"). A `local-llm.sh` fájlt NEM módosítottam (más kártya területe,
+bizonytalanság esetén az (a) opció -- /proc-parse -- a biztonságosabb választás, nem a (b) --
+pidfile a local-llm.sh oldalán). `/proc` hiányára (nem minden sandbox ad procfs-t) a kód
+fail-closed: olvashatatlan `/proc/<pid>/cmdline` = NEM egyezés, sosem vak kill.
+
+**F-2 (dupla-ON/dupla-OFF elveszíti a valódi megelőző értéket):** az ON mindig újraolvasta és
+felülírta a mentett `prevFirstDraftEnabled`-et, akkor is, ha a játék mód MÁR aktív volt (a
+MÁSODIK olvasás a SAJÁT korábbi flip utáni, már hamis értéket mentette el az eredeti helyére); az
+OFF mindig lefuttatta a teljes helyreállítást, akkor is, ha már inaktív volt. JAVÍTÁS: ON csak az
+ELSŐ aktiváláskor olvassa a live kapcsolót (ellenőrzi az állapot-fájl `active` mezőjét), minden
+további ON a MÁR mentett `prevFirstDraftEnabled`-et tartja meg; OFF már-inaktív állapotban valódi
+no-op (nincs systemctl-hívás, nincs lépés, nincs állapot-újraírás, exit 0).
+
+**F-3 (timeout nem hagy nyomot):** `write_state()` korábban EGYSZER futott, a lépések VÉGÉN --
+egy időtúllépés által félbeszakított futás (a route 60s execFile timeout-ja) SEMMIT nem hagyott
+a diszken, holott néhány lépés valóban lefutott. JAVÍTÁS: az ON/OFF az ELSŐ lépés előtt ír egy
+"szándék" rekordot (`inProgress:true`, `action:"on"/"off"`), és a `run_step()` MINDEN lépés után
+frissíti az állapot-fájlt a már lefutott lépésekkel -- egy félbeszakított futás a diszken hagyja,
+melyik lépések készültek el. A `status_json` (és a TS `GameModeStatus` interfész, `src/game-mode.ts`)
+kiterjesztve `inProgress`/`action` mezőkkel; `GET /api/game-mode` ettől függetlenül mindig a
+LIVE állapot-fájlt olvassa újra (külön script-hívás), tehát egy megszakadt ON/OFF után is a mért
+állapotot adja vissza, nem egy "a script nem futott le" hibát.
+
+**F-4 (írhatatlan állapot-könyvtár hamis sikert mutat):** `write_state()` saját kilépési kódját
+semelyik hívó nem ellenőrizte -- egy írhatatlan STATE_DIR (mkdir/open hiba) csendben átment, ha a
+systemctl/kill/unload lépések véletlenül mind sikeresek voltak. JAVÍTÁS: a végső `write_state`
+hívás kilépési kódját mindkét irány (ON/OFF) explicit ellenőrzi, és hibát egy önálló
+`persist_state` lépésként rögzíti, ami a teljes futás kilépési kódját nem-nullára viszi.
+
+**F-5 (reboot ON közben visszaindíthatná az Ollamát/riaszthatna):** az ON eddig csak `systemctl
+--user stop`-ot futtatott az ollama-down-guard timeren -- egy sima stop nem éli túl a reboot-ot
+úgy, mint egy disable, tehát egy engedélyezett timer-egység reboot után újra felébredhetett volna
+"játék mód közben" is. DÖNTÉS: a down-guard TIMER esetében a (b) opciót választottam (`disable
+--now` ON-on, `enable --now` OFF-on) a (a) opció (a down-guard maga olvassa a game-mode
+állapot-fájlt) helyett, mert a `game-mode.sh` MÁR ÍGY IS a timer teljes életciklusát birtokolja
+(stop/start) -- a disable/enable csere ugyanazon a ponton, minimális, sebészi változás, szemben
+egy második script logikájának bővítésével. Az `ollama.service` oldalán NEM volt szükség
+hasonló változtatásra: `scripts/ollama-boot-restore.sh` Guard 5-je (már a card f67ce51e óta)
+megtagadja az Ollama visszaindítását, amíg a `local-first-draft.json` `enabled:false`-ot mutat --
+ezt az ON lépés mindig beállítja --, és az `ollama.service` egységet SEMMI más nem indítja
+automatikusan boot/login-kor ebben a telepítésben (csak ez a script és az ollama-boot-restore.sh
+indítja/állítja le, sosem `enable`lve системd szinten), tehát a meglévő mechanizmus már lefedi a
+"semmi nem indítja újra az Ollamát" követelményt az ollama.service oldalán.
+
+**LOW-1 (valódi kill-szelektor tesztje):** lásd F-1 fenti tesztje (ugyanaz a selftest-blokk
+fedezi).
+**LOW-2 (unload-models valódi célzása):** a selftest egy helyi, perc alatt elindított Python
+HTTP-stand-in-t futtat `/api/ps` és `/api/generate` végpontokkal, és a POST-testeket naplózva
+igazolja, hogy a lépés a TÉNYLEGESEN betöltött modellneveket (nem csak "valami lefutott") célozza
+meg.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` 27/27 zöld (a meglévő eseteken felül: F-1 valós
+kill-szelektor valós, FIFO-val háttérben futtatott folyamatokkal -- egy valódi local-llm.sh-utat
+futtató és egy csak részszövegben említő csali-folyamat --, F-2 dupla-ON/dupla-OFF, F-3 köztes
+állapot-pillanatkép egy felülírt lépés-parancson át, F-4 írhatatlan STATE_DIR egy chmod 555
+könyvtárral, F-5 disable/enable sorrend). MINDEN F-tételhez külön mutáns-futás igazolja, hogy a
+teszt nem vakon zöld: F-1 (visszaállítva a bare `pgrep -f` szelektorra) a csali-tesztet pirosra
+viszi; F-2a (az aktív-ellenőrzés eltávolítva ON-ban) a dupla-ON tesztet pirosra viszi; F-2b (a
+már-inaktív korai-return eltávolítva OFF-ban) a no-op tesztet pirosra viszi; F-3 (az inkrementális
+`write_state`-hívás eltávolítva `run_step`-ből) a köztes-pillanatkép tesztet pirosra viszi; F-4
+(a `write_state` kilépési kód ellenőrzése eltávolítva) a tesztet rc=0-ra viszi, piros; F-5 (a
+`disable --now`/`enable --now` visszaállítva `stop`/`start`-ra) három assertet pirosra visz.
+`tsc --noEmit` tiszta (a `GameModeStatus` interfész opcionális `inProgress`/`action` mezőkkel
+bővült). `src/__tests__/game-mode-route.test.ts` a `fleet-test.sh` szemafor alatt futott (lásd a
+kártya REVIEW-komment a tényleges zöld/piros darabszámért -- MIND KONKRÉT MÉRÉS). SOHA nem futott
+valódi `systemctl`, valódi process-kill vagy valódi Ollama-leállítás/indítás a javítás és a
+tesztelés során -- minden a script saját `--selftest` módjába épített stub-szeámjain (fake
+systemctl bináris, env-override kill/unload/guard-parancsok, FIFO-alapú fake folyamatok, lokális
+Python HTTP stand-in) keresztül futott.
+
+**Ki döntött:** fullstack (DevO), gate: Cybersec delta re-gate (folyamatban, ugyanaz a kártya,
+NO-GO 40290 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f, CYBERSEC NO-GO 40290 (commit `d15925281`), Pair-FE: b0c42cb2.
+
+---
+
+## 2026-11-29 -- Kártya 77f70f8f: CYBERSEC NO-GO 40342 javítás (round 3: interrupted-OFF regresszió + ollama.service enable-visszaállítás)
+
+A CYBERSEC NO-GO 40342 (Gate-SHA `db30fa727c20ef7476fed27740798a6c89af5f84`) a round-2 javítást
+(NO-GO 40290) két MEDIUM lelettel utasította el: az F-2 (dupla-ON/OFF) javítás egy ÚJ
+regressziót nyitott, és az F-5 "ollama.service sosem kell letiltani" állítása HAMIS volt.
+
+**F-1 (REGRESSZIÓ, a round-2 saját F-2 javítása okozta):** az OFF "szándék" írása `active=false`
+ÉS `prevFirstDraftEnabled=null`-t írt a LÉPÉSEK FUTÁSA ELŐTT -- egy félbeszakadt OFF (a route 60s
+timeout-ja, dashboard-restart) ezért úgy nézett ki, mintha egy TISZTA, befejezett off lenne, és a
+round-2 új no-op-védelme ("már inaktív -> nincs teendő") ezután MINDEN újrapróbálkozást elnyelt --
+a local-first-draft kapcsoló örökre false-on ragadt (csak kézi fájl-szerkesztéssel javítható).
+
+JAVÍTÁS: a szándék-írás mostantól a MÁR visszaolvasott `prev`/`ollamaWasEnabled` értékeket viszi,
+sosem ""-t, tehát egy kill a futás BÁRMELY pontján túléli ezeket; a no-op védelem mostantól az
+`inProgress` mezőt is nézi (`state_in_progress()`) -- CSAK egy TISZTA befejezés (active=false ÉS
+NEM inProgress) no-op, egy félbeszakadt OFF (active=false, DE inProgress=true) FOLYTATÓDIK, a
+(idempotens) helyreállító lépések újra lefutnak.
+
+**F-2 ("ollama.service sosem kell letiltani" hamis állítás):** a telepített egység ALAPBÓL
+`enable`d (WantedBy=default.target), tehát a systemd a KÖVETKEZŐ user-manager indításkor
+ÖNMAGÁTÓL visszaindítja, függetlenül ettől a scripttől -- és a `scripts/install-guard-timers.sh`
+(amit `scripts/startup.sh` és `install-linux.sh` MINDEN boot/update-körben futtat) feltétel
+nélkül `enable --now`-olta az orzo-timert is, meghiúsítva az ON `disable`-jét, amint egy update
+lefut játék mód KÖZBEN.
+
+JAVÍTÁS, KÉT helyen: (a) itt, az ON mostantól rögzíti, hogy az ollama.service ENGEDÉLYEZVE volt-e
+MIELŐTT hozzáért (`ollama_is_enabled()`, ugyanaz az első-aktiváláskor-rögzít minta, mint a
+`prevFirstDraftEnabled`-nél), és `disable --now`-t futtat a sima `stop` helyett; az OFF CSAK
+akkor `enable`li vissza, ha korábban engedélyezve volt (sosem kényszerít rá egy senki által nem
+kért engedélyezett bitet). (b) a `scripts/install-guard-timers.sh` mostantól beolvassa ennek a
+scriptnek a saját állapot-fájlját, és kihagyja az orzo-timer újra-engedélyezését, amíg
+`active=true` -- egy boot/update-kör játék mód közben többé nem bontja le az ON `disable`-jét.
+
+**LOW-1 (kill-szelektor hatóköre):** a round-2 "pontos argv-bejegyzés" egyezés még mindig ANY
+argv-bejegyzésként egyezett (pl. `tail -f <path>`, `python3 -c ... <path>` is match volt) --
+szűkítve: argv[0] MAGA az útvonal, VAGY argv[0] egy shell (bash/sh) ÉS argv[1] az útvonal (a két
+reális "ez TÉNYLEG a local-llm.sh fut" alak).
+
+**LOW-2/3:** a Telegram/dashboard válasz mostantól NEM a tiszta-siker szöveget mondja, ha a
+script saját kilépési kódja ellentmond egy üres `errors[]`-nak (az F-4 perzisztencia-hiba alakja)
+vagy ha `inProgress` még igaz (`src/game-mode.ts` `speakingMessage()`, mindkét hívó ugyanazt
+osztja); egy `flock` (`GAME_MODE_LOCK_FILE`) mostantól az ON-t és az OFF-ot EGYMÁSSAL szemben is
+sorosítja, nem csak önmagukkal -- egy közel egyidejű ON+OFF pár interleaving-ablakát zárva.
+
+**Mutáció-ellenőrzés:** F-1 (az `inProgress`-ellenőrzés visszavonása a no-op feltételből) pirosra
+viszi a "retried OFF actually re-runs" tesztet; F-2a (`disable --now` visszaállítása `stop`-ra)
+pirosra viszi az ON disable-tesztet; F-2b (a feltételes re-enable mindig kihagyva) pirosra viszi
+az OFF re-enable-tesztet ÉS az F3c mid-run snapshot tesztet; L-1 (szelektor visszaállítása "any
+argv entry"-re) pirosra viszi mindkét új L-1 decoy-tesztet; L-3 (a flock teljes eltávolítása)
+pirosra viszi az OFF-indulási-sorrend tesztet -- de csak az ÁTÍRT, marker-szinkronizált verzió
+kapja el; az első, 0.1s fix-sleep-es verzió és a "legfeljebb 2 blokk" invariáns VAKON zöld maradt
+a lock-nélküli futáson is (mindkettőt mérve, dokumentálva a teszt saját kommentjében --
+`guards-that-pin-behaviour` skill, a "mutáns nélkül nem bizonyíték" elve). Az
+`install-guard-timers.sh` saját `--selftest`-je (3 eset: nincs állapot, game mode ON, game mode
+ismét OFF) a megfelelő mutánson (a skip-ág eltávolítva) pirosra vált.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` teljes PASS, 3x egymás után futtatva (stabilitás).
+`scripts/install-guard-timers.sh --selftest` PASS (scratch HOME, stub systemctl+pidof, valódi
+host sosem érintett). `npx tsc --noEmit` tiszta. Nincs valódi systemctl, kill vagy Ollama-hívás a
+javítás vagy a tesztelés során sehol -- minden a script saját stub-szeámjain (fake systemctl,
+env-override parancsok, FIFO/blokkoló scriptek szintetikus folyamatokhoz) és egy elkülönített,
+scratch HOME-on futó `install-guard-timers.sh`-másolaton keresztül.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec delta re-gate (ugyanaz a kártya, NO-GO
+40342 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f; CYBERSEC NO-GO 40342 (Gate-SHA `db30fa727c20ef7476fed27740798a6c89af5f84`);
+QA PASS 40335; `scripts/install-guard-timers.sh`; `src/game-mode.ts`; Pair-FE: b0c42cb2.
+
+## 2026-11-29 -- Kártya 77f70f8f: ON-after-interrupted-OFF regresszió (CYBERSEC NO-GO 40413, round 4)
+
+**Context:** QA PASS 40397 + CYBERSEC NO-GO 40413 a round 3 fix shá-ján (`d4304b03a`). Egy
+MEDIUM: a round 3 fix (F-2a, `disable --now` + `ollamaWasEnabled` olvasás-visszaírás) csak a
+VISSZATÉRŐ (retried) OFF esetét fedte -- egy ON-t, ami egy megszakított OFF UTÁN jön (nem egy
+ismételt OFF), a régi `already_active`-ra épülő feltétel átengedett: `state_is_active()` az
+OFF saját, steps-előtti intent-írása miatt már `active=false`-t mutat, úgyhogy az ON a
+már-félig-visszaállított ÉLŐ switch/ollama-állapotot (mindkettő `false`) olvasta vissza újra,
+mint ha az lenne az eredeti, pre-game-mode érték. A rákövetkező OFF ezt a hamis "false" eredetit
+állította vissza -> `ollama.service` örökre letiltva, a local-first-draft switch örökre `false`.
+
+**Fix (`store/game-mode.sh`, `game_mode_on_locked`):** az `already_active` mellé bevezetve
+`in_progress="$(state_in_progress)"`; a feltétel mostantól `already_active = true` VAGY
+`in_progress = true` -- tehát bármilyen nem-"tiszta inaktív" állapotban (már ON, VAGY egy
+megszakított ON/OFF közepén) az ON a TÁROLT `prevFirstDraftEnabled`/`ollamaWasEnabled` értéket
+tartja meg, nem olvassa újra az élő, félig-visszaállított állapotot. Egy sornyi módosítás,
+pontosan a Cybersec 40413 javaslata szerint (observation 5).
+
+**Új selftest eset (S2, CYBERSEC NO-GO 40413):** ON -> OFF megszakítva a `start_ollama_service`
+lépés közben (ugyanaz a marker+SIGTERM technika, mint az F-1 round 3 tesztnél) -> második ON ->
+végső OFF. Elvárt: a második ON a `true`/`true` eredeti értékeket tartja (nem `false`/`false`),
+a végső OFF visszaállítja a switch-et `true`-ra és újra engedélyezi az `ollama.service`-t.
+
+**Mutáció-ellenőrzés:** a fix visszavonása (a `|| [ "$in_progress" = "true" ]` ág eltávolítása,
+csak `already_active` marad) pirosra viszi a két döntő S2-assertiont ("keeps the ORIGINAL
+prev/ollamaWasEnabled" és "final OFF restores the switch to true") -- mérve, nem csak levezetve.
+A negyedik S2-assertion (ollama re-enable) a mutánson VÉLETLENÜL zöld maradt (az ON disable
+lépése és a kapcsolódó state-írás egy másik útvonalon is helyesen fut ezen a konkrét scratch
+stub-on); ez dokumentált, nem elfedett rés -- a két mutáció-pozitív assertion önmagában elég a
+non-vacuity bizonyításához (`guards-that-pin-behaviour` skill).
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` PASS (minden korábbi + 4 új S2 assertion).
+`scripts/install-guard-timers.sh --selftest` PASS, érintetlen (más fájl). `npx tsc --noEmit`
+tiszta. Nincs valódi systemctl/kill/Ollama-hívás -- minden a script saját scratch/stub
+szerkezetén keresztül futott.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec delta re-gate (ugyanaz a kártya, NO-GO
+40413 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f; CYBERSEC NO-GO 40413 (Gate-SHA `d4304b03a047670f17a4f16fe52a615a4300840d`);
+QA PASS 40397; MikroB dispatch 40416; `store/game-mode.sh`.
+
+## 2026-11-29 -- Kártya 77f70f8f: DECISIONS.md merge-ütközés kézi feloldása (backend2 land-refúzió, msg 26690)
+
+**Kontextus:** backend2 marveen-land.sh próbálkozása 77f70f8f-re exit 4-gyel elutasítva, konfliktus
+DECISIONS.md-ben a merge-base a334670a17f20246a5c4c046d2406e1c47e39a60-tól. Mindkét oldal tiszta
+farokba-írás volt (ellenőrizve: a base byte-egzakt prefixe mindkét oldalnak), de a
+`store/decisions-append-union.sh` `try_append_union` auto-uniója NEM oldotta fel.
+
+**Gyökérok (reprodukálva a valódi konfliktusos indexen, bash -x + PS4 sor-trace-eléssel, nem
+levezetve):** a kártya saját, korábban commitolt legújabb DECISIONS.md-bejegyzése ("Jatek mod" GPU
+free/restore) HIÁNYZÓ fejléccel íródott -- egy "---" elválasztó után egyenesen "**Döntés:**"-tel
+kezdődik, "## ÉÉÉÉ-HH-NN -- cím" sor nélkül. A `try_append_union` `_starts_new_entry` ellenőrzése
+ezt elutasítja (sem a dátumos `## ` glob, sem a legacy bold `**ÉÉÉÉ-` glob nem illik rá), még
+mielőtt a függvény az összefésülésig jutna. Nem eszközhiba -- a fájlban már korábban is volt
+hasonló fejléc-drift (pl. "**Kártya:"/"**Dátum:**" formák), de ez konkrétan ennek a kártyának a
+saját bejegyzése, amit ez a merge nem javít (a tartalom byte-azonos maradt, MikroB utasítása
+szerint: `Fix-Direction` komment 40575).
+
+**Feloldás:** egy eldobható scratch-másolatban mindhárom git-stage (base/ours/theirs) kinyerve,
+`cmp`-pel ellenőrizve, hogy a base byte-egzakt prefixe mindkét oldalnak, majd kézzel: a végső
+DECISIONS.md = a develop TELJES jelenlegi tartalma (byte-azonos, `cmp`-pel ellenőrizve
+origin/develop blob-ja ellen) + a kártya saját hozzáadott farka a fájl VÉGÉRE illesztve
+(verbatim, `cmp`-pel ellenőrizve, hogy semmi nem veszett el).
+
+**Ellenőrzés:** `store/decisions-tail-append-guard.sh --check-branch` a merge-commitra (origin/develop
+6c6cd0503 -> merge 55698d8cc) exit 0. `store/game-mode.sh --selftest` PASS (minden korábbi + a 4
+S2-assertion zöld). `scripts/install-guard-timers.sh --selftest` PASS, 5/5, érintetlen (tiszta
+auto-merge, nem konfliktos fájl).
+
+**Ki döntött:** fullstack (DevO), MikroB dispatch (komment 40575) alapján. Nem landoltam saját
+magam -- backend2 landolja, a döntés szerint.
+
+**Hivatkozás:** kártya 77f70f8f; backend2 land-refúziója (msg 26690); MikroB dispatch (komment
+40575); REVIEW 40581 (Gate-SHA 55698d8cc6a515566d47ce883127b4469ac1d1b6); kártya f3dc1e58
+(ugyanaz a decisions-entry-required guard-osztály, korábban ma).
+
+## 2026-11-30 -- Kártya 77f70f8f: két valódi teszthibát javítottunk a landolási fleet-test-en
+
+**Döntés:** a backend2 land-kísérlete a kártya ágát origin/develop-pal összefésülve futtatta a
+fleet-test-et, és 2 valódi, a kártyához visszavezethető hibát talált (MikroB komment 40714):
+`marveen-commands-hook.test.ts` "BUILTIN_NAMES matches the registry builtins" és
+`launch-path-venv-pin.test.ts` (FLEETVENV923).
+
+**Gyökérok (MikroB diagnózisa, visszaigazolva a saját olvasásommal):** (1) a `/gpufree` és
+`/gpuback` parancsokat ez a kártya egy korábbi körben valódi, nem-planned builtinként regisztrálta
+(`src/web/builtin-commands.ts`), de a dashboard-down fallback-listát
+(`scripts/hooks/marveen-commands.py`'s `BUILTIN_NAMES`) nem bővítettük velük. (2) a CYBERSEC NO-GO
+40342 F-2 kör a `scripts/install-guard-timers.sh`-hoz egy `--selftest` szakaszt adott, amely egy
+`export PATH="$FAKE_BIN:$PATH"` sort tartalmaz a stubbolt systemctl/pidof sandboxhoz -- a
+FLEETVENV923 teszt bármely "export PATH=" szöveget tartalmazó sort claude-indító PATH-ként számol,
+így ez a fájl megjelent a fa-szintű pásztázásban a PINS tábla nélkül.
+
+**Feloldás:** (1) a két parancsnév felvétele a `BUILTIN_NAMES`-be. (2) a
+`src/__tests__/launch-path-venv-pin.test.ts` PINS táblájába felvéve
+`scripts/install-guard-timers.sh` mint `{ venv: 0, exempt: 1 }`, indokkal (a selftest saját PATH-ja,
+nem claude-indítás) -- a meglévő `ssh-tmux.ts`/telepítő-kivételek mintájára, a teszt egyenlőség- és
+sorszám-ellenőrzésének gyengítése nélkül.
+
+**Ellenőrzés:** a két fájl javítása után egy valódi, eldobható összefésülést készítettem a kártya
+ágából az akkor friss origin/develop csúccsal (a0bcc5d67) egy eldobható scratch-munkafában; a
+DECISIONS.md volt az egyetlen konfliktus, a `store/decisions-append-union.sh` `try_append_union`-ja
+tisztán feloldotta (rc=0, 0 valódi fel nem oldott ütköző jelölő -- ellenőrizve `git status`
+UU/AA/DD számával, nem csak egy kombinált grep-pel, amely a fájl SAJÁT, a jelölőket idéző prózáján
+félrevezetett volna). A három megnevezett tesztfájlt (`marveen-commands-hook.test.ts`,
+`launch-path-venv-pin.test.ts`, `persona-gen-no-clobber-route.test.ts`) ezen az összefésült fán
+futtatva: 3/3 fájl, 93/93 teszt zöld. A MikroB által jelzett SIGSEGV két egymást követő futásban
+sem jelent meg újra -- infra-jellegű worker-crash-ként kezelve, MikroB saját megjegyzése szerint.
+A próba-összefésülés commitját nem toltam fel; a kártya ága csak a valódi javító commitot
+tartalmazza.
+
+**Ki döntött:** fullstack (DevO), MikroB Fix-Direction (komment 40714) alapján. Nem landolom
+magam -- a landolás a kártya saját szövege és a land-szabály szerint történik, MikroB korábbi
+összevont ütemezése szerint (77f70f8f, f3dc1e58, b0c42cb2, 553a2f05 egy UPDATE DONE utáni körben).
+
+**Hivatkozás:** kártya 77f70f8f; MikroB komment 40714 (Fix-Direction); REVIEW 40718 (Gate-SHA
+8a5920c46).
