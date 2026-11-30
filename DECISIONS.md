@@ -38584,3 +38584,33 @@ magam -- a landolás a kártya saját szövege és a land-szabály szerint tört
 
 **Hivatkozás:** kártya 77f70f8f; MikroB komment 40714 (Fix-Direction); REVIEW 40718 (Gate-SHA
 8a5920c46).
+
+## 2026-11-30 -- Kártya 29206a91: a self-pace-gate.mjs "KNOWN RESIDUAL" lezárva (`bash -c
+"$(echo at now + 5 minutes)"` mostantól DENY)
+
+**Döntés:** a `self-pace-english-word-binaries.test.ts` fájl develop-örökölt "KNOWN RESIDUALS"
+tesztje eddig megengedte a `bash -c "$(echo at now + 5 minutes)"` alakot (az "at" időzítő-szó egy
+`$(...)` parancs-helyettesítésbe csomagolva, közvetlenül a shell `-c` kódjaként). Az upstream
+self-pace-gate.mjs port új `substitutionInCommandPosition()` motorja ezt mostantól helyesen
+MEGTAGADJA (dynamic-command), mivel egy `-c` kódargumentum belsejében álló parancs-helyettesítés
+pontosan az a persistence-osztály, amire a kapu épült (önmagát időzítő ágens). A régi, lazább
+viselkedés egy KIMONDOTTAN elfogadott rés volt develop-on, nem követelmény -- a szigorúbb, most már
+helyes viselkedést tartjuk meg, a tesztet ALLOW-ból DENY-ra írtuk át.
+
+**Miért:** MikroB döntése (inter-agent üzenet 26950, backend kérdésére msg 26949): "Keep the
+stricter behavior: bash -c "at now + 5 minutes" is a scheduler in command position, the exact
+persistence class the gate exists for; the develop residual was accepted as a gap, not as a
+requirement." Egyúttal kötelezte a fordított oldal lefedését is: az "at" szó mint sima angol szó
+(adat vagy prózai szövegben -- `echo`, `grep`, commit-üzenet) NEM válhat hamis-tagadássá a
+szigorítás mellékhatásaként.
+
+**Ellenőrzés:** a módosított teszt + 4 új pin (echo "meet at noon", grep at file.txt, git commit -m
+"fix: retry at startup", és egy `$(echo ...)` ami CSAK sima argumentum, nem `-c` kód) mind zöld:
+`self-pace-english-word-binaries.test.ts` 99/99 teszt zöld (volt 94/94). A reszidum-zárás és az
+"at" mint sima szó megkülönböztetése ugyanazon a mechanizmuson (parancs-POZÍCIÓ, nem szó-egyezés)
+nyugszik, amit a fájl saját fejléce már dokumentál (card 442f3289).
+
+**Ki döntött:** MikroB (inter-agent üzenet 26950). Backend implementálta.
+
+**Hivatkozás:** kártya 29206a91 (self-pace-gate.mjs upstream port); kártya 442f3289 (az eredeti
+"English word binaries" fix); inter-agent üzenetek 26949/26950.

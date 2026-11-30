@@ -5278,16 +5278,19 @@ function scanShellCode(command) {
     const cmdIndex = commandWordIndex(args)
     const cmdWord = cmdIndex >= 0 ? args[cmdIndex] : undefined
     if (cmdWord && (cmdWord.ansi || cmdWord.brace)) bad = true
-    // Card 29206a91: tried narrowing this to "only when cmdWord itself is ansi/brace" (so
-    // `bash -c $'echo hi'` is content-judged instead of blanket-denied) -- reverted. That change
+    // Card 29206a91: first tried narrowing this to "only when cmdWord itself is ansi/brace" (so
+    // `bash -c $'echo hi'` is content-judged instead of blanket-denied) -- reverted, because that
     // also silently stopped catching `sh $'-c' 'crontab -r'` (the shell's OWN -c flag spelled via
-    // ansi so shellWordRuns()'s plain `-c` match never fires and the "crontab -r" argument never
-    // gets pushed into `codes` for recursion at all), which is a real new bypass, not a CONTROL
-    // false positive -- a NO-GO class regression is worse than the false-positive this blanket
-    // still causes on `bash -c $'echo hi'`. That CONTROL case stays a known, accepted gap (fail
-    // closed, not fail open) until the flag-recognition itself is taught to decode ansi/brace
-    // words, which is a bigger change than this card's HERESTRING/proc-sub scope.
-    if (args.some((w) => HIDDEN_NAMES.has(baseName(w.value))) && words.some((w) => w.ansi || w.brace)) bad = true
+    // ansi, so shellWordRuns()'s plain `-c` match never fires and the "crontab -r" argument never
+    // gets pushed into `codes` for recursion at all). The actual distinction is not "is any word
+    // ansi/brace" but "does the DECODED word look like a FLAG" -- a flag's whole job is to change
+    // how the rest of the line is parsed (hence worth fail-closed treatment when its real spelling
+    // is hidden), while an ordinary CODE/data argument (`$'echo hi'`) is exactly what the
+    // code.ansi decode-and-recurse fix (further down, in decide()) already judges by content.
+    // `w.brace` stays blanket (unchanged): brace expansion yields MULTIPLE values, not one
+    // decodable string, so there is no single "decoded text" to test here.
+    if (args.some((w) => HIDDEN_NAMES.has(baseName(w.value))) &&
+        words.some((w) => w.brace || (w.ansi && unquoteWord(w.value).startsWith('-')))) bad = true
     let stdinBodies = null
     const stdinCodes = () => {
       if (stdinBodies == null) {
