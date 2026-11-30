@@ -33,6 +33,7 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 // field nobody rejects. Card 5c5d7bc4.
 import { SYSTEM_DIRECTIVE_SENDER } from './system-directive-id.js'
 import { SKILL_USAGE_DATA } from './skill-usage-data.js'
+import { checkAllowlistTrust } from './egress-allowlist-trust.js'
 
 // Resolve the base URL agents should use to reach the dashboard API.
 // DASHBOARD_PUBLIC_URL wins when set (distributed / k3s deployment); falls
@@ -3212,8 +3213,14 @@ function isInwardDashQuad(label: string): boolean {
 }
 
 export function ownerAllowedDomains(storeDir = STORE_DIR): string[] {
+  const path = join(storeDir, 'egress-allowlist.json')
+  const trust = checkAllowlistTrust(path, 'file')
+  if (!trust.trusted) {
+    logger.warn({ path, reason: trust.reason }, 'egress-allowlist.json failed the OS-lock trust check -- treating as absent')
+    return []   // fail closed: same outcome as "no file"
+  }
   try {
-    const raw = JSON.parse(readFileSync(join(storeDir, 'egress-allowlist.json'), 'utf-8'))
+    const raw = JSON.parse(readFileSync(path, 'utf-8'))
     const list = Array.isArray(raw?.domains) ? raw.domains : []
     return list.filter((d: unknown): d is string => typeof d === 'string')
       .map((d: string) => d.trim())
@@ -3232,8 +3239,14 @@ export function ownerAllowedDomains(storeDir = STORE_DIR): string[] {
 // stranded a research task on 2026-08-16 (EGRESSKEY816).
 export function quarantineReaderDomains(storeDir = STORE_DIR): string[] {
   const base = ownerAllowedDomains(storeDir)
+  const path = join(storeDir, 'egress-allowlist.json')
+  const trust = checkAllowlistTrust(path, 'file')
+  if (!trust.trusted) {
+    logger.warn({ path, reason: trust.reason }, 'egress-allowlist.json failed the OS-lock trust check -- treating as absent')
+    return base   // fail closed: same outcome as "no file" (ownerAllowedDomains already failed closed too)
+  }
   try {
-    const raw = JSON.parse(readFileSync(join(storeDir, 'egress-allowlist.json'), 'utf-8'))
+    const raw = JSON.parse(readFileSync(path, 'utf-8'))
     const list = Array.isArray(raw?.quarantine_domains) ? raw.quarantine_domains : []
     const seen = new Set(base.map((d) => d.toLowerCase()))
     for (const d of list) {

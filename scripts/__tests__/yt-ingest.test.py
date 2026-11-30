@@ -104,9 +104,12 @@ class Gate(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def gate(self, url, allow=None):
+    def gate(self, url, allow=None, env=None):
+        full_env = dict(os.environ)
+        if env:
+            full_env.update(env)
         return subprocess.run([sys.executable, os.path.join(YT, 'yt_ingest_lib.py'), 'gate', url,
-                               allow or self.allow], capture_output=True, text=True)
+                               allow or self.allow], capture_output=True, text=True, env=full_env)
 
     def test_accepts_the_url_shapes(self):
         for url in (f'https://www.youtube.com/watch?v={VID}&t=30s', f'https://youtu.be/{VID}?si=x',
@@ -142,6 +145,37 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.gate(f'https://youtu.be/{VID}', only).returncode, 3)
         self.assertEqual(self.gate(f'https://www.youtube.com/watch?v={VID}', only).returncode, 0)
         self.assertEqual(self.gate(f'https://youtu.be/{VID}', os.path.join(self.tmp, 'no.json')).returncode, 3)
+
+    # Card 4d923262 Fix-Direction item 3 (MikroB verdict 40646): once the OS-level lock's switch
+    # file exists, the allowlist must be a non-symlink regular file owned by uid 0 or this must
+    # fail closed (die 3), never silently fall through to reading an untrusted file. No root is
+    # available to simulate the TRUSTED (root-owned) case here -- same disclosed limit as the
+    # bash script's own selftest; what IS exercised live is both ways a file fails the check.
+    def test_allowlist_trust_check_switch_absent_is_a_noop(self):
+        switch = os.path.join(self.tmp, 'switch-does-not-exist')
+        r = self.gate(f'https://www.youtube.com/watch?v={VID}',
+                      env={'EGRESS_LOCK_SWITCH_PATH': switch})
+        self.assertEqual(r.returncode, 0)
+
+    def test_allowlist_trust_check_fails_closed_on_symlink(self):
+        switch = os.path.join(self.tmp, 'switch')
+        open(switch, 'w').close()
+        link = os.path.join(self.tmp, 'link.json')
+        os.symlink(self.allow, link)
+        r = self.gate(f'https://www.youtube.com/watch?v={VID}', link,
+                      env={'EGRESS_LOCK_SWITCH_PATH': switch})
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(r.stdout, '')
+
+    def test_allowlist_trust_check_fails_closed_on_non_root_owner(self):
+        switch = os.path.join(self.tmp, 'switch')
+        open(switch, 'w').close()
+        # self.allow is owned by this test's own uid, never 0 -- the switch being present must
+        # refuse it even though the file is a perfectly normal, non-symlink regular file.
+        r = self.gate(f'https://www.youtube.com/watch?v={VID}',
+                      env={'EGRESS_LOCK_SWITCH_PATH': switch})
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(r.stdout, '')
 
     def test_binary_egress_key_is_the_switch(self):
         off = os.path.join(self.tmp, 'off.json')

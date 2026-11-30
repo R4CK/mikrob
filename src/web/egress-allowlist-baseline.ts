@@ -58,6 +58,7 @@ import { join, basename as pathBasename } from 'node:path'
 import { MAIN_AGENT_ID } from '../config.js'
 import { createAgentMessage } from '../db.js'
 import { logger } from '../logger.js'
+import { checkAllowlistTrust } from './egress-allowlist-trust.js'
 
 export const HISTORY_DIRNAME = 'egress-allowlist.history'
 const MISSING = 'missing'
@@ -98,6 +99,10 @@ function sha256(buf: Buffer): string {
 // adopts the current bytes as if nothing happened).
 function readLastHistoryEntry(historyDir: string): { sha: string; name: string } | 'corrupt' | null {
   if (!existsSync(historyDir)) return null
+  // Card 4d923262 Fix-Direction item 3: once the OS-level lock is active, a history dir that
+  // fails the trust check (symlink, not root-owned) is exactly as unusable as a poisoned one --
+  // fold it into the same 'corrupt' path the S1/S2/S4/S5 cases below already handle.
+  if (!checkAllowlistTrust(historyDir, 'dir').trusted) return 'corrupt'
   const logFile = join(historyDir, 'history.log')
   try {
     if (!existsSync(logFile)) return 'corrupt' // history dir exists, log missing -- deleted (S2)
@@ -114,6 +119,7 @@ function readLastHistoryEntry(historyDir: string): { sha: string; name: string }
 function readHistoryEntryBytes(historyDir: string, name: string): string | null {
   const p = join(historyDir, name)
   if (!existsSync(p)) return null
+  if (!checkAllowlistTrust(p, 'file').trusted) return null
   try { return readFileSync(p, 'utf-8') } catch { return null }
 }
 
@@ -173,9 +179,23 @@ export function checkEgressAllowlistBaseline(
 ): BaselineResult {
   const file = join(storeDir, ALLOWLIST_FILENAME)
   const historyDir = join(storeDir, HISTORY_DIRNAME)
+  const prev = approved.get(storeDir) ?? null
+  // Card 4d923262 Fix-Direction item 3: the OS-level lock protects the two inodes once applied,
+  // but not the path to them -- an agent-owned store/ can still be renamed away and recreated
+  // with a replacement. If the switch file is present and this fails, the content cannot be
+  // trusted regardless of what it says; report it immediately rather than feeding it through the
+  // normal sha-diff path below.
+  const fileTrust = checkAllowlistTrust(file, 'file')
+  if (!fileTrust.trusted) {
+    const report =
+      `[EGRESS-ALLOWLIST] store/egress-allowlist.json FAILED THE OS-LOCK TRUST CHECK: ${fileTrust.reason}. ` +
+      'Treating as untrusted (not read) until this is fixed -- this is exactly the ancestor-directory-swap/' +
+      'symlink class the OS-level lock (card 4d923262) does not cover on its own.'
+    try { notify(report) } catch { /* best effort */ }
+    return { sha: MISSING, previous: prev?.sha ?? null, recorded: false, report }
+  }
   const bytes = existsSync(file) ? readFileSync(file) : null
   const sha = bytes ? sha256(bytes) : MISSING
-  const prev = approved.get(storeDir) ?? null
   if (prev && prev.sha === sha) return { sha, previous: prev.sha, recorded: false, report: null }
 
   // Card 0e5bbc65 F1: this is the FIRST check this process has ever done for this store dir --

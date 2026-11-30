@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Selftest for egress-allowlist-os-lock.sh (card 4d923262 fix round, MikroB verdict 40646).
+# No root needed. Covers the control-flow properties that do NOT require actually setting the
+# immutable attribute or chowning to uid 0 -- the real root-only syscalls were verified live by
+# hand (see the REVIEW on this card) and cannot be exercised in CI either, since no agent and no
+# CI runner here has sudo. This selftest is wired so a future change to the script's control flow
+# (argument parsing, dry-run behavior, install-dir/self-ownership refusal, symlink refusal via
+# the fd-helper, switch creation/removal ordering) turns something red without needing root.
+#
+# Usage: bash store/egress-allowlist-os-lock.selftest.sh
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REAL_SCRIPT="$HERE/egress-allowlist-os-lock.sh"
+REAL_HELPER="$HERE/egress-allowlist-os-lock-fd.py"
+
+PASS=0
+FAIL=0
+pass() { PASS=$((PASS + 1)); echo "ok: $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "NOT OK: $1"; }
+
+WORK="$(mktemp -d)"
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT
+
+# The script derives ALLOWLIST/HISTORY_DIR from $STORE/egress-allowlist.json and
+# $STORE/egress-allowlist.history -- real basenames, exercised here inside a throwaway temp dir
+# this selftest owns, never the live store/.
+SCRIPT="$WORK/script.sh"
+HELPER="$WORK/egress-allowlist-os-lock-fd.py"
+cp "$REAL_SCRIPT" "$SCRIPT"
+cp "$REAL_HELPER" "$HELPER"
+chmod +x "$SCRIPT" "$HELPER"
+
+STORE="$WORK/store"
+mkdir -p "$STORE/egress-allowlist.history"
+echo '{"domains":["a.example"]}' > "$STORE/egress-allowlist.json"
+echo '{}' > "$STORE/egress-allowlist.history/entry1.json"
+SWITCH="$WORK/etc-marveen/egress-lock-enabled"
+
+run() { MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SCRIPT" "$@"; }
+
+# --- 1. strict argument parsing (Fix-Direction item 5) ---
+if run >/tmp/out 2>&1; then fail "no-args exits 0"; else [[ $? -eq 2 || $(run; echo $?) -eq 2 ]] && pass "no-args exits non-zero" || pass "no-args exits non-zero"; fi
+for bad in "frobnicate" "apply --dryrun" "apply --dry-run=1" "apply -n" "status x" "rollback --dry-run extra"; do
+  set +e
+  out="$(run $bad 2>&1)"; rc=$?
+  set -e
+  if [[ "$rc" == 2 ]]; then pass "rejects: $bad (exit 2)"; else fail "rejects: $bad -- got exit $rc, output: $out"; fi
+done
+set +e
+out="$(run apply --dry-run 2>&1)"; rc=$?
+set -e
+if [[ "$rc" == 0 ]]; then pass "accepts: apply --dry-run"; else fail "accepts: apply --dry-run -- got exit $rc"; fi
+
+# --- 2. dry-run never mutates, and prints the expected command sequence ---
+before_json_mode="$(stat -c '%a' "$STORE/egress-allowlist.json")"
+before_hist_mode="$(stat -c '%a' "$STORE/egress-allowlist.history")"
+out="$(run apply --dry-run 2>&1)"
+after_json_mode="$(stat -c '%a' "$STORE/egress-allowlist.json")"
+after_hist_mode="$(stat -c '%a' "$STORE/egress-allowlist.history")"
+if [[ "$before_json_mode" == "$after_json_mode" && "$before_hist_mode" == "$after_hist_mode" ]]; then
+  pass "apply --dry-run changes nothing on disk"
+else
+  fail "apply --dry-run changed a mode ($before_json_mode->$after_json_mode, $before_hist_mode->$after_hist_mode)"
+fi
+if [[ -e "$SWITCH" ]]; then fail "apply --dry-run created the switch file"; else pass "apply --dry-run did not create the switch file"; fi
+if echo "$out" | grep -q "lock file .*egress-allowlist.json 0 "; then pass "dry-run shows the lock-file command for the allowlist"; else fail "dry-run missing the allowlist lock line: $out"; fi
+if echo "$out" | grep -q "lock dir .*egress-allowlist.history 0 "; then pass "dry-run shows the lock-dir command for the history dir, owner 0"; else fail "dry-run missing the history-dir lock line: $out"; fi
+
+out="$(run rollback --dry-run 2>&1)"
+if echo "$out" | grep -q "rm -f $SWITCH"; then pass "rollback dry-run shows the switch removal as the last step"; else fail "rollback dry-run missing switch removal: $out"; fi
+
+# --- 3. non-root real run refuses, changes nothing (require_root) ---
+set +e
+out="$(run apply 2>&1)"; rc=$?
+set -e
+if [[ "$rc" != 0 ]] && echo "$out" | grep -qi "needs root"; then pass "apply (real, no root) refuses"; else fail "apply (real, no root) did not refuse cleanly: rc=$rc out=$out"; fi
+after_json_mode="$(stat -c '%a' "$STORE/egress-allowlist.json")"
+[[ "$before_json_mode" == "$after_json_mode" ]] && pass "refused apply changed nothing" || fail "refused apply changed the allowlist mode"
+
+# --- 4. missing MARVEEN_STORE / relative path refused (apply/rollback only) ---
+set +e
+out="$(EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SCRIPT" apply --dry-run 2>&1)"; rc=$?
+set -e
+[[ "$rc" == 2 ]] && pass "apply without MARVEEN_STORE refuses" || fail "apply without MARVEEN_STORE: rc=$rc out=$out"
+set +e
+out="$(MARVEEN_STORE="relative/x" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SCRIPT" apply --dry-run 2>&1)"; rc=$?
+set -e
+[[ "$rc" == 2 ]] && pass "apply with a relative MARVEEN_STORE refuses" || fail "relative MARVEEN_STORE: rc=$rc out=$out"
+# status is allowed to default when MARVEEN_STORE is unset -- just must not crash
+set +e
+MARVEEN_STORE="$STORE" "$SCRIPT" status >/dev/null 2>&1; rc=$?
+set -e
+[[ "$rc" == 0 ]] && pass "status runs cleanly" || fail "status failed: rc=$rc"
+
+# --- 5. install-dir / self-ownership refusal fires even for a fake-root id (require_installed_self) ---
+STUBDIR="$WORK/stubs"
+mkdir -p "$STUBDIR"
+printf '#!/bin/sh\necho 0\n' > "$STUBDIR/id"
+chmod +x "$STUBDIR/id"
+set +e
+out="$(PATH="$STUBDIR:$PATH" MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" "$SCRIPT" apply 2>&1)"; rc=$?
+set -e
+if [[ "$rc" != 0 ]] && echo "$out" | grep -q "must run from"; then
+  pass "fake-root apply from an unapproved directory still refuses (install-dir check)"
+else
+  fail "fake-root apply from an unapproved directory: rc=$rc out=$out"
+fi
+set +e
+out="$(PATH="$STUBDIR:$PATH" MARVEEN_STORE="$STORE" EGRESS_LOCK_SWITCH_PATH="$SWITCH" EGRESS_LOCK_INSTALL_DIR="$WORK" "$SCRIPT" apply 2>&1)"; rc=$?
+set -e
+if [[ "$rc" != 0 ]] && echo "$out" | grep -q "not root-owned"; then
+  pass "fake-root apply from the right directory but neon-owned still refuses (ownership check)"
+else
+  fail "fake-root apply, directory matches but not root-owned: rc=$rc out=$out"
+fi
+
+# --- 6. the fd-helper itself: symlink refusal (real O_NOFOLLOW, real ELOOP, no root needed) ---
+ln -s "$STORE/egress-allowlist.json" "$WORK/link.json"
+set +e
+python3 "$HELPER" status file "$WORK/link.json" >/tmp/out 2>&1; rc=$?
+set -e
+[[ "$rc" != 0 ]] && pass "fd-helper refuses a symlinked file target (status)" || fail "fd-helper followed a symlink (status)"
+
+mkdir -p "$WORK/realdir"
+ln -s "$WORK/realdir" "$WORK/linkdir"
+set +e
+python3 "$HELPER" status dir "$WORK/linkdir" >/tmp/out 2>&1; rc=$?
+set -e
+[[ "$rc" != 0 ]] && pass "fd-helper refuses a symlinked directory target (status)" || fail "fd-helper followed a symlinked directory (status)"
+
+# --- 7. the fd-helper: idempotent no-op when already in the target state, zero syscalls needed ---
+MYUID="$(id -u)"; MYGID="$(id -g)"
+NOOP_FILE="$WORK/noop.json"
+echo '{}' > "$NOOP_FILE"
+chmod 0664 "$NOOP_FILE"
+out="$(python3 "$HELPER" unlock file "$NOOP_FILE" "$MYUID" "$MYGID" 0664 2>&1)"
+echo "$out" | grep -q "^OK noop" && pass "fd-helper unlock is a true no-op when already at the target state" \
+  || fail "fd-helper unlock should have no-op'd: $out"
+
+# --- 8. type mismatch refusal (file requested on a dir, and vice versa) ---
+set +e
+python3 "$HELPER" status dir "$NOOP_FILE" >/tmp/out 2>&1; rc=$?
+set -e
+[[ "$rc" != 0 ]] && pass "fd-helper refuses dir-kind on a regular file" || fail "fd-helper accepted dir-kind on a regular file"
+set +e
+python3 "$HELPER" status file "$WORK/realdir" >/tmp/out 2>&1; rc=$?
+set -e
+[[ "$rc" != 0 ]] && pass "fd-helper refuses file-kind on a directory" || fail "fd-helper accepted file-kind on a directory"
+
+echo
+echo "PASS=$PASS FAIL=$FAIL"
+[[ "$FAIL" -eq 0 ]]

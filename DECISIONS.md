@@ -37726,3 +37726,109 @@ GO-WITH-CHANGES, komment 40623, 2026-11-30).
 **Hivatkozás:** kártya 4d923262; kártya 1f4c046b (komment 18942, RedHat lelete); kártya 86c1372a;
 kártya c556a35a (`PROTECTED_STORE_FILES` bővítése); plan-grilling riport komment 40622;
 inter-agent üzenet 26755/26756.
+
+## 2026-11-30 -- Kártya 4d923262 javítási kör: symlink-biztos fd-alapú zárolás, root-tulajdon
+útvonal, útvonal-lánc kapcsoló, idempotencia, szigorú argumentum-lista
+
+Az első változat (Gate-SHA 920c4b93d) három kapun bukott egy körben (CYBERSEC NO-GO 40641/40648,
+QA FAIL 40643, CYBERED NO-GO 40644), MikroB kötelező Fix-Direction-je (komment 40646) szerint NEM
+bounce (egy kör, ugyanaz a felelős, a három lelet egymást megerősíti). A leletek, mérve, nem
+feltételezve:
+
+- F-1/B-1 HIGH: a szkript a cél ÚTVONALÁT nézte (`[ -e ]`/`[ -d ]`), majd `chown`/`chmod`/`chattr`-t
+  hívott UGYANARRA az útvonalra -- mindhárom szimbólumot követ. Egy ügynök, aki a célt egy
+  symlinkre cseréli a landolás és Peti futtatása között, root futtatásánál tetszőleges fájl
+  tulajdonjogát/módját változtathatja meg (a `rollback` konkrétan `chown neon:neon`-t futtat a
+  symlink CÉLJÁRA). Mindhárom gate élőben, stub `chown`/`chattr`-rel reprodukálta.
+- F-2/B-2 MEDIUM/HIGH: a zárolás a két INODE-ot védi, nem az ÚTVONALAT -- a `store/` könyvtár
+  agent-tulajdonú marad, tehát egy átnevezés + újra-létrehozás a gate olvasóinak (egress-gate hook,
+  dashboard-baseline, agent-scaffold, yt-ingest) egy ügynök-kontrollált másolatot adna vissza.
+- F-2/B-1(a) MEDIUM: a szkript maga `store/`-ban él, ügynök által írható, és NEM szerepel a
+  `PROTECTED_STORE_FILES` listában -- Peti `sudo`-ja agent-writable kódot futtatna root-ként, a
+  gated sha és a ténylegesen futó bájtok között semmi nem köt garanciát.
+- QA FAIL / D3 MEDIUM: "idempotens mindkét irányban" hamis állítás volt `apply`-ra -- egy
+  immutable inode `chown`/`chmod`-ja EPERM-mel bukik rootnak is, amíg a flag nincs előbb törölve;
+  a második `apply` a set -e miatt az ELSŐ lépésnél elhasal, mielőtt a history-fájlokhoz érne.
+- B-4 MEDIUM: a `--dry-run` kapcsolót csak a PONTOS második argumentumként ismerte fel -- egy
+  elgépelt alak (`--dryrun`, `--dry-run=1`, `-n`) csendben a VALÓS, gyengítő műveletet futtatta.
+- F-4/O6 MEDIUM (nem blokkoló, de a "pinnelt" állítás hamis volt): a kizárt, git-követett
+  `store/bash-egress-allowlist.json` Bash-oldali tiltása csak VÉLETLENÜL működött -- az
+  `ALLOWLIST_MENTION_RX` horgony nélküli minta a "egress-allowlist.json" alszöveget találta meg a
+  "bash-egress-allowlist.json"-ban, nem azért, hogy kifejezetten lefedje. Egy plauzibilis
+  szűkítő mutáns (`(?<![\w-])` lookbehind) 95/95 zölden hagyta a meglévő tesztfájlt, míg 11/11
+  Bash-írási alakot megnyitott a kizárt fájlon.
+
+JAVÍTÁS, mind az öt tétel lefedve, Peti kötelező Fix-Direction-je szerint:
+
+1. `store/egress-allowlist-os-lock-fd.py`: új, fd-alapú segédprogram. A célt EGYSZER nyitja meg
+   `O_NOFOLLOW`-val (a kernel ELOOP-pal megtagadja, ha az útvonal symlink), `fstat`-tal igazolja a
+   típust, majd MINDEN mutáció (fchown, fchmod, az immutable-flag FS_IOC_*FLAGS ioctl-je) ugyanazon
+   a fájlleírón megy -- egy útvonal-cserélés a megnyitás UTÁN már nem tudja átirányítani. Élőben
+   igazolva (root nélkül): valódi `ELOOP` symlinken; a root-only ioctl valódi `EPERM`-mel bukik
+   (ami azt is igazolja, hogy a FS_IOC_GETFLAGS/SETFLAGS/FS_IMMUTABLE_FL konstansok helyesek -- a
+   kernel felismerte a hívást, nem "invalid ioctl"-lel bukott).
+2. A fő szkript (`store/egress-allowlist-os-lock.sh`) MOST megtagadja a valódi (nem dry-run)
+   futást, amíg nincs egy root-tulajdonú, ügynök által nem írható útvonalon (`/usr/local/sbin`,
+   env-felülírható) telepítve, és a saját + a helper sha256-ját ELSŐKÉNT kiírja -- Peti ezt veti
+   össze a gated kommit `git show <sha>:... | sha256sum` kimenetével, mielőtt bízna egy `sudo`
+   futásban. Mivel a szkript ezután NEM a repóból fut, a `STORE` útvonal explicit `MARVEEN_STORE`
+   env-várból jön (validált: abszolút, létező könyvtár), nem a szkript saját helyéből levezetve.
+3. Root-tulajdonú kapcsoló-fájl (`/etc/marveen/egress-lock-enabled`, env-felülírható): `apply`
+   LEGUTOLSÓ lépésként hozza létre (csak ha mindkét cél már zárolva van), `rollback` LEGUTOLSÓ
+   lépésként törli (az olvasók a TELJES feloldási ablak alatt bizalmatlanok maradnak, nem csak a
+   zárolt állapotban). Minden olvasó (négy, különböző nyelvű implementáció, azonos szerződéssel,
+   mert a négy futtatókörnyezet -- mjs/ts/ts/py -- között nincs közös modul-határ): a kapcsoló
+   hiányában nincs változás (no-op); jelenlétében a célnak nem-symlink, uid 0 tulajdonú reguláris
+   fájlnak/könyvtárnak kell lennie, különben a MEGLÉVŐ "hiányzik/olvashatatlan" fail-closed ágba
+   esik (üres lista `egress-gate.mjs`-ben és `agent-scaffold.ts`-ben, dedikált TRUST CHECK riport
+   `egress-allowlist-baseline.ts`-ben, `die(3, ...)` `yt_ingest_lib.py`-ban). Ez zárja az
+   útvonal-lánc rést (F-2/B-2): egy átnevezett/újra-létrehozott `store/` a kapcsoló jelenlétében
+   nem lesz megbízható, mert a benne lévő fájl nem lesz uid-0.
+4. Az fd-helper maga dönt a no-op-ról: beolvassa a cél JELENLEGI tulajdonos/mód/immutable
+   állapotát, és ha már pontosan a kért célállapotban van, semmit nem futtat ("OK noop"). Ha az
+   immutable flag már be van állítva, előbb törli (mint a régi `rollback` már helyesen tette),
+   majd a chown/chmod/újra-állítás után. Élőben igazolva (root nélkül): egy már helyes
+   tulajdonos/mód/nem-immutable célon a `unlock` nulla syscall-lal, "OK noop"-pal tér vissza.
+5. Szigorú argumentum-lista: `apply|rollback|status`, opcionális MÁSODIK argumentum KIZÁRÓLAG a
+   szó szerinti `--dry-run` -- minden más (elgépelt alak is) 2-es kóddal áll meg MIELŐTT bármilyen
+   parancs lefutna.
+6. A Bash-oldali "pinnelt" állítás (F-4) valódi pin-t kapott:
+   `src/__tests__/egress-allowlist-selfedit.test.ts` új szekciója 12 írási alakot (redirect, tee,
+   cp, mv, sed -i, dd, truncate, ln -sf, python open, install, rm) pinnel a kizárt
+   `bash-egress-allowlist.json`-ra, PLUSZ egy paritás-kontroll, ami minden alakot a kontroll
+   `egress-allowlist.json`-nal vet össze -- ez utóbbi az, ami egy JÖVŐBELI regex-változást is
+   elkapna, nem csak a most ismert lookbehind-mutánst. A fejjel-komment és a szkript saját
+   fejléce ezt most pontosan így írja le (korábban: "pinnelt", de csak a négy natív toolra).
+
+ELLENŐRZÉS (root nélkül, a flottának egyetlen ügynöke sincs sudo-val -- ez a tervezett korlát,
+nem hiányzó bizonyíték):
+- `store/egress-allowlist-os-lock.selftest.sh`: 25/25 zöld -- szigorú argumentum-elutasítás
+  (6 alak), dry-run nem módosít és a helyes parancssorrendet írja ki, valós futás root nélkül
+  megtagad és nem módosít, hiányzó/relatív `MARVEEN_STORE` megtagad, telepítési útvonal/
+  tulajdonjog-ellenőrzés hamis-root `id`-vel is megtagad, az fd-helper symlinket és
+  típus-eltérést megtagad, a no-op eset syscall nélkül tér vissza.
+- `bash -n`/python `ast.parse` tiszta mindkét fájlon. `npx tsc --noEmit -p .` tiszta.
+- `src/__tests__/egress-allowlist-selfedit.test.ts`: 109/109 zöld, a lookbehind-mutáns 13/13
+  új esetet pirosra vitt, visszaállítva zöld.
+- Új `src/__tests__/egress-allowlist-os-lock-trust.test.ts` (12/12 zöld): a megosztott TS
+  trust-check + mindhárom Node-oldali olvasó (egress-gate.mjs, agent-scaffold.ts,
+  egress-allowlist-baseline.ts) valódi symlinkkel/nem-root-tulajdonnal bukik, kapcsoló hiányában
+  változatlan. A negyedik olvasó (`yt_ingest_lib.py`) saját pin-je
+  `scripts/__tests__/yt-ingest.test.py`-ban (3 új teszt, mind zöld, a teljes 19/19 fájllal
+  együtt).
+- Teljes érintett-kör regresszió: `quarantine-reader-render-path`, `quarantine-allowlist-render`,
+  `egress-gate*`, `bash-egress-deny`, `bash-egress-guard-wiring`, `self-pace-*` (7 fájl, 642
+  teszt) -- mind zöld.
+- NEM ellenőrizve (root hiányában, ugyanaz a korlát, ami miatt ez a kártya egyáltalán létezik):
+  a valódi root-tulajdonú `fchown`/az immutable-flag tényleges beállítása; a dashboard élő
+  viselkedése a zárolás alatt (ez Peti méréshez tartozik, a verdikt 40623 pont 4 szerint).
+
+README fork-fejlesztés bejegyzés felvéve (Biztonsági guard-hookok szekció). Az üzemeltetési
+folyamat (zárolás-feloldás -> szerkesztés -> várakozás -> újra-zárolás) és a history-írás
+csendes elmaradásának maradék kockázata a szkript saját fejlécében és a README-ben egyaránt
+le van írva.
+
+**Ki döntött:** MikroB (kötelező Fix-Direction, komment 40646, 2026-11-30, a három gate leletére
+válaszul); fullstack (gyökér-ok + javítás + teszt).
+**Hivatkozás:** kártya 4d923262; CYBERSEC NO-GO 40641 (cybersec2) + 40648 (cybersec); QA FAIL
+40643; CYBERED NO-GO 40644; MikroB Fix-Direction 40646.

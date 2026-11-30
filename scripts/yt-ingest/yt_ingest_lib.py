@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 import urllib.parse
@@ -36,6 +37,33 @@ def die(code, msg):
     sys.exit(code)
 
 
+EGRESS_LOCK_SWITCH_PATH = os.environ.get(
+    "EGRESS_LOCK_SWITCH_PATH", "/etc/marveen/egress-lock-enabled"
+)
+
+
+def _allowlist_trusted(path):
+    """Card 4d923262 Fix-Direction item 3 (MikroB verdict 40646): once Peti applies the
+    OS-level lock, this root-owned switch file exists outside the agent-writable tree.
+    Its presence is what every reader checks before trusting the allowlist content --
+    store/ itself stays agent-owned, so an agent can still swap the file for a symlink
+    or recreate the directory with its own copy. Absent the switch, unchanged (True).
+    Same contract as src/web/egress-allowlist-trust.ts and scripts/hooks/egress-gate.mjs's
+    isAllowlistTrusted; duplicated here because this is a standalone script, same reason
+    those two do not share a module across the TS/mjs/python boundary."""
+    if not os.path.lexists(EGRESS_LOCK_SWITCH_PATH):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if os.path.islink(path):
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    return st.st_uid == 0
+
+
 def gate(url, allowlist_path):
     if len(url) > 2048 or any(c.isspace() or ord(c) < 0x20 for c in url):
         die(3, "gate=url-shape")
@@ -48,6 +76,8 @@ def gate(url, allowlist_path):
     if u.username or u.password or u.port not in (None, 80, 443):
         die(3, "gate=userinfo-or-port")
     host = (u.hostname or "").lower().rstrip(".")
+    if not _allowlist_trusted(allowlist_path):
+        die(3, "gate=allowlist-untrusted")
     try:
         with open(allowlist_path, encoding="utf-8") as f:
             allow = json.load(f)
