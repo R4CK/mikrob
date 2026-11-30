@@ -37627,3 +37627,46 @@ egy tudatosan hibásra állított scratch-csatornán fut.
 a 40220 GO-t adták, residual-delta gate).
 **Hivatkozás:** kártya d0568635; kártya ddea2bb5, CYBERSEC GO 40220 (L-1..L-5); Gate-SHA: lásd a
 landoló REVIEW-kommentet.
+
+## 2026-11-29 -- Kártya 5b180589: card-landing-ancestry defaultBranch() mutáns-pin + refs/remotes/origin/HEAD megjegyzés (CYBERSEC GO 40129 / CYBERED GO 40056 F-4/F-5)
+
+**Context:** c9404974 landolása után CYBERSEC GO 40129 + CYBERED GO 40056 LOW follow-upként
+hagyta: a `defaultBranch()` (src/card-landing-ancestry.ts) VISELKEDÉSE helyes (a teljes,
+nem-rövidített `symbolic-ref refs/remotes/origin/HEAD` olvasás), de a meglévő H2 teszt
+(`card-landings-route.test.ts`, "B-1/H2 repro") nem tudja megkülönböztetni a helyes kódot egy
+`symbolic-ref --short`-ra visszaállított mutánstól -- mindkét eset ugyanarra az eredményre
+("develop") jut, mert a teszt repó valós alapágaza ÉS a `repoConfig()` saját `fallbackBranch`
+értéke IS "develop": a mutáns a rövidített, fel nem ismert formátumra visszaesik a fallback-ra,
+ami VÉLETLENÜL ugyanaz, mint a helyes válasz.
+
+**F-4 fix (teszt, nincs forráskód-változás):** új teszt
+("F-4/Cybered LOW-1 pin: defaultBranch() must read the REAL origin/HEAD target...") az origin
+HEAD-et egy `git remote set-head origin release` hívással egy MÁSIK, valós ágra (`release`)
+állítja, miközben a `develop` ág helyben marad mint valós, de ELAVULT ág (nem tartalmazza az új
+landolást). A fallback név (`develop`) itt AKTÍVAN ROSSZ válasz lenne -- csak egy, a TELJES,
+nem-rövidített symbolic-ref célt helyesen feloldó `defaultBranch()` landol sikeresen a
+`release`-re. Mutáció-ellenőrzés: a `symbolic-ref` hívás visszaállítva `--short`-ra (egyéb
+logika változatlan) -- az ÚJ teszt pirosra vált (`verdict.ok` false lesz true helyett, mert a
+mutáns a rossz, elavult `develop`-ra esik vissza), a régi 30 teszt (a H2-t is beleértve)
+zöld marad. Mérve, nem csak levezetve.
+
+**F-5 (Cybered LOW-2, nincs itt javítva, csak dokumentálva):** `refs/remotes/origin/HEAD`
+MUTÁLHATÓ LOKÁLIS állapot -- bárki, aki a worktree-ben futtat egy `git remote set-head`-et
+(vagy akár egy `git fetch` ami az origin saját HEAD-jét máshova mozdítja), átírhatja, melyik
+ágat a `defaultBranch()` "a" valós origin-ágnak hiszi, régi ÉS új `ok:true` válasszal egyaránt
+hamisítható. A tényleges fix (a branch nevét a `repoConfig()`-ból KÖTELEZŐEN kiolvasni és a
+távoli URL-t is ellenőrizni, ne a lokális `refs/remotes/origin/HEAD`-ből) a cutover-kártya
+(4465c76c, F8) saját "Kész, ha" listájának már KIFEJEZETTEN eleme ("the enforce step also takes
+the branch from repoConfig and checks the remote URL (Cybered LOW-2, Cybersec F-5: ...mutable
+local state)"). Ez a kártya csak a hivatkozást és a mérést rögzíti -- a kódváltozás F8-ban megy,
+nem itt (a kártya saját Kész-ha pontja szerint: "F-5 referenced from 4465c76c").
+
+**Ellenőrzés:** `npx vitest run src/__tests__/card-landings-route.test.ts` -- 31/31 PASS (30
+régi + 1 új). `npx tsc --noEmit` tiszta. `src/card-landing-ancestry.ts` byte-azonos a
+gate-sha-val -- nincs forráskód-változás, csak teszt.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec (a kártya saját Gate sora szerint).
+
+**Hivatkozás:** kártya 5b180589; CYBERSEC GO 40129 + CYBERED GO 40056 (Gate-SHA
+`fc8c01b9013ab408c36792c6d635a152b6479e10`, kártya c9404974); F8 cutover kártya 4465c76c;
+`src/__tests__/card-landings-route.test.ts`.
