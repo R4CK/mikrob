@@ -90,22 +90,32 @@ function latestGatedSha(comments: readonly Comment[]): { sha: string; comment: C
   return null
 }
 
-/** True when some GATE_AGENT_NAMES comment opens with a real PASS/GO verdict (anchoredGateVerdict
- *  -- the same anchored-first-line parser kanban-gate-completeness-guard.ts's own freshness checks
- *  use, so a verdict mid-sentence or a retracted one never counts) whose own Gate-SHA line matches
- *  `sha`. Used only to let a NON-compliant builder hand-off's candidate sha through latestGatedSha
- *  above -- never to manufacture a candidate on its own. */
+/** True when the LATEST gate comment (by comment order, not per-agent -- same "latest wins"
+ *  discipline latestGatedSha itself applies across rounds) whose own Gate-SHA line matches `sha`
+ *  opens with a real PASS/GO verdict (anchoredGateVerdict -- the same anchored-first-line parser
+ *  kanban-gate-completeness-guard.ts's own freshness checks use, so a verdict mid-sentence never
+ *  counts). Used only to let a NON-compliant builder hand-off's candidate sha through
+ *  latestGatedSha above -- never to manufacture a candidate on its own.
+ *
+ *  QA FAIL 40792 (card 2f9eb805's own round-1 fix): an earlier `.some()` version counted ANY
+ *  historical PASS/GO on the sha, so a gate correcting itself with a LATER FAIL on the SAME sha
+ *  (no new commit -- a real, recurring shape, see memory "Never chain verdict edit and post with
+ *  semicolons") kept the sha looking gate-confirmed forever. Taking only the single latest
+ *  matching comment overall fixes that: a retraction is itself the new latest, so it wins. */
 function gateConfirmedSha(comments: readonly Comment[], sha: string): boolean {
-  return comments.some((c) => {
+  let latest: ReturnType<typeof anchoredGateVerdict> = null
+  for (const c of comments) {
     const author = (c.author ?? '').toLowerCase()
-    if (!GATE_AGENT_NAMES.has(author)) return false
+    if (!GATE_AGENT_NAMES.has(author)) continue
     const line = GATE_SHA_LINE_RX.exec(c.content ?? '')
-    if (!line) return false
+    if (!line) continue
     const gateSha = SHA_RX.exec(line[1] ?? '')
-    if (!gateSha || !shaMatches(sha, gateSha[0])) return false
+    if (!gateSha || !shaMatches(sha, gateSha[0])) continue
     const verdict = anchoredGateVerdict(c.content ?? '')
-    return verdict !== null && (verdict.outcome === 'PASS' || verdict.outcome === 'GO')
-  })
+    if (!verdict) continue
+    latest = verdict
+  }
+  return latest !== null && (latest.outcome === 'PASS' || latest.outcome === 'GO')
 }
 
 function shaMatches(a: string, b: string | null | undefined): boolean {

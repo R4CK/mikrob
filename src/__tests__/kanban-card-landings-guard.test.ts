@@ -371,5 +371,34 @@ describe('cardLandingsGuardVerdict', () => {
       // no non-gate candidate exists at all -> gated is null -> F2's "ungated card" block fires
       expect(v.blocked).toBe(true)
     })
+
+    // QA FAIL 40792 on this card's own round-1 fix: gateConfirmedSha used .some() over ALL gate
+    // comments for the sha, so a retracted PASS (the gate correcting itself with a later FAIL on
+    // the SAME sha, no new commit) still counted as confirmation forever.
+    it('QA FAIL 40792: a gate retracting its own PASS with a later FAIL on the SAME sha must NOT keep confirming it', () => {
+      comments = [
+        { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+        { author: 'qa', content: `QA PASS\nGate-SHA: ${NEW_SHA}` },
+        { author: 'qa', content: `QA FAIL\nGate-SHA: ${NEW_SHA}\n(retracting my own PASS, found a bug)` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+      process.env.LANDING_GUARD = 'enforce'
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+      // the retraction means this sha is no longer gate-confirmed -> gated resolves to null ->
+      // F2's "ungated card" block fires, same as if no gate had ever confirmed it.
+      expect(v.blocked).toBe(true)
+    })
+
+    it('a later GO from a DIFFERENT gate after a FAIL on the same sha still confirms (latest overall wins, not latest-per-gate)', () => {
+      comments = [
+        { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+        { author: 'qa', content: `QA FAIL\nGate-SHA: ${NEW_SHA}` },
+        { author: 'cybersec', content: `CYBERSEC GO\nGate-SHA: ${NEW_SHA}` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
   })
 })
