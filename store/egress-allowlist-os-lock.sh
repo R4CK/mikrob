@@ -188,13 +188,17 @@ AGENT_GID="$(stat -c '%g' "$STORE")"
 run_helper() {
   # $1=action(lock|unlock) $2=kind(file|dir) $3=path $4=mode-octal
   local action="$1" kind="$2" path="$3" mode="$4"
-  local uid gid
-  if [[ "$action" == "lock" ]]; then uid=0; gid="$AGENT_GID"; else uid="$AGENT_UID"; gid="$AGENT_GID"; fi
+  local uid gid expected_uid
+  # Round 3, B-4 (CYBERED NO-GO 40728): the expected OWNER of the target BEFORE this mutation --
+  # lock expects an agent-owned (not-yet-locked) target, unlock expects a root-owned (already
+  # locked) one. The helper refuses to mutate anything else (a foreign uid, half-applied drift)
+  # instead of silently forcing it into the requested state.
+  if [[ "$action" == "lock" ]]; then uid=0; gid="$AGENT_GID"; expected_uid="$AGENT_UID"; else uid="$AGENT_UID"; gid="$AGENT_GID"; expected_uid=0; fi
   if [[ "$DRY_RUN" == 1 ]]; then
-    echo "DRY-RUN: python3 $HELPER $action $kind $path $uid $gid $mode"
+    echo "DRY-RUN: python3 $HELPER $action $kind $path $uid $gid $mode $expected_uid"
   else
-    echo "+ python3 $HELPER $action $kind $path $uid $gid $mode"
-    python3 "$HELPER" "$action" "$kind" "$path" "$uid" "$gid" "$mode"
+    echo "+ python3 $HELPER $action $kind $path $uid $gid $mode $expected_uid"
+    python3 "$HELPER" "$action" "$kind" "$path" "$uid" "$gid" "$mode" "$expected_uid"
   fi
 }
 

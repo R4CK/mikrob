@@ -70,6 +70,13 @@ def open_no_follow(path, is_dir):
     if not is_dir and not stat.S_ISREG(st.st_mode):
         os.close(fd)
         die(f"{path}: not a regular file")
+    # Round 3, B-4 (CYBERED NO-GO 40728, non-blocking but cheap on the fd we already hold): a
+    # target with more than one hard link is shared with a path this script never validated --
+    # mutating it through this fd would also mutate whatever that other link names. O_NOFOLLOW
+    # only refuses a symlink at the FINAL path component; it says nothing about link count.
+    if not is_dir and st.st_nlink != 1:
+        os.close(fd)
+        die(f"{path}: has {st.st_nlink} hard links, refusing (expected exactly 1)")
     return fd, st
 
 
@@ -94,7 +101,7 @@ def do_status(kind, path):
     print(f"OK uid={st.st_uid} gid={st.st_gid} mode={oct(stat.S_IMODE(st.st_mode))} immutable={immutable}")
 
 
-def do_lock_or_unlock(action, kind, path, uid, gid, mode):
+def do_lock_or_unlock(action, kind, path, uid, gid, mode, expected_uid):
     fd, st = open_no_follow(path, kind == "dir")
     try:
         already_immutable = get_immutable(fd)
@@ -104,6 +111,15 @@ def do_lock_or_unlock(action, kind, path, uid, gid, mode):
         if already_immutable == target_immutable and already_right_owner and already_right_mode:
             print(f"OK noop {path}")
             return
+        # Round 3, B-4 (CYBERED NO-GO 40728): the caller states who OUGHT to own this target
+        # before the mutation (the agent uid before `lock`, uid 0 -- already-locked -- before
+        # `unlock`). Checked on the OPENED descriptor's own fstat, so this is still the one
+        # atomic open+fstat this helper already performs, not a second path-based check. A
+        # target that is neither the expected pre-state NOR the already-matching no-op case
+        # above is unexpected drift (a foreign uid, a half-applied prior run under a different
+        # owner) and must not be silently mutated into the requested state.
+        if st.st_uid != expected_uid:
+            die(f"{path}: owned by uid {st.st_uid}, expected {expected_uid} before {action} -- refusing to mutate an unexpected owner")
         try:
             if already_immutable:
                 set_immutable(fd, False)  # metadata of an immutable inode cannot change, root included
@@ -120,7 +136,7 @@ def do_lock_or_unlock(action, kind, path, uid, gid, mode):
 
 def main(argv):
     if len(argv) < 3:
-        die("usage: lock|unlock|status <file|dir> <path> [<uid> <gid> <mode-octal>]")
+        die("usage: lock|unlock|status <file|dir> <path> [<uid> <gid> <mode-octal> <expected-current-uid>]")
     action, kind = argv[1], argv[2]
     if kind not in ("file", "dir"):
         die("kind must be 'file' or 'dir'")
@@ -131,14 +147,14 @@ def main(argv):
         return
     if action not in ("lock", "unlock"):
         die("action must be 'lock', 'unlock' or 'status'")
-    if len(argv) != 7:
-        die("usage: lock|unlock <file|dir> <path> <uid> <gid> <mode-octal>")
-    path, uid_s, gid_s, mode_s = argv[3], argv[4], argv[5], argv[6]
+    if len(argv) != 8:
+        die("usage: lock|unlock <file|dir> <path> <uid> <gid> <mode-octal> <expected-current-uid>")
+    path, uid_s, gid_s, mode_s, expected_uid_s = argv[3], argv[4], argv[5], argv[6], argv[7]
     try:
-        uid, gid, mode = int(uid_s), int(gid_s), int(mode_s, 8)
+        uid, gid, mode, expected_uid = int(uid_s), int(gid_s), int(mode_s, 8), int(expected_uid_s)
     except ValueError:
-        die("uid/gid must be decimal, mode must be octal")
-    do_lock_or_unlock(action, kind, path, uid, gid, mode)
+        die("uid/gid/expected-current-uid must be decimal, mode must be octal")
+    do_lock_or_unlock(action, kind, path, uid, gid, mode, expected_uid)
 
 
 if __name__ == "__main__":

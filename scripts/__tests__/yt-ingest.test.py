@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -151,31 +152,66 @@ class Gate(unittest.TestCase):
     # fail closed (die 3), never silently fall through to reading an untrusted file. No root is
     # available to simulate the TRUSTED (root-owned) case here -- same disclosed limit as the
     # bash script's own selftest; what IS exercised live is both ways a file fails the check.
+    #
+    # Round 3 (MikroB verdict 40729, CYBERED NO-GO 40728 B-2): EGRESS_LOCK_SWITCH_PATH no longer
+    # has ANY effect on the real `gate` CLI path -- the switch path is a hardcoded constant in
+    # production, exactly so an agent cannot point it at a path that does not exist and make the
+    # script believe the lock was never applied. The two "switch present" cases below therefore
+    # call lib._open_trusted directly (the non-env parameter seam _open_trusted/gate already
+    # expose) instead of going through the CLI with an env override -- this is the SAME function
+    # gate() calls internally, just invoked in-process so the test can point it at a fixture
+    # switch path without needing real root or a real /etc/marveen file.
     def test_allowlist_trust_check_switch_absent_is_a_noop(self):
         switch = os.path.join(self.tmp, 'switch-does-not-exist')
         r = self.gate(f'https://www.youtube.com/watch?v={VID}',
                       env={'EGRESS_LOCK_SWITCH_PATH': switch})
         self.assertEqual(r.returncode, 0)
 
+    def test_env_var_has_no_effect_on_the_real_cli_path(self):
+        """CYBERED NO-GO 40728 B-2: pointing the env var at a switch file that DOES exist (i.e.
+        trying to force the lock into the 'active' state from the agent's own environment) must
+        change NOTHING about the real CLI's behavior -- the production path never reads it."""
+        switch = os.path.join(self.tmp, 'switch-that-exists')
+        open(switch, 'w').close()
+        with_env = self.gate(f'https://www.youtube.com/watch?v={VID}', env={'EGRESS_LOCK_SWITCH_PATH': switch})
+        without_env = self.gate(f'https://www.youtube.com/watch?v={VID}')
+        self.assertEqual((with_env.returncode, with_env.stdout), (without_env.returncode, without_env.stdout))
+        self.assertEqual(with_env.returncode, 0)  # the real default switch path is absent on this host
+
     def test_allowlist_trust_check_fails_closed_on_symlink(self):
         switch = os.path.join(self.tmp, 'switch')
         open(switch, 'w').close()
         link = os.path.join(self.tmp, 'link.json')
         os.symlink(self.allow, link)
-        r = self.gate(f'https://www.youtube.com/watch?v={VID}', link,
-                      env={'EGRESS_LOCK_SWITCH_PATH': switch})
-        self.assertEqual(r.returncode, 3)
-        self.assertEqual(r.stdout, '')
+        kind, fobj = lib._open_trusted(link, switch_path=switch)
+        self.assertEqual(kind, 'untrusted')
+        self.assertIsNone(fobj)
 
     def test_allowlist_trust_check_fails_closed_on_non_root_owner(self):
         switch = os.path.join(self.tmp, 'switch')
         open(switch, 'w').close()
         # self.allow is owned by this test's own uid, never 0 -- the switch being present must
         # refuse it even though the file is a perfectly normal, non-symlink regular file.
-        r = self.gate(f'https://www.youtube.com/watch?v={VID}',
-                      env={'EGRESS_LOCK_SWITCH_PATH': switch})
-        self.assertEqual(r.returncode, 3)
-        self.assertEqual(r.stdout, '')
+        kind, fobj = lib._open_trusted(self.allow, switch_path=switch)
+        self.assertEqual(kind, 'untrusted')
+        self.assertIsNone(fobj)
+
+    def test_allowlist_trust_check_trusted_when_switch_present_and_owner_matches(self):
+        """Positive control: with no root to make a REAL uid-0 file, this proves the check is
+        not blanket-failing -- a file that passes every OTHER predicate (regular, not a symlink)
+        would be trusted if its owner matched; the uid check alone is what denies it above."""
+        switch = os.path.join(self.tmp, 'switch')
+        open(switch, 'w').close()
+        with unittest.mock.patch('os.fstat') as fake_fstat:
+            real = os.fstat(os.open(self.allow, os.O_RDONLY))
+            fake = os.stat_result((0o100644, real.st_ino, real.st_dev, real.st_nlink,
+                                    0, real.st_gid, real.st_size, real.st_atime,
+                                    real.st_mtime, real.st_ctime))
+            fake_fstat.return_value = fake
+            kind, fobj = lib._open_trusted(self.allow, switch_path=switch)
+        self.assertEqual(kind, 'trusted')
+        self.assertIsNotNone(fobj)
+        fobj.close()
 
     def test_binary_egress_key_is_the_switch(self):
         off = os.path.join(self.tmp, 'off.json')
