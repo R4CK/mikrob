@@ -2741,6 +2741,16 @@ export function scheduleSurfaceVariants(text) {
 }
 
 export function globMatchesName(glob, name) {
+  // Card 29206a91 (CYBERSEC/CYBERED finding, ReDoS): a glob with many consecutive `*` (e.g. from
+  // protectedPatternWord's UNRESOLVED-marker-to-`*` substitution on a word carrying many
+  // substitutions) built a regex with that many adjacent `.*` groups, catastrophic backtracking
+  // against a non-matching `name` -- measured hang (n=22 markers: 5.9s; growth is exponential in
+  // the marker count). A run of 2+ `*` matches exactly what one `*` matches in glob semantics (any
+  // sequence of characters, including none), so collapsing the run first is behavior-preserving,
+  // not a narrowing -- `globMatchesName('***x', 'ax')` and `globMatchesName('*x', 'ax')` were
+  // already equivalent, this just stops building a regex that re-derives that equivalence the
+  // expensive way.
+  glob = glob.replace(/\*{2,}/g, '*')
   let rx = ''
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]
@@ -2759,13 +2769,25 @@ export function globMatchesName(glob, name) {
 // Bash brace expansion of one word: `api/sch{e,}dules` -> [api/schedules,
 // api/schdules]; `{a..c}` sequences too. Returns null past `cap` words. `${`
 // is a parameter expansion, not a brace group, and is left alone.
+//
+// Card 29206a91 (CYBERSEC/CYBERED finding, DoS, O(n^2)): the outer loop retries from EVERY `{`,
+// and each retry's inner loop can run to the end of `w` before giving up (no closing `}` at all,
+// or an unterminated nested group) -- a run of thousands of unmatched `{` (a new caller,
+// protectedPatternWord, now feeds this function words it never saw before) makes that O(n)
+// outer attempts times O(n) inner work each. Measured: n=8000 escaped `{` pairs, 92ms CPU;
+// n=32000, 1.3s. BUDGET bounds the TOTAL inner-loop steps across every attempt combined, not per
+// attempt -- a real command's brace groups cost nothing close to this; only an adversarial run of
+// unmatched braces can exhaust it, and exhausting it means "no brace group here", the same answer
+// this already gives an ordinary unterminated `{`.
 function findBraceGroup(w) {
+  let budget = 50000
   for (let i = 0; i < w.length; i++) {
     if (w[i] !== '{' || w[i - 1] === '$') continue
     let depth = 0
     let last = i + 1
     const parts = []
     for (let j = i; j < w.length; j++) {
+      if (--budget < 0) return null
       if (w[j] === '{') depth++
       else if (w[j] === ',' && depth === 1) { parts.push(w.slice(last, j)); last = j + 1 }
       else if (w[j] === '}' && --depth === 0) {
@@ -4659,6 +4681,20 @@ function shellWordRuns(words, i) {
   return { codes, stdin: fish ? !mainGiven : !cGiven }
 }
 
+// Does `s` end in a maximal run of backslashes of ODD length? Equivalent to the regex
+// `/(?:^|[^\\])(?:\\\\)*\\$/.test(s)`, but O(the trailing run's length) instead of O(s.length):
+// that regex, anchored only at `$` and not at a fixed offset from the end, made codeSegments'
+// join loop below (card 29206a91) re-scan the WHOLE accumulated `prev.own` on every joined
+// segment -- O(n) per join, O(n) joins on an adversarial run of escaped `;`/`{` characters
+// (shellSegments splits at every one, each a 1-char-backslash segment that satisfies the join
+// condition), so O(n^2) overall. Measured: n=8000 escaped `;` pairs, 414ms CPU; n=32000, 5.8s --
+// 14x for a 4x input, well past the file's own MAX_RATIO=8 linear-growth guard.
+function endsWithOddBackslashRun(s) {
+  let i = s.length - 1
+  let count = 0
+  while (i >= 0 && s[i] === '\\') { count++; i-- }
+  return count % 2 === 1
+}
 // shellSegments cuts at an escaped `\;` (tmux's own command separator); glue
 // such pieces back together so `tmux a \; send-keys` stays one segment.
 function codeSegments(command) {
@@ -4685,11 +4721,21 @@ function codeSegments(command) {
     return out
   }
   const out = []
+  // tailOdd tracks the CURRENT last entry's trailing-backslash parity without re-deriving it from
+  // the merged `own` text on every iteration: a merge only ever appends `'; ' + seg.own`, and `'; '`
+  // never ends in a backslash, so the merged text's own trailing parity is always exactly seg.own's.
+  // Re-checking the accumulated (repeatedly `+`-concatenated) `own` string here, even in O(1)-per-call
+  // form, was STILL O(n) per call on an adversarial run: V8 chains `a + b` into an unbalanced
+  // ConsString, so indexing from the end costs O(depth), and depth grows by one per join -- O(n)
+  // calls at O(n) depth each is the O(n^2) this is closing (measured: n=50000 escaped `;`, 2.0s;
+  // n=100000, 15.8s, worse than the 4x/16x linear/quadratic ratio this file's own guard checks).
+  let tailOdd = false
   for (const seg of segs) {
     const prev = out[out.length - 1]
-    if (prev && prev.sep === ';' && /(?:^|[^\\])(?:\\\\)*\\$/.test(prev.own)) {
+    if (prev && prev.sep === ';' && tailOdd) {
       out[out.length - 1] = { ...seg, own: prev.own + '; ' + seg.own, bodies: [...prev.bodies, ...seg.bodies] }
     } else out.push(seg)
+    tailOdd = endsWithOddBackslashRun(seg.own)
   }
   return out
 }
