@@ -256,7 +256,7 @@ _SHA_TOKEN = re.compile(r"\b[0-9a-fA-F]{7,40}\b")
 # for its own consumer) -- kept at {7,40} here for consistency with the rest of this file, not
 # widened to match the port.
 _PARENT_MARKED_SHA = re.compile(
-    r"\b(?:szulo|szülő|parent|merge-base)[\s:]+[0-9a-fA-F]{7,40}\b", re.IGNORECASE
+    r"\b(?:szulo|szülő|parent|merge-base|tip|base)[\s:]+[0-9a-fA-F]{7,40}\b", re.IGNORECASE
 )
 _HEX_ONLY_SEGMENT = re.compile(r"^[0-9a-fA-F]{7,40}$")
 

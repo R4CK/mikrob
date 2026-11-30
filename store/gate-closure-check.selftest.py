@@ -816,6 +816,39 @@ case("...and it is blanked only where it is MARKED as a parent -- a gate that ge
       c("qa", V % "0d5ebb6c")],
      "DISAGREE", gates="qa,cybersec")
 
+# --- A 'tip <sha>'/'base <sha>' ASIDE IS NOT A SECOND CITED SHA (card e4f493c2, real incident
+# 553a2f05) -- a REVIEW line like "Gate-SHA: 1a0f656a... (relative to card/X tip b655e95a..., NOT
+# yet on develop)" named the dependency card's base commit for context, not a second thing this
+# REVIEW is declaring. Before the fix, declared_shas()/card_review_gate_sha() took the LAST
+# comma-split token, so the prose aside's sha (the OLD base) silently became "the" Gate-SHA instead
+# of the real, first-cited one -- marveen-land.sh then refused a correctly-reviewed landing as
+# "ahead of the REVIEW with an unreviewed commit".
+case("a 'tip <sha>' marker beside the real sha is not a cited sha (real incident 553a2f05)",
+     [c("backend", "REVIEW\nGate-SHA: 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42 (relative to "
+                   "card/f3dc1e58 tip b655e95a732179f6be345946c8c175058a8d9e32, NOT yet on develop)"),
+      c("qa", V % "1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42")],
+     "AGREE", gates="qa")
+case("...and it is blanked only where it is MARKED as a tip -- a gate that genuinely verdicted "
+     "on the ancestor commit still disagrees, it is not silently folded into the child's citation",
+     [c("cybersec", "CYBERSEC GO\nGate-SHA: 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42 (relative to "
+                    "card/f3dc1e58 tip b655e95a732179f6be345946c8c175058a8d9e32, NOT yet on develop)"),
+      c("qa", V % "b655e95a732179f6be345946c8c175058a8d9e32")],
+     "DISAGREE", gates="qa,cybersec")
+case("a 'base <sha>' marker beside the real sha is not a cited sha",
+     [c("backend", "REVIEW\nGate-SHA: 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42 (base "
+                   "b655e95a732179f6be345946c8c175058a8d9e32)"),
+      c("qa", V % "1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42")],
+     "AGREE", gates="qa")
+case("a short Gate-SHA with a 'tip <sha>' aside still resolves to the first-cited sha",
+     [c("backend", "REVIEW\nGate-SHA: 1a0f656a (relative to card/f3dc1e58 tip b655e95a, NOT yet "
+                   "on develop)"),
+      c("qa", V % "1a0f656a")],
+     "AGREE", gates="qa")
+case("a Gate-SHA line genuinely declaring TWO real commits (rule 4b list) is unaffected by the "
+     "tip/base marker fix -- both remain cited",
+     [c("backend", "REVIEW\nGate-SHA: aaaa1111, bbbb2222"), c("qa", V % "aaaa1111")],
+     "AGREE", gates="qa")
+
 # --- A NON-REVIEW COMMENT CAN DECLARE A NEWER, UNGATED COMMIT (card 3e4dc2c3, Cybered) -----------
 # Real shape: REVIEW declares X, both gates pass X (default would be AGREE). Then the BUILDER posts
 # a later comment that is neither a REVIEW nor a verdict -- "<finding> JAVITVA -- delta-gate kell" --
