@@ -117,10 +117,6 @@ const EXPECTED: Record<string, string[]> = {
     'blast-radius-guard.py @ Edit|Write|MultiEdit', 'cd-chain-guard.py @ Bash', 'bash-egress-guard.py @ Bash',
     'noisy-command-guard.py @ Bash', 'pentest-tool-install-guard.py @ Bash',
     'live-checkout-write-guard.py @ Bash|Write|Edit|MultiEdit|NotebookEdit',
-    // APPROVALDBGATE1030 (upstream #2364 batch, card a9417631): security tables, the database
-    // file, the install's gate wiring -- adopted this round, wired into the repo-root
-    // .claude/settings.json (verified: line 96, same matcher).
-    'db-write-gate.mjs @ Bash|Write|Edit|MultiEdit|NotebookEdit',
   ],
   Stop: [
     'marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py',
@@ -210,10 +206,6 @@ const EXPECTED_PRETOOLUSE_PAIRS: HookPair[] = [
   { script: 'credential-gate.py', matcher: '.*draft_email.*' },
   { script: 'credential-gate.py', matcher: '.*send_draft.*|.*update_draft.*|.*create_draft.*|.*reply_all.*|.*send_gmail_message.*|.*draft_gmail_message.*|.*[Gg][Mm][Aa][Ii][Ll].*send_message.*|.*[Gg][Mm][Aa][Ii][Ll].*reply.*|.*[Gg][Mm][Aa][Ii][Ll].*forward.*|.*send[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]draft.*|.*send[-_]draft[-_]message.*|.*reply[-_]mail[-_]message.*|.*reply[-_]all[-_]mail[-_]message.*|.*forward[-_]mail[-_]message.*|.*reply[-_]shared[-_]mailbox[-_]mail.*|.*reply[-_]all[-_]shared[-_]mailbox[-_]mail.*|.*forward[-_]shared[-_]mailbox[-_]mail.*|.*forward[-_]calendar[-_]event.*|.*reply[-_]to[-_]group[-_]thread.*|.*draft[-_]email.*|.*create[-_]shared[-_]mailbox[-_]draft.*|.*create[-_]reply[-_]draft.*|.*create[-_]reply[-_]all[-_]draft.*|.*create[-_]forward[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]all[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]forward[-_]draft.*|.*update[-_]mail[-_]message.*|.*update[-_]shared[-_]mailbox[-_]message.*' },
   { script: 'db-write-guard.py', matcher: 'Bash|Write|Edit|MultiEdit' },
-  // APPROVALDBGATE1030 (upstream #2364 batch, card a9417631): security tables, the database
-  // file, the install's gate wiring -- adopted this round, wired into the repo-root
-  // .claude/settings.json (verified: line 96, same matcher).
-  { script: 'db-write-gate.mjs', matcher: 'Bash|Write|Edit|MultiEdit|NotebookEdit' },
   { script: 'channel-image-resize.sh', matcher: 'Read' },
   { script: 'egress-gate.mjs', matcher: 'WebFetch' },
   { script: 'secret-write-guard.py', matcher: 'Write|Edit|MultiEdit' },

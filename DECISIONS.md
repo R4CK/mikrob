@@ -36552,3 +36552,60 @@ MikroB döntés-komment 40564, upstream commit a328d3b419151f95476a4760c925fd070
 
 **Hivatkozás:** kártya a9417631, kártya 49960046 (eredeti bare-token self-escalation retirement),
 upstream #2317, inter-agent üzenet 26760/26761, `src/fork-upstream/acknowledged-conflicts.ts`.
+
+## 2026-11-30 -- Kártya a9417631 round 2 SPLIT: a self-pace-gate.mjs upstream port (+ db-write-gate.mjs)
+visszavonva, átkerül kártya 29206a91-re
+
+**Döntés:** a `scripts/self-pace-gate.mjs` teljes upstream portja (commitok 3d647258f, efb9be785,
+3cadcd0dc, 41b7cc4ad + a saját 67a2a33f1 fix-körös HERESTRING hunk) visszaállítva `origin/develop`
+pontos verziójára (`git diff origin/develop -- scripts/self-pace-gate.mjs` üres). Ezzel együtt
+kikerül a `scripts/hooks/db-write-gate.mjs` (APPROVALDBGATE1030, card f3013e239/89b550c1c -- ez a
+7391f09a REJECT visszavonásának tárgya volt, most a REJECT eredeti indoka igazolódott: a fájl a
+self-pace-gate.mjs multi-surface-deny motorjára épül, ami nélküle nem adható át biztonságosan).
+
+**Miért:** CYBERSEC NO-GO 40694 (cybersec2, F-A) és CYBERSEC NO-GO 40696 (cybersec, F-1), mindkettő
+Gate-SHA 67a2a33f1447ad70628f31596554c56cc7441f1c-n, mérve: a port új `HERESTRING_RX` + `SHELL_C_RX`
+co-match kihagyása feloldja a here-string-et, amikor a -c program maga olvassa a stdint kódként
+(`bash -c 'bash -s' <<< ...`, `source /dev/stdin <<< ...`), probe-bizonyítva valódi bash-sal.
+CYBERED NO-GO 40697 (B-2) mérte: 13 fork self-pace pin zöld `origin/develop`-on, piros ezen az ágon
+-- a "pre-existing" állítás az ágon belül volt mérve, nem develop ellen. MikroB döntés (üzenet
+26870, 26881, 26886): split, nem fix-kör; a port 29206a91-re kerül.
+
+**Mozgatott fájlok (card 29206a91 scope-ja onnan indul):**
+- `scripts/self-pace-gate.mjs` -- a teljes upstream-port diff (HERESTRING hunk + transient-unit
+  exemption + a 3 megelőző self-pace commit tartalma)
+- `scripts/hooks/db-write-gate.mjs` (teljes fájl, törölve ezen az ágon)
+- `src/__tests__/self-pace-dynamic-command-word.test.ts` (törölve)
+- `src/__tests__/self-pace-quoted-shell-code.test.ts` (törölve)
+- `src/__tests__/self-pace-transient-unit.test.ts` (törölve)
+- `src/__tests__/self-pace-dynamic-command-reparse.test.ts` (törölve)
+- `src/__tests__/db-write-gate.test.ts` (törölve)
+- `src/__tests__/extra-hook-entries.test.ts` (törölve)
+- `docs/db-write-gate.md` (törölve)
+- `.claude/settings.json`: a db-write-gate.mjs PreToolUse hook bejegyzés kivéve (a
+  repo-root-ban élesen vezetett setting -- ha ez a fájl nem létezik és a hook bent marad, MINDEN
+  agent MINDEN Bash/Write/Edit/MultiEdit/NotebookEdit hívása fail-closedben bukik flotta-szinten)
+- `src/web/agent-scaffold.ts`: `injectDbWriteGate` függvény + `DB_WRITE_GATE_MATCHER` export +
+  mindkét hívási hely (az agent-scaffoldolás és a stale-matcher-repair ág) kivéve
+- `src/web/hook-registration-guard.ts`: `db-write-gate.mjs` bejegyzés kivéve a
+  `KNOWN_HOOK_SCRIPTS` listából
+- `src/__tests__/project-settings-hook-anchor.test.ts`: a két db-write-gate.mjs pin-bejegyzés
+  kivéve (PreToolUse lista + EXPECTED_PRETOOLUSE_PAIRS)
+
+**Maradék hivatkozás, NEM wiring (szövegesen javítva, hogy ne állítson hamis védelmet):**
+- `src/web/sender-role-gate-store.ts` és `docs/sender-role-gate.md`: a komment korábban azt
+  állította, hogy az `agent-sender-role-gates.json` a db-write-gate.mjs védett listáján van --
+  ez a split után hamis állítás lenne, ezért a komment/doksi szövege javítva: jelzi, hogy ez a
+  fájlszintű védelem JELENLEG NINCS bekötve, és a 29206a91-es port adja vissza.
+- `src/web/agent-scaffold.ts`, `src/fork-upstream/acknowledged-conflicts.ts`: csak a már
+  `develop`-on is meglévő, változatlan történeti megjegyzés (7391f09a REJECT eredeti szövege) +
+  a saját új, a visszavonást magyarázó komment -- nem wiring.
+
+**F-7 nincs elveszve:** a `db-write-gate.mjs` GIT_ROOT_READS-javítás (CYBERSEC NO-GO 40559
+Fix-Direction) a lezárt-kör bizonyítékával együtt megy át 29206a91-re, ott nem nyitandó újra.
+
+**Ki döntött:** MikroB (üzenet 26870, 26881, 26886).
+**Végrehajtotta:** backend2.
+
+**Hivatkozás:** kártya a9417631, kártya 29206a91, CYBERSEC NO-GO 40694/40696, CYBERED NO-GO 40697,
+Gate-SHA 67a2a33f1447ad70628f31596554c56cc7441f1c, DECISIONS.md korábbi 7391f09a bejegyzés.

@@ -1313,10 +1313,11 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (agentGetsOutgoingCopyGate(name)) injectOutgoingCopyGate(existing)
   else removeOutgoingCopyGate(existing)
   if (agentGetsGovernanceGates(name)) injectSelfPaceGate(existing)
-  // (e) the dashboard DB's security surface and this install's gate wiring
-  // (APPROVALDBGATE1030): every sub-agent; the main agent's entry is
-  // repo-shipped in the tracked .claude/settings.json.
-  if (agentGetsGovernanceGates(name)) injectDbWriteGate(existing)
+  // (e) upstream's db-write-gate.mjs (APPROVALDBGATE1030) was adopted this round, then
+  // split back out: card a9417631 round 2 found the self-pace-gate.mjs port it depends on
+  // (a multi-surface-deny engine) introduced a HIGH bypass (CYBERSEC NO-GO 40694/40696),
+  // so MikroB (msg 26870/26886) pulled the whole self-pace port out, which took db-write-gate.mjs
+  // with it (DECISIONS.md 7391f09a REJECT's original reasoning). Re-adoption moves to 29206a91.
   if (agentGetsKanbanWriteGate(name)) {
     injectKanbanWriteGate(existing)
     injectDigestProvenanceGate(existing)
@@ -2031,25 +2032,6 @@ export function injectSelfPaceGate(existing: Record<string, unknown>): void {
   ]
 }
 
-// Idempotently wire the db-write-gate PreToolUse hook (APPROVALDBGATE1030): no
-// SQL write on the dashboard's security tables, no file-level write of the
-// database, no write of this install's gate wiring or autonomy levels. Write,
-// Edit, MultiEdit and NotebookEdit are in the matcher: the install-file part is
-// reachable through the native file tools as well as Bash.
-export const DB_WRITE_GATE_MATCHER = 'Bash|Write|Edit|MultiEdit|NotebookEdit'
-export function injectDbWriteGate(existing: Record<string, unknown>): void {
-  const hooks = (existing.hooks && typeof existing.hooks === 'object'
-    ? existing.hooks
-    : (existing.hooks = {})) as Record<string, unknown>
-  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
-  if (isUnsafeHookCommand(command)) return
-  const entry = { matcher: DB_WRITE_GATE_MATCHER, hooks: [{ type: 'command', command, timeout: 10 }] }
-  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
-  hooks.PreToolUse = [
-    ...prev.filter((e) => !JSON.stringify(e).includes('db-write-gate.mjs')),
-    entry,
-  ]
-}
 
 // Which agents are subject to the kanban-write gate: ONLY the hidden heartbeat
 // worker (HBFUTTATOIR824). Its skill has forbidden board writes in prompt text
@@ -3658,14 +3640,6 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const wantCopy = agentGetsOutgoingCopyGate(name)
   const needCopyAdd = wantCopy && !copyWired
   const needCopyRemove = !wantCopy && copyWired
-  // Stale-matcher repair for the already-adopted db-write-gate.mjs hook (injectDbWriteGate
-  // above), same pattern as destructiveStale/emailGateMatcherStale just above -- an install
-  // can carry a correct-looking entry with the wrong matcher, and the injector needs to see
-  // that as not-wired to replace it in place.
-  const dbGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
-  const dbGateStale = ptu.some((e) => JSON.stringify(e).includes('db-write-gate.mjs')
-    && (e as { matcher?: unknown })?.matcher !== DB_WRITE_GATE_MATCHER)
-  const needDbGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, dbGateCmd) || dbGateStale)
   // The destructive gate has the same two failure modes, plus a third that is
   // specific to it: it was hand-wired on 2026-09-08, so an install can carry a
   // correct-looking entry this code never wrote. Treat a stale matcher as
@@ -3677,14 +3651,13 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   })
   const needDestructive = agentGetsDestructiveGate(name, profile)
     && (!hookCommandWired(ptuJson, destructiveCmd) || destructiveStale)
-  if (!needEmail && !needPace && !needCopyAdd && !needCopyRemove && !needDbGate && !needDestructive) return false
+  if (!needEmail && !needPace && !needCopyAdd && !needCopyRemove && !needDestructive) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needEmail) injectEmailSendGate(settings, threadReply)
   if (needPace) injectSelfPaceGate(settings)
   if (needCopyAdd) injectOutgoingCopyGate(settings)
   if (needCopyRemove) removeOutgoingCopyGate(settings)
-  if (needDbGate) injectDbWriteGate(settings)
   if (needDestructive) injectDestructiveGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true

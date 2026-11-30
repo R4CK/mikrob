@@ -1,8 +1,11 @@
 // GROMZOGATECONF1030 (c) (the owner's GO, Samu 59516, Dani 59506): a sub-agent's sender-role gate lives in ONE file
 // under store/, which only the dashboard writes, and the launcher and the gate read ONLY from there. Before, the
 // policy sat in the agent's own agents/<name>/agent-config.json, which the agent itself can write: a deceived agent
-// could widen its own gate, live at its next restart. The store file is on the install-file gate's protected list
-// (scripts/hooks/db-write-gate.mjs), so no agent writes it; an agent-config.json senderRoleGate is ignored (logged).
+// could widen its own gate, live at its next restart. The store file WAS meant to be on the install-file gate's
+// protected list (scripts/hooks/db-write-gate.mjs), but that gate was split out of card a9417631 round 2 (MikroB
+// msg 26870/26886: the self-pace-gate.mjs port it depends on introduced a HIGH bypass, CYBERSEC NO-GO 40694/40696)
+// and deferred to card 29206a91 -- so this file-level protection is NOT currently wired. An agent-config.json
+// senderRoleGate is still ignored (logged) independent of that gate.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORE_DIR } from '../config.js'

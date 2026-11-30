@@ -33,9 +33,11 @@ attribute text does not parse cleanly, and a chat message in which no envelope c
 ## Configuration
 
 Per sub-agent, in `store/agent-sender-role-gates.json` (per install, gitignored), keyed by the agent's name:
-`{"<name>": {...}}`, the value being the gate below. Only the dashboard (and the owner by hand) writes this file: it is on
-the install-file gate's protected list (`scripts/hooks/db-write-gate.mjs`), so no agent, the main agent included, can
-write it with a tool. The launcher and the gate read the table ONLY from there (GROMZOGATECONF1030 (c)).
+`{"<name>": {...}}`, the value being the gate below. Only the dashboard (and the owner by hand) is meant to write this
+file: it was slated for the install-file gate's protected list (`scripts/hooks/db-write-gate.mjs`), but that gate was
+split out of card a9417631 round 2 (a HIGH bypass in the self-pace-gate.mjs port it depends on, CYBERSEC NO-GO
+40694/40696) and deferred to card 29206a91 -- so this file-level protection is NOT currently wired. The launcher and
+the gate read the table ONLY from there (GROMZOGATECONF1030 (c)).
 
 Before, the table sat in the agent's own `agents/<name>/agent-config.json`, which the agent itself can write: a deceived
 agent could widen its own gate for its next restart. A `senderRoleGate` still in that file is now ignored (the launcher
