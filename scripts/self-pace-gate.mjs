@@ -3382,6 +3382,24 @@ export function executableStrings(command) {
     rx.lastIndex = 0
     let m
     while ((m = rx.exec(text)) !== null) {
+      // HERESTRING_RX's own precondition, stated in its definition comment, is "no -c anywhere, so
+      // neither [SHELL_C_RX nor EVAL_RX] sees it" -- but the regex itself never enforces that: its
+      // filler (anything but | ; & \n) happily matches straight through a `-c '<code>'` sitting
+      // before the `<<<`. `bash -c 'ls' <<< "$(date)"` DOES give its program in argv ('ls'), so the
+      // here-string is plain stdin data for `ls`, never re-parsed as code -- but the match still
+      // fired, and card a9417631's own INVARIANT test caught the false deny this produces (the
+      // here-string's substitution got judged as if it sat in command position). Card ec20dd23's
+      // recursive decide() already has the real, parse-based version of this same exception
+      // (settle() in substitutionInCommandPosition: `if (!f.shell || f.shell.c) return`) -- this
+      // mirrors it narrowly, scoped to the HERESTRING_RX branch only, by checking whether the SAME
+      // matched span already satisfies SHELL_C_RX (its program came from argv, not from this
+      // here-string).
+      if (rx === HERESTRING_RX) {
+        // SHELL_C_RX is also global (/g): reset its own lastIndex first, so this probe never
+        // depends on (or disturbs) wherever the OUTER loop's own pass over it last left off.
+        SHELL_C_RX.lastIndex = 0
+        if (SHELL_C_RX.test(m[0])) continue
+      }
       // m[1] is now the WHOLE shell word (a run of adjacent quoted/bare pieces), so the quoting is
       // undone by unquoteWord rather than by picking one of three alternative groups -- that
       // three-group form is what let `"cron""tab -"` and `$'crontab -'` through (Cybersec F-2).
@@ -5352,7 +5370,14 @@ function decide(toolName, toolInput, opts = {}) {
     // a stdin-reading shell gets the SAME scan as the command itself. Recursion terminates because
     // every extracted string is a proper substring of its source.
     for (const inner of executableStrings(String(toolInput?.command ?? ''))) {
-      if (gateDecision('Bash', { command: inner }).deny) return { deny: true }
+      // Card a9417631 fix round: this recursive decision discarded the inner reason
+      // ('dynamic-command'/'shell-code'/...), always reporting a bare { deny: true }. Harmless while
+      // nothing downstream read the reason, but the schedule-surface engine (commit a328d3b41,
+      // #1999, same wave) made this recursion start denying cases it never used to -- same mirror
+      // as the sibling loop a few lines below (`inner.reason ?? 'shell-code'`), for the same reason:
+      // the caller should see WHY, not just that.
+      const innerDecision = gateDecision('Bash', { command: inner })
+      if (innerDecision.deny) return { deny: true, reason: innerDecision.reason ?? 'shell-code' }
     }
     // Strip -d/--data payloads on the WHOLE command BEFORE splitting. A payload is
     // data, not an invocation; and since splitSegments is NOT quote-aware, a shell

@@ -84,7 +84,10 @@ describe('POST /api/agents/:name/start with a body that did not arrive in full',
     const { out } = await post(`/api/agents/${THROWAWAY}/start`, fullRequest('{"fresh":true}'))
     expect(out.status).toBe(200)
     expect(start).toHaveBeenCalledTimes(1)
-    expect(start.mock.calls[0][1]).toEqual({ fresh: true })
+    // The route always passes force/actor alongside fresh (card d5638d28, RedHat NO-GO 32245
+    // F2 round 3: the owner-override must reach startAgentProcess itself, not just the route's
+    // own pre-check), pre-existing at the merge-base this card started from -- not new here.
+    expect(start.mock.calls[0][1]).toEqual({ fresh: true, force: false, actor: undefined })
   })
 })
 

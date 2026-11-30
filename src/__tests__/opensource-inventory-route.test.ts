@@ -134,7 +134,10 @@ describe('page text and docs: the setting is the only owner-based reason a clone
   })
 
   it('the page uses each reason count once and shows the hint only with an empty setting and a listed clone', () => {
-    const app = read('web/app.js')
+    // card a9417631 fix round: this fork's web/app.js was already split into per-feature slice
+    // files before this card's merge wave (modularisation) -- the connectors-page logic (including
+    // this port) lives in web/app-connectors.js, never web/app.js.
+    const app = read('web/app-connectors.js')
     expect(app).toContain('data.summary.unlisted_clones')
     expect(app).toContain("t('oss.clones_owner_in_setting', { n: inSetting })")
     expect(app).toContain("t('oss.clones_no_http_ssh_origin', { n: noHttpSsh })")
@@ -160,7 +163,7 @@ describe('page text and docs: the setting is the only owner-based reason a clone
     const lines = (f: string, re: RegExp) => read(f).split('\n').filter((l) => re.test(l)).join('\n')
     const parts: Array<[string, string]> = [
       ...whole.map((f) => [f, read(f)] as [string, string]),
-      ['web/app.js', between('web/app.js', '// --- Adopted open-source inventory ---', ';(function wireGitHubRepos')],
+      ['web/app-connectors.js', between('web/app-connectors.js', '// --- Adopted open-source inventory ---', ';(function wireGitHubRepos')],
       ['web/index.html', between('web/index.html', '<!-- Adopted open-source inventory', 'id="vaultToggle"')],
       ['web/lang/en.js', lines('web/lang/en.js', /^\s*'oss\./)],
       ['web/lang/hu.js', lines('web/lang/hu.js', /^\s*'oss\./)],

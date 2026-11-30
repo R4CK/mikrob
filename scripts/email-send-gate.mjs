@@ -70,7 +70,7 @@
 // scriptRunSends() further down) IS adopted -- it is a separate, legitimate detector, not part
 // of the rejected recipient-ledger feature, and needs its own openSync/readSync/closeSync
 // (node:fs) and isAbsolute/resolve (node:path) imports above.
-import { readFileSync, openSync, readSync, closeSync, readdirSync } from 'node:fs'
+import { readFileSync, openSync, readSync, closeSync, readdirSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, isAbsolute, resolve } from 'node:path'
 import { allow, deny, isInvokedDirectly } from './hook-lib.mjs'

@@ -77,14 +77,21 @@ async function post(path: string, body: unknown, auth: unknown = { kind: 'token'
   return { status, json: out ? JSON.parse(out) : null }
 }
 
+// INTENDED (card a9417631 fix round, MikroB decision msg 26761 option b): the mayIssueCredentials
+// gate (#2317, this merge) runs BEFORE the line-break check, and this fork's mayIssueCredentials
+// has no first-run exception by deliberate decision (card 49960046, reaffirmed here) -- so a bare
+// token gets 403 before the body is ever read, and the line-break refusal this describe block
+// exists to pin is unreachable with a plain `{kind:'token'}` auth. Asserting the gate's refusal
+// here (status 403, nothing probed/written -- the security property this suite actually cares
+// about is preserved), not the line-break path itself.
 describe('onboarding .env writes are single-line (ENVINJECT1028)', () => {
   it.each([
     ['token', { token: 'sk-ant-oat01-abc\nINJECTED_KEY=1' }],
     ['token (CR)', { token: 'sk-ant-oat01-abc\rINJECTED_KEY=1' }],
     ['apiKey', { apiKey: 'sk-ant-api03-abc\nINJECTED_KEY=1' }],
-  ])('a %s with a line break is refused, nothing is probed or written', async (_name, body) => {
+  ])('a %s with a line break is refused (403, the owner gate), nothing is probed or written', async (_name, body) => {
     const r = await post('/api/onboarding/claude-auth', body)
-    expect(r.status).toBe(400)
+    expect(r.status).toBe(403)
     const env = readFileSync(envFile, 'utf-8')
     expect(env).not.toMatch(/INJECTED_KEY/)
     expect(env).toBe('MAIN_AGENT_ID=marveen\n')
@@ -102,11 +109,21 @@ describe('claude-auth needs the owner once a dashboard login exists (ENVINJECT10
     expect(existsSync(probeLog)).toBe(false)
   })
 
-  it('the first-run wizard (no login yet) still saves with the token', async () => {
+  // INTENDED (card a9417631 fix round, MikroB decision msg 26761 option b): upstream commit #2317
+  // assumed "the first-run wizard runs before [a dashboard login], and is unaffected" -- false on
+  // this fork, since mayIssueCredentials (routes/auth.ts) has had NO first-run exception since
+  // card 49960046 (predates this merge, retired the bare-token self-escalation bootstrap). Decided
+  // NOT to reopen a narrower copy of that door: a fresh install creates its first dashboard user
+  // via the local CLI (npm run dashboard-user -- add) BEFORE the wizard can save a Claude token.
+  // This pins that decision: a distinct error code naming the CLI, not the generic
+  // owner_session_required (misleading when no login can exist yet to "use").
+  it('the first-run wizard (no login yet) is refused with a CLI-naming error, not a bare 403', async () => {
     const r = await post('/api/onboarding/claude-auth', { token: 'sk-ant-oat01-abc' })
-    expect(r.status).toBe(200)
-    expect(existsSync(probeLog)).toBe(true)
-    expect(readFileSync(envFile, 'utf-8')).toMatch(/^CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc$/m)
+    expect(r.status).toBe(403)
+    expect(r.json.code).toBe('first_run_cli_required')
+    expect(r.json.error).toContain('npm run dashboard-user -- add')
+    expect(existsSync(probeLog)).toBe(false)
+    expect(readFileSync(envFile, 'utf-8')).toBe('MAIN_AGENT_ID=marveen\n')
   })
 
   it('an owner session saves after the first login', async () => {
@@ -115,7 +132,10 @@ describe('claude-auth needs the owner once a dashboard login exists (ENVINJECT10
     expect(r.status).toBe(200)
   })
 
-  it('no auth context at all is refused', async () => {
+  // Pins kindAllowed's null-safety fix (routes/auth.ts, card a9417631 F-6 follow-up): a literal
+  // `null` auth used to reach `auth.kind` and throw (`auth !== undefined` does not catch null),
+  // instead of cleanly refusing like a missing/undefined auth does.
+  it('no auth context at all (including a literal null) is refused, not a crash', async () => {
     const r = await post('/api/onboarding/claude-auth', { token: 'sk-ant-oat01-abc' }, null)
     expect(r.status).toBe(403)
   })
@@ -161,10 +181,12 @@ describe('onboarding routes refuse a body that did not arrive in full', () => {
     expect(L.create).not.toHaveBeenCalled()
   })
 
-  it('claude-auth: 400 incomplete-body, nothing probed or written', async () => {
+  // Same intended ordering as the "first-run wizard" test above: the owner gate runs before the
+  // body is even read, so a cut-off body with a bare token gets 403, not 400 incomplete-body.
+  it('claude-auth: 403 (the owner gate, before the body is read)', async () => {
     const r = await postCutOff('/api/onboarding/claude-auth', '{"token":"sk-ant-oat01-ab')
-    expect(r.status).toBe(400)
-    expect(r.json.code).toBe('incomplete-body')
+    expect(r.status).toBe(403)
+    expect(r.json.code).toBe('first_run_cli_required')
     expect(readFileSync(envFile, 'utf-8')).toBe('MAIN_AGENT_ID=marveen\n')
     expect(existsSync(probeLog)).toBe(false)
   })

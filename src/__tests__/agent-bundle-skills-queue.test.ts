@@ -160,17 +160,22 @@ describe('agent bundle routes wait on the skills directory queue', () => {
   })
 
   it('a fleet bundle import waits for the skills directory queue', async () => {
+    // overwrite=1 is pre-existing (card 4f4cb0df, predates this merge), unconditionally
+    // hard-refused before the route ever reaches the queue (AGENT_IMPORT_OVERWRITE_FAIL_CLOSED,
+    // same self-escalation precedent as fleet.ts's FLEET_IMPORT_APPLY_FAIL_CLOSED) -- this
+    // queue-serialization test needs a request that actually reaches serializeSkillsDir, so it
+    // drops overwrite entirely, same as the sibling "an agent import waits..." case above.
     H.kind = 'fleet'
     const { release, held } = hold()
     const before = H.queued
-    const { ctx, out } = fakeCtx('/api/agents/import?overwrite=1', 'POST', Buffer.from('x'))
+    const { ctx, out } = fakeCtx('/api/agents/import', 'POST', Buffer.from('x'))
     const p = tryHandleAgents(ctx, join(PROJECT_ROOT, 'web'))
     await waitForQueued(before + 1)
     expect(H.calls).toEqual([])
     release()
     await held
     expect(await p).toBe(true)
-    expect(H.calls).toEqual(['import-all true q=1'])
+    expect(H.calls).toEqual(['import-all false q=1'])
     expect(out.status).toBe(200)
     expect(JSON.parse(out.body).kind).toBe('fleet')
   })

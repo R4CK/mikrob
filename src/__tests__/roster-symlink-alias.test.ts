@@ -36,6 +36,12 @@ beforeEach(() => {
   rmSync(join(SANDBOX, 'elsewhere'), { recursive: true, force: true })
   rmSync(join(SANDBOX, 'real-agents'), { recursive: true, force: true })
   mkdirSync(join(AGENTS, 'alpha'), { recursive: true })
+  // listAgentNames() (unlike listAllAgentNames()) additionally requires a CLAUDE.md to call a
+  // directory a defined agent (card 23a14ae1, the agents/logs phantom) -- orthogonal to this
+  // file's own symlink-dedup concern, but the one test below that calls listAgentNames() needs
+  // 'alpha' to pass that unrelated filter too, or it would fail for a reason this file is not
+  // about.
+  writeFileSync(join(AGENTS, 'alpha', 'CLAUDE.md'), '# alpha')
   vi.clearAllMocks()
 })
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))

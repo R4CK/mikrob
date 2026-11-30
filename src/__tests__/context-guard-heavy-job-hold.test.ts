@@ -114,14 +114,34 @@ vi.mock('../web/channel-monitor.js', () => ({
   markAgentRestartPending: () => {},
 }))
 vi.mock('../web/stuck-tool-call-watcher.js', () => ({ shouldDeferForRecentRespawn: () => false }))
+// agentConfigRoot/readAgentWorksourceChannel added (card a9417631, F-6): the merged
+// context-guard-runner.ts now imports both from this module (agentConfigRoot resolves the
+// project dir checkAgent reads tokens/transcript from -- the main agent's own PROJECT_ROOT, or
+// a sub-agent's agentDir). Without them here the real exports are undefined, so every call
+// throws inside checkAgent's own try/catch (logger.debug, invisible to h.log) and the sweep
+// silently does nothing for every agent, every test -- the actual production semantics are
+// trivial (src/web/agent-config.ts): mirrored here against this mock's own ROOT/agentDir/
+// MAIN_AGENT_ID, not against the real PROJECT_ROOT.
 vi.mock('../web/agent-config.js', () => ({
   listAgentNames: () => ['boni'],
   listAllAgentNames: () => ['boni'],
   agentDir: (n: string) => join(ROOT, 'agents', n),
+  agentConfigRoot: (n: string) => (n === 'marveen' ? ROOT : join(ROOT, 'agents', n)),
+  readAgentWorksourceChannel: () => false,
   readAgentModel: () => null,
   readAgentRemoteHost: () => null,
+  // claude-plans.ts (unmocked, real module) and agent-dir-tripwire.ts (via sweepAgentDirTripwire)
+  // both reach into this module too -- no agent in this fixture has a shared Claude plan or a
+  // rejected agents/ dir name, so both stub to their "nothing found" shape.
+  readAgentClaudePlan: () => null,
+  listRejectedAgentDirNames: () => [],
+  readAgentClaudeConfigDir: () => null,
 }))
-vi.mock('../web/main-transcript-root.js', () => ({ configDirFor: () => undefined }))
+// mainAgentConfigDir added (card a9417631, F-6): the merged context-guard-runner.ts calls it for
+// the MAIN agent's own config-dir resolution (line ~792); the sub-agent tests never exercised
+// this path (resolveAgentConfigDirForRead instead), so it went unnoticed until the main-agent
+// cases ran. undefined, same as configDirFor, means "no override, use the default".
+vi.mock('../web/main-transcript-root.js', () => ({ configDirFor: () => undefined, mainAgentConfigDir: () => undefined }))
 vi.mock('../web/active-model.js', () => ({
   readContextTokensFromProjectDir: () => h.tokens,
   readActiveModelFromProjectDir: () => null,

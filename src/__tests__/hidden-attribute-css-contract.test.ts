@@ -33,8 +33,15 @@ function hasUnconditionalDisplay(cls: string): boolean {
   return false
 }
 
+// A selector list counts here too, the same gap hasUnconditionalDisplay closed above: style.css's
+// own .ovw-spectrum-empty[hidden], .ovw-spectrum-error[hidden] { display: none } is exactly this
+// shape, and a single-selector-only regex called it an offender despite the override being real.
 function hasHiddenOverride(cls: string): boolean {
-  return new RegExp(`\\.${cls}\\[hidden\\]\\s*\\{[^}]*display\\s*:\\s*none`).test(css)
+  for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    if (!m[1].split(',').some((sel) => sel.trim() === `.${cls}[hidden]`)) continue
+    if (/(^|;)\s*display\s*:\s*none/i.test(m[2])) return true
+  }
+  return false
 }
 
 // Elements the markup ships with the `hidden` attribute AND styles by class.

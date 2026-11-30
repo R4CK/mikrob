@@ -16,6 +16,18 @@
 // that make the answer readable -- a way to see the header, and the word
 // `relaxed`. A recipe that shows the command without the label is the exact
 // state this test exists to keep from coming back.
+//
+// Card 01eb0d0c (pre-dates card a9417631's merge wave, re-lost and restored by it): agent-scaffold.ts's
+// per-sub-agent copy no longer carries the inline "-D tempfile + grep" recipe at all -- it points the
+// reader at store/agent-memory-search.sh, which DOES the header read and the relaxed-vs-strict
+// distinction itself (pinned behaviourally by agent-memory-search.selftest.sh, and by the exit-code
+// assertions in memory-search-label-backfill.test.ts). A caller can no longer "follow the documented
+// path" to a bare curl -s -- the only documented path IS the wrapper. agent-scaffold.ts stays OUT of
+// this SURFACES list for that reason (an earlier pass of this card's own conflict resolution wrongly
+// re-added it with the 'curl' shape, caught by this file going red); templates/CLAUDE.md.template
+// (mikrob's own one-time install prose) does not go through either wrapper and now uses the helper
+// form too (the same token-in-argv migration this card's wave applied broadly), so it still needs
+// this guard, in the helper shape.
 
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -25,33 +37,25 @@ import { dirname, join } from 'node:path'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..', '..')
 
-// `curl`: the surface hands out the raw search URL and dumps the headers itself. `helper`: the surface
-// calls scripts/marveen-api.sh, whose memory-search verb prints the X-Memory-Search line first (and
-// takes --strict); the main agent's template moved there so no token sits on a curl argv.
-const SURFACES: Array<{ label: string; path: string; recipe: 'curl' | 'helper' }> = [
-  { label: 'agent-scaffold (generated per-agent CLAUDE.md)', path: join(ROOT, 'src', 'web', 'agent-scaffold.ts'), recipe: 'curl' },
-  { label: 'templates/CLAUDE.md.template (new install)', path: join(ROOT, 'templates', 'CLAUDE.md.template'), recipe: 'helper' },
+const SURFACES: Array<{ label: string; path: string }> = [
+  { label: 'templates/CLAUDE.md.template (new install)', path: join(ROOT, 'templates', 'CLAUDE.md.template') },
 ]
 
-describe.each(SURFACES)('memory-search recipe in $label', ({ path, recipe }) => {
+describe.each(SURFACES)('memory-search recipe in $label', ({ path }) => {
   const src = readFileSync(path, 'utf-8')
 
   // Guard the guard: if the recipe ever moves out of this file, the assertions
   // below would pass vacuously on a file that no longer documents anything.
   it('still documents a memory search', () => {
-    expect(src).toMatch(recipe === 'curl' ? /\/api\/memories\?[^"'\n]*q=/ : /marveen-api\.sh memory-search \S/)
+    expect(src).toMatch(/marveen-api\.sh memory-search \S/)
   })
 
   // The bound is what makes this an assertion about the RECIPE rather than
   // about the file: a `-D` anywhere else in a 2000-line source would otherwise
   // satisfy it. The window is wide enough for a shell line continuation, which
   // is how the template writes the same command.
-  it('shows the label at all (curl: dumps the response headers; helper: its first output line)', () => {
-    expect(src).toMatch(
-      recipe === 'curl'
-        ? /curl[\s\S]{0,200}?-D [\s\S]{0,200}?\/api\/memories\?[^"'\n]*q=/
-        : /marveen-api\.sh memory-search [^\n]*\n[\s\S]{0,400}?X-Memory-Search/,
-    )
+  it('shows the label at all (the helper prints X-Memory-Search as its first output line)', () => {
+    expect(src).toMatch(/marveen-api\.sh memory-search [^\n]*\n[\s\S]{0,400}?X-Memory-Search/)
   })
 
   it('tells the reader to look at X-Memory-Search', () => {
@@ -79,6 +83,6 @@ describe.each(SURFACES)('memory-search recipe in $label', ({ path, recipe }) => 
   // lost, so this comment stays.
 
   it('points at the strict form for an absence claim', () => {
-    expect(src).toContain(recipe === 'curl' ? 'strict=1' : '--strict')
+    expect(src).toContain('--strict')
   })
 })

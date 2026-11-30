@@ -81,8 +81,8 @@ let breakdownIdeaId = null
 const columns = document.querySelectorAll('.kanban-col-body')
 
 // Modal wiring
-document.getElementById('cardModalClose').addEventListener('click', () => closeModal(cardModalOverlay))
-document.getElementById('cardDetailClose').addEventListener('click', () => closeModal(cardDetailOverlay))
+document.getElementById('cardModalClose').addEventListener('click', () => requestOverlayClose(cardModalOverlay))
+document.getElementById('cardDetailClose').addEventListener('click', () => requestOverlayClose(cardDetailOverlay))
 attachOverlayCloseGuard(cardModalOverlay)
 attachOverlayCloseGuard(cardDetailOverlay)
 

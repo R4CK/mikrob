@@ -339,8 +339,8 @@ Az ütemezett feladatok a `~/.claude/scheduled-tasks/` mappában élnek, fájl-a
 ### Feladat létrehozása API-n keresztül
 
 A segédnek szándékosan nincs ütemezés-igéje, ezért az ütemezés létrehozása (és a lent említett
-`PUT /api/schedules/<név>` módosítás) curl-lal megy, a token a parancssorban van. Az archiválásnak
-sincs segéd-igéje.
+`PUT /api/schedules/<név>` módosítás) curl-lal megy, a token STDIN-en (`-H @-`), sosem a
+parancssorban. Az archiválásnak sincs segéd-igéje.
 
 ```bash
 printf 'Authorization: Bearer %s\n' "$(cat store/.dashboard-token)" | curl -s -H @- -X POST http://localhost:{{WEB_PORT}}/api/schedules \

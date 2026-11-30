@@ -30,7 +30,14 @@ import type { ScheduledTask } from '../web/scheduled-tasks-io.js'
 //    nothing: the pre-check that prompted this opens an SSH session to a
 //    remote host (ConnectTimeout 15, overall 30).
 
+// Two files, not one: card 92e2bb1b's scheduler-tick-nonblocking guard does a literal TEXT scan
+// of schedule-runner.ts for spawnSync/execSync/execFileSync (its setInterval tick must never call
+// one synchronously), so the sync reference form's own spawnSync('bash', ...) call deliberately
+// lives in schedule-runner-sync-precheck.ts instead (see that file's header comment, and card
+// a9417631's re-confirmed rejection of upstream's re-inlined version). Scanning only
+// schedule-runner.ts would always find the async call alone, however correct the sync one is.
 const SRC = readFileSync(join(__dirname, '../web/schedule-runner.ts'), 'utf-8')
+  + readFileSync(join(__dirname, '../web/schedule-runner-sync-precheck.ts'), 'utf-8')
 
 function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {

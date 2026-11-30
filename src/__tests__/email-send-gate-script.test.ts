@@ -35,7 +35,14 @@ function workdir(files: Record<string, string>): string {
   return dir
 }
 
-const bash = (command: string, cwd: string) => gateDecision('Bash', { command }, null, cwd)
+// gateDecision(toolName, toolInput, cwd) -- 3 args. Upstream's own signature grew a 4th
+// (isVerified, for the recipient-ledger feature at commit 6b457343) but that feature is NOT
+// adopted here (card afd64623 HIGH: isValidSource() only checks string shape, never real
+// evidence -- see email-send-gate.mjs's own Koteg 27 comment). This test was written against
+// upstream's 4-arg shape; the extra `null` silently became our 3-arg function's `cwd`, so every
+// relative script path in this suite resolved against `cwd: null` and never matched (card
+// a9417631 fix round).
+const bash = (command: string, cwd: string) => gateDecision('Bash', { command }, cwd)
 
 describe('a sender script under any name (SCRIPTSENDGATE1020)', () => {
   it('denies an interpreter-run script given an address after --to/--cc/--bcc, file or no file', () => {

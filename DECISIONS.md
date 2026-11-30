@@ -36461,3 +36461,94 @@ backend2-től -- a dispatch (26370) kifejezetten kizárja.
 
 **Hivatkozás:** kártya a9417631 (FÁZIS ef5c55b9), REVIEW komment 40543, trust-boundary komment
 40260, Gate-SHA 41667aac8ff8bb7c370b5111119516b1c73120e8.
+
+## 2026-11-30 -- Kártya a9417631 fix round: a 7391f09a REJECT visszavonása (db-write-gate.mjs,
+fleet-freeze-gate.sh) + F-7 deploy-megjegyzés (db-write-gate.mjs GIT_ROOT_READS bővítve)
+
+**Döntés:**
+- `scripts/hooks/db-write-gate.mjs` (upstream PreToolUse, APPROVALDBGATE1030): a 2026-11-06-i
+  REJECT (kártya 7391f09a) oka az volt, hogy a fájl upstream saját, általánosított
+  surface-deny motorját importálta (`scheduleSurfaceDeny`/`scheduleSurfaceVariants`), amit a
+  fork akkori `scripts/self-pace-gate.mjs`-e nem ismert (csak önálló self-pace-tiltást
+  tartalmazott). EZ A GÁT MOST MEGSZŰNT: a jelen (29-31/1) upstream-hullám ugyanabban a 100
+  commitban hozta a portolást is -- `a328d3b419151f95476a4760c925fd0704255201`
+  ("fix(self-pace-gate): deny schedule API/store writes from any client, not just curl #1999")
+  adta hozzá a `scheduleSurfaceVariants`/`scheduleSurfaceDeny` exportokat a fork saját
+  `scripts/self-pace-gate.mjs`-éhez. Ellenőrzés: `grep -n "export function scheduleSurface"
+  scripts/self-pace-gate.mjs` -- mindkettő valódi, nem stub. `db-write-gate.mjs` így a mergelt
+  fán fordul és fut: `npx vitest run src/__tests__/db-write-gate.test.ts` -- 435/435 zöld.
+  A `.claude/settings.json` + `.claude/hooks.metadata.json` be van drótozva (Bash|Write|Edit|
+  MultiEdit|NotebookEdit), 45/45 pár pinnelve (`project-settings-hook-anchor.test.ts`).
+- `scripts/hooks/fleet-freeze-gate.sh` (upstream PreToolUse `*`, KILLSWITCH1022): a 7391f09a
+  REJECT oka az volt, hogy a saját 11-soros killswitch-nek nem volt meg a másik fele
+  (`POST /api/fleet/freeze`/`/api/fleet/unfreeze` dashboard-végpont + UI gomb). EZ IS MEGVAN
+  MOST: `src/web/routes/fleet-freeze.ts` ugyanebben a hullámban landolt, mindkét végponttal
+  (ellenőrzés: `grep -n "fleet/freeze\|fleet/unfreeze" src/web/routes/fleet-freeze.ts`).
+- F-7 (CYBERSEC NO-GO 40559 Fix-Direction, MikroB fix-lista 40564): `db-write-gate.mjs`
+  `GIT_ROOT_READS` szabálya a telepítés gyökerén futó git-parancsokra szűkített olvasó-lista --
+  mérve `store/marveen-land.sh` ellen: a landoló szkript MINDEN git-hívása worktree-ben fut
+  (`-C <worktree>`), nem a gyökéren, tehát a landolás NEM ütközik ezzel a szabállyal. Valódi
+  ütközést találtam máshol: `store/agent-skill-drift-sync.sh`-nak VAN egy gyökér-cwd-s hívása
+  (`git -C "$ROOT" archive HEAD -- "$rel" | tar -x ...`, a skill tartalmát a committolt
+  HEAD-ből olvassa, nem a munkafából), amit az `archive` ige hiánya a listából letiltott volna.
+  Javítás: `archive` felvéve a `GIT_ROOT_READS` halmazba (tisztán olvasó -- sosem ír refet,
+  indexet vagy munkafát, ugyanaz a garancia, mint a halmaz többi tagjáé). A `hash-object`/
+  `commit-tree`/`read-tree`/`write-tree`/`update-index`/`diff-tree` igéket SZÁNDÉKOSAN NEM
+  vettem fel: a `store/` és `scripts/` teljes átnézésével (gyökér-cwd-s `git -C` hívásokra)
+  egyikükre sem találtam valódi hívót, és ezek egy része (write-tree/update-index/commit-tree)
+  objektum-/index-írást is tud végezni, amit egy vak "olvasás" bővítés könnyen elrejthetne --
+  ha egy jövőbeli kártya valódi hívót talál rájuk, azt saját mérés + saját indoklás alapján
+  vegye fel, ne ezt a bejegyzést terjessze ki. Ellenőrzés a bővítés után: `npx vitest run
+  src/__tests__/db-write-gate.test.ts` -- 435/435 zöld (nincs regresszió).
+
+**Ki döntött:** backend2 (merge-folytatás, fix round kártya a9417631, CYBERSEC/CYBERED NO-GO
+40557/40559/40562 utáni kör).
+
+**Hivatkozás:** kártya 7391f09a (eredeti REJECT), kártya a9417631, CYBERSEC NO-GO 40559 (F-7),
+MikroB döntés-komment 40564, upstream commit a328d3b419151f95476a4760c925fd0704255201.
+
+## 2026-11-30 -- Kártya a9417631 fix round: onboarding claude-auth friss-install rés -- MikroB döntés (b), nincs új first-run auth-ajtó
+
+**Döntés:**
+- Upstream commit (#2317, ugyanaz az upstream-hullám) `POST /api/onboarding/claude-auth`-ra
+  rátette a `mayIssueCredentials` kaput, a kódban azzal a feltevéssel, hogy "the first-run
+  wizard runs before [a dashboard login], and is unaffected". Ez a feltevés HAMIS ezen a
+  forkon: a `mayIssueCredentials` (`src/web/routes/auth.ts`) a kártya `49960046` óta
+  session-only, NINCS first-run kivétel (az akkor visszavont mechanizmus pont az volt, hogy a
+  megosztott flotta-token önmagának mintson bejelentkezést egy friss, üres installon). A kettő
+  együtt azt jelentette, hogy egy friss install onboarding-varázslója a Claude token mentésekor
+  mindig 403-at kapott, mert dashboard-felhasználó még nem létezhet, akinek session-je lenne.
+- Két valódi opció volt: (a) adjunk az onboarding-nak saját, first-run-safe auth-utat (pl. "még
+  nincs dashboard-felhasználó" alapú kapu, nem `mayIssueCredentials`), vagy (b) a friss install
+  a dashboard-felhasználót a LOKÁLIS CLI-n keresztül hozza létre ELŐSZÖR, a varázsló csak utána
+  menti a Claude tokent. MikroB döntése (üzenet 26761): **(b)**, nincs új first-run auth-ajtó.
+  Indoklás: a `49960046` szándékosan zárta le a bare-token önfelminősítést; az (a) opció egy
+  szűkebb másolatát nyitná vissza ugyanannak az ajtónak, egy hitelesítés nélküli telepítési
+  ablakban -- és a "még nincs felhasználó" állapot pont az, amin egy támadó versenyezhet egy
+  friss gépen. Egy runbook-lépés egy parancs; egy újranyitott ajtó saját, örök fenyegetés-modellt
+  igényelne.
+- Megerősítve: a lokális CLI break-glass út LÉTEZIK és működik egy friss installon --
+  `npm run dashboard-user -- add <felhasznalonev> [--password-stdin]` (`scripts/dashboard-user.ts:120`,
+  `package.json`-ban bedrótozva), a `src/db.ts` SQLite-ját közvetlenül írja, HTTP-kör nélkül.
+- Végrehajtva: a 403 válasz az onboarding claude-auth végponton KÜLÖN hibakódot kap, ha még
+  nincs dashboard-felhasználó (`first_run_cli_required`, a parancsot névvel megnevezve), nem a
+  generikus `owner_session_required`-ot, ami azt sugallná, hogy "csak jelentkezz be" -- amikor
+  nincs mibe. `src/web/routes/onboarding.ts`: `countDashboardUsers() === 0` esetén
+  `FIRST_RUN_CLI_REQUIRED`, egyébként a meglévő `OWNER_SESSION_REQUIRED`. A hibás, upstreamből
+  átvett kommentet (onboarding.ts:392-399, "the first-run wizard runs before that, and is
+  unaffected") a valós viselkedésre javítottam.
+- `src/__tests__/onboarding-env-single-line.test.ts`: a korábbi kör által "REGRESSION, NOT
+  silently accepted" néven pinnelt két teszt most a SZÁNDÉKOLT viselkedést nevezi meg és
+  ellenőrzi (`first_run_cli_required` kód + a parancsot tartalmazó hibaszöveg), nem egy nyitott
+  hibát ír körül. 11/11 zöld (`npx vitest run src/__tests__/onboarding-env-single-line.test.ts`).
+- README.md telepítési szakasza (a `./install.sh`/`./install-linux.sh` leírás mellett) egy
+  bekezdést kapott: a telepítő a Claude Code bejelentkezést saját CLI-folyamatban intézi, a
+  dashboard onboarding-varázsló Claude-token lépése csak owner session után használható, és egy
+  friss installon a hibaüzenet megnevezi a `npm run dashboard-user -- add` parancsot.
+  USER-MANUAL.md nem létezik ebben a repóban, abban nincs mit frissíteni.
+
+**Ki döntött:** MikroB (üzenet 26761, válasz backend2 26760-as eszkalációjára).
+**Végrehajtotta:** backend2.
+
+**Hivatkozás:** kártya a9417631, kártya 49960046 (eredeti bare-token self-escalation retirement),
+upstream #2317, inter-agent üzenet 26760/26761, `src/fork-upstream/acknowledged-conflicts.ts`.

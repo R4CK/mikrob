@@ -351,7 +351,17 @@ const localPaneCache = new RemoteStatusCache<string | null>(2000)
 // One computed /api/agents/activity answer shared by every open dashboard tab.
 const ACTIVITY_CACHE_TTL_MS = 2000
 let activityCache: { at: number; entries: unknown[] } | null = null
-export function resetAgentsActivityCacheForTests(): void { activityCache = null }
+// Also clears the per-agent run-state/pane caches above (card a9417631 fix round): they are
+// the SAME kind of module-level state, just added later (card 9a2fd3f7) without a test hook --
+// a test that resets only activityCache still saw stale pane/run-state entries carried over
+// from an earlier test in the same file (same keys, same fake-timer T0 making them look fresh).
+export function resetAgentsActivityCacheForTests(): void {
+  activityCache = null
+  remoteRunStateCache.clear()
+  localRunStateCache.clear()
+  remotePaneCache.clear()
+  localPaneCache.clear()
+}
 
 // Resolve an agent's run state through a short-TTL cache -- always, local or
 // remote (card 9a2fd3f7). `isRemote` is passed by the caller (it already read

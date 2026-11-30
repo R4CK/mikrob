@@ -21,7 +21,17 @@ import { json, readBodyOrRefuse } from '../http-helpers.js'
 import { isManagedSettingsReady, getManagedSettingsSudoCommand } from './agents.js'
 import { mayIssueCredentials, OWNER_SESSION_REQUIRED } from './auth.js'
 import { assertEnvEntry } from '../../env.js'
+import { countDashboardUsers } from '../../db.js'
 import type { RouteContext } from './types.js'
+
+// Card a9417631 fix round, MikroB decision (msg 26761, option b): a fresh install has NO
+// dashboard user yet, so OWNER_SESSION_REQUIRED's "log in" message is misleading here -- there is
+// nothing to log into. The real recovery is the local CLI (same break-glass path as
+// CLI_RECOVERY_ONLY in auth.ts): npm run dashboard-user -- add <username>, then log in and retry.
+export const FIRST_RUN_CLI_REQUIRED = {
+  error: 'No dashboard login exists yet, so this cannot be done over HTTP. Create the first user on this machine: npm run dashboard-user -- add <username>. Then log in and retry.',
+  code: 'first_run_cli_required',
+}
 
 const execFileAsync = promisify(execFile)
 
@@ -390,11 +400,14 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // Store a Claude setup-token (OAuth) or API key. The value is NEVER logged or
   // echoed back -- only { ok, verified }. Zero owner/access-config clobber.
   if (path === '/api/onboarding/claude-auth' && method === 'POST') {
-    // It replaces the credential the whole fleet runs on, so the shared
-    // dashboard token alone is not enough once a dashboard login exists
-    // (the first-run wizard runs before that, and is unaffected).
+    // It replaces the credential the whole fleet runs on, so the shared dashboard token alone is
+    // never enough -- including on a fresh install, before any dashboard login exists. Card
+    // 49960046 retired the bootstrap exception that used to let the bare token mint the first
+    // user/credential over HTTP; this fork has no first-run exception for this endpoint either
+    // (MikroB decision, msg 26761, option b, card a9417631). The operator creates the first
+    // dashboard user with the local CLI instead -- see FIRST_RUN_CLI_REQUIRED below.
     if (!mayIssueCredentials(ctx.auth, req)) {
-      json(res, OWNER_SESSION_REQUIRED, 403)
+      json(res, countDashboardUsers() === 0 ? FIRST_RUN_CLI_REQUIRED : OWNER_SESSION_REQUIRED, 403)
       return true
     }
     let body: { token?: string; apiKey?: string } = {}

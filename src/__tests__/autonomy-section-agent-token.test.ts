@@ -56,7 +56,13 @@ describe('ensureAutonomySection: what a 403 on consume means for a sub-agent tok
     setup('consume-sub', true)
     ensureAutonomySection('consume-sub')
     const block = level2(read('consume-sub'))
-    expect(block).toContain(join(tmpRoot, 'agents', 'consume-sub', '.dashboard-token'))
+    // Not a literal token-FILE-PATH reference: buildAutonomyBody's Level 2 recipes go through
+    // agentAuthHeaderPath (a wrapper script that reads the token itself), never a raw `cat
+    // <path>` the agent would run -- the token path is deliberately never spelled out in the
+    // generated text. The presence check below (the 403/for_agent explanatory line) is what
+    // actually distinguishes "this agent has its own token" from "shared token path" here.
+    const authHeaderPath = join(tmpRoot, 'store', 'agent-auth-header.sh')
+    expect(block).toContain(`${authHeaderPath} consume-sub |`)
     const line = block.split('\n').find((l) => l.startsWith('403 (agent-identity-binding)'))
     expect(line, block).toBeDefined()
     expect(line).toContain('for_agent')
@@ -79,7 +85,9 @@ describe('ensureAutonomySection: what a 403 on consume means for a sub-agent tok
     setup('consume-off', true)
     ensureAutonomySection('consume-off')
     const off = level2(read('consume-off'))
-    expect(off).toContain(join(tmpRoot, 'store', '.dashboard-token'))
+    // Same recipe shape as the "on" case (agentAuthHeaderPath, never a raw token-file path) --
+    // what distinguishes "shared token path" here is the ABSENCE of the 403/for_agent line.
+    expect(off).toContain(join(tmpRoot, 'store', 'agent-auth-header.sh'))
     expect(off).not.toContain('403 (agent-identity-binding)')
     tokensOn.value = '1'
     setup('consume-notoken', false)

@@ -43,7 +43,12 @@ const MAIN_TOKEN = 'f'.repeat(64)
 const TOK: Record<string, string> = { [X]: 'a'.repeat(64), [Y]: 'b'.repeat(64) }
 const resolver = (t: string): string | null => Object.entries(TOK).find(([, v]) => v === t)?.[0] ?? null
 const HASH = 'ab'.repeat(32)
-const CAT = 'teszt_inditas'
+// POST /api/approvals/:id/consume (routes/approvals.ts) is the email-send-specific path
+// (consumeEmailSendApproval, db.ts): it never reads body.category, it always matches the row
+// against the literal 'email_send' category -- an arbitrary category fails 'wrong_category'
+// regardless of what the caller sends. Not an identity-binding or grant-binding bug: those
+// checks run before any category logic and are unaffected by which category is used here.
+const CAT = 'email_send'
 
 type Out = { status: number; body: any }
 
@@ -89,9 +94,27 @@ async function routeOnly(method: string, path: string, agent: string, body: unkn
   return out
 }
 
-/** Main agent files a row born approved (the measured shape), optionally granted to a sub-agent. */
+// Card 49960046 (RedHat 17005 X1/X3, src/fork-upstream/acknowledged-conflicts.ts): the fork
+// retired the first-run bootstrap exception that used to let the bare shared token
+// (MAIN_TOKEN here) issue credentials / approve requests by itself. Approving (mayIssueCredentials,
+// routes/auth.ts, CREDENTIAL_MINT_KINDS=['session']) now needs the owner's dashboard SESSION,
+// same as every other mint path -- so the fixtures below that act as "the owner approves this"
+// build a session principal directly, the same pattern approvals-chat-approved.test.ts already
+// uses for the identical reason, rather than going through the gate with a bare bearer token.
+async function ownerCall(method: string, path: string, body: unknown): Promise<Out> {
+  const out: Out = { status: 0, body: null }
+  const req = mkReq('unused', body)
+  const res = mkRes(out)
+  const url = new URL(`http://127.0.0.1${path}`)
+  expect(await tryHandleApprovals({ req, res, path: url.pathname, method, url, auth: { kind: 'session', user: 'owner' } })).toBe(true)
+  return out
+}
+
+/** Main agent files a row born approved (the measured shape), optionally granted to a sub-agent.
+ *  owner_approved_message_id is itself owner-gated (mayIssueCredentials, approvals.ts:522) --
+ *  card 49960046, see the ownerCall comment above. */
 async function mainGrant(forAgent?: string, category = CAT): Promise<string> {
-  const r = await call('POST', '/api/approvals', MAIN_TOKEN, {
+  const r = await ownerCall('POST', '/api/approvals', {
     agent_id: MAIN, category, action_description: 'inditas', content_hash: HASH, owner_approved_message_id: 4711,
     ...(forAgent !== undefined ? { for_agent: forAgent } : {}),
   })
@@ -147,7 +170,7 @@ describe('POST /api/approvals/:id/consume with a sub-agent token', () => {
     const id = own.body.id as string
     // approving is the owner's lane: the sub-agent token cannot, the owner credential can
     expect((await call('PATCH', `/api/approvals/${id}`, TOK[X]!, { status: 'approved', resolved_by: 'owner' })).status).toBe(403)
-    const patch = await call('PATCH', `/api/approvals/${id}`, MAIN_TOKEN, { status: 'approved', resolved_by: 'owner-tg-1' })
+    const patch = await ownerCall('PATCH', `/api/approvals/${id}`, { status: 'approved', resolved_by: 'owner-tg-1' })
     expect(patch.status, JSON.stringify(patch.body)).toBe(200)
     expectNotGranted(await call('POST', `/api/approvals/${id}/consume`, TOK[Y]!, consumeBody()), Y)
     expect(getApproval(id)!.consumed_at).toBeNull()
@@ -159,7 +182,7 @@ describe('POST /api/approvals/:id/consume with a sub-agent token', () => {
     const r = await call('POST', '/api/approvals', MAIN_TOKEN, { agent_id: X, category: CAT, action_description: 'x', content_hash: HASH, for_agent: Y })
     expect(r.status, JSON.stringify(r.body)).toBe(201)
     const id = r.body.id as string
-    expect((await call('PATCH', `/api/approvals/${id}`, MAIN_TOKEN, { status: 'approved', resolved_by: 'owner-tg-2' })).status).toBe(200)
+    expect((await ownerCall('PATCH', `/api/approvals/${id}`, { status: 'approved', resolved_by: 'owner-tg-2' })).status).toBe(200)
     expectNotGranted(await call('POST', `/api/approvals/${id}/consume`, TOK[X]!, consumeBody()), X)
     expect((await call('POST', `/api/approvals/${id}/consume`, TOK[Y]!, consumeBody())).status).toBe(200)
   })
@@ -177,10 +200,16 @@ describe('POST /api/approvals/:id/consume with a sub-agent token', () => {
     expect(main.body).toEqual({ ok: false, reason: 'not_found' })
   })
 
-  it('the consume semantics are unchanged for the grantee: wrong category / wrong hash are 409 and leave the row usable', async () => {
+  it('the consume semantics are unchanged for the grantee: a mismatched row category and wrong hash are 409 and leave the row usable', async () => {
     const id = await mainGrant(X)
-    const wrongCat = await call('POST', `/api/approvals/${id}/consume`, TOK[X]!, { ...consumeBody(), category: 'masik_kategoria' })
+    // /consume never reads body.category (routes/approvals.ts -> consumeEmailSendApproval,
+    // db.ts: hardcoded to 'email_send'), so wrong_category reflects the ROW's own category,
+    // never whatever the client sends here -- exercise it with a row whose real category is
+    // not 'email_send'.
+    const mismatched = await mainGrant(X, 'nem_email_kategoria')
+    const wrongCat = await call('POST', `/api/approvals/${mismatched}/consume`, TOK[X]!, consumeBody())
     expect([wrongCat.status, wrongCat.body.reason]).toEqual([409, 'wrong_category'])
+    expect(getApproval(mismatched)!.consumed_at).toBeNull()
     const wrongHash = await call('POST', `/api/approvals/${id}/consume`, TOK[X]!, { ...consumeBody(), content_hash: 'cd'.repeat(32) })
     expect([wrongHash.status, wrongHash.body.reason]).toEqual([409, 'hash_mismatch'])
     expect(getApproval(id)!.consumed_at).toBeNull()
@@ -312,7 +341,7 @@ describe('the documented way out of a refused consume works end to end', () => {
   it('for_agent cannot be added to an existing row: a PATCH carrying it leaves the grant unset', async () => {
     const filed = await call('POST', '/api/approvals', MAIN_TOKEN, { agent_id: MAIN, category: CAT, action_description: 'x', content_hash: HASH })
     const id = filed.body.id as string
-    const r = await call('PATCH', `/api/approvals/${id}`, MAIN_TOKEN, { status: 'approved', resolved_by: 'owner', for_agent: X })
+    const r = await ownerCall('PATCH', `/api/approvals/${id}`, { status: 'approved', resolved_by: 'owner', for_agent: X })
     expect(r.status, JSON.stringify(r.body)).toBe(200)
     expect(getApproval(id)!.for_agent).toBeNull()
     expectNotGranted(await call('POST', `/api/approvals/${id}/consume`, TOK[X]!, consumeBody()), X)
@@ -328,7 +357,7 @@ describe('the documented way out of a refused consume works end to end', () => {
     expect(filed.body.for_agent).toBe(X)
     const id = filed.body.id as string
     expect((await call('POST', `/api/approvals/${id}/consume`, TOK[X]!, consumeBody())).status).toBe(409) // not approved yet
-    expect((await call('PATCH', `/api/approvals/${id}`, MAIN_TOKEN, { status: 'approved', resolved_by: 'owner-dashboard' })).status).toBe(200)
+    expect((await ownerCall('PATCH', `/api/approvals/${id}`, { status: 'approved', resolved_by: 'owner-dashboard' })).status).toBe(200)
     expect((await call('POST', `/api/approvals/${id}/consume`, TOK[X]!, consumeBody())).status).toBe(200)
   })
 

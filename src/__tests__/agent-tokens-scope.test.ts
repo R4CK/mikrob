@@ -149,11 +149,15 @@ describe('isScheduleWrite / agentScopeDenial (pure policy)', () => {
     expect(d?.body.error).toBe(`only the main agent writes schedules; send the request to ${MAIN_AGENT_ID} via /api/messages`)
     expect(agentScopeDenial({ kind: 'token', agent: AGENT, tokenAgent: AGENT }, '/api/schedules', 'GET', MAIN_AGENT_ID)).toBeNull()
   })
-  it('a sub-agent token is never the owner: mayIssueCredentials is false for it, unchanged for the shared token', () => {
-    // no dashboard user exists yet in this DB, so the bare shared token IS the owner credential
+  // Card 49960046 (RedHat 17005 X1/X3, src/fork-upstream/acknowledged-conflicts.ts): the fork
+  // retired the first-run/bootstrap exception that would make a bare TOKEN-kind auth the owner
+  // before any dashboard user exists -- mayIssueCredentials is session-only
+  // (CREDENTIAL_MINT_KINDS, routes/auth.ts), no exceptions, with or without a dashboard user.
+  // A sub-agent token is additionally never the owner either way (tokenAgent set or not).
+  it('no token is ever the owner, with or without a dashboard user: mayIssueCredentials is session-only', () => {
     expect(listDashboardUsers()).toHaveLength(0)
-    expect(mayIssueCredentials({ kind: 'token' })).toBe(true)
-    expect(mayIssueCredentials({ kind: 'token', agent: AGENT })).toBe(true)
+    expect(mayIssueCredentials({ kind: 'token' })).toBe(false)
+    expect(mayIssueCredentials({ kind: 'token', agent: AGENT })).toBe(false)
     expect(mayIssueCredentials({ kind: 'token', agent: AGENT, tokenAgent: AGENT })).toBe(false)
   })
 })
@@ -567,16 +571,18 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     const m = await call('POST', '/api/messages', agentTok, { from: AGENT, to: MAIN_AGENT_ID, content: 'agent token teszt' })
     expect(m.status, JSON.stringify(m.json)).toBe(200)
     expect(typeof m.json.id).toBe('number')
-    const k = await call('POST', '/api/kanban', agentTok, { title: 'agent token teszt-kartya' })
+    const k = await call('POST', '/api/kanban', agentTok, { title: '[marveen] agent token teszt-kartya' })
     expect(k.status, JSON.stringify(k.json)).toBe(200)
     expect(k.json.ok).toBe(true)
   })
 
-  // Runs BEFORE the dashboard-user creation below (the last bypass case): with no
-  // login yet, the bare main token is the owner credential (mayIssueCredentials),
-  // so the main lane still creates a born-approved row, and the agent token is
-  // still refused by the binding.
-  it('approvals: before any dashboard user exists, the main token creates a born-approved row; the agent token cannot', async () => {
+  // Card 49960046 (RedHat 17005 X1/X3, see src/fork-upstream/acknowledged-conflicts.ts): the
+  // fork retired the first-run/bootstrap exception that let the bare shared token mint or
+  // approve before any dashboard user existed -- the shared bearer could otherwise mint itself
+  // a session and self-escalate (chain 68254bd7/9655494c). There is no "before any dashboard
+  // user exists" carve-out any more: the main token is refused by mayIssueCredentials the same
+  // as after a login exists, and the agent token is refused by the identity binding either way.
+  it('approvals: with no dashboard user yet, neither the agent nor the bare main token can create a born-approved row', async () => {
     expect(listDashboardUsers()).toHaveLength(0)
     const hash = 'b'.repeat(64)
     const agent = await call('POST', '/api/approvals', agentTok, {
@@ -587,26 +593,28 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     const main = await call('POST', '/api/approvals', MAIN_TOKEN, {
       agent_id: MAIN_AGENT_ID, category: 'email_send', action_description: 'x', content_hash: hash, owner_approved_message_id: 3,
     })
-    expect(main.status, JSON.stringify(main.json)).toBe(201)
-    expect(main.json.status).toBe('approved')
+    expect(main.status, JSON.stringify(main.json)).toBe(403)
+    expect(main.json.code).toBe('owner_session_required')
   })
 
-  // The denylist draft's bypasses. Each must be 403 'agent-token-scope' for a
-  // sub-agent token AND still reach its handler with the main token (the
-  // main-token calls use bodies that stop at the handler's own validation, or
-  // write only the in-memory DB).
+  // The denylist draft's bypasses. Each must be 403 'agent-token-scope' for a sub-agent token.
+  // For the main token: 'terminal-input toggle' has no credential-mint gate in front of it, so
+  // it reaches the handler's own body validation (400 on an empty body). The other three are
+  // credential-mint paths (device-key minting, bridge-enroll, dashboard-user creation) or the
+  // separately fail-closed fleet-import apply=true -- card 49960046 retired the bootstrap
+  // exception that used to let the bare shared token through these before any dashboard user
+  // existed (see the test right above), so the main token is refused here too, same as the
+  // agent token, just by a different rule (FORBIDDEN_KIND/forbidden_credential/the fleet-import
+  // fail-closed message, never 'agent-token-scope').
   const bypasses: Array<{ what: string; method: string; path: string; agentBody: unknown; mainBody: unknown; mainStatus: number }> = [
     { what: 'fleet import writes the schedule store', method: 'POST', path: '/api/fleet/import?apply=true',
       agentBody: { schemaVersion: 1, agents: [], scheduledTasks: [{ dirName: 'letezo', skillMd: 'x', config: {} }] },
-      mainBody: {}, mainStatus: 400 },
-    { what: 'device-key minting', method: 'POST', path: '/api/auth/device-keys', agentBody: { name: 'lopott-kulcs' }, mainBody: { name: 'fo-kulcs' }, mainStatus: 201 },
-    { what: 'bridge enrollment (mints a key)', method: 'POST', path: '/api/security/bridge-enroll', agentBody: { key_line: 'ssh-ed25519 AAAA x', name: 'lopott' }, mainBody: {}, mainStatus: 400 },
+      mainBody: {}, mainStatus: 403 },
+    { what: 'device-key minting', method: 'POST', path: '/api/auth/device-keys', agentBody: { name: 'lopott-kulcs' }, mainBody: { name: 'fo-kulcs' }, mainStatus: 403 },
+    { what: 'bridge enrollment (mints a key)', method: 'POST', path: '/api/security/bridge-enroll', agentBody: { key_line: 'ssh-ed25519 AAAA x', name: 'lopott' }, mainBody: {}, mainStatus: 403 },
     { what: 'terminal-input toggle', method: 'POST', path: '/api/terminal-input', agentBody: { enabled: true }, mainBody: {}, mainStatus: 400 },
-    // LAST on purpose: once a dashboard user exists, the bare main token no
-    // longer issues credentials or approves, so every main-token call above
-    // runs while there is still no login.
     { what: 'dashboard user creation', method: 'POST', path: '/api/auth/users',
-      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026' }, mainStatus: 201 },
+      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026' }, mainStatus: 403 },
   ]
 
   for (const b of bypasses) {
@@ -622,14 +630,17 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     })
   }
 
-  it('the refused agent calls minted nothing: only the main-token device key and user exist', async () => {
+  // Card 49960046: neither caller's device-key/user-creation calls above reached a handler --
+  // the main token is refused by FORBIDDEN_KIND the same as the agent token, just by a
+  // different rule -- so NEITHER 'fo-kulcs' nor 'fo-felhasznalo' exist either.
+  it('the refused agent AND the refused main-token calls minted nothing', async () => {
     const keys = await call('GET', '/api/auth/device-keys', MAIN_TOKEN)
     expect(keys.status).toBe(200)
     const names = (keys.json.keys as Array<{ name: string }>).map((k) => k.name)
-    expect(names).toContain('fo-kulcs')
+    expect(names).not.toContain('fo-kulcs')
     expect(names).not.toContain('lopott-kulcs')
     const unames = listDashboardUsers().map((u) => u.username)
-    expect(unames).toContain('fo-felhasznalo')
+    expect(unames).not.toContain('fo-felhasznalo')
     expect(unames).not.toContain('lopott')
     expect(existsSync(join(SCHEDULED_TASKS_DIR, 'letezo', 'task-config.json'))).toBe(true)
     expect(readFileSync(join(SCHEDULED_TASKS_DIR, 'letezo', 'SKILL.md'), 'utf-8')).not.toBe('x')
@@ -879,7 +890,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
   })
 
   it('kanban: release force is the operator lane; claim/release/move/comment identities are the caller; the main token unchanged', async () => {
-    const card = await call('POST', '/api/kanban', MAIN_TOKEN, { title: 'binding kartya' })
+    const card = await call('POST', '/api/kanban', MAIN_TOKEN, { title: '[marveen] binding kartya' })
     const id = String(card.json.id)
     expectBinding403(await call('POST', `/api/kanban/${id}/claim`, agentTok, { agent: MAIN_AGENT_ID }), 'claim as main')
     expect((await call('POST', `/api/kanban/${id}/claim`, agentTok, { agent: AGENT })).status).toBe(200)

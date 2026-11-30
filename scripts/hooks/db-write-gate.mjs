@@ -256,9 +256,17 @@ function writesIntoCwd(words, name) {
 const GIT_WORD_RX = /(?:^|[\s;&|(/`"'])git(?=\s|$)/
 const GIT_ENV_RX = /(?:^|[\s;&|(])(?:export\s+|env\s+)?GIT_(?:CONFIG\w*|DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|SSH_COMMAND|SSH|EXEC_PATH|TEMPLATE_DIR|ALTERNATE_OBJECT_DIRECTORIES)=/
 const GIT_PROTECTED_KEY_RX = /^(?:remote\..+\.(?:url|pushurl|fetch|pushurl)|core\.hookspath|include\.path|includeif\..+|url\..+\.(?:insteadof|pushinsteadof))$/i
+// 'archive' added (card a9417631, F-7): store/agent-skill-drift-sync.sh's _copy_skill_from_git_head
+// runs `git -C "$ROOT" archive HEAD -- "$rel" | tar -x ...` against the INSTALL ROOT to read a
+// skill's committed shape, not the working tree -- measured as the one real root-cwd caller of a
+// git read verb missing here (grepped store/ + scripts/ for every GIT_ROOT_READS-adjacent verb
+// against a root-pointed -C; no other caller found for hash-object/commit-tree/read-tree/
+// write-tree/update-index/diff-tree, so those stay OUT of this set -- 'archive' only exports a
+// tree, it can never write a ref, the index or the working tree, same read-only guarantee as
+// every other name already in this set.
 const GIT_ROOT_READS = new Set([...['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'],
   'rev-list', 'merge-base', 'describe', 'shortlog', 'for-each-ref', 'show-ref', 'name-rev', 'check-ignore', 'count-objects',
-  'ls-remote', 'cherry', 'whatchanged', 'version', 'help'])
+  'ls-remote', 'cherry', 'whatchanged', 'version', 'help', 'archive'])
 const GIT_FETCH_FLAGS = new Set(['-q', '--quiet', '--prune', '-p'])
 
 // The git words of a segment: the words after any leading assignments and `env`, or null when it is not git.

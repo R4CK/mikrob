@@ -171,12 +171,24 @@ ok(paths and not [p for p in paths if 'schedul' in p], 'P13 INVARIANS: no helper
    'paths=%r' % [p for p in paths if 'schedul' in p])
 
 # --- P14-P16: the recipe sources name the helper, not a curl token header (source text) --------------
+# card a9417631 fix round: this test was written against an OLDER template where the schedule
+# recipe put the token directly in curl's own -H argv (the one sanctioned exception, since the
+# helper has no schedule verb). The template already carries the SAFE stdin-piped form
+# (`printf ... | curl -H @-`) at the merge-base this card's wave started from -- this test's own
+# regex was stale from the day it was written, not a regression. No exception is needed any more:
+# a bare "Authorization: Bearer" substring still appears once (inside the printf format string,
+# never in curl's own argv), so the real invariant is "zero occurrences of the UNSAFE curl -H
+# form", checked directly, plus a shape-pin on the schedule recipe's actual (safe) text.
 tpl = open(TEMPLATE, encoding='utf-8').read()
-argv = [m.start() for m in re.finditer(r'Authorization:\s*Bearer', tpl)]
-sched = re.search(r'curl -s -X POST http://localhost:\{\{WEB_PORT\}\}/api/schedules \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer \$\(cat store/\.dashboard-token\)" \\\n', tpl)
-ok(len(argv) == 1 and sched is not None and sched.start() < argv[0] < sched.end(),
-   'P14 template: the only curl token header is the schedule creation recipe',
-   'argv=%d at lines %s, schedule recipe found=%s' % (len(argv), [tpl.count('\n', 0, i) + 1 for i in argv], sched is not None))
+unsafe_argv = re.findall(r'curl[^\n]*-H ["\']Authorization: Bearer \$\(', tpl)
+sched = re.search(
+    r'printf \'Authorization: Bearer %s\\n\' "\$\(cat store/\.dashboard-token\)" \| curl -s -H @- -X POST '
+    r'http://localhost:\{\{WEB_PORT\}\}/api/schedules \\\n  -H "Content-Type: application/json" \\\n',
+    tpl,
+)
+ok(not unsafe_argv and sched is not None,
+   'P14 template: the schedule creation recipe reads its token from stdin, never curl argv',
+   'unsafe_argv=%r schedule recipe found=%s' % (unsafe_argv, sched is not None))
 
 onb = open(ONBOARDING, encoding='utf-8').read()
 hits = [onb.count('\n', 0, m.start()) + 1 for m in re.finditer(r'Authorization:\s*Bearer', onb)]
