@@ -37832,3 +37832,48 @@ le van írva.
 válaszul); fullstack (gyökér-ok + javítás + teszt).
 **Hivatkozás:** kártya 4d923262; CYBERSEC NO-GO 40641 (cybersec2) + 40648 (cybersec); QA FAIL
 40643; CYBERED NO-GO 40644; MikroB Fix-Direction 40646.
+
+## 2026-11-30 -- Kártya 4d923262: egress-allowlist OS-lock round 3 (last), a reader-race és a switch-env bypass zárása
+
+**Mit döntöttünk:** CYBERED NO-GO 40728 a 2da872e74 shán három blokkolót talált a korábban
+gate-elt OS-lock fölötti reader-rétegben: (B-1, HIGH) minden reader (egress-gate.mjs,
+egress-allowlist-trust.ts + az agent-scaffold.ts/egress-allowlist-baseline.ts hívói,
+yt_ingest_lib.py) külön syscallal ellenőrizte a bizalmat (lstat az útvonalon), majd külön
+syscallal olvasta be a tartalmat (reopen ugyanazon útvonalon) -- a két lépés között egy
+directory-exchange race (renameat2 RENAME_EXCHANGE) ~41%-ban engedte át az ügynök saját
+másolatát CYBERED 50000-hívásos mérésén. (B-2, MEDIUM) a switch-útvonal
+process.env.EGRESS_LOCK_SWITCH_PATH-ot olvasott minden readerben, így egy ügynök egy nem
+létező útvonalra állítva a zárat "nem aktívnak" hazudtatta, anélkül, hogy a két zárolt inode-ot
+érintette volna. (B-3, MEDIUM) 9 mutáns élte túl a korábbi selftesteket (symlink-elutasítás csak
+status-ra, nem lock/unlock-ra; az idempotencia pre-clear lépés QA FAIL 40643 hibája; a
+switch-sorrend csak jelenlétre, nem pozícióra pinnelve; a self/dir-tulajdon-elutasítás üzenete
+álcázva a helper-ellenőrzés hasonló szövege mögött; a hook saját bizalmi kapuja valódi symlink
+nélkül pinnelve; a baseline.ts két belső history-ellenőrzése egyáltalán nem pinnelve; a bash
+selftest sosem futott semmilyen suite-ból).
+
+Fix: minden tartalom-olvasás egyetlen, O_NOFOLLOW-val nyitott fájlleíróra épül (nyitás, fstat az
+fd-n, olvasás ugyanarról az fd-ről) -- egy útvonal-csere a nyitás UTÁN sem tudja átirányítani a
+fstat-ot vagy az olvasást, mert mindkettő az fd mögötti inode-ra hat, definíció szerint. A
+switch-útvonal mostantól KONSTANS minden production hívási úton; a szabad `switchPath` paraméter
+csak teszt-célú, nem env-alapú becsatornázás. A 9 mutánst mind pinneltük és élőben mutáció-
+teszteltük (eltávolítva -> piros, visszaállítva -> zöld). A fd-helper (B-4, LOW, de megcsináltuk)
+most megköveteli a célpont várt jelenlegi tulajdonosát mutálás előtt, és elutasít egy
+több-hardlinkes célpontot.
+
+**Miért:** MikroB döntése (komment 40729): ez az UTOLSÓ kör ezen a kártyán -- egy új blokkoló
+leletet a kód dormant landolása és a dokumentált reziduál követett volna, nem egy 4. kör.
+
+**Alternatívák, amiket elvetettünk:** a switch-útvonalat env-ből hagyni konfigurálhatónak egy
+"csak teszt" kommenttel -- ez pontosan a B-2 lelet, a kommentre senki nem hagyatkozhat egy
+ügynök-fenyegetési modellben. A directory-level symlink-csere elleni védelmet csak a
+history-dir szintjén hagyni (leaf-fájl szintű fd-ellenőrzés nélkül) -- a leaf-szintű ellenőrzés a
+tényleges, bizonyított zárás, a dir-szintű réteg csak kiegészítő védelem.
+
+**Mit mértünk:** 594 vitest teszt (11 fájl) + 27 bash selftest-eset + 9 új python fd-selftest-eset
++ 21 python yt-ingest-eset + `npx tsc --noEmit` zöld, mind a fix shán, mind egy valós
+origin/develop-merge-en (3f136098e). A 9 mutánst élőben eltávolítva mindegyik a megfelelő tesztet
+pirosra fordította, majd visszaállítva zöldre.
+
+**Ki döntött:** MikroB (kötelező Fix-Direction, komment 40729, 2026-11-30, a CYBERED NO-GO 40728
+leletére válaszul); fullstack (fd-alapú javítás + mutáció-tesztelt pinnelés).
+**Hivatkozás:** kártya 4d923262; CYBERED NO-GO 40728; MikroB Fix-Direction 40729; REVIEW 40748.
