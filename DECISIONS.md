@@ -37670,3 +37670,142 @@ gate-sha-val -- nincs forráskód-változás, csak teszt.
 **Hivatkozás:** kártya 5b180589; CYBERSEC GO 40129 + CYBERED GO 40056 (Gate-SHA
 `fc8c01b9013ab408c36792c6d635a152b6479e10`, kártya c9404974); F8 cutover kártya 4465c76c;
 `src/__tests__/card-landings-route.test.ts`.
+
+## 2026-11-29 -- Kártya 133a9ec2: LLM route nézet + egyesített "Call log and cost" oldal (3-4. tétel, f1e33cfb felbontás)
+
+A `f1e33cfb` LLM-oldal átrendezés 3-5. tétele (R1 utáni rész, backend: `954a6a93`, `/api/llm/chain`):
+az 5. tétel (overview "LLM today" csempe a lánc-számokra váltva + LOCAL/ONLINE szám az
+aggresszivitás-csúszka mellett) egy korábbi sessionben már elkészült. Ebben a kártyában a 3. és
+4. tétel:
+
+1. Új **"LLM route"** nézet (`web/app-llm-route.js` + `#llmRoutePage` markup): lépésenkénti (local
+   -> FreeLLM -> online) hívásszám és hiba-ok tábla, routing-okok tábla, Draft-Review verdikt
+   összesítő, becsült lánc-költség sor -- minden a `GET /api/llm/chain` válaszból, 24h/7d
+   ablakváltóval és teszt-forgalom be/ki kapcsolóval.
+2. Az **"LLM Ledger"** (hívásnapló) és a korábbi önálló **"Token Monitor"** oldal **egyesítve**:
+   `#llmLedgerPage` most kettő fület hordoz (`#llmLedgerTabNav`, "Call log" / "Cost"), a Cost fül a
+   régi tokenUsage tartalmat (`#tokenUsagePage` canvas-ait) jeleníti meg, lazy-load-olva (csak
+   akkor hívja a `loadTokenUsage()`/`loadLlmLedgerCostEstimate()`-t, amikor a felhasználó a Cost
+   fülre kattint). A régi `tokenUsage` route/hash deep-link megmaradt, de most a Call log oldalra
+   navigál és automatikusan a Cost fülre vált -- nincs törött link.
+   - **Hiba, amit a tesztelés közben találtam és javítottam:** a Cost fül canvas-ai nulla
+     szélességgel renderelődtek, amikor a fül `hidden`-ről `visible`-re váltott, mert a
+     Chart.js-híváshoz a canvas DOM-szélessége a váltás PILLANATÁBAN 0 volt (még `display:none`
+     alatt mérve). Javítás: a canvas-rajzolást a fülváltás callback-jébe tettem, nem a lap-betöltés
+     elejére.
+   - **Másik hiba:** a mock-alapú tesztben a `tokenUsage` API válasz `.sort()`-ot hívott egy plain
+     objektumon, amit a mock `{}` alakja nem tűrt (a valódi backend mindig tömböt ad ezeken a
+     végpontokon) -- a mock alakját igazítottam a valódi kontraktushoz, nem a kódot a mockhoz.
+
+**Minden szám forrása megnevezve:** a kártya "Kész, ha:" pontja szerint minden szám a `/api/llm/chain`
+válasz `source` mezőjét jeleníti meg a tábla fejlécében vagy tooltipjében (pl. `llm_ledger`,
+`card_build_route_log`, `token_usage`, `config`) -- nincs demo-adat, nincs kitalált szám.
+
+**Valós-forgalom szűrés és becslés-jelölés:** a Call log és a költség-sor alapértelmezésben
+KIZÁRJA a teszt-forgalmat (a chain endpoint `testTrafficIncluded:false` paraméterrel hívva), és
+minden költség-szám `(estimate)`/`(becslés)` jelzést kap a szövegben, mivel a tényleges USD-érték
+a `token_usage` tábla token-számából származtatott becslés, nem mért tényleges számla.
+
+**44px touch target + reszponzivitás:** a `#llmRouteWindow24h`/`#llmRouteWindow7d`/
+`#llmRouteRefreshBtn` gombok és a `#llmLedgerTabNav` fülgombok a megosztott `.btn-compact`/`.tab-btn`
+osztályt öröklik, amelyek padding-je önmagában NEM garantál 44px-et minden töréspontnál -- ezért egy
+szűk hatókörű (`.llm-ledger-toolbar .btn-compact`, `#llmLedgerTabNav .tab-btn`) `min-height: 44px`
+szabályt adtam hozzá a megosztott osztályok módosítása helyett (blast-radius elv). A
+`llmRouteIncludeTest` checkbox esetén a tényleges koppintható terület a becsomagoló `<label>`,
+nem a nyers `<input>` -- a labelre tettem a `min-height:44px`-et, és egy Playwright-teszt méri
+375px szélességben (`tests/browser/llmroute133a9ec2.spec.ts`, "rule 13: 44px touch targets at
+phone width" leírás, 2 teszt) mind a négy `llmRoute` vezérlőt és mindkét `llmLedger` fület --
+mind a 2 teszt zöld.
+
+**i18n-paritás:** a `lang-overlay-pilot-zero-drift.test.ts` (base+overlay split pontos
+reprodukcióját pinneli egy fagyasztott snapshot-hoz) elsőre elbukott, mert a snapshot
+(`src/__tests__/fixtures/lang-overlay-pilot-snapshot-{hu,en}.json`) nem tartalmazta az új
+`llmRoute.*`/`llmLedger.tab.*`/`llmLedger.cost_estimate` kulcsokat, és a `nav.llmLedger`/
+`llmLedger.title`/`llmLedger.subtitle` kulcsok értéke szándékosan megváltozott (az oldal
+átnevezése miatt, "Hívásnapló" -> "Hívásnapló és költség"). A snapshot fájlokat frissítettem a
+tényleges, landolt kulcsokra és értékekre -- ez a teszt pontosan ezt a karbantartást várja el
+minden legit i18n-bővítésnél, nem egy örök-fagyasztást.
+
+**Mérés:** `tests/browser/llmroute133a9ec2.spec.ts` 10/10 zöld (3 LLM route + 5 Call log/cost +
+2 touch-target teszt). `npm run browser-verify` teljes suite: 11 zöld, 8 bukás -- ugyanaz a
+korábban (más kártyán) mért, ettől a változástól független alapvonal (`bridgehu813.spec.ts` x2,
+`devkeymint1022.spec.ts` x2, `killswitch1022.spec.ts` x2, `setuptokenwiz-owner.spec.ts` x2). `npm
+test` (vitest, teljes repo): 1516 fájlból 14 bukott, 53978 tesztből 21 bukott -- az i18n-snapshot
+javítás UTÁN futtatva ebből 0 a 133a9ec2-höz köthető; a 21 bukásból egy sem nevezi meg az
+`llm-chain`/`llm-route`/`llmLedger`/`tokenUsage` fájlokat, a maradék fleet-infra/CI-környezeti
+flake (hamis tmux-bináris, worker-timeout, lint-ratchet scratch, memory-lookup-nudge
+token-számláló stb.), amiket nem ez a kártya okozott.
+
+**Ki döntött:** fron-ted (implementáció + önteszt), gate: QA (kártya `Gate: QA`).
+**Hivatkozás:** kártya 133a9ec2 (szülő `f1e33cfb`, Pair-BE 954a6a93); `web/app-llm-route.js`,
+`web/app-page-switch.js`, `web/app-llm-chain.js`, `web/index.html`,
+`tests/browser/llmroute133a9ec2.spec.ts`.
+
+## 2026-11-29 -- Kártya 133a9ec2 fix-kör: QA2 FAIL 40421 (fork-overlay duplikáció) javítva
+
+QA2 FAIL (komment 40421, Gate-SHA `e2e708b76`) azt találta, hogy a kártya `c065325a7` lineage-e
+(2026-11-23-i branch, item 5) egy ELAVULT `a334670a1`-előtti pontból ágazott el -- régebbi, mint a
+`2d70d936d` (kártya `ee132dfc`, "fork-overlay pilot item 2") split-commit, ami a `providers.*`/
+`localLlm.*` i18n-kulcsokat kiszervezte `en.js`/`hu.js`-ből `fork-en.js`/`fork-hu.js`-be (hogy a
+bázis lang-fájlok tiszták maradjanak az upstream mergehez). A `6f945c73f` merge-commit ezt a régi,
+osztatlan tartalmat 3-way merge-ként ÚJ tartalomnak látta, és szó szerint visszahozta `en.js`/
+`hu.js`-be (354 kulcs duplikálva a `fork-*`-tal).
+
+**Saját vizsgálat, QA2-n túlmenően:** QA2 csak az első (`providers.*`/`localLlm.*`, 608-968. sor)
+blokkot nevezte meg. Teljes `git diff --stat a334670a1` átvizsgálással találtam egy MÁSODIK,
+ugyanabból az elavult merge-ből eredő duplikált blokkot (`overview.llmToday.*` egy része,
+`overview.spectrum.*`, `overview.cost.*`, `overview.gemini.*`/`geminiCalls.*`, `llmMon.*`,
+`overview.llmDist.*` -- további 150 kulcs), amit a `lang-overlay-pilot-zero-drift.test.ts` NEM vett
+észre (a teszt csak a MERGELT végeredményt nézi a fagyott snapshot ellen, és mivel a duplikált
+tartalom byte-azonos az eredeti `fork-*` értékekkel, az `Object.assign`-overlay ugyanazt az értéket
+írja felül -- a teszt saját dokumentáció-megjegyzése túlígéri a lefedettséget ebben a konkrét
+esetben).
+
+**Javítás (Fix-Direction szerint):** mind a két blokkot kivettem `en.js`/`hu.js`-ből. Két kulcs
+VALÓDI ÚJ tartalom volt ebben a tartományban, nem duplikátum: `localLlm.offload.chain_summary` (az
+5. tétel saját kulcsa) és a `llmRoute.*`/`llmLedger.cost_estimate`/`overview.llmToday.chain_calls`
+csoport (ez a kártya 3. tételének saját kulcsai) -- ezeket a `providers.*`/`localLlm.*`/
+`overview.llmToday.*` testvér-kulcsaikkal KONZISZTENSEN `fork-en.js`/`fork-hu.js`-be helyeztem át
+(nem a bázis `en.js`/`hu.js`-be, ahova eredetileg -- a build eredeti elhelyezési hibája volt, nem
+csak a merge okozta: a `nav.llmLedger`/`llmLedger.title`/`llmLedger.tab.*` testvér-kulcsok már
+helyesen `fork-*`-ban voltak).
+
+**Mérés (saját ellenőrzés, 32 átfedő kulcs maradt `en.js`/`fork-en.js` között, de ezek MIND
+bizonyítottan a `a334670a1` bázison is megvoltak -- `git show a334670a1:web/lang/en.js` vs
+`fork-en.js` kulcshalmaz-metszet, 32, pontosan egyező lista -- tehát a kártyától független,
+előzetes állapot, nem ebben a körben javítandó). A javítás utáni `git diff --stat a334670a1` a
+`en.js`/`hu.js`-re NULLA (0 insertions/0 deletions), `fork-en.js`/`fork-hu.js`-re +34/-6 mindkettőn.
+
+Tesztek (sha-ra még nem commitolt munkafa, a tényleges Gate-SHA a következő commité): saját cwd-ből
+futtatva (nem `--root`, az ENOENT-eket az okozta) `lang-overlay-pilot-zero-drift.test.ts` +
+`fork-upstream-drift-check.test.ts` + `fork-upstream-conflict-guard.test.ts` + `lang-parity.test.ts`
++ `llm-chain-module.test.ts` + `bridge-pairing-i18n.test.ts` + `brand-completeness.test.ts` +
+`freellm-error-section-visibility.test.ts`: 8 fájl, 129/129 zöld. `npx tsc --noEmit -p .`: tiszta.
+`tests/browser/llmroute133a9ec2.spec.ts` (Playwright, saját statikus harness): 10/10 zöld.
+
+**Ki döntött:** fron-ted (fix-kör a QA2 FAIL 40421 alapján + saját kiterjesztett vizsgálat).
+**Hivatkozás:** kártya 133a9ec2; QA2 FAIL komment 40421; kártya `ee132dfc` (fork-overlay split,
+az eredeti architektúra-döntés, amit ez a regresszió megsértett); `web/lang/en.js`,
+`web/lang/hu.js`, `web/lang/fork-en.js`, `web/lang/fork-hu.js`.
+
+## 2026-11-29 -- Kártya 133a9ec2: land-merge NO-GO javítva, hiányzó escapeHtml a llmRouteFmt() egy hívásán
+
+A QA+QA2 PASS után a `marveen-land.sh` landolás a `src/__tests__/app-js-html-sinks.test.ts`
+tesztben piros volt az `origin/develop`-pal való merge-en (MikroB komment, fleet-test log
+`20261129T182627Z-22662-failure.log`): `llmRouteFmt::return::Number(n).toLocaleString()` el
+nem kerülő (nem escape-elt, nem allowlistelt) HTML-interpolációként jelent meg.
+
+**Ok:** `web/app-llm-route.js`-ben a `llmRouteFmt()` 7 hívási helye közül 6 `escapeHtml(...)`-be
+van csomagolva, de a `llmRouteRenderStages()` `reasonsText` ága (53. sor) nem:
+`reasons.map((r) => \`\${escapeHtml(r.reason)} (\${llmRouteFmt(r.count)})\`).join(', ')`.
+
+**Javítás (Fix-Direction szerint, escape -- nem allowlist):** a hiányzó hívás is
+`escapeHtml(...)`-be került, a többi hívási hellyel konzisztensen.
+
+**Mérés:** `npx vitest run src/__tests__/app-js-html-sinks.test.ts` a kártya-ágon (sha
+`9fc3fcd0f`): 978/978 zöld. A TÉNYLEGES `origin/develop` (bázis `6c6cd0503`) + `card/133a9ec2`
+merge-en (különálló, eldobott worktree, `DECISIONS.md` ütközés union-feloldva):
+`app-js-html-sinks.test.ts` + `lang-overlay-pilot-zero-drift.test.ts`: 984/984 zöld.
+
+**Ki döntött:** fron-ted (fix-kör MikroB Fix-Direction-je alapján).
+**Hivatkozás:** kártya 133a9ec2; MikroB kártya-komment (land-merge NO-GO); `web/app-llm-route.js`.

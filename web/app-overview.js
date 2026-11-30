@@ -263,7 +263,23 @@ async function loadLlmTodayTile() {
         : '—'
       gpuEl.textContent = t('overview.llmToday.gpu_line', { label, util, vram })
     }
-    callsEl.textContent = t('overview.llmToday.calls_today', { n: usage.today || 0 })
+    // Card 133a9ec2, item 5: once /api/llm/chain (954a6a93) is live, this tile shows the chain's
+    // LOCAL/ONLINE split instead of the local-only count -- the same real backend data, just the
+    // richer number. Falls back to the existing local-only line (still real data, not a demo
+    // fallback) when the endpoint is not live yet or returns nothing usable.
+    let usedChain = false
+    try {
+      const chainRes = await llmChainFetch('24h')
+      if (chainRes.ok) {
+        const chainData = await chainRes.json()
+        const { local, online } = llmChainTotals(chainData.stages)
+        if (local + online > 0) {
+          callsEl.textContent = t('overview.llmToday.chain_calls', { local, online })
+          usedChain = true
+        }
+      }
+    } catch { /* fall through to the local-only line below */ }
+    if (!usedChain) callsEl.textContent = t('overview.llmToday.calls_today', { n: usage.today || 0 })
   } catch {
     // Rule 12: say the read failed, do not show a blank or fabricated line.
     gpuEl.textContent = t('overview.llmToday.error')
