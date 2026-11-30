@@ -38584,3 +38584,26 @@ magam -- a landolás a kártya saját szövege és a land-szabály szerint tört
 
 **Hivatkozás:** kártya 77f70f8f; MikroB komment 40714 (Fix-Direction); REVIEW 40718 (Gate-SHA
 8a5920c46).
+
+## 2026-11-30 -- Kártya 2f9eb805: card-landings-guard elfogadja a gate-megerősített, nem-REVIEW-kezdetű hand-offot
+
+**Mit döntöttünk:** a `kanban-card-landings-guard.ts` `latestGatedSha()` függvénye korábban
+KIZÁRÓLAG olyan kommentből ismerte fel a kártya gate-elt sháját, amely szó szerint a "review"
+szóval kezdődött. Egy builder hand-off, amely kihagyta ezt a szó szerinti első sort (ez egy
+KÜLÖN, a 4c. szabályt sértő eset, amit a review-presence-guard külön már jelez, de nem blokkol),
+ezért vagy semmilyen bizonyítékot nem talált, vagy -- egy több-körös kártyán -- egy RÉGEBBI,
+megfelelő formájú körre állt rá (stale-pin) a valódi legutóbbi, helyesen landolt és gate-elt kör
+helyett. Ezt az F8 (4465c76c) 7-napos warn-naplójának osztályozása közben mértük: a 20 warn
+eseményből 7 hamis volt, pontosan ez az ok (kártyák 54765aa6, 2ba5fa66, a1c38d36, de0bd561,
+d037b970, 1124f53f, 9309c0f8).
+
+**Javítás:** egy nem-megfelelő formájú hand-off jelölt sháját MOST is elfogadja a guard, de
+KIZÁRÓLAG akkor, ha egy valódi gate független PASS/GO verdikttel megerősíti UGYANAZT a sát
+(`gateConfirmedSha`, az `anchoredGateVerdict` újrahasznosításával). Az önellenőrzés elleni védelem
+(cybersec2 NO-GO F3, kártya 339ad171) érintetlen marad: egy gate-komment csak egy MÁR javasolt
+jelöltet erősíthet meg, önmagában sosem adhat jelöltet.
+
+**Ki döntött:** fullstack (lelet + javítás), MikroB (priorizálás, komment 26997 -- ez a kártya
+indítja az F8 7-napos tiszta-warn órát).
+**Hivatkozás:** kártya 2f9eb805; kártya 4465c76c (F8) komment 40779 (osztályozás); kártya ed332869
+(FÁZIS).
