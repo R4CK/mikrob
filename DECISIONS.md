@@ -37545,6 +37545,8 @@ land-elutasítás 678e7d41 13:0x; inter-agent üzenet 26469/26470.
 
 ---
 
+## 2026-11-29 -- Kártya 77f70f8f: "Jatek mod" GPU free/restore funkció
+
 **Döntés:** "Jatek mod" (game mode) GPU free/restore funkció -- `store/game-mode.sh` (status/on/off,
 systemd --user egységek stop/start-ja, modell-lepakolás, master switch), `src/game-mode.ts`
 (egyetlen forrás az ON/OFF átmenetre, dashboard és Telegram parancsok közös belépési pontja),
