@@ -10917,6 +10917,84 @@ body {
 @media (max-width: 480px) {
   .side-effect-health-row { flex-direction: column; gap: 2px; }
 }
+/* Game mode GPU-free toggle (card b0c42cb2, pair-BE 77f70f8f): same banner shell as
+   .auth-setup-banner, but always visible (not an alert-on-bad-state banner) since it is an
+   action control, not a condition notice. */
+.game-mode-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+  padding: 10px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+.game-mode-panel[hidden] { display: none; }
+.game-mode-panel.is-busy { opacity: 0.7; }
+.game-mode-panel-main { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.game-mode-panel-icon { flex: 0 0 auto; display: flex; padding-top: 2px; }
+.game-mode-panel-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.game-mode-panel-sub,
+.game-mode-panel-hint { color: var(--text-muted); font-size: 12px; }
+
+/* Rule 13: the hit target itself is min 44x44 at BASE level (not a media-query-only size, and
+   not just the visually smaller pill track inside it) -- the button owns the full 44x44 box,
+   the track/thumb are centered decoration inside it. */
+.game-mode-toggle {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.game-mode-toggle:disabled { cursor: default; opacity: 0.6; }
+.game-mode-toggle-track {
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--border);
+  position: relative;
+  transition: background 0.15s ease;
+}
+.game-mode-toggle.is-on .game-mode-toggle-track { background: var(--accent); }
+.game-mode-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease;
+}
+.game-mode-toggle.is-on .game-mode-toggle-thumb { transform: translateX(20px); }
+
+.game-mode-error {
+  margin: -8px 0 16px;
+  padding: 8px 16px;
+  border: 1px solid var(--danger, #dc2626);
+  border-left: 3px solid var(--danger, #dc2626);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #dc2626) 8%, transparent);
+  font-size: 13px;
+  color: var(--danger, #dc2626);
+}
+.game-mode-error[hidden] { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .game-mode-toggle-track, .game-mode-toggle-thumb { transition: none; }
+}
+
 .branch-drift-banner code,
 .updates-branch-notice code {
   background: var(--bg);
