@@ -37810,3 +37810,44 @@ magam -- backend2 landolja, a döntés szerint.
 **Hivatkozás:** kártya 77f70f8f; backend2 land-refúziója (msg 26690); MikroB dispatch (komment
 40575); REVIEW 40581 (Gate-SHA 55698d8cc6a515566d47ce883127b4469ac1d1b6); kártya f3dc1e58
 (ugyanaz a decisions-entry-required guard-osztály, korábban ma).
+
+## 2026-11-30 -- Kártya 77f70f8f: két valódi teszthibát javítottunk a landolási fleet-test-en
+
+**Döntés:** a backend2 land-kísérlete a kártya ágát origin/develop-pal összefésülve futtatta a
+fleet-test-et, és 2 valódi, a kártyához visszavezethető hibát talált (MikroB komment 40714):
+`marveen-commands-hook.test.ts` "BUILTIN_NAMES matches the registry builtins" és
+`launch-path-venv-pin.test.ts` (FLEETVENV923).
+
+**Gyökérok (MikroB diagnózisa, visszaigazolva a saját olvasásommal):** (1) a `/gpufree` és
+`/gpuback` parancsokat ez a kártya egy korábbi körben valódi, nem-planned builtinként regisztrálta
+(`src/web/builtin-commands.ts`), de a dashboard-down fallback-listát
+(`scripts/hooks/marveen-commands.py`'s `BUILTIN_NAMES`) nem bővítettük velük. (2) a CYBERSEC NO-GO
+40342 F-2 kör a `scripts/install-guard-timers.sh`-hoz egy `--selftest` szakaszt adott, amely egy
+`export PATH="$FAKE_BIN:$PATH"` sort tartalmaz a stubbolt systemctl/pidof sandboxhoz -- a
+FLEETVENV923 teszt bármely "export PATH=" szöveget tartalmazó sort claude-indító PATH-ként számol,
+így ez a fájl megjelent a fa-szintű pásztázásban a PINS tábla nélkül.
+
+**Feloldás:** (1) a két parancsnév felvétele a `BUILTIN_NAMES`-be. (2) a
+`src/__tests__/launch-path-venv-pin.test.ts` PINS táblájába felvéve
+`scripts/install-guard-timers.sh` mint `{ venv: 0, exempt: 1 }`, indokkal (a selftest saját PATH-ja,
+nem claude-indítás) -- a meglévő `ssh-tmux.ts`/telepítő-kivételek mintájára, a teszt egyenlőség- és
+sorszám-ellenőrzésének gyengítése nélkül.
+
+**Ellenőrzés:** a két fájl javítása után egy valódi, eldobható összefésülést készítettem a kártya
+ágából az akkor friss origin/develop csúccsal (a0bcc5d67) egy eldobható scratch-munkafában; a
+DECISIONS.md volt az egyetlen konfliktus, a `store/decisions-append-union.sh` `try_append_union`-ja
+tisztán feloldotta (rc=0, 0 valódi fel nem oldott ütköző jelölő -- ellenőrizve `git status`
+UU/AA/DD számával, nem csak egy kombinált grep-pel, amely a fájl SAJÁT, a jelölőket idéző prózáján
+félrevezetett volna). A három megnevezett tesztfájlt (`marveen-commands-hook.test.ts`,
+`launch-path-venv-pin.test.ts`, `persona-gen-no-clobber-route.test.ts`) ezen az összefésült fán
+futtatva: 3/3 fájl, 93/93 teszt zöld. A MikroB által jelzett SIGSEGV két egymást követő futásban
+sem jelent meg újra -- infra-jellegű worker-crash-ként kezelve, MikroB saját megjegyzése szerint.
+A próba-összefésülés commitját nem toltam fel; a kártya ága csak a valódi javító commitot
+tartalmazza.
+
+**Ki döntött:** fullstack (DevO), MikroB Fix-Direction (komment 40714) alapján. Nem landolom
+magam -- a landolás a kártya saját szövege és a land-szabály szerint történik, MikroB korábbi
+összevont ütemezése szerint (77f70f8f, f3dc1e58, b0c42cb2, 553a2f05 egy UPDATE DONE utáni körben).
+
+**Hivatkozás:** kártya 77f70f8f; MikroB komment 40714 (Fix-Direction); REVIEW 40718 (Gate-SHA
+8a5920c46).
