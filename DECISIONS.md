@@ -37670,3 +37670,59 @@ gate-sha-val -- nincs forráskód-változás, csak teszt.
 **Hivatkozás:** kártya 5b180589; CYBERSEC GO 40129 + CYBERED GO 40056 (Gate-SHA
 `fc8c01b9013ab408c36792c6d635a152b6479e10`, kártya c9404974); F8 cutover kártya 4465c76c;
 `src/__tests__/card-landings-route.test.ts`.
+
+## 2026-11-30 -- Kártya 4d923262: egress-allowlist OS-szintű zárolás, szűkített hatókörrel
+
+Peti döntése (Telegram 11361, 2026-10-14): legyen OS-szintű (root-tulajdon + `chattr +i`)
+védelem a `store/egress-allowlist.json` és a `store/egress-allowlist.history/` ügynök-oldali
+írása ellen, mert a mostani szöveges kapu ügynök-jogosultsággal felülírható (RedHat lelete,
+1f4c046b komment 18942). Plan-grilling (fullstack, komment 40622) három tényt élőben mért meg,
+nem feltételezett: (1) `chattr +i` root-ot igényel -- neon felhasználóval, sudo nélkül
+"Operation not permitted"; (2) a `/home/neon/marveen/store` ext4-en van (`df -T`), a flag ott
+működik; (3) a dashboard a fájlokat neon felhasználóként olvassa (`systemctl --user show` +
+`ps`), tehát root-tulajdon + csoport-olvasási jog nem töri a dashboard-ot.
+
+A grilling egy valódi, a kártya leírásában nem szereplő ütközést talált: a `store/`
+könyvtárban három, egy fenyegetési modell alá eső fájl/könyvtár van, de csak KETTŐ untracked
+(`egress-allowlist.json`, `egress-allowlist.history/`) -- a harmadik, `bash-egress-allowlist.json`,
+GIT-KÖVETETT (`git ls-files store/` listázza). Egy root-tulajdonú/immutable tracked fájlon az
+`update.sh` `git pull --ff-only`-ja elakadna a legközelebbi upstream módosításnál, mert a git
+(neon felhasználóként fut) nem tudna írni a working-tree-beli másolatba.
+
+MIKROB VERDIKT (GO-WITH-CHANGES, komment 40623, 2026-11-30): (1) a `bash-egress-allowlist.json`
+KIMARAD az OS-szintű zárolásból -- marad a meglévő szoftveres kapun (`scripts/self-pace-gate.mjs`,
+`EGRESSSELFEDIT824` jelölés), amit a `src/__tests__/egress-allowlist-selfedit.test.ts` már
+mutáció-tesztelve pinnel (a "%s on store/bash-egress-allowlist.json is denied" eset, 74. sor);
+(2) a hatókör megmarad a két untracked fájlnál/könyvtárnál -- a `self-pace-gate.mjs`
+`PROTECTED_STORE_FILES`-ába később (kanban c556a35a) felvett hat további fájl (azonos
+fenyegetési modell alatt) EGY KÖVETKEZŐ kártyára megy, nem ebbe; (3) semmilyen ügynök nem futtat
+sudo-t -- az átadott eszköz egy idempotens apply+rollback szkript dry-run kimenettel, amit Peti
+futtat, a gate-ek után.
+
+MEGVALÓSÍTÁS: `store/egress-allowlist-os-lock.sh` (apply/rollback/status módok, `--dry-run`).
+Az `apply` mindkét célon (fájl + könyvtár, a könyvtár ÖSSZES meglévő fájljával együtt) root:neon
+tulajdonra és 0640/0750 módra állít, majd `chattr +i`-t tesz rá -- a fájlokra a könyvtár ELŐTT,
+hogy egy esetleges kernel-korlátozás (immutable könyvtárban lévő fájl attribútum-módosítása) se
+okozhasson gondot. A `rollback` fordított sorrendben (könyvtár előbb, utána a fájlok) állítja
+vissza a mért eredeti állapotot (`neon:neon`, `egress-allowlist.json` 0664, `egress-allowlist.history/`
+0700, a benne lévő fájlok 0600). Mindkét irány idempotens (ismételt futás no-op). A `status` és a
+`--dry-run` ágak sudo nélkül futnak; a valódi `chown`/`chattr` lépés root-ot követel és megtagadja
+magát sudo nélkül (`require_root`).
+
+ELLENŐRZÉS: `bash -n` tiszta. A teljes vezérlési logika (hiányzó célpont -> hibás kilépés;
+`--dry-run` -> a parancsok kiíródnak, nem futnak; sudo nélküli `apply`/`rollback` -> megtagadva;
+`apply`/`rollback` helyes sorrendje és parancsai) egy elkülönített, a valós fájloktól teljesen
+független sandbox-másolaton lett végigfuttatva és igazolva -- a tényleges `chown root`/`chattr +i`
+lépést NEM lehetett élesben lefuttatni, mert egy ügynöknek nincs sudo-ja; ez szándékos korlát, nem
+hiányzó ellenőrzés.
+
+NYITOTT KÉRDÉS a következő kártyának: a `self-pace-gate.mjs` `PROTECTED_STORE_FILES` hat fájlja
+(`egress-vendor-hosts.json`, `config-overrides.json`, `bash-sandbox-write-paths.json`,
+`email-standing-recipients.json`, `.approval-bot-token`, `.approval-bot-key`) azonos fenyegetési
+modell alatt áll, OS-szintű védelem nélkül -- MikroB döntése szerint ez egy külön kártya.
+
+**Ki döntött:** Peti (Telegram 11361, 2026-10-14, az eredeti kártya felvétele); MikroB (VERDIKT
+GO-WITH-CHANGES, komment 40623, 2026-11-30).
+**Hivatkozás:** kártya 4d923262; kártya 1f4c046b (komment 18942, RedHat lelete); kártya 86c1372a;
+kártya c556a35a (`PROTECTED_STORE_FILES` bővítése); plan-grilling riport komment 40622;
+inter-agent üzenet 26755/26756.
