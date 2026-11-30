@@ -38791,3 +38791,22 @@ magam -- a landolás a kártya saját szövege és a land-szabály szerint tört
 
 **Hivatkozás:** kártya 77f70f8f; MikroB komment 40714 (Fix-Direction); REVIEW 40718 (Gate-SHA
 8a5920c46).
+
+## 2026-11-30 -- Kártya 4d923262: 3 fleet-test hiba javítása, tiszta teszt-javítás, a lock-logika érintetlen
+
+**Mit döntöttünk:** backend3 landolási próbáját (üz. 27014) a fleet-test visszautasította 3
+tesztre: `selftests-do-not-mutate-the-shared-tree` (`egress-allowlist-os-lock.selftest.sh` a saját
+`mktemp -d` sandboxában `chmod +x`-elt, de a `SCRIPT`/`HELPER` nevek ütköztek a guard fenntartott
+fa-horgony-névkészletével), `shebang-files-executable` (`egress-allowlist-os-lock-fd.selftest.py`
+100644-ként volt követve a shebang ellenére), `store-selftests-all-run` (a python selftest plain
+`unittest.main()`-je nem adott felismert OK_SHAPES összefoglalót). MikroB utasítása (komment
+27015): csak teszt-javítás, a lock-logika (`egress-allowlist-os-lock.sh` /
+`egress-allowlist-os-lock-fd.py`) érintetlen marad. Javítás: a sandbox-lokális nevek átnevezve
+`SBX_SCRIPT`/`SBX_HELPER`-re (14 előfordulás, `REAL_SCRIPT`/`REAL_HELPER` érintetlen); a python
+selftest fájl-módja `git update-index --chmod=+x`; az összefoglaló sor `TextTestRunner` +
+"PASS=N FAIL=0" alakra váltva (ugyanaz az alak, amit a `freellm-catalog-sync.selftest.sh` már
+használ). Ellenőrzés: a 3 eredetileg hibás fájl külön-külön zöld; mindkét selftest közvetlenül
+zöld; `fleet-test.sh --ref 94eb3a5c3` a develop-pal összefésült fán 188/188 zöld (task b0coj8fv7).
+
+**Ki döntött:** fullstack (DevO), MikroB dispatch 27015 alapján.
+**Hivatkozás:** kártya 4d923262; MikroB komment 27015; REVIEW 40799 (Gate-SHA 94eb3a5c3).
