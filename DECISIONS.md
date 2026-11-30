@@ -38607,3 +38607,16 @@ jelöltet erősíthet meg, önmagában sosem adhat jelöltet.
 indítja az F8 7-napos tiszta-warn órát).
 **Hivatkozás:** kártya 2f9eb805; kártya 4465c76c (F8) komment 40779 (osztályozás); kártya ed332869
 (FÁZIS).
+
+## 2026-11-30 -- Kártya 2f9eb805 (2. kör): gateConfirmedSha a LEGUTÓBBI verdiktet nézze, ne bármelyik korábbi PASS/GO-t
+
+**Mit döntöttünk:** QA FAIL 40792 lelete: az 1. kör `gateConfirmedSha()`-ja `.some()`-mel MINDEN
+olyan gate-kommentet elfogadott, amely valaha PASS/GO-t adott a jelölt sára -- egy gate saját
+visszavonása (ugyanarra a sára egy KÉSŐBBI FAIL, új commit nélkül) így örökké megerősítettnek
+mutatta a sát. Javítás: csak a kronológiailag LEGUTÓBBI, a sát megnevező gate-komment verdiktje
+számít (ugyanaz a "legutóbbi nyer" elv, amit a `latestGatedSha` már a körök között is alkalmaz) --
+egy visszavonás így maga lesz az új legutóbbi, és helyesen leállítja a megerősítést; egy KÉSŐBBI,
+MÁSIK gate-től jövő GO egy korábbi FAIL után továbbra is megerősít.
+
+**Ki döntött:** qa (lelet, FAIL 40792), fullstack (javítás).
+**Hivatkozás:** kártya 2f9eb805; QA FAIL 40792.
