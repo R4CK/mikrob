@@ -30,6 +30,10 @@ mean "let it through". The block message says how to make it inspectable.
 Contract: PreToolUse. Reads the hook payload on stdin, exit 0 = allow,
 exit 2 = block (stderr goes back to the model).
 """
+import base64
+import codecs
+import email
+import email.header
 import html
 import json
 import os
@@ -1908,12 +1912,254 @@ _FILE_BODY_FORMS = (
 )
 
 
+_KNOWN_CTE = {"", "7bit", "8bit", "binary", "quoted-printable", "base64"}
+
+
+def _decode_mime_part(part):
+    """Decode ONE non-multipart MIME part's payload using ITS OWN Content-Transfer-Encoding
+    and charset. Returns (text, ok); ok=False means UNREADABLE, not empty -- the caller must
+    deny, never fall back to treating it as nothing-to-check.
+
+    Cybersec2 40103 F-3 widened what counts as unreadable past "raised an exception":
+      - An UNKNOWN Content-Transfer-Encoding (anything outside _KNOWN_CTE) denies outright --
+        get_payload(decode=True) silently returns an unknown CTE's payload UNDECODED (measured:
+        a bogus CTE label next to a base64 body stayed allow, 0->0).
+      - A base64 part is re-validated with base64.b64decode(..., validate=True) BEFORE trusting
+        get_payload(decode=True): Python's own base64 decoder is lenient on a malformed tail (a
+        few stray characters past valid padding, or a mid-quad truncation) and silently keeps
+        the undecoded leftover as literal bytes instead of raising -- the dash/accent text
+        earlier in the body still read as clean (measured: 0->0 on both a corrupted-tail and a
+        truncated-mid-quad raw, while a cut exactly on a 4-char boundary already denied).
+      - After a successful strict-charset decode, a C1 control character (U+0080-U+009F) in the
+        result denies too: these never appear legitimately in prose, and are the exact
+        fingerprint of a charset LABEL that does not match what the sender meant (a declared
+        iso-8859-1/iso-8859-2 part whose byte 0x97 is really cp1252's em dash decodes, per the
+        DECLARED charset, to U+0097 -- a real decode, not an error, but not the actual text
+        either; measured 2->0). The gate cannot tell what the sender meant, so it does not
+        answer "clean" for it.
+    """
+    cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
+    if cte not in _KNOWN_CTE:
+        return "", False
+    if cte == "base64":
+        raw_text = part.get_payload(decode=False)
+        if not isinstance(raw_text, str):
+            return "", False
+        try:
+            base64.b64decode(re.sub(r"\s+", "", raw_text), validate=True)
+        except Exception:
+            return "", False
+    try:
+        payload = part.get_payload(decode=True)
+    except Exception:
+        return "", False
+    if payload is None:
+        return "", True  # no body on this part -- legitimately empty, not an error
+    charset = part.get_content_charset() or "utf-8"
+    try:
+        text = payload.decode(charset, errors="strict")
+    except (LookupError, UnicodeDecodeError):
+        return "", False
+    if any(0x80 <= ord(c) <= 0x9F for c in text):
+        return "", False
+    return text, True
+
+
+def _decode_header_text(msg, header_name):
+    """Read one header, applying the SAME rules the body path (_decode_mime_part) applies to
+    a MIME part -- Cybersec2 40163 F-3: round 3 only checked for U+FFFD, so an RFC 2047
+    encoded-word with an UNKNOWN charset whose payload happens to be ASCII-only decoded
+    "clean" with no error at all (no replacement character to catch), and a latin-1/latin-2
+    encoded-word landing in the C1 control range (0x97 under iso-8859-1/-2 -- cp1252's em dash)
+    passed the same way the body-level version of this byte used to, before this round.
+    Uses email.header.decode_header on the message's OWN (compat32) header value, which hands
+    back each encoded-word's RAW bytes and declared charset name (or a literal ASCII string,
+    or bytes tagged 'unknown-8bit' for a literal 8-bit byte run that is not an encoded-word at
+    all -- RFC 6532 says to read that as UTF-8, same as _decode_raw_rfc822's body path does).
+    Returns (text, ok); ok=False means UNREADABLE: an unrecognised charset name (codecs cannot
+    look it up), bytes that do not decode under their own declared/implied charset, or a
+    decoded piece landing in the C1 control range.
+    """
+    value = msg.get(header_name)
+    if not value:
+        return "", True
+    try:
+        pieces = email.header.decode_header(value)
+    except Exception:
+        return "", False
+    chunks = []
+    for part, charset in pieces:
+        if isinstance(part, bytes):
+            use_charset = charset or "unknown-8bit"
+            if use_charset == "unknown-8bit":
+                use_charset = "utf-8"
+            else:
+                try:
+                    codecs.lookup(use_charset)
+                except LookupError:
+                    return "", False
+            try:
+                text = part.decode(use_charset, errors="strict")
+            except (LookupError, UnicodeDecodeError):
+                return "", False
+        else:
+            text = part
+        if any(0x80 <= ord(c) <= 0x9F for c in text):
+            return "", False
+        chunks.append(text)
+    return "".join(chunks), True
+
+
+def _decode_raw_rfc822(raw_value):
+    """Card f3ecb2a7 L3 (Cybered GO 28421) + Cybersec2 NO-GO 40068/40103/40163 F-1/F-2/F-3:
+    Gmail API's own send/draft shape (`users.messages.send`, `drafts.create`) carries the
+    WHOLE RFC822 message as base64url in `raw`, instead of a separate body/subject field -- a
+    letter built this way skipped every check below. Binding design rule (MikroB, round 3):
+    this gate may only answer "clean" for a raw message it FULLY read; anything it could not
+    fully read is denied, never allowed.
+    Parses the decoded bytes as a real RFC822 message, walks every part, and decodes each
+    text/* part by ITS OWN Content-Transfer-Encoding and charset (_decode_mime_part) -- the
+    same thing an MUA does to render the letter. Subject/To/Cc/Bcc headers get the SAME
+    charset/C1-control rules via _decode_header_text, since a dangerous Subject line is as
+    real as a dangerous body. A parser DEFECT anywhere -- the top-level message or any part
+    (bad base64 padding/length inside a header encoded-word, a multipart with no boundary, an
+    invalid header) -- denies outright: email's own parser records these instead of raising,
+    so trusting "no exception" alone missed them.
+    Returns (text, ok). ok=False means the call is UNREADABLE (undecodable outer base64url
+    layer, unparseable RFC822 message, any parser defect, or any part/header that
+    _decode_mime_part/_decode_header_text could not fully read) -- the caller must fail closed
+    on this, EVEN WHEN a sibling field in the same call carries a clean body: an undecodable
+    raw part can hide anything, and a clean sibling field does not vouch for it.
+    """
+    if raw_value is None:
+        return "", True  # no raw field at all -- nothing to decode, not an error
+    if not isinstance(raw_value, str) or not raw_value:
+        return "", False
+    try:
+        padded = raw_value + "=" * (-len(raw_value) % 4)
+        raw_bytes = base64.urlsafe_b64decode(padded)
+    except Exception:
+        return "", False
+    try:
+        msg = email.message_from_bytes(raw_bytes)
+    except Exception:
+        return "", False
+    chunks = []
+    for header_name in ("Subject", "To", "Cc", "Bcc"):
+        text, ok = _decode_header_text(msg, header_name)
+        if not ok:
+            return "", False
+        if text:
+            chunks.append(text)
+    for part in msg.walk():
+        if part.defects:
+            return "", False
+        if part.is_multipart():
+            continue
+        if not part.get_content_type().startswith("text/"):
+            continue
+        text, ok = _decode_mime_part(part)
+        if not ok:
+            return "", False
+        if text:
+            chunks.append(text)
+    return "\n".join(chunks), True
+
+
+def _find_all_raw_rfc822(tool_input):
+    """Collect EVERY `raw` RFC822 value across the nesting shapes real Gmail/MCP tool schemas
+    use (Cybersec2 40163 F-2 regression: round 3 stopped at the FIRST match, so a call
+    carrying a clean raw in one slot and a dangerous raw in another --
+    {"raw": clean, "message": {"raw": dash}} -- let the dangerous one through unaudited,
+    exactly what the binding rule 40106 forbids). Checks top-level `raw`
+    (users.messages.send), bare `message.raw` (drafts.create's own documented request shape),
+    and `requestBody.message.raw` (vendor wrappers that mirror the full REST envelope one
+    level deeper). Returns a list (possibly empty, possibly with more than one entry); the
+    caller decodes and audits EACH one, and the strictest verdict wins.
+    """
+    found = []
+    raw = tool_input.get("raw")
+    if raw is not None:
+        found.append(raw)
+    message = tool_input.get("message")
+    if isinstance(message, dict):
+        raw = message.get("raw")
+        if raw is not None:
+            found.append(raw)
+    request_body = tool_input.get("requestBody")
+    if isinstance(request_body, dict):
+        message = request_body.get("message")
+        if isinstance(message, dict):
+            raw = message.get("raw")
+            if raw is not None:
+                found.append(raw)
+    return found
+
+
+def _collect_nested_strings(value, _depth=4):
+    """Recursively collect every string leaf inside a dict/list value, bounded in depth so a
+    deeply nested structure cannot create unbounded work (Cybersec2 40163 F-1 regression):
+    round 3 SKIPPED any plain field (body/text/message/subject/...) whose value was a dict
+    outright, to stop a {"message": {"raw": ...}} envelope from being stringified as prose --
+    but that also silently dropped real text sitting one level inside a dict-valued field,
+    e.g. {"body": {"text": <dangerous>}} or {"message": {"text": <dangerous>}}, whenever
+    another field kept the overall call's text non-empty (so the empty-text fail-closed path
+    never fired either). Walking instead of skipping audits that text without reintroducing
+    the str(dict)-of-a-raw-envelope noise this was meant to avoid.
+
+    Cybersec2 40200 F-1 regression: at the depth bound this returned [] -- an empty read, not a
+    denial -- so a dict OR list nested 4+ levels under a plain field (e.g. body.a.b.c.d) vanished
+    exactly like the round-3 outright skip did, just one bound further out. The binding rule
+    (MikroB 40106) is "clean only for what was fully read"; an unread branch below the bound is
+    the same "could not fully read" case the raw path already denies on, not a silent pass.
+    Returning str(value) here means the caller's downstream text checks still see and judge
+    whatever is left at the bound, instead of it disappearing.
+    """
+    if _depth <= 0:
+        return [str(value)]
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        out = []
+        for v in value.values():
+            out.extend(_collect_nested_strings(v, _depth - 1))
+        return out
+    if isinstance(value, (list, tuple)):
+        out = []
+        for v in value:
+            out.extend(_collect_nested_strings(v, _depth - 1))
+        return out
+    return []
+
+
 def collect_mcp_body(tool_input: dict):
     # forwardText: the claude.ai Gmail connector's forward tool carries the
     # added note here, not in "text"/"body" (GMAILCONNECTOR914).
     fields = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
-    got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
-    return "\n".join(got)
+    got = []
+    for f in fields:
+        value = tool_input.get(f)
+        if not value:
+            continue
+        if isinstance(value, (dict, list, tuple)):
+            got.extend(_collect_nested_strings(value))
+        else:
+            got.append(str(value))
+    for raw in _find_all_raw_rfc822(tool_input):
+        decoded, raw_ok = _decode_raw_rfc822(raw)
+        if not raw_ok:
+            # F-1/F-2/F-3: an undecodable/unreadable raw is unreadable ON ITS OWN TERMS -- do
+            # not fall back to auditing only a clean sibling field (body/text/... or another
+            # raw slot), which would silently hide whatever this one cannot be fully read as.
+            return "\n".join(got), (
+                "a `raw` mezot (RFC822 szintu) nem tudtam teljesen elolvasni -- ismeretlen "
+                "kodolas, serult base64, parser-hiba, vagy nem-dekodolhato fejsor/resz, es ez "
+                "onmagaban tiltas, meg akkor is, ha egy masik mezo vagy masik raw tiszta "
+                "szoveget hordoz"
+            )
+        if decoded:
+            got.append(decoded)
+    return "\n".join(got), None
 
 
 
@@ -2836,9 +3082,25 @@ _EMAIL_SERVER_RE = re.compile(r"__[a-z0-9_-]*(?:gmail|resend)[a-z0-9_-]*__", re.
 # a deny-list inside an allow-list, so a FUTURE unenumerated synonym is still a residual risk
 # (the durable fix the card points at is an explicit full-name allowlist, left as a separate,
 # larger change).
+#
+# Card f3ecb2a7 (Cybersec GO LOW on bb562959 @7f7ff1243, comment 28430, L1): the prefix class
+# below used to be an unbounded `[A-Za-z0-9_-]*` with NO required boundary before the verb, so
+# the verb match was effectively a SUBSTRING search, not a token match -- target_x matched "get"
+# at "tar|get_", forget_x matched "get" at "for|get_", publish_get_x's own "get_" would have
+# matched too had "publish" not already been a danger word. Measured by Cybersec live (BASE vs
+# HEAD on 7f7ff1243): target_x and forget_x flip 2 -> 0 (copy gate), deny true -> false (mjs
+# twin), and credential-gate.py (which reuses THIS regex, see its own header comment) follows
+# the same classifier. Fixed by requiring the prefix, if any is consumed, to end in a digit or a
+# separator (`[0-9_-]`) -- exactly the shape every real vendor prefix in this file's own tests
+# already has (v2, v-2_, work-, shared_inbox_: each ends in a digit or a separator right before
+# the verb), while an ordinary English word whose tail happens to spell a verb (target, forget)
+# never does, because the character right before that embedded "get" is a plain letter. The
+# no-separator vendor-prefix shape (v2search_emails, tested explicitly below) still matches,
+# since "v2" ends in the digit '2'.
 _EMAIL_SAFE_TOOL_RE = re.compile(
     r"^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond"
-    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))[A-Za-z0-9_-]*(?:search|get|list|read|delete)[-_]",
+    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))(?:[A-Za-z0-9_-]*[0-9_-])?"
+    r"(?:search|get|list|read|delete)[-_]",
     re.I,
 )
 # Koteg 23a: two curated look-alikes whose SUFFIX names a real read/settings noun, not a send,
@@ -2895,6 +3157,22 @@ _MANAGE_EMAIL_OUTBOUND_OPS = {"send", "reply", "reply_all", "replyall", "forward
 # text means "nothing of ours yet" (an update may carry only the changed fields), not a
 # fail-closed deny -- same treatment _EMAIL_DRAFT_OPTIONAL_RE gives the direct-tool-name form.
 _MANAGE_EMAIL_DRAFT_OPS = {"create_draft", "update_draft", "draft_email", "draft"}
+# Card f3ecb2a7 (Cybersec GO LOW on bb562959 @7f7ff1243, comment 28430, L2; Cybered's own
+# comment 28421, L2, same finding): the branch below used to sys.exit(0) for EVERY operation
+# that was not in _MANAGE_EMAIL_OUTBOUND_OPS/_MANAGE_EMAIL_DRAFT_OPS -- fail-OPEN on anything
+# unlisted (send_message, schedule_send, reply_to, compose, save_draft), on a missing operation
+# (empty string), and on a non-string operation (str(['send']) never matches any set either).
+# This is a positive allowlist of the operations actually known to carry no outgoing text of
+# ours (the same read/settings vocabulary this file's own sibling gates already recognise for
+# manage_email: search/read/label/list/archive/trash/modify/threads/triage/get) -- an operation
+# NOT in this set falls through to the same text-collection + audit path a send gets, so an
+# unlisted op WITH a body is audited like any other send, and an unlisted op with NO body (the
+# shape every measured bypass above actually has) hits the existing fail-closed "unreadable"
+# branch instead of a silent exit 0.
+_MANAGE_EMAIL_READ_OPS = {
+    "search", "read", "get", "label", "labels", "list", "archive", "trash",
+    "modify", "threads", "triage", "settings",
+}
 # The kinds whose payload carries OUR text and is audited here. send_draft is
 # deliberately NOT one of them: it carries only a draftId, so there is no text
 # of ours in the call (the draft's text was audited when it was written), and
@@ -2955,19 +3233,22 @@ def main():
     elif re.search(r"(^|__)[A-Za-z0-9_-]*manage_email$", tool, re.I):
         op = str(tool_input.get("operation") or tool_input.get("action") or "").strip().lower().replace("-", "_")
         if op in _MANAGE_EMAIL_DRAFT_OPS:
-            text = collect_mcp_body(tool_input)
-            if not text.strip():
+            text, unreadable = collect_mcp_body(tool_input)
+            if not unreadable and not text.strip():
                 sys.exit(0)  # a draft op whose body may legitimately be absent -- nothing to audit yet
-            unreadable = None
-        elif op not in _MANAGE_EMAIL_OUTBOUND_OPS:
+        elif op in _MANAGE_EMAIL_READ_OPS:
             sys.exit(0)  # search/read/labels/trash...: no outgoing text of ours
         else:
+            # Everything else -- a known outbound op (_MANAGE_EMAIL_OUTBOUND_OPS), an unlisted
+            # string op, a missing operation, or a non-string operation -- is audited the same
+            # way a send is: a real body gets checked, no body hits the fail-closed "unreadable"
+            # branch below. Fail-closed on the unknown, not fail-open (card f3ecb2a7, L2).
             # A bare forward carries someone else's text and an EMPTY note: there is
             # nothing of ours to audit, and the fail-closed "unreadable" branch below
             # would block it for no reason.
             if op == "forward" and not str(tool_input.get("body") or "").strip():
                 sys.exit(0)
-            text, unreadable = collect_mcp_body(tool_input), None
+            text, unreadable = collect_mcp_body(tool_input)
     # Card 498d53c1 (Cybersec MEDIUM on a4164e95): a tool-NAME list drifts -- send_draft and
     # the hyphenated resend__send-email both slipped past the name-list check below before
     # this existed. Deny-by-default for the whole gmail__/resend__ SERVER: any tool on it that
@@ -2976,11 +3257,10 @@ def main():
         bare = _bare_tool_name(tool)
         if _EMAIL_SAFE_TOOL_RE.search(bare) or _EMAIL_LOOKALIKE_SAFE_RE.search(bare):
             sys.exit(0)  # explicit read/settings op -- not a send
-        text = collect_mcp_body(tool_input)
-        if not text.strip() and _EMAIL_DRAFT_OPTIONAL_RE.search(bare):
+        text, unreadable = collect_mcp_body(tool_input)
+        if not unreadable and not text.strip() and _EMAIL_DRAFT_OPTIONAL_RE.search(bare):
             sys.exit(0)  # a draft op whose body may legitimately be absent (e.g. send_draft's
                          # draftId-only call) -- nothing of ours to check, not a fail-closed deny
-        unreadable = None
     # GMAILCONNECTOR914: the claude.ai Gmail connector's send-shaped tools
     # (mcp__claude_ai_Gmail__send_message / reply / reply_all / forward) carry
     # no "send_email" in the name, so this detector fell through to sys.exit(0)
@@ -2988,7 +3268,7 @@ def main():
     # now, whatever the server-name prefix. (Kept as a fast path for readability;
     # subsumed by the deny-by-default branch above for any gmail__/resend__ name.)
     elif re.search(r"send_email", tool, re.I):
-        text, unreadable = collect_mcp_body(tool_input), None
+        text, unreadable = collect_mcp_body(tool_input)
     # Koteg 23a (upstream #1995 continued): off-brand server, no "gmail"/"resend" substring at
     # all, but the bare name is one of the curated dangerous send-shaped verbs anyway -- either
     # an exact curated name, or "gmail"/"resend" and a send-shaped verb BOTH present as their own
@@ -3001,16 +3281,15 @@ def main():
             and _EMAIL_OFFBRAND_VERB_SUFFIX_RE.search(_bare_tool_name(tool))
         )
     ):
-        text, unreadable = collect_mcp_body(tool_input), None
+        text, unreadable = collect_mcp_body(tool_input)
     # Koteg 23a (upstream #1995 continued): a draft op's bare name (create_draft/update_draft/
     # draft_email) is unambiguously email-draft-shaped regardless of server branding -- same
     # reasoning as the curated dangerous-name set above, extended to the optional-body draft
     # treatment _EMAIL_DRAFT_OPTIONAL_RE already gives the on-brand-server form.
     elif _EMAIL_DRAFT_OPTIONAL_RE.search(_bare_tool_name(tool)):
-        text = collect_mcp_body(tool_input)
-        if not text.strip():
+        text, unreadable = collect_mcp_body(tool_input)
+        if not unreadable and not text.strip():
             sys.exit(0)
-        unreadable = None
     elif mail_kind in _AUDITED_MAIL_KINDS:
         # The formatted-harder-mail case is caught by the top-of-chain `if` above (it must
         # run before _EMAIL_DRAFT_OPTIONAL_RE, not after it), so by the time control reaches
@@ -3036,9 +3315,9 @@ def main():
             if is_update and not unreadable and not text:
                 sys.exit(0)
         else:
-            if is_update and not collect_mcp_body(tool_input):
+            text, unreadable = collect_mcp_body(tool_input)
+            if is_update and not unreadable and not text:
                 sys.exit(0)
-            text, unreadable = collect_mcp_body(tool_input), None
     elif tool == "Bash":
         cmd = str(tool_input.get("command") or "")
         # Card 74181db2: a Bot API send written in Bash is the ONLY Telegram route a role

@@ -747,7 +747,19 @@ for agent in $TARGET_AGENTS; do
     log "SKIP $agent: no dashboard token available, cannot call the compact API"
     continue
   fi
-  resp="$(curl -fsS -m 15 -X POST "http://127.0.0.1:${WEB_PORT:-3420}/api/agents/${agent}/compact" \
+  # Fix round (card 9309c0f8, Prompty's 41-70%-of-turns-above-200k measurement): this call used
+  # to budget only 15s (-m 15), but the route it hits blocks on sendPromptToSession's own
+  # wait-for-idle-pane gate, whose own budget is PANE_IDLE_WAIT_TIMEOUT_MS=12s (agent-process.ts),
+  # plus lane-lock-acquisition queueing behind any OTHER concurrent sender to the same pane
+  # (unbounded in principle), plus chunk-send/settle/submit-retry overhead on top. 12s of
+  # server-side budget alone already leaves under 3s of margin against a 15s client timeout --
+  # MEASURED directly from this script's own log (context-compact-monitor.log, 2026-11-29): of
+  # 667 historical SKIPs, 468 are curl exit 28 ("Operation timed out after 15002ms", EVERY one
+  # at the exact 15s ceiling, across every agent, both old and new) -- the server was still
+  # working, not stuck or erroring. 60s matches the budget this same script already gives the
+  # other sometimes-slow call below (token-usage/collect, also -m 60) and comfortably covers the
+  # pane's 12s idle-wait plus one concurrent lock holder's own full send.
+  resp="$(curl -fsS -m 60 -X POST "http://127.0.0.1:${WEB_PORT:-3420}/api/agents/${agent}/compact" \
     -H "@$HDR_FILE" 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ]; then

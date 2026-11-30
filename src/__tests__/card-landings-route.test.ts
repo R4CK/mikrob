@@ -453,6 +453,36 @@ describe('verifyCardLanding (real git, no mocks)', () => {
     git(workPath, ['tag', '-d', 'origin/develop'])
   })
 
+  it('F-4/Cybered LOW-1 pin: defaultBranch() must read the REAL origin/HEAD target, not just happen to agree with the fallback name', async () => {
+    // Cybered 40056 LOW-1 (card 5b180589 follow-up): the H2 test above cannot tell a correct
+    // defaultBranch() apart from a reverted `symbolic-ref --short` mutant, because in every case
+    // above the real default branch IS "develop" -- the same string as repoConfig's own
+    // fallbackBranch. A `--short` mutant that fails to parse the (shortened) output falls back to
+    // "develop" and happens to land on the right answer anyway by sheer coincidence, every time.
+    // This probe repoints origin/HEAD (via `git remote set-head`, a plain local tracking-ref
+    // change, no server-side rename) at a DIFFERENT real branch ("release"), while "develop" is
+    // left in place as a real but STALE branch that does not contain the landing. The fallback
+    // name is now actively WRONG: only a defaultBranch() that genuinely parses the full,
+    // unabbreviated symbolic-ref target resolves to "release" and verifies; a `--short`
+    // regression falls back to "develop" and the ancestry check fails against the stale branch.
+    process.env.MARVEEN_MAIN = workPath
+    git(workPath, ['checkout', '-q', '-b', 'release', 'develop'])
+    git(workPath, ['push', '-q', 'origin', 'release'])
+    git(workPath, ['remote', 'set-head', 'origin', 'release'])
+    git(workPath, ['checkout', '-q', 'release'])
+
+    git(workPath, ['checkout', '-q', '-b', 'card/d2222222'])
+    const workSha = commitFile(workPath, 'rel.txt', 'release content', 'fix(d2222222): do the thing')
+    git(workPath, ['checkout', '-q', 'release'])
+    git(workPath, ['merge', '-q', '--no-ff', 'card/d2222222', '-m', 'merge: card/d2222222'])
+    const mergeSha = git(workPath, ['rev-parse', 'HEAD'])
+    git(workPath, ['push', '-q', 'origin', 'release'])
+
+    const { verifyCardLanding } = await importFresh()
+    const verdict = await verifyCardLanding('marveen', 'd2222222', workSha, mergeSha)
+    expect(verdict.ok).toBe(true)
+  })
+
   // --- CYBERSEC NO-GO 40015 (F-3) / CYBERED NO-GO 40020 (LOW-1): rev-list output cap ------------
 
   it('F-3 repro: a first-parent chain long enough to exceed the default 1 MiB execFile cap still verifies a legit landing', async () => {
