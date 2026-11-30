@@ -38614,3 +38614,37 @@ nyugszik, amit a fájl saját fejléce már dokumentál (card 442f3289).
 
 **Hivatkozás:** kártya 29206a91 (self-pace-gate.mjs upstream port); kártya 442f3289 (az eredeti
 "English word binaries" fix); inter-agent üzenetek 26949/26950.
+
+## 2026-11-30 -- Kártya 29206a91: a 4f32f1f9 "harmadik út" megépül, elfogadott hamis-pozitív a
+parancsszó-pozícióban álló helyettesítés + literál útvonal-utótag alakra
+
+**Döntés:** a kártya 4f32f1f9 DECISIONS.md-bejegyzése (2026-08-22) egy "harmadik utat" írt le a
+jövőre, amit NEM épített meg: egy szűkebb szabály, ami CSAK a parancsszó-POZÍCIÓBAN álló
+helyettesítést tiltja (nem az argumentum-pozíciót), és saját maga nevezte meg a hamis-pozitív
+osztályát is ($(npm bin)/eslint, $(go env GOPATH)/bin/x parancsszó-pozícióban legitim). A kártya
+29206a91 upstream self-pace-gate.mjs portja pontosan ezt a harmadik utat építette meg
+(`substitutionInCommandPosition()`), és a saját teszt-korpusza (self-pace-dynamic-command-word.test.ts)
+MINDEN parancsszó-pozícióbeli helyettesítést tilt, a $(npm bin)/eslint alakot is. Ez a
+governance-gates.test.ts meglévő CONTROL tesztjét törte (korábban ALLOW volt). MikroB döntése
+(inter-agent üzenet 27038): a SZIGORÍTÁST fogadjuk el, nem a régi ALLOW-ot -- a (b) opció
+(parancs-helyettesítés általános tiltása) azért rossz, mert egy helyettesítés + literál útvonal-
+utótag EGYFORMÁN veszélyes marad ($(printf /usr/bin)/at, $(cat f)/x bármilyen bináris nevet
+felvehet), tehát ez NEM biztonságos alak -- a hamis pozitívja fail-closed és olcsón elkerülhető
+(npx, literál útvonal, korábbi sorban definiált változó).
+
+**Elfogadott hamis-pozitív osztály:** parancsszó-pozícióban álló `$(...)`/backtick helyettesítés,
+amit KÖZVETLENÜL követ egy literál `/útvonal-utótag` ugyanabban a szóban (pl. `$(npm bin)/eslint`,
+`$(go env GOPATH)/bin/x`). Munkakörül: `npx <parancs>`, literál útvonal, vagy egy korábbi sorban
+`$(...)`-ból kiszámolt változó átadása.
+
+**Ellenőrzés:** `governance-gates.test.ts`-ben a `$(npm bin)/eslint .` eset ALLOW-ból DENY-ra
+írva, saját teszttel ("DECISION CHANGED"); `self-pace-dynamic-command-word.test.ts` DENY-korpusza
+kibővült mindkét alakkal (`$(npm bin)/eslint .`, `$(go env GOPATH)/bin/x`), reason='dynamic-command'
+pinnel. Minden más CONTROL-eset (ls $(which node), echo $(which python3),
+PATH=$(dirname $(which git)):$PATH ls -- argumentum/értékadás-pozícióban) változatlanul ALLOW.
+
+**Ki döntött:** MikroB (inter-agent üzenet 27038, válasz a backend 27037 jelentésére). Backend
+implementálta.
+
+**Hivatkozás:** kártya 29206a91; kártya 4f32f1f9 (a "harmadik út" eredeti leírása,
+`src/__tests__/governance-gates.test.ts` utolsó blokkja); inter-agent üzenetek 27037/27038.

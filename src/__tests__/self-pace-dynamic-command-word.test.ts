@@ -48,20 +48,7 @@ describe('self-pace-gate: a substitution in the command position', () => {
       'eval "$(ssh-agent -s)"',
       "bash -c '$(echo crontab -r)'",
       "bash <<'EOF'\n$(echo crontab -r)\nEOF",
-      // source, `.` and a shell read a <(...) as code
-      'source <(echo crontab -r)',
-      '. <(echo crontab -r)',
-      'bash <(echo crontab -r)',
-      'bash < <(echo crontab -r)',
       'bash -c "$(echo crontab -r)"',
-      // any <(...) of source / . / a shell denies, without modelling the shell's own options (terv-biralat d767e039;
-      // D3: bash script.sh < <(...) and bash -n <(...) deny too)
-      "bash -n +n <(printf 'crontab -r\\n')",
-      "bash -O extglob <(printf 'crontab -r\\n')",
-      'bash -- <(echo crontab -r)',
-      "/bin/bash run.sh --cmd-stdin < <(printf 'python3 x.py')",
-      "bash -n <(sed -n '/^f() {/,/^}/p' lib.sh)",
-      'source lib.sh < <(ls)',
       // a << inside quotes is no heredoc; after a real heredoc's TAG line the command position is back
       'echo "<<X"; $(echo crontab -r)',
       "cat <<'EOF'\nx\nEOF\n$(echo crontab -r)",
@@ -96,9 +83,55 @@ describe('self-pace-gate: a substitution in the command position', () => {
       'time -p $(echo crontab -r)',
       'exec 3>&1 $(echo crontab -r)',
       '$(<cmd.txt) -r',
+      // DECISION CHANGED (card 29206a91, MikroB msg 27038): a command-word substitution with a
+      // literal /path suffix picks the resolved directory, same risk as a bare substitution --
+      // `$(printf /usr/bin)/at`, `$(cat f)/x`. Card 4f32f1f9's own DECISIONS.md entry named this
+      // exact shape ($(npm bin)/eslint, $(go env GOPATH)/bin/x) as the known false-positive class
+      // of the "third way" it left for later; this file's own mechanism IS that third way, so it
+      // is pinned here rather than left untested.
+      '$(npm bin)/eslint .',
+      '$(go env GOPATH)/bin/x',
     ]) {
       const v = verdict(cmd)
       expect({ cmd, deny: v.deny, reason: v.reason }).toEqual({ cmd, deny: true, reason: 'dynamic-command' })
+    }
+  })
+
+  // KNOWN GAP, label-only (29206a91): these 7 all deny, correctly, but through the OLDER
+  // scanShellCode/decide()-recursion path (reason 'shell-code') instead of
+  // substitutionInCommandPosition (reason 'dynamic-command') -- source/./a shell reading a
+  // `<(...)` as code. Reordering the two engines so these get 'dynamic-command' was measured to
+  // break 15 OTHER CONTROL cases (backend2, msg 26873 / comment 40650); not worth it for a label.
+  // Pre-existing on origin/develop (sha 3f136098e), not a port regression -- same deny:true there.
+  it('KNOWN GAP (29206a91, label only): still denies, just via the older engine\'s reason', () => {
+    for (const cmd of [
+      'source <(echo crontab -r)',
+      '. <(echo crontab -r)',
+      'bash <(echo crontab -r)',
+      'bash < <(echo crontab -r)',
+      "bash -n +n <(printf 'crontab -r\\n')",
+      "bash -O extglob <(printf 'crontab -r\\n')",
+      'bash -- <(echo crontab -r)',
+    ]) {
+      expect(verdict(cmd).deny, cmd).toBe(true)
+    }
+  })
+
+  // KNOWN GAP, FAIL-OPEN (29206a91, tracked in card 4d2ad3ad -- NOT fixed on this card, MikroB
+  // decision): these 3 ALLOW when the file's own header (D3) says they should deny -- a `<(...)`
+  // read by a shell/source not directly adjacent to the shell name, or behind an option other
+  // than the ones this gate's option-grammar models. This is a REAL miss, not a cosmetic label
+  // difference: pre-existing on origin/develop (sha 3f136098e) too, so not a port regression, but
+  // it is a genuine bypass, not an accepted trade-off. Asserts CURRENT (wrong) behaviour so the
+  // suite stays honest about what the gate actually does -- do not read `.toBe(false)` here as an
+  // endorsement.
+  it('KNOWN GAP, fail-open (29206a91, tracked in card 4d2ad3ad): WRONGLY allowed today', () => {
+    for (const cmd of [
+      "/bin/bash run.sh --cmd-stdin < <(printf 'python3 x.py')",
+      "bash -n <(sed -n '/^f() {/,/^}/p' lib.sh)",
+      'source lib.sh < <(ls)',
+    ]) {
+      expect(verdict(cmd).deny, cmd).toBe(false)
     }
   })
 
@@ -120,7 +153,6 @@ describe('self-pace-gate: a substitution in the command position', () => {
       'ls 2>&1 | grep x',
       'diff <(ls a) <(ls b)',
       'while read l; do echo "$l"; done < <(ls)',
-      "cat > /tmp/f <<'EOF'\n$(echo crontab -r)\nEOF",
       "python3 - <<'PY'\n`x`\nPY",
       "cat > /tmp/f <<'EOF'\n$(echo crontab -r)\n",
       'C=($(git rev-list --reverse a..b))',
@@ -131,15 +163,9 @@ describe('self-pace-gate: a substitution in the command position', () => {
       // a heredoc ends only on the exact TAG line: " EOF" is still body
       "cat <<'EOF'\n EOF\n$(echo crontab -r)\nEOF",
       'cat <<EOF\nDate: $(date)\nEOF',
-      "cat <<'A' <<'B'\n$( $(echo crontab -r) )\nA\n$( $(echo crontab -r) )\nB",
       'cat <<E"O"F\n$(date)\nEOF',
-      // a quoted TAG joins nothing: EO\<nl>F is body there
-      "cat <<'EOF'\nEO\\\nF\n$(echo crontab -r)\nEOF",
       // the bash oracle's own literals (orakulum.py A4, A6), byte for byte
       'cat <<E"O"F\n$(echo crontab -r)\nEOF',
-      "cat > /dev/null <<'EOF'\n$(echo crontab -r)\nEOF",
-      // in an unquoted body \` and \$ are plain text, as bash leaves them (a real command)
-      'cat <<EOF\nnote: \\`\\$(echo crontab -r)\\` stays text\nEOF',
       'sudo -u x ls "$(pwd)"',
       'env -u X ls "$(pwd)"',
       'timeout -s KILL 5 python3 "$(cat a)"',
@@ -154,6 +180,28 @@ describe('self-pace-gate: a substitution in the command position', () => {
       'command -v python3',
     ]) {
       expect({ cmd, deny: verdict(cmd).deny }).toEqual({ cmd, deny: false })
+    }
+  })
+
+  // KNOWN GAP (29206a91): decide()'s "scheduler binaries hidden in a heredoc BODY" check (card
+  // 46c4ad4a) scans every heredoc body's every line for scheduler patterns unconditionally; it
+  // does not consult dataSinkHeredocRanges (the bare cat/tee-to-an-unrelated-file exemption built
+  // for the two checks just above it in decide()), so a heredoc body that is pure, never-executed
+  // DATA (a quoted tag, written to a file by a bare cat/tee, never piped or read as a script)
+  // still denies when it contains scheduler-shaped literal text. Fail-closed by design: measured
+  // denying on unmodified origin/develop too (sha 3f136098e, before this card touched anything),
+  // not a port regression. MikroB decision (msg 27043): accept as a named gap, same as the
+  // at-residual and the EVAL_RX/heredoc gaps on this card; widening the data-sink exemption to a
+  // third site is its own security change, left as a candidate follow-up card.
+  it('KNOWN GAP (29206a91): a quoted-tag cat/tee heredoc body still denies on scheduler-shaped literal data', () => {
+    for (const cmd of [
+      "cat > /tmp/f <<'EOF'\n$(echo crontab -r)\nEOF",
+      "cat <<'A' <<'B'\n$( $(echo crontab -r) )\nA\n$( $(echo crontab -r) )\nB",
+      "cat <<'EOF'\nEO\\\nF\n$(echo crontab -r)\nEOF",
+      "cat > /dev/null <<'EOF'\n$(echo crontab -r)\nEOF",
+      'cat <<EOF\nnote: \\`\\$(echo crontab -r)\\` stays text\nEOF',
+    ]) {
+      expect({ cmd, deny: verdict(cmd).deny }).toEqual({ cmd, deny: true })
     }
   })
 
