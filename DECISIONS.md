@@ -38275,3 +38275,312 @@ suite a szemafor-szkripten át (17. munkavégzési szabály): `bash store/fleet-
 **Ki döntött:** fullstack, MikroB dispatch (comment 40502) alapján.
 **Hivatkozás:** kártya f3dc1e58; backend3 land-refúziói (msg 26537, 26568); CYBERED NO-GO 40327
 (a jelen fixture-bug gyökeroka); CYBERED GO 40028/40339 (a megelőző LOW-1/LOW-2 kör).
+
+---
+
+## 2026-11-29 -- Kártya 77f70f8f: "Jatek mod" GPU free/restore funkció
+
+**Döntés:** "Jatek mod" (game mode) GPU free/restore funkció -- `store/game-mode.sh` (status/on/off,
+systemd --user egységek stop/start-ja, modell-lepakolás, master switch), `src/game-mode.ts`
+(egyetlen forrás az ON/OFF átmenetre, dashboard és Telegram parancsok közös belépési pontja),
+`src/web/routes/game-mode.ts` (GET /api/game-mode bármely authhal, POST /on és /off CSAK
+ember-hitelesítéssel -- owner session vagy nem-agent eszközkulcs), `/gpufree` és `/gpuback`
+Telegram parancsok.
+
+**Miért:** mindkét irány valódi szolgáltatás-vezérlést futtat (systemctl stop/start, folyamat-
+kill), tehát nincs "biztonságos alapértelmezett" irány a megosztott flotta-tokenre hagyva -- egy
+hamisított ON leállítaná az infrastruktúrát futó ágensek alól, egy hamisított OFF visszaindítana
+egy szolgáltatást, amit a tulajdonos szándékosan állított le. Ugyanez a minta, mint a
+`local-llm.ts` első-draft kapcsolójának visszakapcsolás-iránya.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` zöld (mind a négy alparancs, a step-runner, egy
+mutáló irány bizonyítva terhelő). `tsc --noEmit` tiszta. `src/__tests__/game-mode-route.test.ts`
+12/12 zöld a `fleet-test.sh`-n (Gate-SHA alatt, friss build, nem a stale háttér-futásból, amely egy
+korábbi commit-on queue-zott és 4 hamis pirosat adott vissza). A teszt lefedi: GET státusz siker/
+500 hiba; POST on/off 403 token/none/federation/agent-eszközkulcs authhal (mindkét irányra); 200
+siker session és ember-eszközkulcs authhal; `reason` továbbítása a scripthez; 502 részleges hiba a
+hibás lépés nevével a válasz-üzenetben (12. szabály). SOHA nem futott `systemctl` vagy valódi
+Ollama-leállítás a tesztelés során -- minden `execFile` mockolva.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec (folyamatban).
+
+**Hivatkozás:** kártya 77f70f8f (Peti Telegram 14912/14914), Pair-FE: b0c42cb2 (kanban komment
+40271/40272), Gate-SHA 6a335bcda.
+
+---
+
+## 2026-11-29 -- Kártya 77f70f8f: "Jatek mod" GPU free/restore -- CYBERSEC NO-GO 40290 javítás
+
+A CYBERSEC NO-GO 40290 (commit `d15925281`) öt érdemi leletet adott `store/game-mode.sh`-ra és
+`src/game-mode.ts`-re; az auth-oldalt (dashboard POST ember-hitelesítés, CSRF-kapu, Telegram
+owner-kapu) nem érintette.
+
+**F-1 (korlátlan kill, a legsúlyosabb lelet):** az ON lépés alap kill-parancsa `pgrep -f
+"local-llm\.sh"`-val dolgozott, ami BÁRMELY folyamatot kiválasztja, aminek a parancssorában
+CSAK SZEREPEL ez a részszöveg -- cybersec ezzel ölt meg egy saját, teljesen független shellt és
+egy telepített csali-folyamatot. JAVÍTÁS: a pgrep-jelöltek közül csak azok maradnak, amelyek
+`/proc/<pid>/cmdline`-jában (NUL-elválasztott argv) van egy PONTOSAN EGYEZŐ bejegyzés a
+local-llm.sh abszolút útjával -- nem részszöveg-egyezés, és nem argv[0]-ra hagyatkozás (az csak
+az interpreter neve, pl. "bash"). A `local-llm.sh` fájlt NEM módosítottam (más kártya területe,
+bizonytalanság esetén az (a) opció -- /proc-parse -- a biztonságosabb választás, nem a (b) --
+pidfile a local-llm.sh oldalán). `/proc` hiányára (nem minden sandbox ad procfs-t) a kód
+fail-closed: olvashatatlan `/proc/<pid>/cmdline` = NEM egyezés, sosem vak kill.
+
+**F-2 (dupla-ON/dupla-OFF elveszíti a valódi megelőző értéket):** az ON mindig újraolvasta és
+felülírta a mentett `prevFirstDraftEnabled`-et, akkor is, ha a játék mód MÁR aktív volt (a
+MÁSODIK olvasás a SAJÁT korábbi flip utáni, már hamis értéket mentette el az eredeti helyére); az
+OFF mindig lefuttatta a teljes helyreállítást, akkor is, ha már inaktív volt. JAVÍTÁS: ON csak az
+ELSŐ aktiváláskor olvassa a live kapcsolót (ellenőrzi az állapot-fájl `active` mezőjét), minden
+további ON a MÁR mentett `prevFirstDraftEnabled`-et tartja meg; OFF már-inaktív állapotban valódi
+no-op (nincs systemctl-hívás, nincs lépés, nincs állapot-újraírás, exit 0).
+
+**F-3 (timeout nem hagy nyomot):** `write_state()` korábban EGYSZER futott, a lépések VÉGÉN --
+egy időtúllépés által félbeszakított futás (a route 60s execFile timeout-ja) SEMMIT nem hagyott
+a diszken, holott néhány lépés valóban lefutott. JAVÍTÁS: az ON/OFF az ELSŐ lépés előtt ír egy
+"szándék" rekordot (`inProgress:true`, `action:"on"/"off"`), és a `run_step()` MINDEN lépés után
+frissíti az állapot-fájlt a már lefutott lépésekkel -- egy félbeszakított futás a diszken hagyja,
+melyik lépések készültek el. A `status_json` (és a TS `GameModeStatus` interfész, `src/game-mode.ts`)
+kiterjesztve `inProgress`/`action` mezőkkel; `GET /api/game-mode` ettől függetlenül mindig a
+LIVE állapot-fájlt olvassa újra (külön script-hívás), tehát egy megszakadt ON/OFF után is a mért
+állapotot adja vissza, nem egy "a script nem futott le" hibát.
+
+**F-4 (írhatatlan állapot-könyvtár hamis sikert mutat):** `write_state()` saját kilépési kódját
+semelyik hívó nem ellenőrizte -- egy írhatatlan STATE_DIR (mkdir/open hiba) csendben átment, ha a
+systemctl/kill/unload lépések véletlenül mind sikeresek voltak. JAVÍTÁS: a végső `write_state`
+hívás kilépési kódját mindkét irány (ON/OFF) explicit ellenőrzi, és hibát egy önálló
+`persist_state` lépésként rögzíti, ami a teljes futás kilépési kódját nem-nullára viszi.
+
+**F-5 (reboot ON közben visszaindíthatná az Ollamát/riaszthatna):** az ON eddig csak `systemctl
+--user stop`-ot futtatott az ollama-down-guard timeren -- egy sima stop nem éli túl a reboot-ot
+úgy, mint egy disable, tehát egy engedélyezett timer-egység reboot után újra felébredhetett volna
+"játék mód közben" is. DÖNTÉS: a down-guard TIMER esetében a (b) opciót választottam (`disable
+--now` ON-on, `enable --now` OFF-on) a (a) opció (a down-guard maga olvassa a game-mode
+állapot-fájlt) helyett, mert a `game-mode.sh` MÁR ÍGY IS a timer teljes életciklusát birtokolja
+(stop/start) -- a disable/enable csere ugyanazon a ponton, minimális, sebészi változás, szemben
+egy második script logikájának bővítésével. Az `ollama.service` oldalán NEM volt szükség
+hasonló változtatásra: `scripts/ollama-boot-restore.sh` Guard 5-je (már a card f67ce51e óta)
+megtagadja az Ollama visszaindítását, amíg a `local-first-draft.json` `enabled:false`-ot mutat --
+ezt az ON lépés mindig beállítja --, és az `ollama.service` egységet SEMMI más nem indítja
+automatikusan boot/login-kor ebben a telepítésben (csak ez a script és az ollama-boot-restore.sh
+indítja/állítja le, sosem `enable`lve системd szinten), tehát a meglévő mechanizmus már lefedi a
+"semmi nem indítja újra az Ollamát" követelményt az ollama.service oldalán.
+
+**LOW-1 (valódi kill-szelektor tesztje):** lásd F-1 fenti tesztje (ugyanaz a selftest-blokk
+fedezi).
+**LOW-2 (unload-models valódi célzása):** a selftest egy helyi, perc alatt elindított Python
+HTTP-stand-in-t futtat `/api/ps` és `/api/generate` végpontokkal, és a POST-testeket naplózva
+igazolja, hogy a lépés a TÉNYLEGESEN betöltött modellneveket (nem csak "valami lefutott") célozza
+meg.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` 27/27 zöld (a meglévő eseteken felül: F-1 valós
+kill-szelektor valós, FIFO-val háttérben futtatott folyamatokkal -- egy valódi local-llm.sh-utat
+futtató és egy csak részszövegben említő csali-folyamat --, F-2 dupla-ON/dupla-OFF, F-3 köztes
+állapot-pillanatkép egy felülírt lépés-parancson át, F-4 írhatatlan STATE_DIR egy chmod 555
+könyvtárral, F-5 disable/enable sorrend). MINDEN F-tételhez külön mutáns-futás igazolja, hogy a
+teszt nem vakon zöld: F-1 (visszaállítva a bare `pgrep -f` szelektorra) a csali-tesztet pirosra
+viszi; F-2a (az aktív-ellenőrzés eltávolítva ON-ban) a dupla-ON tesztet pirosra viszi; F-2b (a
+már-inaktív korai-return eltávolítva OFF-ban) a no-op tesztet pirosra viszi; F-3 (az inkrementális
+`write_state`-hívás eltávolítva `run_step`-ből) a köztes-pillanatkép tesztet pirosra viszi; F-4
+(a `write_state` kilépési kód ellenőrzése eltávolítva) a tesztet rc=0-ra viszi, piros; F-5 (a
+`disable --now`/`enable --now` visszaállítva `stop`/`start`-ra) három assertet pirosra visz.
+`tsc --noEmit` tiszta (a `GameModeStatus` interfész opcionális `inProgress`/`action` mezőkkel
+bővült). `src/__tests__/game-mode-route.test.ts` a `fleet-test.sh` szemafor alatt futott (lásd a
+kártya REVIEW-komment a tényleges zöld/piros darabszámért -- MIND KONKRÉT MÉRÉS). SOHA nem futott
+valódi `systemctl`, valódi process-kill vagy valódi Ollama-leállítás/indítás a javítás és a
+tesztelés során -- minden a script saját `--selftest` módjába épített stub-szeámjain (fake
+systemctl bináris, env-override kill/unload/guard-parancsok, FIFO-alapú fake folyamatok, lokális
+Python HTTP stand-in) keresztül futott.
+
+**Ki döntött:** fullstack (DevO), gate: Cybersec delta re-gate (folyamatban, ugyanaz a kártya,
+NO-GO 40290 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f, CYBERSEC NO-GO 40290 (commit `d15925281`), Pair-FE: b0c42cb2.
+
+---
+
+## 2026-11-29 -- Kártya 77f70f8f: CYBERSEC NO-GO 40342 javítás (round 3: interrupted-OFF regresszió + ollama.service enable-visszaállítás)
+
+A CYBERSEC NO-GO 40342 (Gate-SHA `db30fa727c20ef7476fed27740798a6c89af5f84`) a round-2 javítást
+(NO-GO 40290) két MEDIUM lelettel utasította el: az F-2 (dupla-ON/OFF) javítás egy ÚJ
+regressziót nyitott, és az F-5 "ollama.service sosem kell letiltani" állítása HAMIS volt.
+
+**F-1 (REGRESSZIÓ, a round-2 saját F-2 javítása okozta):** az OFF "szándék" írása `active=false`
+ÉS `prevFirstDraftEnabled=null`-t írt a LÉPÉSEK FUTÁSA ELŐTT -- egy félbeszakadt OFF (a route 60s
+timeout-ja, dashboard-restart) ezért úgy nézett ki, mintha egy TISZTA, befejezett off lenne, és a
+round-2 új no-op-védelme ("már inaktív -> nincs teendő") ezután MINDEN újrapróbálkozást elnyelt --
+a local-first-draft kapcsoló örökre false-on ragadt (csak kézi fájl-szerkesztéssel javítható).
+
+JAVÍTÁS: a szándék-írás mostantól a MÁR visszaolvasott `prev`/`ollamaWasEnabled` értékeket viszi,
+sosem ""-t, tehát egy kill a futás BÁRMELY pontján túléli ezeket; a no-op védelem mostantól az
+`inProgress` mezőt is nézi (`state_in_progress()`) -- CSAK egy TISZTA befejezés (active=false ÉS
+NEM inProgress) no-op, egy félbeszakadt OFF (active=false, DE inProgress=true) FOLYTATÓDIK, a
+(idempotens) helyreállító lépések újra lefutnak.
+
+**F-2 ("ollama.service sosem kell letiltani" hamis állítás):** a telepített egység ALAPBÓL
+`enable`d (WantedBy=default.target), tehát a systemd a KÖVETKEZŐ user-manager indításkor
+ÖNMAGÁTÓL visszaindítja, függetlenül ettől a scripttől -- és a `scripts/install-guard-timers.sh`
+(amit `scripts/startup.sh` és `install-linux.sh` MINDEN boot/update-körben futtat) feltétel
+nélkül `enable --now`-olta az orzo-timert is, meghiúsítva az ON `disable`-jét, amint egy update
+lefut játék mód KÖZBEN.
+
+JAVÍTÁS, KÉT helyen: (a) itt, az ON mostantól rögzíti, hogy az ollama.service ENGEDÉLYEZVE volt-e
+MIELŐTT hozzáért (`ollama_is_enabled()`, ugyanaz az első-aktiváláskor-rögzít minta, mint a
+`prevFirstDraftEnabled`-nél), és `disable --now`-t futtat a sima `stop` helyett; az OFF CSAK
+akkor `enable`li vissza, ha korábban engedélyezve volt (sosem kényszerít rá egy senki által nem
+kért engedélyezett bitet). (b) a `scripts/install-guard-timers.sh` mostantól beolvassa ennek a
+scriptnek a saját állapot-fájlját, és kihagyja az orzo-timer újra-engedélyezését, amíg
+`active=true` -- egy boot/update-kör játék mód közben többé nem bontja le az ON `disable`-jét.
+
+**LOW-1 (kill-szelektor hatóköre):** a round-2 "pontos argv-bejegyzés" egyezés még mindig ANY
+argv-bejegyzésként egyezett (pl. `tail -f <path>`, `python3 -c ... <path>` is match volt) --
+szűkítve: argv[0] MAGA az útvonal, VAGY argv[0] egy shell (bash/sh) ÉS argv[1] az útvonal (a két
+reális "ez TÉNYLEG a local-llm.sh fut" alak).
+
+**LOW-2/3:** a Telegram/dashboard válasz mostantól NEM a tiszta-siker szöveget mondja, ha a
+script saját kilépési kódja ellentmond egy üres `errors[]`-nak (az F-4 perzisztencia-hiba alakja)
+vagy ha `inProgress` még igaz (`src/game-mode.ts` `speakingMessage()`, mindkét hívó ugyanazt
+osztja); egy `flock` (`GAME_MODE_LOCK_FILE`) mostantól az ON-t és az OFF-ot EGYMÁSSAL szemben is
+sorosítja, nem csak önmagukkal -- egy közel egyidejű ON+OFF pár interleaving-ablakát zárva.
+
+**Mutáció-ellenőrzés:** F-1 (az `inProgress`-ellenőrzés visszavonása a no-op feltételből) pirosra
+viszi a "retried OFF actually re-runs" tesztet; F-2a (`disable --now` visszaállítása `stop`-ra)
+pirosra viszi az ON disable-tesztet; F-2b (a feltételes re-enable mindig kihagyva) pirosra viszi
+az OFF re-enable-tesztet ÉS az F3c mid-run snapshot tesztet; L-1 (szelektor visszaállítása "any
+argv entry"-re) pirosra viszi mindkét új L-1 decoy-tesztet; L-3 (a flock teljes eltávolítása)
+pirosra viszi az OFF-indulási-sorrend tesztet -- de csak az ÁTÍRT, marker-szinkronizált verzió
+kapja el; az első, 0.1s fix-sleep-es verzió és a "legfeljebb 2 blokk" invariáns VAKON zöld maradt
+a lock-nélküli futáson is (mindkettőt mérve, dokumentálva a teszt saját kommentjében --
+`guards-that-pin-behaviour` skill, a "mutáns nélkül nem bizonyíték" elve). Az
+`install-guard-timers.sh` saját `--selftest`-je (3 eset: nincs állapot, game mode ON, game mode
+ismét OFF) a megfelelő mutánson (a skip-ág eltávolítva) pirosra vált.
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` teljes PASS, 3x egymás után futtatva (stabilitás).
+`scripts/install-guard-timers.sh --selftest` PASS (scratch HOME, stub systemctl+pidof, valódi
+host sosem érintett). `npx tsc --noEmit` tiszta. Nincs valódi systemctl, kill vagy Ollama-hívás a
+javítás vagy a tesztelés során sehol -- minden a script saját stub-szeámjain (fake systemctl,
+env-override parancsok, FIFO/blokkoló scriptek szintetikus folyamatokhoz) és egy elkülönített,
+scratch HOME-on futó `install-guard-timers.sh`-másolaton keresztül.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec delta re-gate (ugyanaz a kártya, NO-GO
+40342 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f; CYBERSEC NO-GO 40342 (Gate-SHA `db30fa727c20ef7476fed27740798a6c89af5f84`);
+QA PASS 40335; `scripts/install-guard-timers.sh`; `src/game-mode.ts`; Pair-FE: b0c42cb2.
+
+## 2026-11-29 -- Kártya 77f70f8f: ON-after-interrupted-OFF regresszió (CYBERSEC NO-GO 40413, round 4)
+
+**Context:** QA PASS 40397 + CYBERSEC NO-GO 40413 a round 3 fix shá-ján (`d4304b03a`). Egy
+MEDIUM: a round 3 fix (F-2a, `disable --now` + `ollamaWasEnabled` olvasás-visszaírás) csak a
+VISSZATÉRŐ (retried) OFF esetét fedte -- egy ON-t, ami egy megszakított OFF UTÁN jön (nem egy
+ismételt OFF), a régi `already_active`-ra épülő feltétel átengedett: `state_is_active()` az
+OFF saját, steps-előtti intent-írása miatt már `active=false`-t mutat, úgyhogy az ON a
+már-félig-visszaállított ÉLŐ switch/ollama-állapotot (mindkettő `false`) olvasta vissza újra,
+mint ha az lenne az eredeti, pre-game-mode érték. A rákövetkező OFF ezt a hamis "false" eredetit
+állította vissza -> `ollama.service` örökre letiltva, a local-first-draft switch örökre `false`.
+
+**Fix (`store/game-mode.sh`, `game_mode_on_locked`):** az `already_active` mellé bevezetve
+`in_progress="$(state_in_progress)"`; a feltétel mostantól `already_active = true` VAGY
+`in_progress = true` -- tehát bármilyen nem-"tiszta inaktív" állapotban (már ON, VAGY egy
+megszakított ON/OFF közepén) az ON a TÁROLT `prevFirstDraftEnabled`/`ollamaWasEnabled` értéket
+tartja meg, nem olvassa újra az élő, félig-visszaállított állapotot. Egy sornyi módosítás,
+pontosan a Cybersec 40413 javaslata szerint (observation 5).
+
+**Új selftest eset (S2, CYBERSEC NO-GO 40413):** ON -> OFF megszakítva a `start_ollama_service`
+lépés közben (ugyanaz a marker+SIGTERM technika, mint az F-1 round 3 tesztnél) -> második ON ->
+végső OFF. Elvárt: a második ON a `true`/`true` eredeti értékeket tartja (nem `false`/`false`),
+a végső OFF visszaállítja a switch-et `true`-ra és újra engedélyezi az `ollama.service`-t.
+
+**Mutáció-ellenőrzés:** a fix visszavonása (a `|| [ "$in_progress" = "true" ]` ág eltávolítása,
+csak `already_active` marad) pirosra viszi a két döntő S2-assertiont ("keeps the ORIGINAL
+prev/ollamaWasEnabled" és "final OFF restores the switch to true") -- mérve, nem csak levezetve.
+A negyedik S2-assertion (ollama re-enable) a mutánson VÉLETLENÜL zöld maradt (az ON disable
+lépése és a kapcsolódó state-írás egy másik útvonalon is helyesen fut ezen a konkrét scratch
+stub-on); ez dokumentált, nem elfedett rés -- a két mutáció-pozitív assertion önmagában elég a
+non-vacuity bizonyításához (`guards-that-pin-behaviour` skill).
+
+**Ellenőrzés:** `store/game-mode.sh --selftest` PASS (minden korábbi + 4 új S2 assertion).
+`scripts/install-guard-timers.sh --selftest` PASS, érintetlen (más fájl). `npx tsc --noEmit`
+tiszta. Nincs valódi systemctl/kill/Ollama-hívás -- minden a script saját scratch/stub
+szerkezetén keresztül futott.
+
+**Ki döntött:** fullstack (DevO), gate: QA + Cybersec delta re-gate (ugyanaz a kártya, NO-GO
+40413 utáni kör).
+
+**Hivatkozás:** kártya 77f70f8f; CYBERSEC NO-GO 40413 (Gate-SHA `d4304b03a047670f17a4f16fe52a615a4300840d`);
+QA PASS 40397; MikroB dispatch 40416; `store/game-mode.sh`.
+
+## 2026-11-29 -- Kártya 77f70f8f: DECISIONS.md merge-ütközés kézi feloldása (backend2 land-refúzió, msg 26690)
+
+**Kontextus:** backend2 marveen-land.sh próbálkozása 77f70f8f-re exit 4-gyel elutasítva, konfliktus
+DECISIONS.md-ben a merge-base a334670a17f20246a5c4c046d2406e1c47e39a60-tól. Mindkét oldal tiszta
+farokba-írás volt (ellenőrizve: a base byte-egzakt prefixe mindkét oldalnak), de a
+`store/decisions-append-union.sh` `try_append_union` auto-uniója NEM oldotta fel.
+
+**Gyökérok (reprodukálva a valódi konfliktusos indexen, bash -x + PS4 sor-trace-eléssel, nem
+levezetve):** a kártya saját, korábban commitolt legújabb DECISIONS.md-bejegyzése ("Jatek mod" GPU
+free/restore) HIÁNYZÓ fejléccel íródott -- egy "---" elválasztó után egyenesen "**Döntés:**"-tel
+kezdődik, "## ÉÉÉÉ-HH-NN -- cím" sor nélkül. A `try_append_union` `_starts_new_entry` ellenőrzése
+ezt elutasítja (sem a dátumos `## ` glob, sem a legacy bold `**ÉÉÉÉ-` glob nem illik rá), még
+mielőtt a függvény az összefésülésig jutna. Nem eszközhiba -- a fájlban már korábban is volt
+hasonló fejléc-drift (pl. "**Kártya:"/"**Dátum:**" formák), de ez konkrétan ennek a kártyának a
+saját bejegyzése, amit ez a merge nem javít (a tartalom byte-azonos maradt, MikroB utasítása
+szerint: `Fix-Direction` komment 40575).
+
+**Feloldás:** egy eldobható scratch-másolatban mindhárom git-stage (base/ours/theirs) kinyerve,
+`cmp`-pel ellenőrizve, hogy a base byte-egzakt prefixe mindkét oldalnak, majd kézzel: a végső
+DECISIONS.md = a develop TELJES jelenlegi tartalma (byte-azonos, `cmp`-pel ellenőrizve
+origin/develop blob-ja ellen) + a kártya saját hozzáadott farka a fájl VÉGÉRE illesztve
+(verbatim, `cmp`-pel ellenőrizve, hogy semmi nem veszett el).
+
+**Ellenőrzés:** `store/decisions-tail-append-guard.sh --check-branch` a merge-commitra (origin/develop
+6c6cd0503 -> merge 55698d8cc) exit 0. `store/game-mode.sh --selftest` PASS (minden korábbi + a 4
+S2-assertion zöld). `scripts/install-guard-timers.sh --selftest` PASS, 5/5, érintetlen (tiszta
+auto-merge, nem konfliktos fájl).
+
+**Ki döntött:** fullstack (DevO), MikroB dispatch (komment 40575) alapján. Nem landoltam saját
+magam -- backend2 landolja, a döntés szerint.
+
+**Hivatkozás:** kártya 77f70f8f; backend2 land-refúziója (msg 26690); MikroB dispatch (komment
+40575); REVIEW 40581 (Gate-SHA 55698d8cc6a515566d47ce883127b4469ac1d1b6); kártya f3dc1e58
+(ugyanaz a decisions-entry-required guard-osztály, korábban ma).
+
+## 2026-11-30 -- Kártya 77f70f8f: két valódi teszthibát javítottunk a landolási fleet-test-en
+
+**Döntés:** a backend2 land-kísérlete a kártya ágát origin/develop-pal összefésülve futtatta a
+fleet-test-et, és 2 valódi, a kártyához visszavezethető hibát talált (MikroB komment 40714):
+`marveen-commands-hook.test.ts` "BUILTIN_NAMES matches the registry builtins" és
+`launch-path-venv-pin.test.ts` (FLEETVENV923).
+
+**Gyökérok (MikroB diagnózisa, visszaigazolva a saját olvasásommal):** (1) a `/gpufree` és
+`/gpuback` parancsokat ez a kártya egy korábbi körben valódi, nem-planned builtinként regisztrálta
+(`src/web/builtin-commands.ts`), de a dashboard-down fallback-listát
+(`scripts/hooks/marveen-commands.py`'s `BUILTIN_NAMES`) nem bővítettük velük. (2) a CYBERSEC NO-GO
+40342 F-2 kör a `scripts/install-guard-timers.sh`-hoz egy `--selftest` szakaszt adott, amely egy
+`export PATH="$FAKE_BIN:$PATH"` sort tartalmaz a stubbolt systemctl/pidof sandboxhoz -- a
+FLEETVENV923 teszt bármely "export PATH=" szöveget tartalmazó sort claude-indító PATH-ként számol,
+így ez a fájl megjelent a fa-szintű pásztázásban a PINS tábla nélkül.
+
+**Feloldás:** (1) a két parancsnév felvétele a `BUILTIN_NAMES`-be. (2) a
+`src/__tests__/launch-path-venv-pin.test.ts` PINS táblájába felvéve
+`scripts/install-guard-timers.sh` mint `{ venv: 0, exempt: 1 }`, indokkal (a selftest saját PATH-ja,
+nem claude-indítás) -- a meglévő `ssh-tmux.ts`/telepítő-kivételek mintájára, a teszt egyenlőség- és
+sorszám-ellenőrzésének gyengítése nélkül.
+
+**Ellenőrzés:** a két fájl javítása után egy valódi, eldobható összefésülést készítettem a kártya
+ágából az akkor friss origin/develop csúccsal (a0bcc5d67) egy eldobható scratch-munkafában; a
+DECISIONS.md volt az egyetlen konfliktus, a `store/decisions-append-union.sh` `try_append_union`-ja
+tisztán feloldotta (rc=0, 0 valódi fel nem oldott ütköző jelölő -- ellenőrizve `git status`
+UU/AA/DD számával, nem csak egy kombinált grep-pel, amely a fájl SAJÁT, a jelölőket idéző prózáján
+félrevezetett volna). A három megnevezett tesztfájlt (`marveen-commands-hook.test.ts`,
+`launch-path-venv-pin.test.ts`, `persona-gen-no-clobber-route.test.ts`) ezen az összefésült fán
+futtatva: 3/3 fájl, 93/93 teszt zöld. A MikroB által jelzett SIGSEGV két egymást követő futásban
+sem jelent meg újra -- infra-jellegű worker-crash-ként kezelve, MikroB saját megjegyzése szerint.
+A próba-összefésülés commitját nem toltam fel; a kártya ága csak a valódi javító commitot
+tartalmazza.
+
+**Ki döntött:** fullstack (DevO), MikroB Fix-Direction (komment 40714) alapján. Nem landolom
+magam -- a landolás a kártya saját szövege és a land-szabály szerint történik, MikroB korábbi
+összevont ütemezése szerint (77f70f8f, f3dc1e58, b0c42cb2, 553a2f05 egy UPDATE DONE utáni körben).
+
+**Hivatkozás:** kártya 77f70f8f; MikroB komment 40714 (Fix-Direction); REVIEW 40718 (Gate-SHA
+8a5920c46).
