@@ -2950,5 +2950,20 @@
   "llmRoute.window.24h": "24h",
   "llmRoute.window.7d": "7d",
   "localLlm.offload.chain_summary": "Measured ({window}): {local} LOCAL / {online} ONLINE",
-  "overview.llmToday.chain_calls": "{local} local / {online} online today"
+  "overview.llmToday.chain_calls": "{local} local / {online} online today",
+  "gameMode.state.on": "Game mode: ON",
+  "gameMode.state.off": "Game mode: OFF",
+  "gameMode.hint.off": "Stops the local LLM and frees the GPU for gaming.",
+  "gameMode.hint.on": "Restarts the local LLM and reloads its models.",
+  "gameMode.sub.vram": "VRAM {vram}",
+  "gameMode.sub.ollama_up": "Ollama up",
+  "gameMode.sub.ollama_down": "Ollama down",
+  "gameMode.sub.models": "{n} model(s) loaded",
+  "gameMode.aria.on": "Turn game mode off (restart the local LLM)",
+  "gameMode.aria.off": "Turn game mode on (free the GPU)",
+  "gameMode.toast.on": "Game mode on: GPU freed.",
+  "gameMode.toast.off": "Game mode off: local LLM restarting.",
+  "gameMode.toast.partial_fail": "Some steps failed, see the error below.",
+  "gameMode.toast.forbidden": "Only the owner (signed in with a browser login) can do this.",
+  "gameMode.toast.network_error": "Could not reach the server, try again."
 }
