@@ -38306,3 +38306,14 @@ paragrafusa KÖZEPÉBE volt szúrva (36514. sor körül, 32 sorral a base saját
 (áthelyezés a fájl végére).
 **Hivatkozás:** kártya 553a2f05; CYBERED GO 40339; QA FAIL 40744; a korrigált bejegyzés: kártya
 f3dc1e58, "LOW-1" (lásd fentebb).
+
+## 2026-11-30 -- Kártya 553a2f05: merge origin/develop-ra, Gate-SHA rögzítve
+
+**Mit döntöttünk:** a fenti korrekció a merge-commit ELSŐ szülőjén (a saját ág csúcsán,
+`b953586b8`) már benn volt, mielőtt a `3f136098e` (origin/develop csúcs) beolvasztása megtörtént
+(`8785adc12`). A kanban decisions-guard a Gate-SHA-t a SAJÁT ELSŐ szülőjéhez (`^1`) diffeli, ezért
+egy korábbi, nem a merge-commit-ban hozzáadott bejegyzésre önmagában nem lát rá -- ez a sor a
+merge UTÁNI commitban adja hozzá ugyanazt a hivatkozást, hogy a Gate-SHA diffje is lássa.
+
+**Ki döntött:** fullstack (kártya 553a2f05 landolás-előkészítése).
+**Hivatkozás:** kártya 553a2f05.
