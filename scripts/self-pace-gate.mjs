@@ -4665,7 +4665,19 @@ function codeSegments(command) {
   const segs = shellSegments(command)
   if (segs == null) {
     const whole = String(command ?? '')
-    const out = [{ own: whole, bodies: [] }]
+    // Card 29206a91 (CONTROL regression, fork pin "a BARE `&` still ends the filler, so a
+    // here-string is not attributed across commands", green on develop, red on this port):
+    // `whole: true` marks this entry as the "scan the UNSPLIT text too, in case a naive piece cut
+    // a quoted string in two" backstop scanShellCode's own comment describes -- it is NOT a real
+    // segment, and scanning it with the full per-word logic let a shell name on one side of a bare
+    // `&` (`bash job & cat <<< "<payload>"`) see the here-string belonging to the OTHER side,
+    // because this one "segment" is the ENTIRE command, un-split. shellSegments() returns null for
+    // any here-string (`<<<`) at all (maskInertLiterals only masks classic `<<TAG` heredocs), so
+    // this fallback -- and the bug -- fires for every here-string, not just this one shape. The
+    // naive per-piece entries below (from splitSegments(), which DOES split on `&`) still give the
+    // real, correctly-scoped segments; scanShellCode uses `whole` to skip the risky double-scan
+    // when the per-word parse actually succeeds, keeping it only for the case that parse fails.
+    const out = [{ own: whole, bodies: [], whole: true }]
     for (const piece of splitSegments(whole)) {
       const own = piece.trim()
       if (own) out.push({ own, bodies: [], naive: true })
@@ -5274,6 +5286,14 @@ function scanShellCode(command) {
       if (!seg.naive && names.test(seg.own)) bad = true
       continue
     }
+    // Card 29206a91: the `whole` entry (see codeSegments()) is an UNSPLIT stand-in for every real
+    // segment, used only as the blanket-name backstop above when it fails to parse. When it DOES
+    // parse (this branch), it is not one real segment -- scanning it here would let a shell name
+    // on one side of a separator `shellSegments()` couldn't model (a bare `&`, present whenever
+    // there is also a here-string) see a here-string/eval/source argument that belongs to the
+    // OTHER side. The naive per-piece entries, correctly split by splitSegments(), still run the
+    // full logic below.
+    if (seg.whole) continue
     const args = argWords(words)
     const cmdIndex = commandWordIndex(args)
     const cmdWord = cmdIndex >= 0 ? args[cmdIndex] : undefined
