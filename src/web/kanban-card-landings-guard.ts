@@ -37,7 +37,7 @@
 import { getKanbanCard, getKanbanComments, listCardLandings, addKanbanComment } from '../db.js'
 import { isForceActor } from '../kanban-force-actors.js'
 import { PROJECT_REPOS, NO_REPO_PROJECTS, GENERATED_COMMENT_AUTHORS } from './kanban-landed-guard.js'
-import { GATE_AGENT_NAMES } from './kanban-gate-completeness-guard.js'
+import { GATE_AGENT_NAMES, anchoredGateVerdict } from './kanban-gate-completeness-guard.js'
 import { logger } from '../logger.js'
 
 interface Comment {
@@ -62,19 +62,50 @@ const LANDING_NA_RX = /landing\s*:\s*n\s*\/?\s*a\b/i
  *  local-llm comment) must never be able to override an earlier, real builder REVIEW the gates
  *  already verdicted on. Same exclusion kanban-gate-completeness-guard.ts's own `latestReviewAt`/
  *  `latestReviewGateSha` already apply for the identical reason ("only a non-gate author can open
- *  a new round"), reused here rather than re-derived. */
+ *  a new round"), reused here rather than re-derived.
+ *
+ *  Card 2f9eb805 (7 measured false warns classifying F8/4465c76c's 7-day warn log): a non-gate
+ *  hand-off whose own comment does not start with the literal word "review" (a SEPARATE rule-4c
+ *  violation review-presence-guard already flags, but does not block) used to make this function
+ *  either find nothing, or -- on a multi-round card -- stale-pin to an OLDER compliant round
+ *  instead of the real latest one. Such a non-compliant hand-off's sha is now ALSO accepted, but
+ *  ONLY when a real gate independently confirms the SAME sha with its own PASS/GO verdict
+ *  (gateConfirmedSha below) -- the anti-self-sign-off protection above is untouched: a gate's own
+ *  comment can confirm a candidate a non-gate comment already proposed, it can never BE the
+ *  candidate by itself. */
 function latestGatedSha(comments: readonly Comment[]): { sha: string; comment: Comment } | null {
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i]!
     const author = (c.author ?? '').toLowerCase()
     if (GATE_AGENT_NAMES.has(author) || GENERATED_COMMENT_AUTHORS.has(author)) continue
-    if (!REVIEW_START_RX.test(c.content ?? '')) continue
     const line = GATE_SHA_LINE_RX.exec(c.content ?? '')
     if (!line) continue
     const sha = SHA_RX.exec(line[1] ?? '')
-    if (sha) return { sha: sha[0].toLowerCase(), comment: c }
+    if (!sha) continue
+    const candidate = sha[0].toLowerCase()
+    if (REVIEW_START_RX.test(c.content ?? '') || gateConfirmedSha(comments, candidate)) {
+      return { sha: candidate, comment: c }
+    }
   }
   return null
+}
+
+/** True when some GATE_AGENT_NAMES comment opens with a real PASS/GO verdict (anchoredGateVerdict
+ *  -- the same anchored-first-line parser kanban-gate-completeness-guard.ts's own freshness checks
+ *  use, so a verdict mid-sentence or a retracted one never counts) whose own Gate-SHA line matches
+ *  `sha`. Used only to let a NON-compliant builder hand-off's candidate sha through latestGatedSha
+ *  above -- never to manufacture a candidate on its own. */
+function gateConfirmedSha(comments: readonly Comment[], sha: string): boolean {
+  return comments.some((c) => {
+    const author = (c.author ?? '').toLowerCase()
+    if (!GATE_AGENT_NAMES.has(author)) return false
+    const line = GATE_SHA_LINE_RX.exec(c.content ?? '')
+    if (!line) return false
+    const gateSha = SHA_RX.exec(line[1] ?? '')
+    if (!gateSha || !shaMatches(sha, gateSha[0])) return false
+    const verdict = anchoredGateVerdict(c.content ?? '')
+    return verdict !== null && (verdict.outcome === 'PASS' || verdict.outcome === 'GO')
+  })
 }
 
 function shaMatches(a: string, b: string | null | undefined): boolean {
