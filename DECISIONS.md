@@ -38620,3 +38620,22 @@ MÁSIK gate-től jövő GO egy korábbi FAIL után továbbra is megerősít.
 
 **Ki döntött:** qa (lelet, FAIL 40792), fullstack (javítás).
 **Hivatkozás:** kártya 2f9eb805; QA FAIL 40792.
+
+## 2026-11-30 -- Kártya 2f9eb805 (3. kör): a SKIP nem verdikt, nem törölheti egy korábbi PASS/GO megerősítését
+
+**Mit döntöttünk:** CYBERSEC NO-GO 40795 lelete: a 2. kör "legutóbbi verdikt nyer" ciklusa a
+`SKIP`-et (egy gate saját "már gate-elve, nincs új" jelölését) is verdiktnek vette, így egy
+KÉSŐBBI, Gate-SHA sort viselő SKIP-komment meg tudta szüntetni egy VALÓS, korábbi PASS/GO
+megerősítését ugyanazon a sán -- ez pontosan ennek a kártyának a saját hamis-warn osztályát
+nyitotta vissza egy valós, landolt kártyán (cbeeba61, teljes board differenciál: 1/3975 kártya
+érintett, alakja ismétlődő). Javítás: a ciklus a SKIP-et is figyelmen kívül hagyja, pont úgy, mint
+egy nem-verdikt kommentet (`if (!verdict || verdict.outcome === 'SKIP') continue`) -- csak
+PASS/FAIL/GO/NO-GO mozdítja a `latest` értéket. Emellett a cybersec L-1 leletében jelzett 4
+viselkedés (más sán lévő verdikt nem erősít meg; nem-gate szerzőjű verdikt nem erősít meg; önálló
+SKIP önmagában nem erősít meg; nem-verdikt gate-jegyzet nem törli a korábbi megerősítést) már a 2.
+körben is helyes volt, csak teszt nem pinnelte -- most pinnelve (H2/H3/H5/H7), és a teszt-fájl
+`anchoredGateVerdict` helyettesítője (L-3) a valós regexhez igazítva (WHITEHAT/REDHAT alias,
+`(?![-\w])` határ, nem puszta `\b`), plusz egy nem-mockolt kontroll-teszt a valós implementáción.
+
+**Ki döntött:** cybersec (lelet, NO-GO 40795), fullstack (javítás + L-1/L-3 pinek).
+**Hivatkozás:** kártya 2f9eb805; CYBERSEC NO-GO 40795.

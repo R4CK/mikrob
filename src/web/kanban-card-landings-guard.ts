@@ -101,7 +101,13 @@ function latestGatedSha(comments: readonly Comment[]): { sha: string; comment: C
  *  historical PASS/GO on the sha, so a gate correcting itself with a LATER FAIL on the SAME sha
  *  (no new commit -- a real, recurring shape, see memory "Never chain verdict edit and post with
  *  semicolons") kept the sha looking gate-confirmed forever. Taking only the single latest
- *  matching comment overall fixes that: a retraction is itself the new latest, so it wins. */
+ *  matching comment overall fixes that: a retraction is itself the new latest, so it wins.
+ *
+ *  CYBERSEC NO-GO 40795 (same card, round 2 regression on a real-board case, cbeeba61): SKIP is not
+ *  a verdict -- it is the gates' own "already gated, nothing new" convention, and it is routinely
+ *  posted carrying a Gate-SHA line AFTER a real PASS/GO on that sha. Letting it become `latest`
+ *  un-confirms a sha a gate already approved. SKIP (and any non-verdict comment, same as before) is
+ *  therefore skipped here exactly like a non-match -- only PASS/FAIL/GO/NO-GO move `latest`. */
 function gateConfirmedSha(comments: readonly Comment[], sha: string): boolean {
   let latest: ReturnType<typeof anchoredGateVerdict> = null
   for (const c of comments) {
@@ -112,7 +118,7 @@ function gateConfirmedSha(comments: readonly Comment[], sha: string): boolean {
     const gateSha = SHA_RX.exec(line[1] ?? '')
     if (!gateSha || !shaMatches(sha, gateSha[0])) continue
     const verdict = anchoredGateVerdict(c.content ?? '')
-    if (!verdict) continue
+    if (!verdict || verdict.outcome === 'SKIP') continue
     latest = verdict
   }
   return latest !== null && (latest.outcome === 'PASS' || latest.outcome === 'GO')
