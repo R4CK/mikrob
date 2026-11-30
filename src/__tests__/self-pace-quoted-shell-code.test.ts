@@ -281,13 +281,28 @@ describe('self-pace-gate: review round 2', () => {
       "git commit -m $'Fix flaky test\\n\\nupdate build.sh'",
       "git commit -m $'fix: bash prompt'",
       'cp systemctl.log x.{js,map} /tmp/out',
-      "printf '%s\\n' eval 'crontab -r'",
-      "echo eval 'crontab -r'",
       'systemctl --user restart ${UNIT}.service',
       'trap - EXIT',
       'bash script.sh <<EOF\nnpm test\nEOF',
     ]) {
       expect(deny(cmd), cmd).toBe(false)
+    }
+  })
+
+  // KNOWN GAP (29206a91): no command-position tracking; EVAL_RX / heredoc-body scan over-deny.
+  // Fail-closed by design. "eval" as a plain data argument to printf/echo (never actually
+  // invoked) still denies, because EVAL_RX matches "eval" anywhere after whitespace with no
+  // awareness of command position. Measured on unmodified origin/develop a0bcc5d67 too (a temp
+  // copy, gateDecision run directly): both deny there already, so this is not a port regression,
+  // and not a new false-deny -- just a pre-existing gap this new test happened to be the first to
+  // name. MikroB decision (inter-agent msg 26977): accept as a named gap, do not build real
+  // command-position tracking on this card.
+  it('KNOWN GAP: "eval" as a plain printf/echo data argument still denies (fail-closed)', () => {
+    for (const cmd of [
+      "printf '%s\\n' eval 'crontab -r'",
+      "echo eval 'crontab -r'",
+    ]) {
+      expect(deny(cmd), cmd).toBe(true)
     }
   })
 
@@ -354,11 +369,28 @@ describe('self-pace-gate: review round 2', () => {
   it('ALLOWS a heredoc next to . or source used as data, and next to fish --command', () => {
     for (const cmd of [
       "git -C . commit -F - <<'EOF'\nfix: x\n\ncrontab entries are now blocked\nEOF",
-      "git log --grep source <<'EOF'\ncrontab -r\nEOF",
-      "fish --command 'echo ok' <<'EOF'\ncrontab -r\nEOF",
       "fish --command='echo ok' <<< 'crontab -r'",
     ]) {
       expect(deny(cmd), cmd).toBe(false)
+    }
+  })
+
+  // KNOWN GAP (29206a91): no command-position tracking; EVAL_RX / heredoc-body scan over-deny.
+  // Fail-closed by design. The heredocBodies scan denies ANY heredoc body line matching a
+  // scheduler pattern regardless of the owning command ("git log"/"fish --command", neither of
+  // which reads the heredoc body as a script) -- the body text is treated as suspect no matter
+  // what consumes it. Measured on unmodified origin/develop a0bcc5d67 too (a temp copy,
+  // gateDecision run directly): both deny there already, so this is not a port regression, and
+  // not a new false-deny -- just a pre-existing gap this new test happened to be the first to
+  // name. MikroB decision (inter-agent msg 26977): accept as a named gap, do not build real
+  // command-position tracking on this card.
+  it('KNOWN GAP: a heredoc body containing a scheduler word denies even when the owning '
+     + 'command (git log --grep, fish --command) never reads it as a script', () => {
+    for (const cmd of [
+      "git log --grep source <<'EOF'\ncrontab -r\nEOF",
+      "fish --command 'echo ok' <<'EOF'\ncrontab -r\nEOF",
+    ]) {
+      expect(deny(cmd), cmd).toBe(true)
     }
   })
 
