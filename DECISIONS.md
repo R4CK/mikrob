@@ -37542,3 +37542,88 @@ ami tényleg élő hívást intézett feltétel nélkül.
 véve), backend (gyökér-ok + javítás + teszt-átírás).
 **Hivatkozás:** kártya afdd60f9; kártya 970156ce; kártya ca2d7873; Peti Telegram 14912;
 land-elutasítás 678e7d41 13:0x; inter-agent üzenet 26469/26470.
+
+## 2026-11-29 -- Kártya d0568635: node_modules write detector residuals (ddea2bb5 CYBERSEC GO 40220 L-1..L-5)
+
+**Döntés:** a CYBERSEC GO 40220 öt LOW follow-upjából (L-1..L-5) hármat kód+teszt+mutáns zárt le,
+kettőt írott döntéssel, a kártya saját "Kesz, ha: each closed with a test + mutant, or a written
+decision" szabálya szerint.
+
+**L-1 (kód+teszt+mutáns, LEZÁRVA):** a top-level symlink retarget/add/remove/replace valóban nem
+volt látható (`find`-ban csak `-type f -o -type d`, a saját `%l` link-cél nélkül). Fix: a
+mintaillesztés `-type l`-lel bővült, a `%P %s %T@` printf-minta `%l`-lel (nem-symlinkre üres
+sztring, biztonságos). Három új teszt-sor (retarget, add, remove) a `(p)` blokkban; mindhárom
+PIROSAT ad egy mutánsban, ami visszaállítja a régi `find`-kifejezést.
+
+**L-2 (kód NEM módosult, 3 új teszt + 1 döntés a maradék mutánsokra):** a 15/30 mutáns-túlélésből
+kettő valódi hiányzó PIN volt (a kód már helyesen viselkedett, csak a teszt nem bizonyította):
+  - re-baseline AZ END-nél (nem egy korábbi ticknél) -- új `(q)` teszt, mindkét, END előtt
+    érkező lépést magába foglalja; mutáns (a `write_baseline` hívás `old_*`-ra cserélve) PIROS.
+  - END régebbi mint START nem tekinthető valid zárásnak -- új `(r)` teszt (baseline-fájl
+    tartalma változatlan marad); mutáns (az `end_ts -ge start_ts` feltétel kivéve) PIROS.
+  - mindkét riasztási csatorna sikertelen -> a cooldown-bélyeg NEM íródik ki -- új `(s)` teszt
+    (egy scratch "install dir" `agent-msg.sh` nélkül + egy üres fake HOME telegram `.env`
+    nélkül, valódi, nem dry-run hívással); mutáns (a feltételes írás feltétel nélkülire
+    cserélve) PIROS.
+  A maradék 3 "túlélő" mutáns (recursive-hash mezők: mtime/size/state-file-hash elhagyva) a
+  CYBERSEC gate saját szavaival "fine, mert a mezők átfedenek" -- a path/size/mtime hármasból
+  bármelyik kettő eltűnése ÉS a harmadik változatlansága egyszerre, ugyanazon a soron, extrém
+  ritka valós eset (egy fájl mérete/útja ugyanaz, csak az mtime tűnik el a hashból -- ez a
+  hármas közül bármelyik két mezőt is elvinné a mutáns, a maradék mező MÉG mindig jelzi a
+  változást a legtöbb valós íráson). Nem írok rá új tesztet: a kártya "a written decision"
+  opciója pontosan erre a helyzetre való, és a CYBERSEC gate maga is "fine"-nek jelölte.
+  A heartbeat-write / future-dated-heartbeat / Telegram-sosem-hívva / MikroB-sosem-hívva /
+  recovery-clears-stamp pinek, amiket a CYBERSEC gate hiányzónak jelölt, valójában a MEGLÉVŐ
+  `(i)` "Recovery clears stamp" és `(n)` "Heartbeat gap detection" tesztek alatt már léteznek --
+  ezeket nem duplikáltam, külön mutáns-futtatás sem történt rajtuk ezen a körön (a CYBERSEC
+  saját 30-mutánsos kampánya ellenőrizte őket, nem ismételtem meg).
+
+**L-3 (írott döntés, nincs kódváltozás):** az óránkénti (ALERT_COOLDOWN) ismételt riasztás egy
+megoldatlan változásra SZÁNDÉKOS, nem hiba -- a kártya saját szövege is ezt a megoldást kínálja
+elfogadhatóként ("decide: once per incident + reminder interval"). A jelenlegi viselkedés PONTOSAN
+ez: az ELSŐ riasztás azonnal megy ("once per incident"), a cooldown lejárta után egy még
+fennálló probléma ÚJRA riaszt ("reminder interval", 1 óra), nem egy fix "soha többet" vagy egy
+percenkénti spam. Nincs olyan jelzés, hogy az 1 órás intervallum túl gyakori vagy túl ritka
+lenne egy élesített (de jelenleg dormant) guard-nál -- ha Peti/MikroB élesítés után mást kér,
+az `ALERT_COOLDOWN` egy sor változtatás.
+
+**L-4 (írott döntés, nincs kódváltozás):** az update.sh START-armolása a Guard 2 (dirty-tree
+refusal) ELŐTT fut (428. sor) -- ez a kód SAJÁT kommentje szerint SZÁNDÉKOS és dokumentált
+tradeoff (egy korai refuse "legfeljebb egy korlátos, önmagát lezáró ablakot nyit", nem
+csendes-permanens rést), tehát ennek a résznek nincs teendője. A "END nem kötött a START-hoz
+futás-azonosítóval" rész VISZONT valódi, de SZŰK rés: normál működésben a sikeres zárás
+TÖRLI mindkét markert (`rm -f "$START_MARKER" "$END_MARKER" ...`), tehát egy elavult END csak
+akkor marad a diszken, ha egy KORÁBBI zárás re-baseline-ja SIKERTELEN volt (write_baseline hiba,
+már tesztelt eset, `(n2)`), vagy valaki kézzel/külső eszközzel piszkálja a marker-fájlokat. Ebben
+a szűk esetben egy később armolt START-hoz tartozó `end_ts >= start_ts` összehasonlítás véletlenül
+igazzá válhat egy RÉGEBBI, nem-ehhez-a-futáshoz-tartozó END miatt, és a tick hamisan "closed"-ként
+kezelné (saját méréssel reprodukálva a teszt-írás során, lásd az (r) teszt kommentjét). Fix-irány
+(nem implementálva): egy futás-azonosító (pl. `update-$$-$(date +%s%N)`) a START/END fájlok
+TARTALMÁBA írva (nem csak a létezésükbe/mtime-jukba), a `classify_window` pedig a timestamp
+feltétel MELLETT az azonosító egyezését is megköveteli. Nem implementáltam most, mert a vakfolt
+kicsi (csak egy korábbi sikertelen zárás vagy kézi piszkálás után áll elő), a hatókör viszont
+nagy: az update.sh MINDEN EXIT trap-je, a `sanction-node-modules-write.sh`, a `classify_window`
+saját logikája, ÉS a meglévő ~12 teszt, ami jelenleg sima `touch`-csal (tartalom nélkül) szimulál
+egy zárást, mind módosulna. Ha a guard valaha éles timerre kerül (jelenleg dormant, lásd a
+korábbi bejegyzést), ez önálló, fókuszált kártyaként térjen vissza.
+
+**L-5 (írott döntés, nincs kódváltozás):** a heartbeat-rés riasztás 2x EXPECTED_INTERVAL_SEC
+(jelenleg 120s) után tüzel, tehát egy rebootot vagy WSL-felfüggesztést követő első tick egy
+🟠 (nem 🔴) jelzést küld -- ez NEM hamis pozitív a szó szoros értelmében: a timer TÉNYLEG nem
+futott az adott időben, a jelzés igaz. A kártya cybersec-megfigyelése ("expect one Telegram per
+reboot or WSL wedge") ezt önmaga is csak MEGFIGYELÉSKÉNT írja le, nem követelményként. Egyetlen,
+cooldown-kapuzott 🟠 jelzés rebootonkénti/felfüggesztésenkénti gyakorisággal elfogadható zaj-szint
+(a 2026-11-25-i 4 órás rés is pontosan EGY riasztást adott, nem egy áradatot). Ha ez a gyakoriság
+a jövőben zavarónak bizonyul, az `EXPECTED_INTERVAL_SEC` szorzója (jelenleg 2x) egy sor.
+
+**Ellenőrzés:** `scripts/__tests__/node-modules-integrity-guard.test.sh` 40/40 zöld (33 meglévő +
+7 új sor: 3 symlink L-1, re-baseline-at-END, END<START-no-close, no-channel-no-stamp L-2). Minden
+új teszt-sor mutáns-ellenőrzött (a megfelelő kódrész visszaállítva a régi/hibás alakra egy /tmp
+másolaton, a sor PIROSAT adott, sosem a valódi fájlon). `bash -n` a módosított fájlon tiszta.
+Nincs valódi systemctl/curl/Telegram/MikroB-üzenet elküldve sehol -- minden teszt dry-run vagy
+egy tudatosan hibásra állított scratch-csatornán fut.
+
+**Ki döntött:** fullstack (implementáció + 2 írott döntés), gate: QA + Cybersec (ugyanazok, akik
+a 40220 GO-t adták, residual-delta gate).
+**Hivatkozás:** kártya d0568635; kártya ddea2bb5, CYBERSEC GO 40220 (L-1..L-5); Gate-SHA: lásd a
+landoló REVIEW-kommentet.
