@@ -36514,23 +36514,9 @@ a korábbi `realpath -e` egy KÜLSŐ binárist keresett a PATH-on, tehát egy az
 HAZUG stub (exit 0, visszaechózza az eredeti, még flip-elhető symlinket) a régi TOCTOU-t
 visszanyitotta (cybered mérése: 29/60 wrong-tree). JAVÍTÁS: a resolve mostantól `cd -P --
 "$wt" && pwd -P` -- ezek SHELL BUILTIN-ok, sosem a PATH-ról jönnek egy sima (nem `command`/abszolút
-úttal hívott) `cd`/`pwd` hívásnál, tehát egy PATH-ra tett hazug `cd`/`realpath`/`pwd` BINÁRIS
+úttal hívott) `cd`/`pwd` hívásnál, tehát egy PATH-ra tett hazug `cd`/`realpath`/`pwd` bináris
 hatástalan. A `cd -P` a nem létező útvonalra is elutasít (ugyanaz a fail-closed tulajdonság, mint
 a `realpath -e`-nél volt).
-
-**Korrekció (kártya 553a2f05, CYBERED GO 40339): a fenti "hatástalan" állítás erősebb volt, mint
-amit mértünk.** A fenti csak egy PATH-ra tett KÜLSŐ BINÁRIS (realpath/cd/pwd néven) ellen igaz --
-egy EXPORTÁLT BASH FÜGGVÉNY, ugyanazzal a névvel, ugyanaz a user/environment, VISSZANYITJA a
-TOCTOU-t: egy exportált `pwd` függvény, ami a fel-nem-oldott útvonalat írja ki, cybered mérésében
-30/60 wrong-tree volt (kontroll, piszkálás nélkül: 0/60) -- mert bash a FÜGGVÉNYEKET a builtin-ok
-ELŐTT nézi, a `cd -P`/`pwd -P` alak önmagában ezt nem zárja ki. A `builtin` kulcsszó (`builtin cd
--P -- "$wt" && builtin pwd -P`) kényszeríti a shell-t egyenesen a builtin-ra, a saját nevű
-függvényt átlépve -- cybered mérése ezzel a formával 0/60 wrong-tree (exportált `pwd` függvény
-alak). Ez a kör ezt a javítást vezeti be (lásd a fájl diffjét); a helyes, mért állítás: "egy PATH
-bináris vagy egy exportált shell függvény ugyanazzal a névvel egyaránt hatástalan" -- de egy
-exportált függvény, amit MAGÁT a `builtin` névre neveznek el, ezt is megkerülheti (cybered saját
-jelzése), ami a threat model-ön kívül esik (same-user, same-environment, nem egy privilégium-
-határ, amit ez a script véd).
 
 **Teszt-gyomlálás:** a selftest korábbi 4 "realpath stub" sora (exit1/exit127/exit137/emptyok) a
 javítás után VAKON zöld maradt volna (a kód többé nem hívja a `realpath`-ot, tehát a stub soha nem
@@ -36558,3 +36544,34 @@ a `--selftest` saját, elkülönített `TEST_MAIN`/`TEST_ROOT` fáival.
 **Ki döntött:** fullstack, gate: QA + Cybered delta re-gate (ugyanaz a kártya, NO-GO 40327 utáni kör).
 **Hivatkozás:** kártya f3dc1e58; CYBERED NO-GO 40327 (Gate-SHA `b28d8db7e337f93c6e7a0a3395ab62155708476a`);
 CYBERED GO 40028 (LOW-1/LOW-2, a mostani kör előzménye).
+
+## 2026-11-30 -- Kártya 553a2f05: korrekció a f3dc1e58 LOW-1 bejegyzéséhez (exportált shell-függvény TOCTOU)
+
+**Mit döntöttünk:** a f3dc1e58 LOW-1 bejegyzése (CYBERED GO 40028, lásd fentebb, "`cd -P` ...
+hatástalan") erősebb állítást tett, mint amit mértünk. Az ottani állítás csak egy PATH-ra tett
+KÜLSŐ BINÁRIS (realpath/cd/pwd néven) ellen igaz -- egy EXPORTÁLT BASH FÜGGVÉNY, ugyanazzal a
+névvel, ugyanaz a user/environment, VISSZANYITJA a TOCTOU-t: egy exportált `pwd` függvény, ami a
+fel-nem-oldott útvonalat írja ki, CYBERED GO 40339 mérésében 30/60 wrong-tree volt (kontroll,
+piszkálás nélkül: 0/60) -- mert bash a FÜGGVÉNYEKET a builtin-ok ELŐTT nézi, a `cd -P`/`pwd -P`
+alak önmagában ezt nem zárja ki.
+
+**Javítás:** a `builtin` kulcsszó (`builtin cd -P -- "$wt" && builtin pwd -P`) kényszeríti a
+shell-t egyenesen a builtin-ra, a saját nevű függvényt átlépve -- CYBERED mérése ezzel a formával
+0/60 wrong-tree (exportált `pwd` függvény alak). A helyes, mért állítás: "egy PATH bináris VAGY
+egy exportált shell függvény ugyanazzal a névvel egyaránt hatástalan" -- de egy exportált
+függvény, amit MAGÁT a `builtin` névre neveznek el, ezt is megkerülheti (cybered saját jelzése),
+ami a threat model-ön kívül esik (same-user, same-environment, nem egy privilégium-határ, amit ez
+a script véd).
+
+**Miért a fájl végére, nem a f3dc1e58 bejegyzés mellé:** a Döntésnapló szabály (root CLAUDE.md)
+KIZÁRÓLAG a fájl VÉGÉRE engedi új bejegyzést; egy korábbi bejegyzés közepébe szúrt korrekció
+mid-file splice-t ad, ami pontosan az a hibaosztály, amit a `decisions-tail-append-guard.sh`
+(és az 5 egy-reggeli mopsion-landolási incidens, amire a szkript saját fejsora hivatkozik) véd.
+Ezt a bejegyzést QA (40744) találta meg -- a korrekció szövege korábban a f3dc1e58 LOW-1
+paragrafusa KÖZEPÉBE volt szúrva (36514. sor körül, 32 sorral a base saját vége előtt), ide lett
+áthelyezve.
+
+**Ki döntött:** cybered (mérés, GO 40339), QA (40744, a mid-file splice lelete), fullstack
+(áthelyezés a fájl végére).
+**Hivatkozás:** kártya 553a2f05; CYBERED GO 40339; QA FAIL 40744; a korrigált bejegyzés: kártya
+f3dc1e58, "LOW-1" (lásd fentebb).
