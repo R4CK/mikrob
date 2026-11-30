@@ -255,8 +255,16 @@ _SHA_TOKEN = re.compile(r"\b[0-9a-fA-F]{7,40}\b")
 # was already {7,40} everywhere, matching git's default abbreviation; the TS reference uses {6,40}
 # for its own consumer) -- kept at {7,40} here for consistency with the rest of this file, not
 # widened to match the port.
+# MikroB CORRECTION (card e4f493c2, comment 40750, final/binding -- supersedes comment 40745):
+# "tip" and "base" added next to the original szulo/parent/merge-base markers, plus "relative to"
+# (the 553a2f05 line's own other wording, for a phrasing that marks a reference commit without
+# either of the two words). This blanking is now applied ONLY to tokens AFTER a Gate-SHA line's
+# FIRST hex token -- see `_line_shas()` -- never to the first one, which fixes the actual
+# 553a2f05 incident without needing a marker list for every possible wording of "this is the
+# PREVIOUS/REFERENCE commit" (a marker-less later sha, e.g. a genuine rule-4b list, still counts).
 _PARENT_MARKED_SHA = re.compile(
-    r"\b(?:szulo|szülő|parent|merge-base|tip|base)[\s:]+[0-9a-fA-F]{7,40}\b", re.IGNORECASE
+    r"\b(?:szulo|szülő|parent|merge-base|tip|base|relative\s+to)[\s:]+[0-9a-fA-F]{7,40}\b",
+    re.IGNORECASE,
 )
 _HEX_ONLY_SEGMENT = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
@@ -384,15 +392,40 @@ def _line_shas(content):
     """Every hex token cited on the comment's `Gate-SHA:` line(s), lowercased, in written order and
     deduplicated, [] if there is no such line (card f53ef8e4, Cybersec's finding).
 
-    Shared by verdict_of() and declared_shas() so a VERDICT's multi-commit Gate-SHA (rule 4b:
-    "<sha>, <sha>") is read the same way a REVIEW's already was -- one token collector, not two
-    that can silently drift apart. Excludes parent/ancestor references and branch/path-embedded
-    lookalikes the same way kanban-gate-completeness-guard.ts's extractGateShas() does (see the
-    filter constants above) -- a plain "take every hex run on the line" would also re-admit the
-    card-id-in-a-branch-name class that filter exists to keep out.
+    MikroB CORRECTION (card e4f493c2, comment 40750, final/binding -- supersedes an earlier
+    decision, comment 40745, that tried "first token only, always" and was itself corrected after
+    it collided with rule 4b's multi-commit support, load-bearing for real incidents f00b3a7f,
+    7d45ecbb, 54fd9c02 and 0c03aa06): a Gate-SHA line's FIRST hex token is ALWAYS kept, whatever
+    word precedes it -- this closes the actual 553a2f05 incident ("Gate-SHA: <real sha> (relative
+    to card/X tip <base sha>)", where the real sha is first and must never be blanked just because
+    a marker word sits in front of it). Every LATER token on the SAME line is blanked ONLY when it
+    is immediately preceded by a reference marker (szulo/parent/merge-base/tip/base/"relative to",
+    `_PARENT_MARKED_SHA`) -- an UNMARKED later sha (a genuine rule-4b list, "Gate-SHA: <sha>,
+    <sha>") stays cited, in full, exactly as before this card. The three NO-GO/FAIL verdicts that
+    drove the first decision (comments 40734/40736/40742) were all about the FIRST token being
+    marker-worded and losing its sha entirely ("Gate-SHA: tip X", no other sha on the line) -- this
+    rule fixes that too, since the first token is never subject to the marker check at all.
+
+    One function, one rule, for both verdict_of() (gate-to-gate SET comparison) and declared_shas()
+    (a REVIEW's own declaration) -- not two parsers that could drift apart (the card's own
+    acceptance criterion).
+
+    Excludes branch/path-embedded lookalikes the same way kanban-gate-completeness-guard.ts's
+    extractGateShas() does (see the filter constants above) -- a plain "take every hex run on the
+    line" would also re-admit the card-id-in-a-branch-name class that filter exists to keep out.
     """
     out = []
     for line in _GATE_SHA_LINE.findall(content):
+        first_tok = None
+        for tok in line.split():
+            if _is_path_token(tok):
+                continue
+            m = _SHA_TOKEN.search(tok)
+            if m:
+                first_tok = m.group(0).lower()
+                break
+        if first_tok is not None and first_tok not in out:
+            out.append(first_tok)
         blanked = _PARENT_MARKED_SHA.sub(lambda m: " " * len(m.group(0)), line)
         for tok in blanked.split():
             if _is_path_token(tok):
@@ -454,6 +487,16 @@ def _latest_declaring_review(comments):
     [] rather than being skipped like a REVIEW with no Gate-SHA line at all (card 1aeed1ca): the
     explicit n/a is itself a declaration, just an empty one, and must not leave an earlier REVIEW's
     sha standing as the default expectation.
+
+    A REVIEW that HAS a Gate-SHA line, but it is not the n/a form and yields no readable hex token
+    at all, gets the SAME [] reset (card e4f493c2, MikroB decision comment 40745, Cybersec NO-GO
+    40734 F-1 / QA2 FAIL 40742): the first version of this file's own fix round treated "has a line
+    but no sha" the same as "no line at all" (`if not shas: continue`), which silently fell back to
+    whatever an OLDER REVIEW declared -- exactly the stale-sha hazard this function exists to close
+    (an honest `Gate-SHA: tip <sha>` line, with the fix round's OWN tip/base-blanking bug, used to
+    lose its sole sha this way). A REVIEW with NO Gate-SHA line at all is still skipped silently on
+    purpose: that REVIEW said nothing about a sha, which is different from saying something
+    unreadable, and falling back to an earlier declaration is the right read for silence.
     """
     found = None
     for i, c in enumerate(comments):
@@ -472,6 +515,10 @@ def _latest_declaring_review(comments):
             continue
         shas = _line_shas(content)
         if not shas:
+            if _GATE_SHA_LINE.search(content):
+                # Has a Gate-SHA line, just not a readable one -- reset, do not fall back (see the
+                # docstring paragraph above).
+                found = []
             continue
         review_author = ((c or {}).get("author") or "").strip().lower()
         if sha_sets_agree(shas, _retraction_shas_after(comments, i, review_author)):
@@ -525,9 +572,15 @@ def _retraction_shas_after(comments, index, review_author):
     without letting an unrelated commenter make a REVIEW disappear from declared_shas().
 
     F2 (same gate): the first version took EVERY hex token on the line with no exclusions, so
-    "VISSZAVONVA: B (visszaallitva A-ra)" retracted BOTH B and A. Now reuses `_line_shas()`'s own
-    parent-marker blanking and path-token skip, and keeps only the first qualifying token --
-    the keyword names the sha that is dead, not every sha the explanatory prose mentions.
+    "VISSZAVONVA: B (visszaallitva A-ra)" retracted BOTH B and A. Keeps only the first qualifying
+    token -- the keyword names the sha that is dead, not every sha the explanatory prose mentions.
+
+    MikroB DECISION (card e4f493c2, comment 40750 final, cybersec2 F-2 on 40736): the first hex
+    token on a retraction line is taken unconditionally, whatever word precedes it -- same as
+    `_line_shas()`'s first token. A marker-worded retraction ("RETRACTED: tip X") used to lose its
+    sha entirely under the OLD blanking-only approach; this fixes it (only one sha is ever wanted
+    here -- the dead one -- so there is no later-token/rule-4b question to carry over from
+    `_line_shas()`).
     """
     out = []
     review_author = (review_author or "").strip().lower()
@@ -545,9 +598,8 @@ def _retraction_shas_after(comments, index, review_author):
         if not isinstance(content, str):
             continue
         for m in _RETRACTION_LINE.finditer(content):
-            blanked = _PARENT_MARKED_SHA.sub(lambda pm: " " * len(pm.group(0)), m.group(1))
             sha = None
-            for tok in blanked.split():
+            for tok in m.group(1).split():
                 if _is_path_token(tok):
                     continue
                 found = _SHA_TOKEN.search(tok)

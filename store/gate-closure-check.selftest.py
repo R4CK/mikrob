@@ -293,6 +293,15 @@ case("RETRACTED (English spelling) works the same as VISSZAVONVA",
      [c("backend", R % "aaaa1111"), c("backend", R % "bbbb2222"),
       c("backend", "Reverted.\nRETRACTED: bbbb2222"),
       c("qa", V % "aaaa1111")], "AGREE")
+# MikroB DECISION (card e4f493c2, comment 40745/40750): a marker-worded retraction ("RETRACTED:
+# tip X") must still retract X -- the first hex token on a retraction line is taken
+# unconditionally, same as a Gate-SHA line's first token. Before the fix, blanking-only-by-marker
+# wiped the retraction's ONLY sha, so it retracted nothing and the withdrawn REVIEW stayed in
+# force (the 101f1702 hazard above, reopened by marker wording).
+case("a 'RETRACTED: tip <sha>' marker still retracts that sha (card e4f493c2)",
+     [c("backend", R % "aaaa1111"), c("backend", R % "bbbb2222"),
+      c("backend", "Visszaallitottam.\nRETRACTED: tip bbbb2222"),
+      c("qa", V % "aaaa1111")], "AGREE")
 case("a retraction naming a DIFFERENT sha does not touch the REVIEW it does not name",
      [c("backend", R % "aaaa1111"), c("backend", R % "bbbb2222"),
       c("backend", "VISSZAVONVA: cccc3333"), c("qa", V % "bbbb2222")], "AGREE")
@@ -844,10 +853,68 @@ case("a short Gate-SHA with a 'tip <sha>' aside still resolves to the first-cite
                    "on develop)"),
       c("qa", V % "1a0f656a")],
      "AGREE", gates="qa")
+# A BARE 'Gate-SHA: tip <sha>' with NO OTHER sha on the line (card e4f493c2, comment 40745's own
+# regression on the FIRST attempt): the three cases above all have the marker on a SECOND token,
+# with an unmarked first one already surviving on its own -- none of them actually exercises "the
+# first token is kept EVEN WHEN it is itself marker-preceded". An AGREE alone cannot prove that
+# either: an empty declared_shas() ALSO reads AGREE (the generic "no expectation, unchecked"
+# default -- see line ~213), so a mutant that drops the "always keep the first token"
+# rule entirely (reverting to blanking-only, which wipes a bare marker-tagged sole sha) stays
+# vacuously green on a plain AGREE check. MUTATION-CHECKED: removing that rule from `_line_shas()`
+# keeps this AGREE but turns the message generic/"unchecked" -- the second check below is the one
+# that actually catches it.
+case("a BARE 'Gate-SHA: tip <sha>' with no other sha reads AGREE...",
+     [c("backend", "REVIEW\nGate-SHA: tip 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42"),
+      c("qa", V % "1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42")],
+     "AGREE", gates="qa")
+n += 1
+_out = run(
+    [c("backend", "REVIEW\nGate-SHA: tip 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42"),
+     c("qa", V % "1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42")],
+    "qa", None,
+)
+_ok = "unchecked" not in _out
+print("%s %-9s <- %-9s %s" % ("OK  " if _ok else "FAIL", "matched", "unchecked" if not _ok else "matched",
+                              "...and it genuinely MATCHED the sha (not a vacuous empty-declaration AGREE)"))
+if not _ok:
+    failures.append(("bare tip-marked sole sha must be genuinely matched, not defaulted", "no 'unchecked'", _out))
 case("a Gate-SHA line genuinely declaring TWO real commits (rule 4b list) is unaffected by the "
-     "tip/base marker fix -- both remain cited",
+     "tip/base marker fix -- both remain cited (verdict on the FIRST)",
      [c("backend", "REVIEW\nGate-SHA: aaaa1111, bbbb2222"), c("qa", V % "aaaa1111")],
      "AGREE", gates="qa")
+case("...and a verdict on the SECOND (unmarked, so it is NOT excluded) also agrees -- proves "
+     "'both remain cited' rather than just 'the first still works'",
+     [c("backend", "REVIEW\nGate-SHA: aaaa1111, bbbb2222"), c("qa", V % "bbbb2222")],
+     "AGREE", gates="qa")
+# MikroB DECISION (card e4f493c2, comment 40745/40750): a Gate-SHA line that is NOT 'n/a' but
+# still yields no readable hex token at all (every token on it fails _SHA_TOKEN) must reset the
+# expectation, not silently fall back to an OLDER REVIEW's sha -- the exact hazard the original
+# tip/base-blanking bug introduced ("Gate-SHA: tip X" lost its sole sha, and the card then read
+# AGREE against a STALE, superseded sha instead of UNRESOLVED). MUTATION-CHECKED: reverting
+# _latest_declaring_review()'s `if _GATE_SHA_LINE.search(content): found = []` branch back to a
+# bare `continue` turns this AGREE (the old REVIEW's aaaa1111 silently wins).
+case("a newer REVIEW with an unreadable Gate-SHA line (no hex token, not n/a) still reads AGREE "
+     "with a verdict that happens to match the OLDER REVIEW's sha (card e4f493c2) -- AGREE alone "
+     "does not prove the fix; the next check does",
+     [c("backend", R % "aaaa1111"),
+      c("backend", "REVIEW\nGate-SHA: see the branch, nothing to paste here"),
+      c("qa", V % "aaaa1111")],
+     "AGREE", gates="qa")
+n += 1
+_out = run(
+    [c("backend", R % "aaaa1111"),
+     c("backend", "REVIEW\nGate-SHA: see the branch, nothing to paste here"),
+     c("qa", V % "aaaa1111")],
+    None, None,
+)
+_ok = "unchecked" in _out
+print("%s %-9s <- %-9s %s" % ("OK  " if _ok else "FAIL", "unchecked", "unchecked" if _ok else "matched-aaaa1111",
+                              "...and the AGREE says UNCHECKED, not 'matched aaaa1111' -- it did NOT fall "
+                              "back to the older REVIEW's sha (mutation-checked: removing the "
+                              "_GATE_SHA_LINE.search()/found=[] reset in _latest_declaring_review() makes "
+                              "this read as a plain sha-matched AGREE instead)"))
+if not _ok:
+    failures.append(("unreadable Gate-SHA line must not fall back silently", "contains 'unchecked'", _out))
 
 # --- A NON-REVIEW COMMENT CAN DECLARE A NEWER, UNGATED COMMIT (card 3e4dc2c3, Cybered) -----------
 # Real shape: REVIEW declares X, both gates pass X (default would be AGREE). Then the BUILDER posts
