@@ -33,6 +33,7 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 // field nobody rejects. Card 5c5d7bc4.
 import { SYSTEM_DIRECTIVE_SENDER } from './system-directive-id.js'
 import { SKILL_USAGE_DATA } from './skill-usage-data.js'
+import { readTrustedAllowlistFile, DEFAULT_EGRESS_LOCK_SWITCH_PATH } from './egress-allowlist-trust.js'
 
 // Resolve the base URL agents should use to reach the dashboard API.
 // DASHBOARD_PUBLIC_URL wins when set (distributed / k3s deployment); falls
@@ -3211,15 +3212,25 @@ function isInwardDashQuad(label: string): boolean {
   return isInwardIPv4(m.slice(1).map((p) => parseInt(p, 10)))
 }
 
-export function ownerAllowedDomains(storeDir = STORE_DIR): string[] {
+export function ownerAllowedDomains(storeDir = STORE_DIR, switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH): string[] {
+  const path = join(storeDir, 'egress-allowlist.json')
+  // Round 3 item 1 (MikroB verdict 40729, CYBERED NO-GO 40728 B-1): the trust check and the
+  // content read share ONE open file descriptor (readTrustedAllowlistFile), not a separate
+  // check-then-reopen-by-path -- see egress-allowlist-trust.ts's header for the race this closes.
+  const read = readTrustedAllowlistFile(path, switchPath)
+  if (!read.trusted) {
+    logger.warn({ path, reason: read.reason }, 'egress-allowlist.json failed the OS-lock trust check -- treating as absent')
+    return []   // fail closed: same outcome as "no file"
+  }
+  if (read.content === null) return []   // no file: ship the template as-is
   try {
-    const raw = JSON.parse(readFileSync(join(storeDir, 'egress-allowlist.json'), 'utf-8'))
+    const raw = JSON.parse(read.content)
     const list = Array.isArray(raw?.domains) ? raw.domains : []
     return list.filter((d: unknown): d is string => typeof d === 'string')
       .map((d: string) => d.trim())
       .filter((d: string) => isPublicFetchHost(d))
   } catch {
-    return []   // no file, unreadable, or malformed: ship the template as-is
+    return []   // malformed: ship the template as-is
   }
 }
 
@@ -3230,10 +3241,17 @@ export function ownerAllowedDomains(storeDir = STORE_DIR): string[] {
 // quarantine_domains level is honored by the hook but the reader's own prompt
 // still refuses it before a fetch is ever attempted -- which is exactly what
 // stranded a research task on 2026-08-16 (EGRESSKEY816).
-export function quarantineReaderDomains(storeDir = STORE_DIR): string[] {
-  const base = ownerAllowedDomains(storeDir)
+export function quarantineReaderDomains(storeDir = STORE_DIR, switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH): string[] {
+  const base = ownerAllowedDomains(storeDir, switchPath)
+  const path = join(storeDir, 'egress-allowlist.json')
+  const read = readTrustedAllowlistFile(path, switchPath)
+  if (!read.trusted) {
+    logger.warn({ path, reason: read.reason }, 'egress-allowlist.json failed the OS-lock trust check -- treating as absent')
+    return base   // fail closed: same outcome as "no file" (ownerAllowedDomains already failed closed too)
+  }
+  if (read.content === null) return base
   try {
-    const raw = JSON.parse(readFileSync(join(storeDir, 'egress-allowlist.json'), 'utf-8'))
+    const raw = JSON.parse(read.content)
     const list = Array.isArray(raw?.quarantine_domains) ? raw.quarantine_domains : []
     const seen = new Set(base.map((d) => d.toLowerCase()))
     for (const d of list) {

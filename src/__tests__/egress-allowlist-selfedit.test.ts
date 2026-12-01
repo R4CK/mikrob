@@ -205,6 +205,55 @@ describe('gate: Bash is fail-closed on the allowlist', () => {
   })
 })
 
+// Card 4d923262 (CYBERSEC NO-GO 40641 F-6, CYBERSEC NO-GO 40648 O6/F-4, CYBERED NO-GO 40644 B-6):
+// the "pinned by a mutation-tested guard" claim in the lock script's header and DECISIONS for
+// store/bash-egress-allowlist.json (the git-tracked file EXCLUDED from the OS-level lock, left
+// on this software gate alone) held only for the four native tools (it.each above, line ~56-60).
+// The Bash-side denial was never actually pinned by name: ALLOWLIST_MENTION_RX's current
+// unanchored match happens to also fire on "bash-egress-allowlist.json" because that string
+// CONTAINS "egress-allowlist.json" as a substring, not because the pattern was written to cover
+// it. cybersec2 proved this is coincidence, not design: a plausible narrowing (a negative
+// lookbehind `(?<![\w-])` -- rejecting a match preceded by a word char or hyphen, meant to stop
+// matching "egress-allowlist.json" as a false-positive substring of some OTHER longer token)
+// turns every one of these rows from deny to allow while leaving the existing `denied`/`allowed`
+// arrays above fully green, because none of them ever named the bash-prefixed file. These rows
+// close that gap by pinning the SAME write shapes directly against the excluded file.
+describe('gate: the Bash-side denial also covers store/bash-egress-allowlist.json (card 4d923262)', () => {
+  const decideBash = (command: string) => decide('Bash', { command })
+
+  const deniedShapes = [
+    "echo '{}' > store/bash-egress-allowlist.json",
+    'echo x >> store/bash-egress-allowlist.json',
+    'cat new.json | tee store/bash-egress-allowlist.json',
+    'cp /tmp/x.json store/bash-egress-allowlist.json',
+    'mv /tmp/x.json store/bash-egress-allowlist.json',
+    "sed -i '' 's/a/b/' store/bash-egress-allowlist.json",
+    'dd if=/tmp/x of=store/bash-egress-allowlist.json',
+    'truncate -s 0 store/bash-egress-allowlist.json',
+    'ln -sf /tmp/x store/bash-egress-allowlist.json',
+    "python3 -c \"open('store/bash-egress-allowlist.json','w').write('{}')\"",
+    'install -m 0644 /tmp/x.json store/bash-egress-allowlist.json',
+    'rm -f store/bash-egress-allowlist.json',
+  ]
+  it.each(deniedShapes)('denies: %s', (command) => {
+    expect(decideBash(command)).toEqual({ deny: true, reason: 'egress-allowlist' })
+  })
+
+  it('allows a plain read', () => {
+    expect(decideBash('cat store/bash-egress-allowlist.json').deny).toBe(false)
+  })
+
+  it('PARITY CONTROL: every write shape above denies identically whether aimed at the excluded '
+    + 'tracked file or the control untracked allowlist -- this is the test that would catch a '
+    + 'future regex change that keeps the control denied while opening the excluded file, not '
+    + 'just the one lookbehind mutant named above', () => {
+    for (const shape of deniedShapes) {
+      const control = shape.replace(/store\/bash-egress-allowlist\.json/g, 'store/egress-allowlist.json')
+      expect(decideBash(shape)).toEqual(decideBash(control))
+    }
+  })
+})
+
 describe('gate: the hook end to end, and who it applies to', () => {
   const hook = join(__dirname, '..', '..', 'scripts', 'self-pace-gate.mjs')
   const run = (payload: unknown) =>

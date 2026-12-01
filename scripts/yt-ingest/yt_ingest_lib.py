@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 import urllib.parse
@@ -36,6 +37,51 @@ def die(code, msg):
     sys.exit(code)
 
 
+# Round 3 (MikroB verdict 40729, CYBERED NO-GO 40728):
+#
+# B-1 (HIGH): the round-2 version of this check did os.lstat(path), and gate() then opened the
+# same path a SECOND time, separately, to read it. A directory-exchange race between the two
+# steps let an agent-controlled copy through in ~41% of 50000 calls against the sibling Node
+# readers (cybered's renameat2 RENAME_EXCHANGE probe); the same shape (check by path, read by
+# path, two syscalls apart) is exploitable here too. _open_trusted below opens the target ONCE
+# with O_NOFOLLOW and fstats the OPENED FILE DESCRIPTOR, never the path again; gate() reads from
+# that SAME descriptor. A swap after the open cannot redirect either the fstat or the read: both
+# act on the inode the fd refers to, by definition.
+#
+# B-2 (MEDIUM): the round-2 constant below read os.environ, so an agent could point the switch
+# check at a path that does not exist and make this script believe the lock was never applied --
+# bypassing the whole mechanism without touching either locked inode. The switch path is now
+# fixed; nothing in this module reads the environment for it. The optional `switch_path`
+# parameter on _open_trusted/gate is a non-env seam for tests only -- a function argument passed
+# explicitly in source, never a value an external process can set.
+EGRESS_LOCK_SWITCH_PATH = "/etc/marveen/egress-lock-enabled"
+
+
+def _open_trusted(path, switch_path=EGRESS_LOCK_SWITCH_PATH):
+    """Returns ('open', <file object>) when the switch is absent (lock not applied -- current
+    behavior unchanged, ordinary open-by-path), ('trusted', <file object>) when the switch is
+    present and `path` is a non-symlink regular file owned by uid 0 (opened once, read from that
+    same descriptor), or ('untrusted', None) otherwise. The caller must close the returned file
+    object. Same contract as src/web/egress-allowlist-trust.ts's readTrustedAllowlistFile and
+    scripts/hooks/egress-gate.mjs's loadRuntimeAllowlist; duplicated here because this is a
+    standalone script, same reason those two do not share a module across the TS/mjs/python
+    boundary."""
+    if not os.path.lexists(switch_path):
+        try:
+            return ("open", open(path, encoding="utf-8"))
+        except OSError:
+            return ("open", None)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return ("untrusted", None)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != 0:
+        os.close(fd)
+        return ("untrusted", None)
+    return ("trusted", os.fdopen(fd, encoding="utf-8"))
+
+
 def gate(url, allowlist_path):
     if len(url) > 2048 or any(c.isspace() or ord(c) < 0x20 for c in url):
         die(3, "gate=url-shape")
@@ -48,8 +94,11 @@ def gate(url, allowlist_path):
     if u.username or u.password or u.port not in (None, 80, 443):
         die(3, "gate=userinfo-or-port")
     host = (u.hostname or "").lower().rstrip(".")
+    kind, fobj = _open_trusted(allowlist_path)
+    if kind == "untrusted" or fobj is None:
+        die(3, "gate=allowlist-untrusted" if kind == "untrusted" else "gate=allowlist-unreadable")
     try:
-        with open(allowlist_path, encoding="utf-8") as f:
+        with fobj as f:
             allow = json.load(f)
     except (OSError, ValueError):
         die(3, "gate=allowlist-unreadable")

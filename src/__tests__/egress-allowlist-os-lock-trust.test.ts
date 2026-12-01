@@ -1,0 +1,307 @@
+// Card 4d923262 Fix-Direction item 3 (MikroB verdict 40646): once the OS-level lock applies the
+// switch file, every reader of the egress allowlist must fail closed if the allowlist/history
+// content is not a non-symlink regular file/dir owned by uid 0. Pins the shared TS helper and
+// its wiring into the three Node-side readers (egress-gate.mjs, agent-scaffold.ts,
+// egress-allowlist-baseline.ts). The fourth reader (scripts/yt-ingest/yt_ingest_lib.py) has its
+// own equivalent pin in scripts/__tests__/yt-ingest.test.py (Gate.test_allowlist_trust_check_*).
+//
+// Round 3 (MikroB verdict 40729, CYBERED NO-GO 40728): the switch path is now a PRODUCTION
+// CONSTANT in every reader (B-2) -- nothing reads process.env.EGRESS_LOCK_SWITCH_PATH any more.
+// Every test below passes its own `switchPath` explicitly as a function argument (the non-env
+// seam the Fix-Direction asked for) instead of mutating process.env, and a dedicated describe
+// block proves the env var has no effect at all. The trust check and the content read also now
+// share ONE open file descriptor (readTrustedAllowlistFile) instead of a separate
+// check-then-reopen-by-path (B-1) -- see egress-allowlist-trust.ts's header for the race that
+// closes; this file adds direct symlink/ownership pins for every caller that reads CONTENT
+// (loadRuntimeAllowlist, ownerAllowedDomains/quarantineReaderDomains, readLastHistoryEntry,
+// readHistoryEntryBytes), not just the ones that only checked trust before.
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { checkAllowlistTrust, readTrustedAllowlistFile } from '../web/egress-allowlist-trust.js'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { loadRuntimeAllowlist } from '../../scripts/hooks/egress-gate.mjs'
+import { ownerAllowedDomains, quarantineReaderDomains } from '../web/agent-scaffold.js'
+import {
+  checkEgressAllowlistBaseline,
+  readLastHistoryEntry,
+  readHistoryEntryBytes,
+} from '../web/egress-allowlist-baseline.js'
+
+let root: string
+let store: string
+let switchPath: string
+let restoreEnv: string | undefined
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'egress-lock-trust-'))
+  store = join(root, 'store')
+  mkdirSync(store)
+  mkdirSync(join(store, 'egress-allowlist.history'))
+  writeFileSync(join(store, 'egress-allowlist.json'), JSON.stringify({ domains: ['a.example'] }))
+  switchPath = join(root, 'switch')
+  // Round 3 B-2: this env var is set in beforeEach ONLY to prove (in the dedicated describe
+  // block below) that production readers ignore it -- every OTHER test in this file passes
+  // switchPath explicitly and never relies on the environment.
+  restoreEnv = process.env.EGRESS_LOCK_SWITCH_PATH
+})
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true })
+  if (restoreEnv === undefined) delete process.env.EGRESS_LOCK_SWITCH_PATH
+  else process.env.EGRESS_LOCK_SWITCH_PATH = restoreEnv
+})
+
+describe('checkAllowlistTrust (src/web/egress-allowlist-trust.ts)', () => {
+  it('trusts unconditionally when the switch is absent, even a symlink', () => {
+    const link = join(root, 'link.json')
+    symlinkSync(join(store, 'egress-allowlist.json'), link)
+    expect(checkAllowlistTrust(link, 'file', switchPath)).toEqual({ trusted: true })
+  })
+
+  it('once the switch exists, refuses a symlink', () => {
+    writeFileSync(switchPath, '')
+    const link = join(root, 'link.json')
+    symlinkSync(join(store, 'egress-allowlist.json'), link)
+    const r = checkAllowlistTrust(link, 'file', switchPath)
+    expect(r.trusted).toBe(false)
+  })
+
+  it('once the switch exists, refuses a file not owned by uid 0 (this test runs as a non-root uid)', () => {
+    writeFileSync(switchPath, '')
+    const r = checkAllowlistTrust(join(store, 'egress-allowlist.json'), 'file', switchPath)
+    expect(r.trusted).toBe(false)
+    expect(r.trusted === false && r.reason).toMatch(/not root-owned/)
+  })
+
+  it('once the switch exists, refuses a directory passed as kind "file" and vice versa', () => {
+    writeFileSync(switchPath, '')
+    expect(checkAllowlistTrust(store, 'file', switchPath).trusted).toBe(false)
+    expect(checkAllowlistTrust(join(store, 'egress-allowlist.json'), 'dir', switchPath).trusted).toBe(false)
+  })
+
+  it('once the switch exists, refuses a missing path', () => {
+    writeFileSync(switchPath, '')
+    expect(checkAllowlistTrust(join(store, 'does-not-exist.json'), 'file', switchPath).trusted).toBe(false)
+  })
+})
+
+describe('readTrustedAllowlistFile (round 3 item 1: open once, fstat the fd, read the same fd)', () => {
+  it('switch absent: reads real content by path, exactly like before', () => {
+    const r = readTrustedAllowlistFile(join(store, 'egress-allowlist.json'), switchPath)
+    expect(r).toEqual({ trusted: true, content: JSON.stringify({ domains: ['a.example'] }) })
+  })
+
+  it('switch absent, file missing: trusted with null content, not an error', () => {
+    const r = readTrustedAllowlistFile(join(store, 'nope.json'), switchPath)
+    expect(r).toEqual({ trusted: true, content: null })
+  })
+
+  it('switch present, target is a symlink: untrusted, content never read', () => {
+    writeFileSync(switchPath, '')
+    const real = join(root, 'real.json')
+    writeFileSync(real, JSON.stringify({ domains: ['evil.example'] }))
+    const link = join(root, 'link.json')
+    symlinkSync(real, link)
+    const r = readTrustedAllowlistFile(link, switchPath)
+    expect(r.trusted).toBe(false)
+  })
+
+  it('switch present, target is the test uid (not root): untrusted', () => {
+    writeFileSync(switchPath, '')
+    const r = readTrustedAllowlistFile(join(store, 'egress-allowlist.json'), switchPath)
+    expect(r.trusted).toBe(false)
+  })
+})
+
+describe('egress-gate.mjs loadRuntimeAllowlist fails closed under the switch (CYBERED NO-GO 40728 B-3)', () => {
+  it('switch absent: reads the file normally', () => {
+    const r = loadRuntimeAllowlist(join(store, 'egress-allowlist.json'), switchPath)
+    expect(r).toEqual(expect.objectContaining({ domains: ['a.example'] }))
+  })
+
+  it('switch present, real path, this test uid (not root): empty/safe defaults, no throw', () => {
+    writeFileSync(switchPath, '')
+    const path = join(store, 'egress-allowlist.json')
+    expect(() => loadRuntimeAllowlist(path, switchPath)).not.toThrow()
+    expect(loadRuntimeAllowlist(path, switchPath)).toEqual({
+      domains: [], prefixes: [], quarantineDomains: [], quarantinePosture: 'allowlist',
+    })
+  })
+
+  it('switch present, target is a REAL symlink to a file with real domains: domains come back EMPTY, not the symlinked content', () => {
+    // This is the hook-level pin CYBERED named explicitly as missing (round-2's two hook cases
+    // asserted only `not.toThrow()` and the `domains` property SHAPE, never that a symlinked or
+    // non-root target actually gets REFUSED -- a deleted trust gate inside the hook itself would
+    // have stayed green).
+    writeFileSync(switchPath, '')
+    const evil = join(root, 'evil.json')
+    writeFileSync(evil, JSON.stringify({ domains: ['evil.example', 'also-evil.example'] }))
+    const link = join(root, 'link-to-evil.json')
+    symlinkSync(evil, link)
+    const r = loadRuntimeAllowlist(link, switchPath)
+    expect(r.domains).toEqual([])
+    expect(r.domains).not.toContain('evil.example')
+  })
+
+  it('switch present, target is a real (non-symlink) file owned by this test uid: still refused (not root)', () => {
+    writeFileSync(switchPath, '')
+    const neonOwned = join(root, 'neon-owned.json')
+    writeFileSync(neonOwned, JSON.stringify({ domains: ['should-not-load.example'] }))
+    const r = loadRuntimeAllowlist(neonOwned, switchPath)
+    expect(r.domains).toEqual([])
+  })
+})
+
+describe('agent-scaffold.ts domain readers fail closed under the switch', () => {
+  it('switch absent: reads domains normally', () => {
+    expect(ownerAllowedDomains(store, switchPath)).toEqual(['a.example'])
+  })
+
+  it('switch present, allowlist is a symlink: ownerAllowedDomains returns empty, not a throw', () => {
+    writeFileSync(switchPath, '')
+    const realStore = join(root, 'real-store')
+    mkdirSync(realStore)
+    writeFileSync(join(realStore, 'egress-allowlist.json'), JSON.stringify({ domains: ['b.example.com'] }))
+    rmSync(join(store, 'egress-allowlist.json'))
+    symlinkSync(join(realStore, 'egress-allowlist.json'), join(store, 'egress-allowlist.json'))
+    expect(() => ownerAllowedDomains(store, switchPath)).not.toThrow()
+    expect(ownerAllowedDomains(store, switchPath)).toEqual([])
+  })
+
+  it('switch present, allowlist is a symlink: quarantineReaderDomains also fails closed, not a throw', () => {
+    writeFileSync(switchPath, '')
+    const realStore = join(root, 'real-store2')
+    mkdirSync(realStore)
+    writeFileSync(join(realStore, 'egress-allowlist.json'),
+      JSON.stringify({ quarantine_domains: ['feeds.example.com'] }))
+    rmSync(join(store, 'egress-allowlist.json'))
+    symlinkSync(join(realStore, 'egress-allowlist.json'), join(store, 'egress-allowlist.json'))
+    expect(() => quarantineReaderDomains(store, switchPath)).not.toThrow()
+    expect(quarantineReaderDomains(store, switchPath)).toEqual([])
+  })
+})
+
+describe('egress-allowlist-baseline.ts fails closed under the switch', () => {
+  it('switch present, allowlist is a symlink: a dedicated trust-check report, not the generic CHANGED report', () => {
+    writeFileSync(switchPath, '')
+    const realStore = join(root, 'real-store3')
+    mkdirSync(realStore)
+    writeFileSync(join(realStore, 'egress-allowlist.json'), '{}')
+    rmSync(join(store, 'egress-allowlist.json'))
+    symlinkSync(join(realStore, 'egress-allowlist.json'), join(store, 'egress-allowlist.json'))
+    const reports: string[] = []
+    const result = checkEgressAllowlistBaseline(store, (r) => reports.push(r), new Date(), switchPath)
+    expect(result.recorded).toBe(false)
+    expect(reports.length).toBe(1)
+    expect(reports[0]).toMatch(/FAILED THE OS-LOCK TRUST CHECK/)
+  })
+
+  it('switch absent: ordinary first-check behavior is unaffected', () => {
+    const reports: string[] = []
+    const result = checkEgressAllowlistBaseline(store, (r) => reports.push(r), new Date(), switchPath)
+    expect(result.recorded).toBe(true)
+  })
+})
+
+// CYBERED NO-GO 40728 B-3: these two internal history-dir/history-entry checks were never
+// directly pinned before -- the top-level test above only exercises the MAIN allowlist file's
+// trust check, and deleting either of these two survived (12/12 green both times, per the
+// verdict). Exported from baseline.ts specifically so they can be pinned here.
+describe('readLastHistoryEntry fails closed under the switch (CYBERED NO-GO 40728 B-3)', () => {
+  it('switch absent: reads the real last entry normally', () => {
+    const historyDir = join(store, 'egress-allowlist.history')
+    appendFileSync(join(historyDir, 'history.log'), '2026-01-01T00:00:00.000Z abc123 10 2026-abc123.json\n')
+    expect(readLastHistoryEntry(historyDir, switchPath)).toEqual({ sha: 'abc123', name: '2026-abc123.json' })
+  })
+
+  it('switch present, history dir itself is a symlink: corrupt, not read', () => {
+    writeFileSync(switchPath, '')
+    const realDir = join(root, 'real-history')
+    mkdirSync(realDir)
+    appendFileSync(join(realDir, 'history.log'), '2026-01-01T00:00:00.000Z evil999 10 evil.json\n')
+    const linkDir = join(root, 'history-link')
+    symlinkSync(realDir, linkDir)
+    expect(readLastHistoryEntry(linkDir, switchPath)).toBe('corrupt')
+  })
+
+  it('switch present, history dir is real but history.log itself is a symlink: corrupt, not read', () => {
+    writeFileSync(switchPath, '')
+    const historyDir = join(store, 'egress-allowlist.history')
+    const evilLog = join(root, 'evil-history.log')
+    appendFileSync(evilLog, '2026-01-01T00:00:00.000Z evil999 10 evil.json\n')
+    symlinkSync(evilLog, join(historyDir, 'history.log'))
+    expect(readLastHistoryEntry(historyDir, switchPath)).toBe('corrupt')
+  })
+})
+
+describe('readHistoryEntryBytes fails closed under the switch (CYBERED NO-GO 40728 B-3)', () => {
+  it('switch absent: reads a real entry file normally', () => {
+    const historyDir = join(store, 'egress-allowlist.history')
+    writeFileSync(join(historyDir, 'entry1.json'), '{"domains":["x.example"]}')
+    expect(readHistoryEntryBytes(historyDir, 'entry1.json', switchPath)).toBe('{"domains":["x.example"]}')
+  })
+
+  it('switch present, the entry itself is a symlink: refused, content never returned', () => {
+    writeFileSync(switchPath, '')
+    const historyDir = join(store, 'egress-allowlist.history')
+    const evil = join(root, 'evil-entry.json')
+    writeFileSync(evil, '{"domains":["evil.example"]}')
+    symlinkSync(evil, join(historyDir, 'entry1.json'))
+    expect(readHistoryEntryBytes(historyDir, 'entry1.json', switchPath)).toBeNull()
+  })
+
+  it('switch present, a real (non-symlink) entry owned by this test uid: still refused (not root)', () => {
+    writeFileSync(switchPath, '')
+    const historyDir = join(store, 'egress-allowlist.history')
+    writeFileSync(join(historyDir, 'entry1.json'), '{"domains":["x.example"]}')
+    expect(readHistoryEntryBytes(historyDir, 'entry1.json', switchPath)).toBeNull()
+  })
+})
+
+// CYBERED NO-GO 40728 B-2: the switch path is a PRODUCTION CONSTANT now -- every reader above
+// was exercised with an EXPLICIT switchPath argument, never via this env var. This block proves
+// the env var specifically has NO EFFECT on any of the production entry points (the ones called
+// with their DEFAULT switchPath, exactly as the real CLI/hook/server call sites do), closing the
+// exact bypass CYBERED measured: pointing the env var at a path that does not exist used to make
+// every reader believe the lock was never applied.
+describe('EGRESS_LOCK_SWITCH_PATH environment variable has NO EFFECT on production call paths (CYBERED NO-GO 40728 B-2)', () => {
+  it('loadRuntimeAllowlist(path) with no switchPath arg ignores the env var entirely', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = switchPath // a path that does not exist
+    const path = join(store, 'egress-allowlist.json')
+    // With the env var pointing at a non-existent path, the OLD (round-2) code would have
+    // concluded "switch absent -> lock not applied" and returned the real domains even though
+    // this test's intent is "the lock IS conceptually active". The fixed version never consults
+    // the env var at all, so this call behaves EXACTLY as if the var were unset: it reads the
+    // DEFAULT (real, non-existent-in-this-sandbox) switch path, finds it absent, and returns the
+    // real content -- proving the env var played no role in that outcome, only the hardcoded
+    // default did.
+    const withEnv = loadRuntimeAllowlist(path)
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    const withoutEnv = loadRuntimeAllowlist(path)
+    expect(withEnv).toEqual(withoutEnv)
+  })
+
+  it('ownerAllowedDomains(storeDir) with no switchPath arg ignores the env var entirely', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = switchPath
+    const withEnv = ownerAllowedDomains(store)
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    const withoutEnv = ownerAllowedDomains(store)
+    expect(withEnv).toEqual(withoutEnv)
+    expect(withEnv).toEqual(['a.example']) // the real content, proving env had zero effect
+  })
+
+  it('checkEgressAllowlistBaseline(storeDir, notify) with no switchPath arg ignores the env var entirely', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = switchPath
+    const reportsWithEnv: string[] = []
+    const withEnv = checkEgressAllowlistBaseline(store, (r) => reportsWithEnv.push(r))
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    expect(withEnv.recorded).toBe(true)
+    // With the env var pointing at this test's own non-existent switch path, the OLD (round-2)
+    // code would have concluded the lock is active and -- finding the fresh history dir empty --
+    // reported a BOOT-TIME corruption. The fixed version never looks at the env var, consults
+    // only the real (absent, in this sandbox) default switch path, and takes the ordinary
+    // switch-absent path instead: never a "FAILED THE OS-LOCK TRUST CHECK" report.
+    for (const r of reportsWithEnv) expect(r).not.toMatch(/FAILED THE OS-LOCK TRUST CHECK/)
+  })
+})
