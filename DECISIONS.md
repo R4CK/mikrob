@@ -39326,3 +39326,56 @@ futtassa a saját differenciálját a szokásos munkamegosztás szerint.
 + javítás).
 **Hivatkozás:** kártya b13ff4f8; kártya 29206a91 (a landolás, ami db-write-gate.mjs-t
 bedrótozta); commit d341adcf6.
+
+## 2026-12-01 -- Kártya b13ff4f8 (2. kör): egy szegmens a saját $(...) záróját
+"nyelte el" szubshell-zárásként
+
+**Döntés:** MikroB (üz. 27358) egy MÁSODIK, az első javítás UTÁN is élő false deny-t
+mért: egy olvasó-csak `NAME=$(...)` hozzárendelés egy while-ciklus törzsében tiltott,
+amikor a belső parancs egy "ancestor" (az install gyökerét, nem egy konkrét vedett
+fájlt) útvonalat említett (pl. `git -C <gyökér> for-each-ref ... | while read r t; do
+n=$(git -C <gyökér> rev-list --count origin/develop..$r 2>/dev/null); echo $r $n; done`).
+Gyökér-ok, élőben nyomozva, két réteg: (1) `subshellParts()` MINDEN záró ")"-t
+feltétel nélkül levágott egy szegmens végéről, úgy tekintve rá, mintha mindig egy
+szubshell záróját jelentené -- egy `do`/`while`/stb.-előtaggal kezdődő szegmensnél,
+amelynek SAJÁT utolsó szava egy parancs-helyettesítésre végződik, ez a ")" valójában a
+HELYETTESÍTÉS saját záróürege, nem egy szubshell-zárás, és a levágás egy karakterrel
+rövidebbre, feloldatlanra torzította a szegmens szövegét; (2) még a torzítás javítása
+UTÁN is, a `shellWords()` egyáltalán sosem bontja szavakra egy sima `NAME=$(...)`
+hozzárendelést (mérve: minden ilyen alakra `null`-t ad, a helyettesítés tartalmától
+függetlenül), így a (torzított vagy nem) szegmens a feltétlen "nem bontható -> tilt"
+ágra esett.
+**Javítás:** új `substitutionSkeleton()` -- ugyanaz a karakterenkénti pásztázás, mint a
+meglévő `liveSubstitutions()`-é, de minden egyezést azonos hosszú 'X'-ekkel TÖLT KI
+kinyerés helyett, hogy egy pozíció-alapú ellenőrzés ("ez a szöveg egy csupasz zárójellel
+végződik?") meg tudja különböztetni egy helyettesítés saját záróját egy valódi,
+körülölelő szubshellétől. A `subshellParts()` záró-levágása most ezen a sablonon fut
+(a `body`-t ugyanannyival vágva), így KIZÁRÓLAG csupasz záró zárójelet eszik meg, sosem
+egy, a szegmensen belül nyitott helyettesítéshez tartozót. (Az első próbálkozás az
+`opens` számához kötötte a levágást -- ez egy MEGLÉVŐ, pinnelt tesztet tört el ("a cd
+of a subshell ends with its last command"), mivel egy szubshell nyitása és zárása
+jogosan eshet KÜLÖNBÖZŐ szegmensekre; a teljes suite elkapta, ez a verzió előtt
+visszaállítva.) Amikor a teljes szegmens, egyszer helyesen kiegyenlítve, PONTOSAN egy
+`NAME=$(...)` hozzárendelés ÉS minden benne talált egyezés "ancestor" típusú (sosem egy
+konkrét vedett fájlra/könyvtárra eső pontos egyezés): a helyettesítés saját tartalmát
+ítéljük meg a feltétlen tiltás helyett -- egy git írás benne továbbra is tilt
+(változatlan git-szabály), bármilyen más, a cwd-be író parancs benne továbbra is
+tilt, egyébként a név feloldatlanként tainted lesz (ugyanaz az érték, amit egy
+BONTHATÓ `NAME=$(...)` már most is kapna) és a szegmens olvasó-csakként folytatódik.
+Emellett pinnelve (MikroB ugyanazon diszpécsében a 2. alak): `read S; python3 $S/x.py`,
+ahol S feloldatlan és a szkript NEM vedett fa alatt van -- ez már MOST is átment
+(S sosem kerül a tainted térbe, mert a `read` nem `NAME=` hozzárendelés), kódváltozás
+nélkül, csak pinnelve MikroB kifejezett kérésére.
+**Ellenőrzés:** 6 új eset (`src/__tests__/db-write-gate.test.ts`, 3c szekció): a pontos
+MikroB-repró és a cikluson kívüli alakja átmegy; a `read S` alak átmegy; egy a
+helyettesítésbe rejtett írás továbbra is tilt; egy a helyettesítésbe rejtett git írás
+továbbra is tilt (git ok); a meglévő "valódi szubshell, későbbi szegmensben záródik,
+majd írás" alak (Bence 57071) továbbra is tilt, a sablon-változástól érintetlenül.
+Teljes célzott suite: 454/454 PASS. `tsc --noEmit` tiszta. Mutáció-tesztelve: (a) az új
+hozzárendelés-ítélő blokk kikapcsolva PONTOSAN a 2 új allow-eset pirosodik, semmi más
+nem mozdul; (b) a `substitutionSkeleton` visszaállítva a feltétlen levágásra UGYANAZ a
+2 eset pirosodik, a meglévő szubshell-teszt zöld marad (ez a mutáció alatt is
+kompatibilis a régi viselkedéssel). Mindkét mutáció visszaállítva, `md5sum`-mal
+igazolt byte-azonos, teljes suite újra zöld.
+**Ki döntött:** MikroB (üz. 27358), backend (gyökér-ok nyomozás + javítás).
+**Hivatkozás:** kártya b13ff4f8; commit f6c88d985.
