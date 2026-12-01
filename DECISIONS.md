@@ -39593,3 +39593,27 @@ tiszta, `lint-ratchet.sh` 0 romlás, `decisions-tail-append-guard.sh --check-bra
 meghatározása).
 **Hivatkozás:** kártya a9417631; CYBERED NO-GO 41022; MikroB döntés 41023; CYBERSEC NO-GO 41077 +
 addendum 41110; MikroB 41078.
+
+## 2026-12-01 -- Kártya a9417631: fleet-test két saját regresszió a fix-körön, javítva
+
+**Mit döntöttünk:** a fenti 10-commitos fix-kör első teljes `fleet-test.sh` futása (Gate-SHA
+657cef3568d) 2 saját, a fix-kör MERGE-je (3dfcb61e8) okozta regressziót talált, nem a develop-on
+már meglévő pirosat -- mindkettő javítva, nem áthelyezve:
+
+1. `hook-metadata.test.py` piros (MISSING_METADATA PreToolUse[44]): a develop-merge
+   (3dfcb61e8) bekötötte a `db-write-gate.mjs` PreToolUse hívását a `.claude/settings.json`-ba,
+   de a sidecar `.claude/hooks.metadata.json`-t nem regenerálta. Javítás:
+   `python3 scripts/hook-metadata.py --update`, utána `hook-metadata.test.py` önállóan 74/74 zöld.
+2. `claude-md-federation-block-committed-idempotent.test.ts` piros (3/4): a fix-kör 6. pontja
+   (`src/web/federation/onboarding.ts`) megváltoztatta a RENDERELT föderációs blokk szövegét, de
+   a commitolt gyökér `CLAUDE.md` saját blokkja nem kapta meg ugyanazt a javítást, így az
+   idempotencia-teszt bájt-egyezése megbukott. Javítás: a CLAUDE.md saját blokkjába is bekerült
+   a token-argv-wording javítás; a teszt-fájl önállóan 4/4 zöld.
+
+**Ellenőrzés:** teljes `fleet-test.sh` második kör, Gate-SHA 9c8aed7f9bd7f51acde32a613b82fbff6b8013a4 -- Test Files 1584
+passed | 3 skipped (1587), Tests 56501 passed | 162 skipped (56663), Duration 991.31s,
+lint-ratchet IMPROVED no-unused-vars 84 -> 82, egyetlen szabály sem romlott (274 találat,
+baseline tart). 0 piros a második körön.
+
+**Ki döntött:** backend2 (saját fix-kör regresszió, saját javítás, nem MikroB-döntés).
+**Hivatkozás:** kártya a9417631; REVIEW komment 41149.
