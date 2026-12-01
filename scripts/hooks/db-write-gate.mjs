@@ -211,29 +211,16 @@ function hitsIn(text, ctx) {
   return hits
 }
 
-// Card b13ff4f8: substitute every `$NAME`/`${NAME}` this text mentions with its tainted literal
-// value, so a later use of an earlier assignment (S=/abs/path; ... $S ...) can be classified by
-// what it actually resolves to, not just by the bare fact that SOME tainted name is mentioned.
-// Returns null (cannot resolve, stay conservative) the moment any MENTIONED name's value is null
-// (a command substitution, another variable, or anything else not captured as a plain literal).
-function resolveTaintedWord(text, tainted) {
-  let result = text
-  for (const [name, value] of tainted) {
-    const rx = new RegExp(`\\$\\{${name}\\}|\\$${name}(?!\\w)`, 'g')
-    if (value == null) {
-      if (rx.test(text)) return null
-      continue
-    }
-    result = result.replace(rx, value)
-  }
-  return result
-}
-
 // Commands that only read a file they name (the output redirect is checked apart).
 const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'wc', 'ls',
   'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf', 'test', '[',
   'readlink', 'realpath', 'basename', 'dirname', 'du', 'pwd', 'cd', 'pushd', 'popd'])
 const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'])
+// Round 4 (MikroB decision 41209, shape A): subcommands that only print to stdout -- the sole
+// way any of them could write a file is an explicit output redirect, checked wherever this set
+// is used. Scoped to exactly MikroB's list, not GIT_ROOT_READS/GIT_READ (which cover a few more
+// names this round does not ask for).
+const SAFE_READ_GIT_SUBS = new Set(['rev-list', 'rev-parse', 'log', 'show', 'for-each-ref', 'merge-base', 'cat-file', 'diff', 'status', 'ls-remote', 'fetch'])
 const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // Commands that change what a DIRECTORY holds: pointed at a directory that
 // contains a protected path, they reach it without naming it.
@@ -448,6 +435,40 @@ function gitIsRead(words) {
   return GIT_READ.has(words[i]?.value) && !words.some((w) => /^--(?:ext-diff|output)(?:=|$)/.test(w.value))
 }
 
+// Round 4 (MikroB decision 41209, shape A): the subcommand word after git's own flags
+// (-C/-c/--config-env/--git-dir/--work-tree, each possibly taking a separate-word value),
+// mirroring gitIsRead's own flag walk above.
+function gitSubAfterFlags(words) {
+  let i = 1
+  while (i < words.length && words[i].value.startsWith('-')) {
+    if (['-C', '--git-dir', '--work-tree', '-c', '--config-env'].includes(words[i].value)) i++
+    i++
+  }
+  return words[i]?.value
+}
+
+// Round 4 (MikroB decision 41209, shape A, the NAME=$(...) case): true when `own` is nothing
+// but a command substitution (or several) each wrapping EXACTLY one safe read-only git
+// invocation (SAFE_READ_GIT_SUBS) with no real output redirect, and nothing outside those
+// substitutions is itself an output redirect. CYBERSEC NO-GO 41205/cybersec2 41198/QA FAIL
+// 41199 killed round 3's general variable-resolution machinery for letting run-time name
+// reassignment (printf -v, mapfile, eval, source, array index, a DEBUG trap) through; this
+// carve-out tracks no variable at all -- it only asks "is the substituted text itself a
+// harmless read", which a reassignment of the ASSIGNED name can never change.
+function segmentIsSafeGitReadOnly(own) {
+  const subs = liveSubstitutions(own)
+  if (!subs.length) return false
+  let outer = own
+  for (const s of subs) outer = outer.split('$(' + s + ')').join(' ').split('`' + s + '`').join(' ')
+  if (outer.includes('>')) return false
+  return subs.every((inner) => {
+    const iw = shellWords(inner)
+    if (!iw || !iw.length || iw.redirects.some((r) => r.value !== '/dev/null')) return false
+    const g = gitWords(iw)
+    return !!g && SAFE_READ_GIT_SUBS.has(gitSubAfterFlags(g))
+  })
+}
+
 // Running a protected script is not writing it: `node <path>`, `python3 <path>`,
 // `bash <path>`, or the path as the command word, with the hit as the script.
 function isExecOf(words, name, hitWords) {
@@ -529,67 +550,6 @@ function roughCommands(cmd) {
 }
 
 const ASSIGN_RX = /^([A-Za-z_]\w*)=/
-const FOR_IN_RX = /^for\s+([A-Za-z_]\w*)\s+in\b/
-// `declare -n R=S` makes R a NAMEREF to S: a later plain `R=...` actually writes S (and a
-// later `$R` reads S), so BOTH names are poisoned, not just the one spelled on this line.
-const DECLARE_N_RX = /^declare\s+-n\s+([A-Za-z_]\w*)=([A-Za-z_]\w*)$/
-const FUNC_OPEN_RX = /(?:^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)\s*|^\{)\s*\{?\s*$|\{\s*$/
-const DECL_WORD_RX = /^(?:export|local|declare|readonly|typeset)$/
-
-// CYBERSEC NO-GO 41150/41147 F-2 (MikroB decision 41151 point 2): a name is only trustworthy
-// to resolve when it is PROVABLY the value at every later use -- exactly one plain
-// NAME=literal assignment, at the command's own top level, never gated by if/else, a loop,
-// a function body, a subshell, an and/or-list, and never targeted by read, `for NAME in` or
-// `declare -n`. This pre-pass walks the segments ONCE before the main judging loop and
-// returns the set of names that fail that rule -- every assignment to a poisoned name is then
-// recorded as UNRESOLVED (null) in the main loop below, however literal its own RHS looks, so
-// a branch-, loop- or function-dependent "last assignment wins" value is never trusted.
-function unresolvableAssignmentNames(segs) {
-  const assignCount = new Map()
-  const poisoned = new Set()
-  const funcMentions = new Set()
-  let funcDepth = 0
-  let prevSep = ''
-  for (const seg of segs) {
-    const sub = subshellParts(seg.own)
-    const own = sub.body
-    const controlPrefixed = sub.opens > 0 || /^(?:do|then|else|elif|if|while|until|!)\s+/.test(seg.own)
-      || prevSep === '&&' || prevSep === '||'
-    if (FUNC_OPEN_RX.test(seg.own)) funcDepth++
-    const insideFunc = funcDepth > 0
-    if (insideFunc) {
-      for (const m of own.matchAll(/\$\{?([A-Za-z_]\w*)(?!\w)/g)) funcMentions.add(m[1])
-    }
-    const fm = FOR_IN_RX.exec(own)
-    if (fm) poisoned.add(fm[1])
-    const dm = DECLARE_N_RX.exec(own)
-    if (dm) { poisoned.add(dm[1]); poisoned.add(dm[2]) }
-    const words = shellWords(own)
-    // `read [-flags] NAME...`: every target word is poisoned forever, whatever follows it on
-    // the line (a redirect, e.g. `read S < /tmp/pathfile` -- a hand-written regex anchored to
-    // end-of-string missed exactly this shape, since the redirect is parsed OFF the word list).
-    if (words && words.length && words[0].value === 'read') {
-      for (const w of words.slice(1)) if (!w.value.startsWith('-')) poisoned.add(w.value)
-    }
-    if (words && words.length) {
-      const declPrefixed = DECL_WORD_RX.test(words[0].value)
-      if (words.every((w) => ASSIGN_RX.test(w.value)) || declPrefixed) {
-        const rest = declPrefixed ? words.slice(1) : words
-        for (const w of rest) {
-          const m = ASSIGN_RX.exec(w.value)
-          if (!m) continue
-          assignCount.set(m[1], (assignCount.get(m[1]) ?? 0) + 1)
-          if (controlPrefixed || insideFunc) poisoned.add(m[1])
-        }
-      }
-    }
-    if (/^\}\s*$/.test(seg.own) && funcDepth > 0) funcDepth--
-    prevSep = seg.sep
-  }
-  for (const [n, count] of assignCount) if (count > 1) poisoned.add(n)
-  for (const n of funcMentions) if (assignCount.has(n)) poisoned.add(n)
-  return poisoned
-}
 
 // A segment's subshell parentheses: the "(" that open one before its command (after a control word too) and the ")"
 // that close one after it, counted, and the command between. The word reader cannot split a parenthesis, and a
@@ -602,15 +562,17 @@ export function subshellParts(own) {
     if (m[0].startsWith('(')) opens++
     body = body.slice(m[0].length)
   }
-  // Card b13ff4f8 (2nd shape): a trailing ")" that CLOSES a `$(...)`/`` `...` `` substitution
-  // inside `body` (e.g. `do n=$(git ... 2>/dev/null)`) is not a subshell-closing paren at
-  // all, even with opens=0 (no subshell was opened for THIS segment). The old unconditional
-  // strip ate that character anyway, corrupting `body` one character short of balanced for
-  // every do/then/else/elif/if/while/until/!/{-prefixed segment whose last word ends in a
-  // command substitution. `skeleton` mirrors `body` 1:1 except every substitution's span
-  // (parens included) is blanked out, so the strip-loop's regex only ever matches a BARE
-  // closing paren -- one actually left over from an earlier/outer subshell -- never one
-  // that belongs to a substitution opened within this same body.
+  // A trailing ")" that CLOSES a `$(...)`/`` `...` `` substitution inside `body`
+  // (e.g. `do n=$(git ... 2>/dev/null)`) is not a subshell-closing paren at all, even with
+  // opens=0 (no subshell was opened for THIS segment). An unconditional strip eats that
+  // character anyway, corrupting `body` one character short of balanced for every
+  // do/then/else/elif/if/while/until/!/{-prefixed segment whose last word ends in a command
+  // substitution -- this is what made the round-4 (shape A) read-only-git-in-substitution
+  // carve-out unreachable for the `while read ...; do n=$(git ... ); ...; done` shape.
+  // `skeleton` mirrors `body` 1:1 except every substitution's span (parens included) is
+  // blanked out, so the strip-loop's regex only ever matches a BARE closing paren -- one
+  // actually left over from an earlier/outer subshell -- never one that belongs to a
+  // substitution opened within this same body.
   let skeleton = substitutionSkeleton(body)
   let closes = 0
   for (let m; (m = /(?<!\\)\s*\)$/.exec(skeleton));) {
@@ -664,6 +626,39 @@ function substitutionSkeleton(s) {
     out += c; i++
   }
   return out
+}
+
+const SCRIPT_RUN_INTERPRETERS = new Set(['python3', 'bash', 'node', 'sh'])
+const LITERAL_ARG_RX = /[$`]/
+
+// Round 4 (MikroB decision 41209, shape B): 'allow'/'deny' when the WHOLE command is exactly
+// NAME=<absolute literal path>; <interpreter> $NAME/<literal relative path> [literal args], NAME
+// mentioned nowhere else -- null (no decision, fall through to the normal per-segment judging)
+// for anything else. No variable resolution needed: the assignment's own RHS is checked literal
+// and absolute, the interpreter word is checked literal, and the joined path is classified
+// directly -- a run-time reassignment of NAME (printf -v, eval, mapfile, ...) cannot forge this,
+// because there is nothing left to resolve; the RHS IS the value.
+function narrowScriptRunDecision(segs, ctx) {
+  if (segs.length !== 2) return null
+  const [seg1, seg2] = segs
+  if (seg1.bodies.length || seg2.bodies.length) return null
+  if (subshellParts(seg1.own).opens || subshellParts(seg2.own).opens) return null
+  const w1 = shellWords(seg1.own)
+  if (!w1 || w1.length !== 1 || w1.redirects.length || w1.hasInputRedirect) return null
+  const am = ASSIGN_RX.exec(w1[0].value)
+  if (!am) return null
+  const name = am[1]
+  const rhs = w1[0].value.slice(am[0].length)
+  if (!rhs.startsWith('/') || UNRESOLVED_RX.test(rhs) || GLOB_CHAR_RX.test(rhs)) return null
+  const w2 = shellWords(seg2.own)
+  if (!w2 || w2.length < 2 || w2.redirects.length) return null
+  if (!SCRIPT_RUN_INTERPRETERS.has(w2[0].value)) return null
+  const argRx = new RegExp(`^\\$\\{?${name}\\}?/([^$\`*?\\[{]+)$`)
+  const am2 = argRx.exec(w2[1].value)
+  if (!am2) return null
+  if (w2.slice(2).some((w) => LITERAL_ARG_RX.test(w.value))) return null
+  const joined = rhs + '/' + am2[1]
+  return ['exact', 'under', 'unresolved'].includes(classifyWord(joined, ctx)) ? 'deny' : 'allow'
 }
 
 // Bash: does the command write a protected install path? true = deny.
@@ -747,8 +742,15 @@ export function installFileDeny(command, opts = {}) {
     }
     return false
   }
-  const tainted = new Map()
-  const poisonedNames = unresolvableAssignmentNames(segs)
+  // Round 4 (MikroB decision 41209, shape B): the one script-run shape that needs no variable
+  // tracking at all -- exactly NAME=<absolute literal path>; <python3|bash|node|sh>
+  // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command
+  // line. Checked once, on the whole command, before the per-segment loop below (which stays
+  // develop's conservative deny for anything this does not match structurally).
+  const narrowScript = narrowScriptRunDecision(segs, ctx)
+  if (narrowScript === 'allow') return false
+  if (narrowScript === 'deny') return true
+  const tainted = new Set()
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
@@ -761,23 +763,7 @@ export function installFileDeny(command, opts = {}) {
     const view = { ...seg, own, text: [own, ...seg.bodies].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     const rawHits = hitsIn(view.text, ctx)
-    const usesTainted = [...tainted.keys()].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
-    // Card b13ff4f8: a tainted NAME alone used to force the blanket deny below regardless of
-    // what it actually resolves to (S=/safe/path; python3 $S/x.py denied just as hard as an
-    // unresolved S=$(...)). When every tainted name this segment mentions has a captured
-    // LITERAL value, substitute it in and re-classify: a resolved text that hits nothing
-    // protected is treated as if this segment never used a tainted name at all (the normal
-    // early-continue below). An unresolved name (null value) or a resolved hit still falls
-    // through to the existing deny-leaning path, unchanged.
-    const resolvedOwn = usesTainted ? resolveTaintedWord(own, tainted) : own
-    // CYBERSEC NO-GO 41150/41147 F-1 (MikroB decision 41151 point 1): resolveTaintedWord only
-    // rewrites the plain `$NAME`/`${NAME}` spellings of a TRACKED name. Any expansion still
-    // left in resolvedOwn -- a second, never-tracked variable next to a tracked one
-    // ($S/$T), or another spelling of the tracked name itself (${S%zzz}, ${S:-d}, ${S#zzz},
-    // ${S/zzz/}) -- means the text is NOT actually resolved, whatever hitsIn() says about the
-    // literal pieces around it: a mention left after substitution is unresolved by definition.
-    const taintResolvedSafe = usesTainted && resolvedOwn !== null && !UNRESOLVED_RX.test(resolvedOwn)
-      && !hitsIn(resolvedOwn, ctx).length
+    const usesTainted = [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
     const words = shellWords(own)
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
@@ -786,36 +772,14 @@ export function installFileDeny(command, opts = {}) {
         const g = gitWords(rough)
         if (g && gitDecision(g, ctx) === 'deny') return 'git'
       }
-      // Card b13ff4f8 (2nd shape): shellWords never splits `NAME=$(...)`/`` NAME=`...` ``
-      // at all (null for every such assignment, whatever the substitution does) -- so
-      // `n=$(git -C <root> rev-list ... 2>/dev/null)` fell through to the unconditional
-      // "can't parse -> deny" below whenever the inner command happened to mention an
-      // ancestor path (e.g. the install root in `git -C <root> ...`), even though the
-      // inner command only reads. When the WHOLE segment is exactly one such assignment,
-      // judge the substitution's own content instead of blanket-denying -- but (CYBERSEC
-      // NO-GO 41150/41147 F-3, MikroB decision 41151 point 3) ONLY when every inner command
-      // is read-only (a reader, or git via the existing git rule): round 2 only checked git
-      // and the narrow writesIntoCwd/cwdReaches case, so a writer that NAMES the ancestor
-      // path as a plain argument instead of relying on an implicit cwd -- rm -rf, mv, tar -C,
-      // unzip -d, cp, rsync naming the install root or its .claude/store dirs -- passed
-      // through untouched. Any inner command that is NOT git and NOT a confirmed reader is
-      // now treated as a write; only when every inner command is read-only does the name
-      // become tainted UNRESOLVED (the same value a parsed `NAME=$(...)` would get: the RHS
-      // has a `$`, so UNRESOLVED_RX already marks it null) and this segment read-only.
-      const am = ASSIGN_RX.exec(own)
-      if (am && rawHits.every((h) => h.kind === 'ancestor')) {
-        const rhs = own.slice(am[0].length)
-        const subs = liveSubstitutions(rhs)
-        if (subs.length === 1 && (rhs === `$(${subs[0]})` || rhs === `\`${subs[0]}\``)) {
-          let innerWrites = false
-          for (const rough of roughCommands(subs[0])) {
-            const g = gitWords(rough)
-            if (g) { if (gitDecision(g, ctx) === 'deny') return 'git'; continue }
-            const rname = commandName(rough)
-            if (!READERS.has(rname) && !isReadOnlyFsCommand(rough, rname)) innerWrites = true
-          }
-          if (!innerWrites) { tainted.set(am[1], null); continue }
-        }
+      // Round 4 (MikroB decision 41209, shape A): `own` fails to parse here precisely because
+      // a kept-raw substitution mentions a protected/ancestor path (shellSegments' keepSubst) --
+      // the exact shape of the round-2 `NAME=$(git -C <root> rev-list ...)` live repro. A
+      // substitution that is nothing but a safe read-only git call is never a protected write.
+      if (segmentIsSafeGitReadOnly(own)) {
+        const am = ASSIGN_RX.exec(own)
+        if (am) tainted.add(am[1])
+        continue
       }
     }
     const name = words ? commandName(words) : ''
@@ -825,7 +789,7 @@ export function installFileDeny(command, opts = {}) {
       if (g === 'deny') return 'git'
       if (g === 'allow') continue
     }
-    if (!rawHits.length && (!usesTainted || taintResolvedSafe)) {
+    if (!rawHits.length && !usesTainted) {
       if (words && words.length && writesIntoCwd(words, name) && cwdReaches(ctx.cwd)) return true
       moveCwd(own, seg, ctx)
       continue
@@ -844,17 +808,7 @@ export function installFileDeny(command, opts = {}) {
     // an assignment carries the path to a later word (`F=<path>; cp x $F`): the
     // name is tainted, and a later segment that uses it is judged as naming it
     if (words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)) {
-      for (const w of words) {
-        const m = ASSIGN_RX.exec(w.value)
-        if (!m) continue
-        const rhs = w.value.slice(m[0].length)
-        // A literal RHS (no further expansion/substitution of its own) can be
-        // substituted later; anything else (a command substitution, another
-        // variable, a glob) stays explicitly unresolved (null), never guessed. A name the
-        // pre-pass flagged as not provably-single-assignment (F-2) is unresolved too,
-        // however literal THIS one assignment's own RHS looks.
-        tainted.set(m[1], poisonedNames.has(m[1]) || UNRESOLVED_RX.test(rhs) || GLOB_CHAR_RX.test(rhs) ? null : rhs)
-      }
+      for (const w of words) { const m = ASSIGN_RX.exec(w.value); if (m) tainted.add(m[1]) }
       continue
     }
     const hits = hitsIn(dataResidue(view, words, name, { surface: 'security' }), ctx)

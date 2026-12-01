@@ -39819,3 +39819,71 @@ egész suite -- egy valódi landolás ezen elhasalt volna.
 komment 40875, dispatch üz. 27130), fullstack (javítás).
 **Hivatkozás:** kártya c793fc28; CYBERED NO-GO 40872; CYBERSEC NO-GO 40873; a 3. köri bejegyzés
 (fent) F-1 lezárása, amit ez a kör csak a landolási regresszióval korrigál.
+
+## 2026-12-01 -- Kártya b13ff4f8, 4. kör: a tainted-változó feloldás teljes kivezetése,
+két szűk engedő-minta helyette (MikroB döntés 41209)
+
+**Döntés:** a 3. kör (CYBERSEC NO-GO 41205, cybersec2 NO-GO 41198, QA FAIL 41199) ugyanazt a
+szerkezeti hibát mutatta meg, amit a 2. kör is: egy tiltó-lista ("mely konstrukciók írhatják
+át egy változót") SOHA nem lehet teljes -- minden kör lezárt egy családot, és egy másik
+(printf -v, mapfile/readarray, eval három alakban, source/a pont-builtin, tömb-index
+hozzárendelés, egy DEBUG trap, select, typeset -n, egy nameref függvényen belül, egy
+env-prefixelt vagy `time`-mal ellátott `read`) kinyílt helyette. MikroB döntése: a teljes
+`resolveTaintedWord`/`unresolvableAssignmentNames`/`taintResolvedSafe` gépezet KIVEZETVE,
+visszatérés a develop konzervatív szabályára (`tainted` ismét sima `Set<nev>`, érték nélkül --
+egy később használt tainted név a végső, mindent-tilt ágra fut, FÜGGETLENÜL attól, mire oldódna
+fel). Helyette KÉT szűk, változó-feloldást NEM igénylő engedő-minta:
+
+**A-minta:** egy csak-olvasó git alparancs (`rev-list`, `rev-parse`, `log`, `show`,
+`for-each-ref`, `merge-base`, `cat-file`, `diff`, `status`, `ls-remote`, `fetch`) kimeneti
+átirányítás NÉLKÜL soha nem ír védett célba, bármilyen változót vagy ősi-útvonal-említést
+tartalmaz -- csak stdout-ra ír, az egyetlen mód, hogy fájlba írjon, egy explicit kimeneti
+átirányítás, amit a `segmentIsSafeGitReadOnly()` függvény kizár. Ez a `NAME=$(...)` alakra is
+vonatkozik (`do n=$(git -C <root> rev-list ... 2>/dev/null); ...`), nem csak a csupasz
+top-level git hívásra (azt a develop maga is helyesen kezelte, mérve, nem igényelt új kódot).
+
+**B-minta:** pontosan a kétszegmenses `NAME=<abszolút literál út>; <python3|bash|node|sh>
+$NAME/<literál relatív út> [literál argumentumok]` alak, a NAME máshol sehol nem szerepel --
+a `narrowScriptRunDecision()` függvény a teljes parancson, a szegmensenkénti ítélő ciklus ELŐTT
+dönt (allow/deny/null), semmi mást nem érint.
+
+**Járulékos javítás (NEM a feloldás-gépezet része, megtartva):** a `subshellParts()` egy
+feltétel nélküli záró-zárójel-levágása korrupttá tette a `do/then/else/elif/if/while/until/!/
+{`-prefixű szegmens testét, ha az egy `$(...)`-re végződött (opens=0 esetén is levágta a
+behelyettesítés SAJÁT záróját) -- ez tette elérhetetlenné az A-mintát pont a for-each-ref/
+rev-list hurok-alakra. A `substitutionSkeleton()` segédfüggvény ezt a szintaktikai hibát
+javítja (behelyettesítések kitöltése 'X'-szel pozíció-megtartással), nem a változó-feloldás
+része -- önállóan mutáns-tesztelve, lásd lent.
+
+**Mért számok (ezen a sháján):** célzott teszt (`src/__tests__/db-write-gate.test.ts`) 500/500
+zöld (454 régi + 22 3. köri + 24 új 4. köri pin); `tsc --noEmit` tiszta; eslint tiszta. Három
+FÜGGETLEN mutáns, mindegyik byte-azonosan visszaállítva: (1) a B-minta hívásának kikapcsolása
+pontosan a két B-minta-függő élő-repro tesztet buktatja pirosra (2 piros, 498 zöld); (2) az
+A-minta hívásának kikapcsolása pontosan a négy A-minta-függő tesztet buktatja pirosra (4 piros,
+496 zöld); (3) a `substitutionSkeleton` kikapcsolása (visszaállítás a feltétel nélküli
+levágásra) pontosan a hurok-alakú A-minta-teszteket buktatja pirosra (3 piros, 497 zöld), a
+csupasz `cat-file` eset nem mozdul (nincs vezérlő-prefix, nincs mit elrontani rajta).
+
+**A 18+ bypass-család (CYBERSEC NO-GO 41205 R1/R3/R6/R7/R10/R11/R13/R18, cybersec2 NO-GO 41198
+Q1-Q10) mind tilt:** mivel a feloldás-gépezet teljesen hiányzik, egyik sem jut el feloldott
+értékhez -- a megjelölt név csak egy `Set`-tag, ugyanúgy mint a develop-on, és egy későbbi írás
+rajta keresztül ettől önmagában tilt. 16 egyedi alak pinnelve (a 18 között voltak duplikátumok,
+pl. cybersec R6/R7 ugyanaz a mechanizmus mint cybersec2 Q9/Q10): `printf -v`, `mapfile -t`,
+`readarray -t`, `eval` (literál/indirekt/parancs-kimenet), `source`, a pont-builtin, tömb-index,
+DEBUG trap, env-prefixelt `read`, `time`-os `read`, `while IFS= read -r` hurok, `select`,
+`typeset -n`, egy függvényen belüli `local -n` nameref a hívás előtt.
+
+**ELFOGADOTT MARADÉK TÉVES TILALOM (dokumentálva, nem blokkoló):** egy sima `D=<literál>;
+echo hi > $D/fajl` alak (tainted változón át történő egyszerű írás, nem szkript-futtatás) sem
+az A-, sem a B-mintába nem esik, ezért tilt -- a kártya eredeti (1. és 2. köri) élő-repro
+listájából ez az EGYETLEN, amit a 4. kör nem tart meg engedőnek, MikroB kifejezett
+engedélyével ("Residual false denies outside A and B are accepted and documented"). Munkakörüli
+megoldás: literál útvonal (`echo hi > store/fajl`).
+
+**Teljes fleet-test:** lásd a kártya REVIEW kommentjét a tényleges számokért.
+
+**Ki döntött:** MikroB (döntés 41209, CYBERSEC NO-GO 41205 + cybersec2 NO-GO 41198 + QA FAIL
+41199 alapján), backend (a kivezetés, a két minta és a subshellParts-javítás megvalósítása +
+mérés).
+**Hivatkozás:** kártya b13ff4f8; a fenti 3. köri bejegyzés (ennek a körnek a gépezete, amit ez
+a kör kivezet); CYBERSEC NO-GO 41205; cybersec2 NO-GO 41198; QA FAIL 41199.

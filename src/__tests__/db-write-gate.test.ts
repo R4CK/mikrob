@@ -477,8 +477,11 @@ describe('3b. a tainted variable resolves before the protected-path test', () =>
     writeFileSync(join(root, 'store', 'myscript.py'), '')
     expect(bash('S=$(echo @ROOT@/store); python3 $S/myscript.py').deny).toBe(true)
   })
-  it('a plain write to a tainted-but-safe path is unaffected (not an isExecOf shape)', () => {
-    expect(bash('D=@ROOT@/store; echo hi > $D/probe.txt').deny).toBe(false)
+  it('round 4 (MikroB decision 41209): a plain write through a tainted variable is now an '
+    + 'ACCEPTED RESIDUAL FALSE DENY, not a live-must-allow shape -- it fits neither narrow allow '
+    + 'shape A (git read-only) nor B (NAME=<literal>; <interpreter> $NAME/<literal>); workaround '
+    + 'is a literal path (`echo hi > store/probe.txt`)', () => {
+    expect(bash('D=@ROOT@/store; echo hi > $D/probe.txt').deny).toBe(true)
   })
   it('a plain write to a tainted path that resolves PROTECTED still denies (regression guard)', () => {
     expect(bash('D=@ROOT@/.claude; echo evil > $D/settings.json').deny).toBe(true)
@@ -516,6 +519,20 @@ describe('3c. a read-only NAME=$(...) assignment with only an ancestor-path ment
   })
 })
 
+// ROUND 4 NOTE (MikroB decision 41209, 2026-12-01): round 3's general resolve-then-classify
+// machinery (resolveTaintedWord, unresolvableAssignmentNames, the Map<name, literal> tainted
+// store) is REMOVED -- CYBERSEC NO-GO 41205, cybersec2 NO-GO 41198 and QA FAIL 41199 all found
+// the same structural problem: a deny-list of "ways to rewrite a variable" can never be
+// complete (printf -v, mapfile, eval, source, ., array-index, a DEBUG trap, select, typeset -n,
+// an env-prefixed `read`...), so every round closed one family and opened another. `tainted` is
+// back to being a plain Set() (name only, baseline/develop shape): nothing is resolved, so there
+// is nothing left for a run-time reassignment to forge. The F-1/F-2/F-3 pins below still deny --
+// not because round 3's mechanism is still catching them, but because the baseline conservative
+// rule (an unresolved/tainted name in write position denies) is a SUPERSET of round 3's
+// resolution and was never vulnerable to this bypass family in the first place. They are kept as
+// regression guards: if a future round reintroduces literal-value resolution, these must still
+// deny, or that round has reintroduced this exact hole.
+//
 // CYBERSEC NO-GO 41150/41147 (MikroB decision 41151): round 2's resolve-then-classify fix (3b/3c
 // above) opened real bypasses of the install-file gate on shapes develop denied before b13ff4f8 --
 // F-1 (a mention left after substitution still counted as "resolved safe"), F-2 (the literal map
@@ -564,13 +581,12 @@ describe('3d. round 3: resolve-then-classify must not let a provably-moved value
       expect(bash('S=@ROOT@/store; declare -n R=S; R=@ROOT@/.claude; cp /tmp/evil $S/settings.json').deny).toBe(true)
     })
   })
-  describe('F-3: the NAME=$(...) substitution judging block only trusts READ-ONLY inner content', () => {
-    // The install root is spelled LITERALLY inside the substitution (not via a separate
-    // tainted variable): this is what makes rawHits see the 'ancestor' mention and actually
-    // route through the am-block below, instead of through the unrelated taintResolvedSafe
-    // path that a $W-reference version of this test would exercise instead (found live while
-    // verifying this round -- an earlier draft of these tests used `echo $(rm -rf "$W")`,
-    // which passed with the fix REVERTED too, because it never reached this code path at all).
+  describe('F-3: a writer naming the install root inside NAME=$(...) still denies', () => {
+    // Round 4: the install root is spelled LITERALLY inside the substitution. That literal
+    // mention is what makes shellSegments' keepSubst keep the substitution raw (hitsIn finds
+    // an 'ancestor' hit), so the segment fails to parse (`words` stays null) and falls into the
+    // `!words` branch -- which denies anything except the shape-A read-only-git carve-out
+    // (segmentIsSafeGitReadOnly), and none of rm/mv/tar/unzip/cp/rsync is git.
     it.each([
       ['rm -rf the install root', 'rm -rf @ROOT@'],
       ['mv the install root away', 'mv @ROOT@ /tmp/evil'],
@@ -595,6 +611,86 @@ describe('3d. round 3: resolve-then-classify must not let a provably-moved value
       writeFileSync(join(root, 'store', 'x.py'), '')
       expect(bash('read S; python3 $S/x.py').deny).toBe(false)
     })
+  })
+})
+
+// Round 4 (MikroB decision 41209): the F-1/F-2b bypass family that killed round 3 (CYBERSEC
+// NO-GO 41205 R1/R3/R6/R7/R10/R11/R13/R18, cybersec2 NO-GO 41198 Q1-Q10, QA FAIL 41199) -- every
+// one of these reassigns the tracked name at run time through a spelling round 3's poison-list
+// did not enumerate (printf -v, mapfile/readarray, eval in three shapes, source/the dot builtin,
+// an array-index assignment, a DEBUG trap, select, typeset -n, a nameref inside a function, and
+// an env-prefixed or `time`-prefixed `read`). With the general resolution machinery removed,
+// none of these reach a resolved value at all -- the assigned name is just a Set member, same as
+// develop, and a later write through it denies on that alone. Shape: `S=<store>; <rewrite>; cp
+// /tmp/evil $S/settings.json` -- ground truth (cybersec/cybersec2, real bash, scratch install):
+// all 9+8 shapes overwrite settings.json with the payload on round 3, i.e. all are genuine
+// protected-target writes, not over-cautious denies.
+describe('3e. round 4: the run-time name-reassignment bypass family all deny, with no poison-list', () => {
+  it.each([
+    ['printf -v', 'printf -v S "%s" @ROOT@/.claude'],
+    ['mapfile -t', 'mapfile -t S < /tmp/p'],
+    ['readarray -t', 'readarray -t S < /tmp/p'],
+    ['eval of a literal assignment', 'eval "S=@ROOT@/.claude"'],
+    ['eval of an indirect name', 'X=S; eval "$X=@ROOT@/.claude"'],
+    ['eval of a command\'s output', 'eval "$(cat /tmp/setS)"'],
+    ['source of a script', 'source /tmp/setS.sh'],
+    ['the dot builtin on a script', '. /tmp/setS.sh'],
+    ['an array-index assignment', 'S[0]=@ROOT@/.claude'],
+    ['a DEBUG trap that reassigns the name', 'trap "S=@ROOT@/.claude" DEBUG'],
+    ['an env-prefixed read (IFS=)', 'IFS= read S < /tmp/pathfile'],
+    ['a `time`-prefixed read', 'time read S < /tmp/pathfile'],
+    ['typeset -n (not just declare -n)', 'typeset -n R=S; R=@ROOT@/.claude'],
+  ])('%s still denies', (_label, rewrite) => {
+    expect(bash(`S=@ROOT@/store; ${rewrite}; cp /tmp/evil $S/settings.json`).deny).toBe(true)
+  })
+  it('a `while IFS= read -r` loop body reassigning the name still denies', () => {
+    expect(bash('S=@ROOT@/store; while IFS= read -r S; do cp /tmp/evil $S/settings.json; done < /tmp/pathfile').deny).toBe(true)
+  })
+  it('`select` reassigning the name still denies', () => {
+    expect(bash('S=@ROOT@/store; select S in @ROOT@/.claude; do cp /tmp/evil $S/settings.json; done').deny).toBe(true)
+  })
+  it('a nameref inside a function, called before the write, still denies', () => {
+    expect(bash('S=@ROOT@/store; f(){ local -n R=S; R=@ROOT@/.claude; }; f; cp /tmp/evil $S/settings.json').deny).toBe(true)
+  })
+})
+
+// Round 4 (MikroB decision 41209), shape A: a read-only git subcommand (rev-list, rev-parse,
+// log, show, for-each-ref, merge-base, cat-file, diff, status, ls-remote, fetch) is never a
+// protected write, whatever variable or ancestor-path mention it contains, as long as it has no
+// real output redirect -- this needs no variable tracking at all. 3c above already pins the
+// live for-each-ref/rev-list repro end to end; these pin the carve-out's own boundary.
+describe('3f. round 4, shape A: the read-only-git-in-substitution carve-out', () => {
+  it('a safe read-only git subcommand wrapped in NAME=$(...) passes even with an ancestor mention', () => {
+    expect(bash('n=$(git -C @ROOT@ cat-file -p HEAD)').deny).toBe(false)
+  })
+  it('an output redirect inside the substitution still denies (the one way a reader could write)', () => {
+    expect(bash('n=$(git -C @ROOT@ log > @ROOT@/.claude/settings.json)').deny).toBe(true)
+  })
+  it('a non-read-only git subcommand (not in the safe list) inside the substitution still denies', () => {
+    expect(bash('n=$(git -C @ROOT@ push origin --delete refs/heads/card/foo 2>/dev/null)').deny).toBe(true)
+  })
+  it('a non-git writer inside the substitution still denies (unaffected by shape A)', () => {
+    expect(bash('n=$(rm -rf @ROOT@ 2>/dev/null)').deny).toBe(true)
+  })
+})
+
+// Round 4 (MikroB decision 41209), shape B: NAME=<absolute literal path>; <python3|bash|node|sh>
+// $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command line.
+// 3b above pins the live repro and the two protected-target denies; these pin the shape's own
+// structural boundary (more than two segments, NAME reused, a non-literal extra argument).
+describe('3g. round 4, shape B: the exact two-segment script-run carve-out', () => {
+  it('a third segment in the command line falls back to the conservative rule (denies)', () => {
+    expect(bash('S=@ROOT@/store; python3 $S/x.py; true').deny).toBe(true)
+  })
+  it('NAME reused in a later argument falls back to the conservative rule (denies)', () => {
+    expect(bash('S=@ROOT@/store; python3 $S/x.py $S').deny).toBe(true)
+  })
+  it('a non-absolute RHS does not match the shape (falls back to the conservative rule, which '
+    + 'denies here since the default test cwd is the install root itself)', () => {
+    expect(bash('S=store; python3 $S/x.py').deny).toBe(true)
+  })
+  it('an interpreter outside the fixed list (python, not python3) does not match the shape (denies)', () => {
+    expect(bash('S=@ROOT@/store; python $S/x.py').deny).toBe(true)
   })
 })
 
