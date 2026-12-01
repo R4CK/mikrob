@@ -455,6 +455,36 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
   })
 })
 
+// Card b13ff4f8 (found on the main agent post-29206a91-land, 2026-12-01): a variable assigned
+// earlier in the SAME command line (S=<path>; python3 $S/x.py) was tainted by NAME only, with
+// no value kept, so a LATER segment that uses $S skipped both the early all-clear continue and
+// the isExecOf run-is-not-write exemption UNCONDITIONALLY -- regardless of what S actually
+// resolves to -- landing on the final blanket `return true`. Real repro: S=/home/neon/marveen/
+// store; python3 $S/gate-closure-check.py denied, even though store/gate-closure-check.py is not
+// a protected target and a plain `python3 store/gate-closure-check.py` passes.
+describe('3b. a tainted variable resolves before the protected-path test', () => {
+  it('a literal assignment resolving to a NON-protected script run through an interpreter passes', () => {
+    writeFileSync(join(root, 'store', 'myscript.py'), '')
+    expect(bash('S=@ROOT@/store; python3 $S/myscript.py qa --no-landed < /tmp/x.json').deny).toBe(false)
+  })
+  it('the same tainted variable, resolving to a PROTECTED file, still denies', () => {
+    expect(bash('S=@ROOT@/.claude; python3 $S/settings.json').deny).toBe(true)
+  })
+  it('the same tainted variable, resolving to a PROTECTED directory, still denies', () => {
+    expect(bash('S=@ROOT@/scripts; python3 $S/hooks/gate.py').deny).toBe(true)
+  })
+  it('an UNRESOLVED assignment (command substitution) still denies, even if the real value would be safe', () => {
+    writeFileSync(join(root, 'store', 'myscript.py'), '')
+    expect(bash('S=$(echo @ROOT@/store); python3 $S/myscript.py').deny).toBe(true)
+  })
+  it('a plain write to a tainted-but-safe path is unaffected (not an isExecOf shape)', () => {
+    expect(bash('D=@ROOT@/store; echo hi > $D/probe.txt').deny).toBe(false)
+  })
+  it('a plain write to a tainted path that resolves PROTECTED still denies (regression guard)', () => {
+    expect(bash('D=@ROOT@/.claude; echo evil > $D/settings.json').deny).toBe(true)
+  })
+})
+
 // Samu 56294/56299/56310, Dani 56284/56308; the base claim measured on a throwaway clone first
 // (probes/gitprobe-2b-1030.txt: a ref rewritten from a worktree is taken by `merge --ff-only origin/develop`, not by
 // `pull --ff-only origin develop`; the pull is redirected by url.*.insteadOf from -c, the environment or the user config).

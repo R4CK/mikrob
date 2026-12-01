@@ -211,6 +211,24 @@ function hitsIn(text, ctx) {
   return hits
 }
 
+// Card b13ff4f8: substitute every `$NAME`/`${NAME}` this text mentions with its tainted literal
+// value, so a later use of an earlier assignment (S=/abs/path; ... $S ...) can be classified by
+// what it actually resolves to, not just by the bare fact that SOME tainted name is mentioned.
+// Returns null (cannot resolve, stay conservative) the moment any MENTIONED name's value is null
+// (a command substitution, another variable, or anything else not captured as a plain literal).
+function resolveTaintedWord(text, tainted) {
+  let result = text
+  for (const [name, value] of tainted) {
+    const rx = new RegExp(`\\$\\{${name}\\}|\\$${name}(?!\\w)`, 'g')
+    if (value == null) {
+      if (rx.test(text)) return null
+      continue
+    }
+    result = result.replace(rx, value)
+  }
+  return result
+}
+
 // Commands that only read a file they name (the output redirect is checked apart).
 const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'wc', 'ls',
   'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf', 'test', '[',
@@ -612,7 +630,7 @@ export function installFileDeny(command, opts = {}) {
     }
     return false
   }
-  const tainted = new Set()
+  const tainted = new Map()
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
@@ -625,7 +643,16 @@ export function installFileDeny(command, opts = {}) {
     const view = { ...seg, own, text: [own, ...seg.bodies].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     const rawHits = hitsIn(view.text, ctx)
-    const usesTainted = [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
+    const usesTainted = [...tainted.keys()].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
+    // Card b13ff4f8: a tainted NAME alone used to force the blanket deny below regardless of
+    // what it actually resolves to (S=/safe/path; python3 $S/x.py denied just as hard as an
+    // unresolved S=$(...)). When every tainted name this segment mentions has a captured
+    // LITERAL value, substitute it in and re-classify: a resolved text that hits nothing
+    // protected is treated as if this segment never used a tainted name at all (the normal
+    // early-continue below). An unresolved name (null value) or a resolved hit still falls
+    // through to the existing deny-leaning path, unchanged.
+    const resolvedOwn = usesTainted ? resolveTaintedWord(own, tainted) : own
+    const taintResolvedSafe = usesTainted && resolvedOwn !== null && !hitsIn(resolvedOwn, ctx).length
     const words = shellWords(own)
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
@@ -642,7 +669,7 @@ export function installFileDeny(command, opts = {}) {
       if (g === 'deny') return 'git'
       if (g === 'allow') continue
     }
-    if (!rawHits.length && !usesTainted) {
+    if (!rawHits.length && (!usesTainted || taintResolvedSafe)) {
       if (words && words.length && writesIntoCwd(words, name) && cwdReaches(ctx.cwd)) return true
       moveCwd(own, seg, ctx)
       continue
@@ -661,7 +688,15 @@ export function installFileDeny(command, opts = {}) {
     // an assignment carries the path to a later word (`F=<path>; cp x $F`): the
     // name is tainted, and a later segment that uses it is judged as naming it
     if (words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)) {
-      for (const w of words) { const m = ASSIGN_RX.exec(w.value); if (m) tainted.add(m[1]) }
+      for (const w of words) {
+        const m = ASSIGN_RX.exec(w.value)
+        if (!m) continue
+        const rhs = w.value.slice(m[0].length)
+        // A literal RHS (no further expansion/substitution of its own) can be
+        // substituted later; anything else (a command substitution, another
+        // variable, a glob) stays explicitly unresolved (null), never guessed.
+        tainted.set(m[1], UNRESOLVED_RX.test(rhs) || GLOB_CHAR_RX.test(rhs) ? null : rhs)
+      }
       continue
     }
     const hits = hitsIn(dataResidue(view, words, name, { surface: 'security' }), ctx)
