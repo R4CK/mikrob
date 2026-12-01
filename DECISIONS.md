@@ -39292,3 +39292,37 @@ csak a hivatkozás a tényleges tail-re.
 **Ki döntött:** backend (kártya 29206a91, a round 4 REVIEW landolás-előfeltétele).
 **Hivatkozás:** kártya 29206a91; a fenti "round 4" bejegyzés; kártya da11fbb3 (a develop-merge
 előző tail-je, nem ezen kártya hatóköre).
+
+## 2026-12-01 -- Kártya b13ff4f8: db-write-gate tainted-változó feloldás a vedett-ut teszt elott
+
+**Döntés:** a `db-write-gate.mjs` korábban egy szegmensben ASSIGNOLT változó (`S=/abs/path`)
+NEVÉT jegyezte meg értéke nélkül; egy KÉSŐBBI szegmens, ami `$S`-t említi, EZÉRT
+feltétel nélkül kihagyta mind a korai "tiszta" folytatást, mind az `isExecOf`
+(futtatás != írás) kivételt -- a tényleges feloldott értéktől FÜGGETLENÜL a végső,
+mindent-tilt `return true`-ra futott. Éles téves-tilalom (MikroB jelzése, a
+29206a91-landolás óta, ~15:15): `S=/home/neon/marveen/store; python3
+$S/gate-closure-check.py ...` tiltva, holott a `store/gate-closure-check.py` nem
+vedett cél, és a szó szerinti `python3 store/gate-closure-check.py` alak átmegy.
+**Javítás:** a `tainted` most `Map<nev, literal-ertek|null>`; egyszerű literál
+jobboldal (nincs benne `$`, backtick vagy glob) megőrződik, minden más (parancs-
+helyettesítés, másik változó) explicit `null` marad -- SOHA nem találgatott. Az új
+`resolveTaintedWord()` a szöveget a tényleges literál értékkel helyettesíti, és
+`null`-t ad vissza, amint BÁRMELY említett név feloldatlan. Ha a helyettesítés
+teljesen sikerül ÉS az eredmény semmilyen vedett célt nem ér, a szegmens úgy
+viselkedik, mintha sosem használt volna tainted nevet (a meglévő korai folytatás);
+feloldatlan vagy vedett célra futó érték esetén a régi, tiltó út változatlan marad.
+**Ellenőrzés:** 6 új eset (`src/__tests__/db-write-gate.test.ts`, 3b szekció):
+a repró-alak most átmegy; egy vedett FÁJLRA, egy vedett KÖNYVTÁRRA feloldódó
+literál, és egy feloldatlan (`$(...)`) jobboldal mind továbbra is tilt; egy
+tainted-de-biztonságos sima írás átmegy; egy vedett célra futó tainted írás
+továbbra is tilt (regressziós pin). Teljes célzott suite: 448/448 PASS. `tsc
+--noEmit` tiszta. Mutáció-tesztelve: az új `|| taintResolvedSafe` ág inline
+visszafordítva, PONTOSAN a 2 új allow-eset pirosodott, a többi 446 (a 4 új
+tiltás-pin-nel együtt) zöld maradt, majd byte-azonos visszaállítás igazolva.
+**Nem mért itt:** a flotta 110k-parancsos valós korpusz A->D/D->A differenciálja
+(CYBERSEC saját eszköze/adathalmaza, a szerzőnek nem elérhető) -- CYBERSEC gate-je
+futtassa a saját differenciálját a szokásos munkamegosztás szerint.
+**Ki döntött:** MikroB (sürgős jelzés, msg_id:27345), backend (gyökér-ok nyomozás
++ javítás).
+**Hivatkozás:** kártya b13ff4f8; kártya 29206a91 (a landolás, ami db-write-gate.mjs-t
+bedrótozta); commit d341adcf6.
