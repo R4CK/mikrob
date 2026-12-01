@@ -5,26 +5,50 @@
 # any of them) with no OS-level layer yet -- this script is that layer, sibling to
 # egress-allowlist-os-lock.sh, reusing its fd-safe mutation helper unchanged.
 #
-# SCOPE: egress-vendor-hosts.json, config-overrides.json, bash-sandbox-write-paths.json,
-# email-standing-recipients.json, .approval-bot-token, .approval-bot-key (all six, under
-# $MARVEEN_STORE). All six are git-UNTRACKED (verified: `git ls-files store/` does not list any of
-# them) -- unlike store/bash-egress-allowlist.json (card 4d923262's documented exclusion, which IS
-# tracked and stays on the software gate alone because an OS-immutable tracked file would break
-# update.sh's `git pull --ff-only`), none of these six has that conflict, so none needs a written
-# tracked-exclusion decision.
+# SCOPE: self-pace-gate.mjs's PROTECTED_STORE_FILES lists SIX names. This script locks only FIVE
+# of them -- egress-vendor-hosts.json, bash-sandbox-write-paths.json, email-standing-recipients.json,
+# .approval-bot-token, .approval-bot-key -- under $MARVEEN_STORE. All six are git-UNTRACKED
+# (verified: `git ls-files store/` does not list any of them) -- unlike store/bash-egress-allowlist.json
+# (card 4d923262's documented exclusion, which IS tracked and stays on the software gate alone
+# because an OS-immutable tracked file would break update.sh's `git pull --ff-only`), none of these
+# six has THAT conflict; the one exclusion below has a different reason.
 #
-# MEASURED AT WRITE TIME (2026-12-01, card dd7c7488 grilling): only config-overrides.json exists
-# on disk. The other five (egress-vendor-hosts.json, bash-sandbox-write-paths.json,
-# email-standing-recipients.json, .approval-bot-token, .approval-bot-key) do not exist yet, and no
-# reader for any of the five was found anywhere in src/ or scripts/ (grep for both the literal
-# filenames and "approval.bot"/"ApprovalBot" case-insensitive) -- the approval-bot feature itself
-# is not built yet, only reserved in self-pace-gate.mjs's PROTECTED_STORE_FILES list and this
-# script's own scope comment. Unlike egress-allowlist-os-lock.sh (ONE target pair, missing = hard
-# refuse: there is nothing sane to lock), THIS script has SIX independent targets where partial
-# existence is the expected, ongoing state as each feature ships -- apply/status SKIP a missing
-# target with a visible note instead of refusing the whole run, so this script does not need a
-# re-run every time one more of the six is created. Re-run `apply` (idempotent, see below) once a
-# new one of the six exists.
+# DOCUMENTED EXCLUSION (card dd7c7488 fix round, CYBERSEC NO-GO 41007/41010 F-1, MikroB decision
+# 41013): config-overrides.json stays OUT of this OS lock. It is written at runtime by the
+# dashboard process itself -- src/settings-store.ts setOverride()/clearOverride(), reached from the
+# Settings page's save/reset routes (src/web/routes/settings.ts) and from a fleet-import identity
+# takeover (src/web/fleet-transfer.ts) -- via atomicWriteFileSync() (src/web/atomic-write.ts): a tmp
+# file is written, then renameSync() over the target. rename(2) onto an immutable inode is EPERM for
+# every uid, root included, so Peti's `apply` would have broken every Settings page save/reset and
+# left a tmp file behind in store/ on each attempt. The earlier text on this line ("nincs olvasó",
+# REVIEW 41004) was WRONG for this file; it is corrected here and in DECISIONS.md's tail entry for
+# this fix round. The SOFTWARE gate (self-pace-gate.mjs's PROTECTED_STORE_FILES) still covers
+# config-overrides.json unchanged -- only the OS-level immutability layer excludes it.
+#
+# The REMAINING five's reader inventory, corrected the same way (QA FAIL 41008, QA2 41009, CYBERSEC
+# NO-GO 41010, CYBERED NO-GO 41011 all read before this fix): egress-vendor-hosts.json and
+# bash-sandbox-write-paths.json DO have a built reader (src/web/bash-sandbox.ts's
+# sandboxAllowedDomains()/sandboxWritePaths()) and email-standing-recipients.json DOES have a built
+# reader (scripts/hooks/email-approval-gate.py's STANDING_PATH, fail-closed on a missing file by its
+# own default) -- all three features are simply OFF by default today (empty agent list / no file
+# yet), not unbuilt. Only .approval-bot-token and .approval-bot-key have genuinely zero readers
+# anywhere in src/ or scripts/ (the approval-bot feature, #2160, is not built). None of this changes
+# what THIS script locks -- it corrects the earlier blanket "no reader for any of the five" claim,
+# which was false for three of them. Whether those three readers also need a fail-closed
+# switch-file of their own (the egress-allowlist pair's EGRESS_LOCK_SWITCH_PATH mechanism, raised as
+# CYBERSEC NO-GO 41010 F-7 / CYBERED NO-GO 41011 N-2) is explicitly OUT OF SCOPE for this fix round:
+# MikroB's decision 41013 orders exactly four items (this exclusion, per-file rollback mode, the
+# drift test, and a read-only preflight -- all below) and does not order a switch file for these
+# three. If one is wanted, it is its own card against bash-sandbox.ts and email-approval-gate.py, not
+# this script.
+#
+# MEASURED AT WRITE TIME (2026-12-01): only config-overrides.json exists on disk, and it is now
+# excluded from TARGETS -- so today's `apply` locks nothing yet. The five TARGETS do not exist yet
+# either; partial existence is the expected, ongoing state as each feature ships. Unlike
+# egress-allowlist-os-lock.sh (ONE target pair, missing = hard refuse: there is nothing sane to
+# lock), THIS script has FIVE independent targets -- apply/status SKIP a missing target with a
+# visible note instead of refusing the whole run, so this script does not need a re-run every time
+# one more of the five is created. Re-run `apply` (idempotent, see below) once a new one exists.
 #
 # Design carried over unchanged from egress-allowlist-os-lock.sh (MikroB verdict 40646), same
 # reasoning, not re-derived here:
@@ -38,10 +62,12 @@
 #
 # NO switch file here, unlike egress-allowlist-os-lock.sh's EGRESS_LOCK_SWITCH_PATH. That switch
 # exists so READERS of the egress allowlist can fail closed if the lock was ever removed (a
-# reader-trust mechanism). These six files have no such reader today (see above) -- the OS lock
-# here is pure defense-in-depth behind self-pace-gate.mjs's existing software gate, not something
-# a reader checks. If a future reader for one of these six needs the same fail-closed guarantee,
-# add a switch for THAT file at that time; do not invent one now for a mechanism nothing consumes.
+# reader-trust mechanism). Three of the five TARGETS DO have a built reader today (see the
+# correction above) but each one's feature is off by default (empty agent list / no file created
+# yet), and this round does not add a switch for any of them (deferred, see above) -- the OS lock
+# here is pure defense-in-depth behind self-pace-gate.mjs's existing software gate for now. If a
+# switch is wanted for one of these readers, add it for THAT file in its own card; do not invent
+# one here for a mechanism this script was not asked to add.
 #
 # This script is NEVER run by an agent. No agent has sudo. Peti runs it by hand, after the gates,
 # following the runbook below.
@@ -56,12 +82,22 @@
 #   3. Preview, then apply:
 #        sudo MARVEEN_STORE=/home/neon/marveen/store /usr/local/sbin/self-pace-protected-files-os-lock.sh apply --dry-run
 #        sudo MARVEEN_STORE=/home/neon/marveen/store /usr/local/sbin/self-pace-protected-files-os-lock.sh apply
-#   4. To edit one of the six (e.g. rotate .approval-bot-key): rollback that run, edit, apply again:
+#   4. To edit one of the five (e.g. rotate .approval-bot-key): rollback that run, edit, apply again.
+#      Rollback mode is PER TARGET (card dd7c7488 F-2): the two secrets (.approval-bot-token,
+#      .approval-bot-key) come back 0600, the three JSON targets come back 0664, same as the
+#      egress-allowlist pair -- a secret never comes back group/world-readable.
 #        sudo MARVEEN_STORE=/home/neon/marveen/store /usr/local/sbin/self-pace-protected-files-os-lock.sh rollback
 #   5. Check state any time (no root needed): self-pace-protected-files-os-lock.sh status
 #   6. As each of the five not-yet-existing files is created by its own feature, re-run apply: a
 #      target status shows "(missing, not locked yet)" until then and locks on the next apply once
 #      it exists -- no script change needed to pick it up.
+#   7. Before any REAL mutation (not --dry-run, which never mutates and has nothing to protect
+#      against), apply/rollback now run a READ-ONLY preflight pass (card dd7c7488 F-4) over every
+#      EXISTING target: each one is probed with the helper's own status mode (refuses a symlink, a
+#      wrong type, or more than one hard link the same way lock/unlock would) and its owner is
+#      checked against what that action expects. If ANY existing target would fail, NOTHING is
+#      mutated this run -- not even the targets earlier in the list -- instead of the old mid-loop
+#      abort that left a partial lock/unlock behind.
 set -euo pipefail
 
 usage() {
@@ -161,18 +197,32 @@ resolve_store() {
 
 STORE="$(resolve_store)"
 
-# The six basenames, under $STORE -- the exact list self-pace-gate.mjs's PROTECTED_STORE_FILES
-# constant names for the files it added after 4d923262 (card c556a35a). Kept as literal basenames
-# here, not imported from the .mjs, so this shell script has zero runtime dependency on node --
-# a drift check belongs to a test (see the selftest), not to this script importing JS at apply time.
+# The FIVE basenames this script locks, under $STORE -- self-pace-gate.mjs's PROTECTED_STORE_FILES
+# constant names SIX; config-overrides.json is the one DOCUMENTED EXCLUSION (see the header comment
+# above, card dd7c7488 F-1) and is deliberately absent here. Kept as literal basenames here, not
+# imported from the .mjs, so this shell script has zero runtime dependency on node -- the drift
+# check (TARGETS vs PROTECTED_STORE_FILES minus this exclusion) belongs to a test
+# (src/__tests__/self-pace-protected-files-os-lock-drift.test.ts), not to this script importing JS
+# at apply time.
 TARGETS=(
   "egress-vendor-hosts.json"
-  "config-overrides.json"
   "bash-sandbox-write-paths.json"
   "email-standing-recipients.json"
   ".approval-bot-token"
   ".approval-bot-key"
 )
+
+# Per-target rollback (unlock) mode (card dd7c7488 F-2): the two secrets go back to 0600, exactly
+# what the repo's own vault writer uses (atomic-write.ts mode option) and what they were before any
+# lock -- NOT the 0664 the egress-allowlist pair uses, which would leave a bot token/signing key
+# group-writable and world-readable. The three JSON targets keep 0664 (same as the allowlist pair).
+# Lock (apply) mode stays uniform at 0640 for all five -- only unlock differs per target.
+unlock_mode_for() {
+  case "$1" in
+    .approval-bot-token|.approval-bot-key) echo "0600" ;;
+    *) echo "0664" ;;
+  esac
+}
 
 AGENT_UID="$(stat -c '%u' "$STORE")"
 AGENT_GID="$(stat -c '%g' "$STORE")"
@@ -204,8 +254,36 @@ do_status() {
   df -T "$STORE" | tail -1
 }
 
+# Read-only preflight (card dd7c7488 F-4): before the FIRST mutation of a run, probe every EXISTING
+# target the same way `status` does (the helper's open_no_follow refuses a symlink, a wrong type, or
+# more than one hard link on its own) and check its CURRENT owner against what this action expects
+# BEFORE touching anything. Without this, `set -e` + the per-target loop meant a refusal on target 3
+# of 5 left targets 1-2 already mutated and 4-5 untouched -- a partial, confusing state. With this,
+# a run either mutates nothing (one target would fail) or proceeds knowing every target will pass
+# the helper's own opening checks and ownership precondition.
+preflight() {
+  local action="$1"  # lock or unlock -- same vocabulary run_helper uses
+  local expected_owner
+  [[ "$action" == "lock" ]] && expected_owner="$AGENT_UID" || expected_owner="0"
+  local name path owner
+  for name in "${TARGETS[@]}"; do
+    path="$STORE/$name"
+    [[ -e "$path" ]] || continue
+    if ! python3 "$HELPER" status file "$path" >/dev/null 2>&1; then
+      echo "preflight refuse: $path failed the read-only status probe (symlink, wrong type, or more than one hard link) -- aborting before any mutation" >&2
+      exit 1
+    fi
+    owner="$(stat -c '%u' "$path")"
+    if [[ "$owner" != "$expected_owner" ]]; then
+      echo "preflight refuse: $path is owned by uid $owner, expected $expected_owner before $action -- aborting before any mutation" >&2
+      exit 1
+    fi
+  done
+}
+
 apply() {
   require_root
+  [[ "$DRY_RUN" == 1 ]] || preflight lock
   for name in "${TARGETS[@]}"; do
     local path="$STORE/$name"
     if [[ ! -e "$path" ]]; then
@@ -219,13 +297,14 @@ apply() {
 
 rollback() {
   require_root
+  [[ "$DRY_RUN" == 1 ]] || preflight unlock
   for name in "${TARGETS[@]}"; do
     local path="$STORE/$name"
     if [[ ! -e "$path" ]]; then
       echo "skip (missing): $path"
       continue
     fi
-    run_helper unlock "$path" 0664
+    run_helper unlock "$path" "$(unlock_mode_for "$name")"
   done
   echo "done. Verify with: $0 status"
 }
