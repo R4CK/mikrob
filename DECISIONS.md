@@ -39705,3 +39705,18 @@ egész suite -- egy valódi landolás ezen elhasalt volna.
 komment 40875, dispatch üz. 27130), fullstack (javítás).
 **Hivatkozás:** kártya c793fc28; CYBERED NO-GO 40872; CYBERSEC NO-GO 40873; a 3. köri bejegyzés
 (fent) F-1 lezárása, amit ez a kör csak a landolási regresszióval korrigál.
+
+## 2026-12-01 -- Kártya 5c44d8cf: a develop-merge (11 commit, benne a landolt c793fc28) a
+kártya saját javítása UTÁN
+
+A kártya saját javítása (commit 40b060796, döntésnapló-sor fent) és az origin/develop ezutáni
+merge-je (commit 5e588e6e3) között nincs kód-szintű ütközés -- `git show --stat 1707447e3`
+(c793fc28 landolása) megmutatja, hogy az nem érinti a `scripts/self-pace-gate.mjs` fájlt, csak
+a DECISIONS.md append-only ütközése volt (feloldva, mindkét oldal bejegyzése megmaradt). Ez a
+sor csak azért kell a farokba, hogy a döntésnapló-őrség (kártya 9b1ccbca) a REVIEW-ban megadott
+végső Gate-SHA (5e588e6e3, a merge-commit, aminek saját diffje a develop-oldali bejegyzéseket
+hozza, nem a kártya saját, korábbi bejegyzését) diffjében is találjon egy 5c44d8cf-re mutató
+sort -- a tényleges javítás és mérés a fenti bejegyzésben van.
+
+**Ki döntött:** backend (a merge végrehajtása és a konfliktus feloldása).
+**Hivatkozás:** kártya 5c44d8cf; commit 40b060796 (javítás); commit 5e588e6e3 (merge).
