@@ -2162,4 +2162,22 @@ window._i18n.hu = {
   'activity.badge.main': 'fő',
   'activity.loading': 'Betöltés…',
   'activity.tooltip.terminal': 'Terminal megnyitása',
+
+  // Jatek mod GPU-felszabaditas kapcsolo (kartya b0c42cb2, pair-BE 77f70f8f): globalis widget,
+  // minden oldalon latszik -- ld. web/app-game-mode.js.
+  'gameMode.state.on': 'Játék mód: BE',
+  'gameMode.state.off': 'Játék mód: KI',
+  'gameMode.hint.off': 'Leállítja a lokális LLM-et és felszabadítja a GPU-t a játékhoz.',
+  'gameMode.hint.on': 'Újraindítja a lokális LLM-et és visszatölti a modelljeit.',
+  'gameMode.sub.vram': 'VRAM {vram}',
+  'gameMode.sub.ollama_up': 'Ollama fut',
+  'gameMode.sub.ollama_down': 'Ollama áll',
+  'gameMode.sub.models': '{n} betöltött modell',
+  'gameMode.aria.on': 'Játék mód kikapcsolása (lokális LLM újraindítása)',
+  'gameMode.aria.off': 'Játék mód bekapcsolása (GPU felszabadítása)',
+  'gameMode.toast.on': 'Játék mód bekapcsolva: a GPU felszabadult.',
+  'gameMode.toast.off': 'Játék mód kikapcsolva: a lokális LLM újraindul.',
+  'gameMode.toast.partial_fail': 'Néhány lépés nem sikerült, lásd a hibát lent.',
+  'gameMode.toast.forbidden': 'Ezt csak a gazda teheti meg, böngészős bejelentkezéssel.',
+  'gameMode.toast.network_error': 'Nem sikerült elérni a szervert, próbáld újra.',
 }

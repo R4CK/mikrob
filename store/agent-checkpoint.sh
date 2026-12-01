@@ -86,8 +86,17 @@ agent_checkpoint() {
   # inside a command substitution keeps the `cd` scoped to that subshell only (the function's own
   # cwd is untouched). `cd -P` also fails outright if the path does not exist, giving the same
   # refuse-on-missing behavior `realpath -e` gave.
+  #
+  # LOW-1, round 2 (CYBERED GO 40339): a PATH binary is not the only way to shadow these -- an
+  # EXPORTED BASH FUNCTION named `cd` or `pwd` (same user, same environment) IS reached by a bare
+  # `cd`/`pwd` call, since bash checks functions before builtins. Measured: an exported `pwd`
+  # function that prints the unresolved path reopened the TOCTOU (30/60 wrong-tree). The `builtin`
+  # keyword forces bash straight to the builtin, skipping any function of the same name -- cybered
+  # measured 0/60 wrong-tree with it. This narrows the hole to an exported function literally named
+  # `builtin` itself (out of scope, same same-user/same-environment threat class as the PATH stubs
+  # above, not a privilege boundary this script defends).
   local wt_real
-  if ! wt_real="$(cd -P -- "$wt" 2>&1 && pwd -P)" || [ -z "$wt_real" ]; then
+  if ! wt_real="$(builtin cd -P -- "$wt" 2>&1 && builtin pwd -P)" || [ -z "$wt_real" ]; then
     die 3 "worktree path does not resolve to a real git worktree: $wt (cd -P failed: $wt_real) -- run agent-worktree-marveen.sh $agent first; never falling back to the shared clone"
   fi
   wt="$wt_real"
@@ -700,6 +709,92 @@ if [ "${1:-}" = "--selftest" ]; then
     fi
   done
   rm -f "$fake_bin"/*
+
+  # --- LOW-1, round 2 (card 553a2f05, CYBERED GO 40339): an EXPORTED BASH FUNCTION named cd/pwd,
+  # not just a PATH binary, reopens the TOCTOU, since bash checks functions BEFORE builtins for a
+  # bare (non-`command`) call -- cybered measured 30/60 wrong-tree with a lying exported `pwd`
+  # function and the pre-`builtin`-keyword script. `builtin cd -P`/`builtin pwd -P` force bash
+  # straight to the builtin, skipping any same-named function.
+  run_wt funcagent >/dev/null
+  FUNCWT="$TEST_ROOT/funcagent"
+  echo func-marker > "$FUNCWT/func-marker.txt"
+  git -C "$FUNCWT" add func-marker.txt
+  func_fail=0
+  func_card_n=0
+  for func_variant in pwd cd; do
+    func_card_n=$((func_card_n + 1))
+    unset -f pwd cd 2>/dev/null || true
+    if [ "$func_variant" = pwd ]; then
+      # A lying pwd: always reports the SHARED CLONE's path, regardless of actual cwd. The value
+      # is baked in NOW (unescaped $TEST_MAIN, resolved by this shell before eval runs) since the
+      # function body is exported as text and the checkpoint script runs with `set -u` -- an
+      # unexported variable referenced inside it would be an unbound-variable error, not a lie.
+      eval "pwd() { echo '$TEST_MAIN'; }"
+      export -f pwd
+    else
+      # A lying cd: claims success but never actually changes directory (no-op).
+      eval "cd() { return 0; }"
+      export -f cd
+    fi
+    if out="$(MARVEEN_MAIN="$TEST_MAIN" MARVEEN_WORKTREES="$TEST_ROOT" bash "$0" funcagent "deadbeef1$func_card_n" "$FUNCWT" 2>&1)"; then
+      sha="$(echo "$out" | awk '{print $2}')"
+      if git -C "$TEST_MAIN" cat-file -e "$sha:func-marker.txt" 2>/dev/null; then
+        ok "exported $func_variant function: checkpoint correctly captures the WORKTREE (builtin wins, LOW-1 round 2 fixed)"
+      else
+        no "exported $func_variant function: checkpoint tree is WRONG (missing func-marker.txt -- TOCTOU reopened)"
+        func_fail=1
+      fi
+    else
+      no "exported $func_variant function: wrongly refused (expected success against a real worktree): $out"
+      func_fail=1
+    fi
+    unset -f pwd cd 2>/dev/null || true
+  done
+
+  # --- LOW-2 (card 553a2f05, CYBERED GO 40339): a plain directory that EXISTS but has NO git ------
+  # --- structure at all (not even a standalone repo) must refuse with exit 3 -- the ------------
+  # --- git-rev-parse-fails branch specifically, distinct from the cd-P-fails branch above and ---
+  # --- the shared-clone-identity-match branch below (mutant N13: this exit code was unpinned). --
+  plain_non_git_dir="$tmp/plain-non-git-dir"
+  mkdir -p "$plain_non_git_dir"
+  if out="$(MARVEEN_MAIN="$TEST_MAIN" bash "$0" testagent deadbeef06 "$plain_non_git_dir" 2>&1)"; then
+    no "plain non-git directory: expected refusal, got success: $out"
+  else
+    rc=$?
+    if [ "$rc" = 3 ] && printf '%s' "$out" | grep -q "run agent-worktree-marveen.sh" \
+      && ! printf '%s' "$out" | grep -q "cd -P failed"; then
+      ok "plain non-git directory: refused with exit 3 via the git-rev-parse-fails branch (LOW-2, CYBERED GO 40339)"
+    else
+      no "plain non-git directory: expected exit 3 via the git-rev-parse-fails branch (not cd-P-fails), got rc=$rc out=$out"
+    fi
+  fi
+
+  # --- ISMERETLEN (card 553a2f05, CYBERED GO 40339): git older than 2.31 does not support ---------
+  # --- --path-format -- the script must FAIL CLOSED (not silently misbehave) when that flag is ---
+  # --- rejected. Proves the EXISTING `if ! git_dir=... || ! git_common_dir=...` check already ----
+  # --- catches this (both rev-parse calls fail the same way an unsupported flag would fail), -----
+  # --- no code change needed -- this test exists to PIN that fact, not to fix a gap. -------------
+  old_git_bin="$tmp/old-git-bin"
+  mkdir -p "$old_git_bin"
+  real_git_path="$(command -v git)"
+  cat > "$old_git_bin/git" <<EOF
+#!/bin/sh
+for arg in "\$@"; do
+  case "\$arg" in
+    --path-format=*) echo "error: unknown option \`path-format='" >&2; exit 129 ;;
+  esac
+done
+exec "$real_git_path" "\$@"
+EOF
+  chmod +x "$old_git_bin/git"
+  if out="$(PATH="$old_git_bin:$PATH" MARVEEN_MAIN="$TEST_MAIN" MARVEEN_WORKTREES="$TEST_ROOT" bash "$0" testagent deadbeef07 "$WT" 2>&1)"; then
+    no "git without --path-format support (simulated pre-2.31): expected a fail-closed refusal, got success: $out"
+  else
+    rc=$?
+    [ "$rc" = 3 ] \
+      && ok "git without --path-format support (simulated pre-2.31): fails closed (exit 3), no silent misbehavior" \
+      || no "git without --path-format support: expected exit 3, got rc=$rc: $out"
+  fi
 
   # --- LOW-1 (card f3dc1e58, CYBERED GO 40028): TOCTOU -- a symlink repointed between the -------
   # --- identity check and the actual git operations must NEVER make the checkpoint actually ----
