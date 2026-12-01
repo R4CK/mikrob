@@ -39535,3 +39535,61 @@ tesztjei, változatlanok és zöldek).
 15014 alapján).
 **Hivatkozás:** kártya e41f45ee; önaudit 1e1ba781 (3. kör); kártya 79f62fd7 (a router eredeti
 bevezetése, most ettől a körtől kivezetve).
+
+## 2026-12-01 -- Kártya a9417631: CYBERED NO-GO 41022 fix-kör, MikroB döntés 41023 (8 pont)
+
+**Mit döntöttünk:** a CYBERED NO-GO 41022 (Gate-SHA dfa6612dc) HIGH-súlyú lelete -- a
+`script_run_sends` (upstream f11b66568, MAILGATESCRIPT1027) bekötése az `email-approval-gate.py`
+Bash-ágába a 6 542 valódi flotta-Bash-parancsból 976-ot (14,9%) tiltott le hamisan, szemben a
+develop 0 tiltásával -- és a hozzá tartozó MikroB döntés 41023 nyolc pontja mind lezárva:
+
+1. A Bash-ág visszaállítva a develop szintjére (a fájl bájt-pontosan egyezik develop-pal); a
+   `script_run_sends` funkció MARAD az `outgoing-copy-gate.py`-ban, de nincs bekötve -- a
+   bekötés a follow-up kártyára megy. A hozzá tartozó teszt-fájl (`email-approval-gate-script-
+   file.test.py`) csak a közvetlen `script_run_sends()`-ellenőrzéseket tartja meg, a kapu-
+   folyamaton-át futó két végpontot-végig tesztet (ami a bekötést gyakorolta) kivettük.
+2. `save-memory-embeds.test.ts` 11. sora: az UPDATE-ellenőrzés most a `scheduleEmbedding`
+   SAJÁT testére szűkül (nem a teljes `db.ts`-re), és azt is megköveteli, hogy a
+   `generateEmbedding` hívás is a testen belül legyen. Mindkét revert-mutáns (UPDATE törlése;
+   `generateEmbedding`-hívás törlése) pirosra vált.
+3. A 12 pin-sor mindegyikének idézett hunkja + revert-mutáns eredménye megvan -- a NO-GO 41022
+   saját mérésében (1, 4, 5, 6, 9, 10, 12. sor mutálva; 2, 3, 7, 8. sor hunk-alapon ellenőrizve;
+   a 11. sor ezen a körön szűkítve, ld. 2. pont) -- a REVIEW ezt idézi, nem ismétli meg a mérést.
+4. `store/lint-baseline.json` visszaállítva develop pontos értékeire
+   (`no-misused-promises: 15, no-unsafe-argument: 177, no-unused-vars: 84`, nincs
+   `no-floating-promises` kulcs). A 24 új találat (2+2+20) mind a 9 bevezető teszt-fájlban
+   javítva (két async `http.createServer` kézi void-IIFE-be csomagolva, két fire-and-forget
+   Promise `.catch`/`void`-olva, 20 `any`-típusú `JSON.parse`/`.id` érték a hívás helyén típusozva)
+   -- nem a baseline emelésével. A teljes eslint-szám develop-dal egyezik (274).
+5. DECISIONS.md: a branch SAJÁT két 2026-11-29/11-30-i bejegyzése (189 sor) a fájl KÖZEPÉRE volt
+   fűzve a korábbi kör(ök)ben, nem a végére -- `decisions-tail-append-guard.sh --check-branch`
+   ezt most már rc 0-val igazolja. origin/develop (57 commit) mergelve; 3 ütközés (DECISIONS.md,
+   `web.ts`, `agent-scaffold.ts`) feloldva -- a `db-write-gate.mjs`/`self-pace-gate.mjs` kártya
+   29206a91-es, javított újra-landolása (merge b56233562) lett elfogadva a branch korábbi,
+   akkor még jogos kivezetése helyett, mert a bypass már javítva van.
+6. A föderációs doksi (`src/web/federation/onboarding.ts`, 4 előfordulás, HU+EN) téves állítása
+   javítva: az `agent-msg.sh` NEM a tokent teszi a HTTP-kliens argv-jére, csak a szöveget -- a
+   token egy 0600-as fejlécfájlon megy át.
+7. `skill-propose-instructions.test.ts` (upstream-új, develop-on nem létező fájl, T5 piros)
+   kivéve ebből az ágból -- a fork nem adoptálta a tesztelt szöveget ("propose"), a follow-up
+   kártya feladata.
+8. `NOTIFY_ROUTINE_ALERTS` alapértelmezett ON elfogadva (viselkedés-megőrző, MikroB 41078).
+
+**Kiegészítés (MikroB 41078, CYBERED F-4 javítás 41110 nyomán):** a night-gate sorrend-pin
+(`night-gate.test.ts`, "runs after gateRequest...") `SRC.indexOf`-ra épült, ami az ELSŐ
+előfordulást találja -- egy korábbi decoy-szöveg (pl. egy komment) megtévesztené. Hozzáadva: a
+három hívás-minta mindegyike PONTOSAN EGYSZER szerepelhet `web.ts`-ben. Igazolva decoy-mutánssal
+(egy komment, amely megismétli a `nightGateDecision`-hívás szövegét): az új ellenőrzés pirosra
+vált, a régi nem. Teljes viselkedési (valódi HTTP-n át futó) teszt NEM készült: ebben a kb.
+1500 fájlos suite-ban semmi más nem indítja el a valódi `startWebServer`-t a saját
+útvonal-sorrendje ellenőrzésére, és ehhez nincs előzmény, ami arányban állna a decoy-rés
+bezárásával.
+
+**Ellenőrzés:** minden érintett teszt-fájl egyenként zöld (`npx vitest run`), `npx tsc --noEmit`
+tiszta, `lint-ratchet.sh` 0 romlás, `decisions-tail-append-guard.sh --check-branch` rc 0. Teljes
+`fleet-test.sh` a jelen Gate-SHA-n -- a szám a REVIEW-ban, a kártya a9417631 saját kommentjén.
+
+**Ki döntött:** backend2 (a fix-kör), MikroB (döntés 41023 + kiegészítés 41078, a Fix-Direction
+meghatározása).
+**Hivatkozás:** kártya a9417631; CYBERED NO-GO 41022; MikroB döntés 41023; CYBERSEC NO-GO 41077 +
+addendum 41110; MikroB 41078.
