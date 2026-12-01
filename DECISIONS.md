@@ -39037,3 +39037,34 @@ változtatná, ami nem történt).
 blokkoló követő-kártyaként felvéve).
 **Hivatkozás:** kártya 047cc758; kártya c69a8da2; `src/web/mcp-inheritance.ts`,
 `src/web/agent-process.ts`, `store/mcp-agent-denylist-apply.sh`, `store/mcp-agent-usage-measure.py`.
+
+## 2026-12-01 -- fron-teddy felvétele + Stitch mindkettőnek a 047cc758 MCP-engedélylistán (MikroB üzenet 27265)
+
+**Mi történt:** MikroB kérte, hogy a 047cc758 kártya REVIEW-ja előtt a
+store/mcp-agent-allowlist.json kapjon egy fron-teddy bejegyzést (["playwright"], mint fron-ted), és
+ellenőrizzem, hogy a Stitch MCP-szerver a fron-ted/fron-teddy saját .mcp.json-ján keresztül éri-e
+el őket, vagy csak a globális halmazból.
+
+**Mért tény:** sem fron-ted, sem fron-teddy saját `agents/<név>/.mcp.json`-ja NEM deklarálja a
+Stitch-et (mindkettő `{"mcpServers": {}}`, ellenőrizve ezen a sha-n). A Stitch a `~/.claude.json`
+globális listájában van (`filesystem, Stitch, playwright, hostinger`), de az
+`AGENT_INHERITED_MCP_SERVERS` alapértelmezése (`code-review-graph,context7`) nem tartalmazza, és a
+store/mcp-agent-allowlist.json eddig sem fron-ted-nek, sem fron-teddy-nek nem adott extra-keep
+bejegyzést rá. Tehát a Stitch valóban KIZÁRÓLAG a globális halmazból érhetné el őket, ha
+egyáltalán elérné -- vagyis MikroB feltételezése helyes volt, és a hiányzó, deklarált bejegyzés
+nélkül ez nem egy szándékolt, tartós grant, csak egy véletlen (vagy egyáltalán nem létező) út.
+
+**Döntés:** fron-teddy felvéve `["playwright"]`-tal (role-need Peti döntése alapján, 15018: Fron
+Teddy veszi át MINDEN frontend-munkát minden projekten, plusz a 7ed2c3bd kártya QA PASS-olt
+workflow-ja kötelező Playwright böngésző-teszt lépést ír elő -- ennek a role-need-nek nincs
+használat-mérése, mert a bejegyzés új, de a role-need maga Peti döntéséből, nem mérésből ered,
+ahogy a c69a8da2 eredeti módszertana is megengedi mérés nélküli role-need esetén). Mindkét
+ügynök (fron-ted ÉS fron-teddy) megkapja a "Stitch" extra-keep bejegyzést is, hogy a jövőben a
+Stitch-hozzáférésük DEKLARÁLT, mérhető és visszavonható legyen, ne egy ki nem mondott globális
+öröklésen lógjon. videooo és penzugy fail-closed alapértelmezése VÁLTOZATLAN (nincs bejegyzésük,
+nincs role-need-jük dokumentálva).
+
+**Ki döntött:** MikroB (üzenet 27265); a végrehajtás fullstack.
+**Hivatkozás:** kártya 047cc758; MikroB üzenet 27265; kártya 7ed2c3bd (Fron Teddy workflow, QA
+PASS); Peti döntés 15018 (Fron Teddy minden frontend-munkát átvesz); `store/mcp-agent-allowlist.json`;
+`src/web/mcp-inheritance.ts` (readPerAgentExtraKeep).
