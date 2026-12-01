@@ -1773,6 +1773,40 @@ export function injectDbWriteGate(existing: Record<string, unknown>): void {
   ]
 }
 
+// Boot-time backfill for the db-write gate, same reasoning as ensureDestructiveGate just above:
+// injectDbWriteGate alone reaches an agent only when its settings.json is regenerated, so a
+// dashboard restart arms the whole fleet. A stale MATCHER counts as not-wired, same pattern
+// (card 29206a91 round 3, hook-guards-are-code-wired.test.ts): the inject/ensure naming
+// convention that test derives from source requires a standalone ensureDbWriteGate, not only the
+// needDbGate branch already folded into ensureGovernanceGateCommands below -- same precedent as
+// ensureOutgoingCopyGate/ensureDestructiveGate, each of which also has both a standalone ensure*
+// AND a needX branch in the shared sweep, because the settings-writing paths are not one path.
+export function ensureDbWriteGate(name: string): boolean {
+  if (!agentGetsGovernanceGates(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  let settings: Record<string, unknown> = {}
+  if (existsSync(settingsPath)) {
+    try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  }
+  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse as unknown[] : []
+  const ptuJson = JSON.stringify(ptu)
+  const matcherCurrent = ptu.some(
+    (e) => JSON.stringify(e).includes('db-write-gate.mjs') &&
+      (e as { matcher?: unknown })?.matcher === DB_WRITE_GATE_MATCHER,
+  )
+  if (ptuJson.includes('db-write-gate.mjs') && hookCommandWired(ptuJson, command) && matcherCurrent)
+    return false
+  if (isUnsafeHookCommand(command)) return false
+  injectDbWriteGate(settings)
+  if (name !== MAIN_AGENT_ID) mkdirSync(join(agentDir(name), '.claude'), { recursive: true })
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
 // Which agents are subject to the kanban-write gate: ONLY the hidden heartbeat
 // worker (HBFUTTATOIR824). Its skill has forbidden board writes in prompt text
 // since 2026-08-22 ("A FUTTATO A TABLARA NEM IR. SEMMIT.") with zero
