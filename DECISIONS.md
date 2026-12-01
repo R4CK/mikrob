@@ -39431,6 +39431,235 @@ nincs role-need-jük dokumentálva).
 PASS); Peti döntés 15018 (Fron Teddy minden frontend-munkát átvesz); `store/mcp-agent-allowlist.json`;
 `src/web/mcp-inheritance.ts` (readPerAgentExtraKeep).
 
+## 2026-12-01 -- Kártya c793fc28 (+ 6a45526a utalással lezárva): egress-lock pre-apply feltételek F-R3-1..3 + N-1/N-2/N-5/N-6 javítva
+
+**Mit döntöttünk:** MikroB összevonta a két 4d923262-follow-up kártyát (üz. 27012): c793fc28
+(cybersec2 GO 40765 pre-apply feltételei F-R3-1..3, Peti valódi `sudo apply`-ja ELŐTT lezárandók)
+és 6a45526a (cybered GO 40752 N-1..N-6, nem blokkoló), mert mindkettő ugyanazt a race-tesztet
+kérte. Egy változásként kezelve:
+
+- **F-R3-1 / N-1** (MEDIUM, mindkét gate): a B-1 fix (nyitás egyszer, fstat ugyanazon fd-n, olvasás
+  ugyanazon fd-ről) nem volt pinnelve -- valódi race-hez root-tulajdonú (uid 0) cél kell, amit
+  semelyik teszt-host nem tud előállítani. Megoldás: HÍVÁS-ALAKÚ pin -- `node:fs` openSync/
+  fstatSync/readFileSync/closeSync/lstatSync wrap-elve (`vi.mock('node:fs', ...)`, alapból a valós
+  implementációra továbbítva), így a trusted ág VALÓBAN lefut, és a teszt megköveteli, hogy
+  fstatSync/readFileSync UGYANAZT az fd-t kapja, amit openSync visszaadott -- sosem a path
+  stringet újra. Python oldalon (`yt_ingest_lib.py::_open_trusted`) ugyanez `unittest.mock.patch`
+  -pel os.open/os.fstat/os.fdopen-re. Mindkét pin igazolt RED egy kézi "lstat(path) majd újra
+  open(path)" mutánson, majd GREEN a javítással.
+- **F-R3-2 / N-2** (MEDIUM, cybersec2): a "env var has no effect" 3 TS tesztje a VALÓS
+  `/etc/marveen/egress-lock-enabled` HIÁNYÁT feltételezte -- Peti valódi apply-ja után minden
+  worktree-n hamis pirosra váltanának. Javítás: a tesztek most `existsSync(DEFAULT_...)`-tal mérik
+  a valós kapcsoló állapotát, és ANNAK megfelelő elvárt alakot (bizalmas tartalom vs. fail-closed
+  üres) állítanak, nem feltételezik -- a host állapotától függetlenül helyesek maradnak.
+- **F-R3-3** (MEDIUM-LOW, cybersec2): nem volt preflight -- egy telepített hard link a history
+  mappában félbehagyott apply/rollback-ot okozott (az előbbi célok már mutálva, a következő célnál
+  elhasal). Javítás: `egress-allowlist-os-lock-fd.py` új `check` akciója (do_check, do_lock_or_
+  unlock-kal MEGOSZTOTT `_check_preconditions`-szel) ugyanazt a symlink/hard-link/owner-ellenőrzést
+  futtatja MUTÁCIÓ NÉLKÜL; a bash szkript új `preflight()` függvénye ezt MINDEN célon lefuttatja
+  MIELŐTT az első valódi lock/unlock megtörténne, és a teljes hívást elveti, ha BÁRMELYIK célnál
+  hibázna. `--dry-run`-ban a preflight is csak előnézetet ír, nem futtatja a valós ellenőrzést
+  (különben egy sosem-lockolt store-on a rollback dry-run hamisan hibázna).
+- **N-5** (LOW, cybered): runbook-megjegyzés hozzáadva -- egy félbehagyott lock (már root-tulajdonú,
+  de nem immutable) helyreállítása `rollback` majd `apply`, nem egy második `apply` erőltetése.
+- **N-6** (LOW, cybered): a runbook 2. lépése `sudo install ... <(git show ...)`-t használt --
+  ez a host sudoers `closefrom`-ja miatt elromolhat (a process-substitution fd 2 felett záródik,
+  mielőtt a `sudo`-s parancs olvasná). Javítás: pipe stdin-en (`git show ... | sudo install ...
+  /dev/stdin ...`), ami mindig megmarad.
+- **F-R3-6** (LOW, cybersec2): `scripts/__tests__/yt-ingest.test.py` sosem futott semmilyen
+  suite-ból (csak kézzel). Bekötve az `egress-allowlist-os-lock-selftest-wiring.test.ts`-be, ugyanaz
+  a minta, amit a bash/fd-helper selftestek már kaptak korábbi körben.
+- **Elfogadva írásban, nem javítva ebben a körben** (LOW, dokumentált, nem blokkol): N-3 (reader-
+  oldali O_NOFOLLOW/type-check mutual-cover rés -- a tényleges védelem a fstat uid-0 ellenőrzésen
+  marad), N-4 (baseline history-dir mutual-cover, a leaf-check már pinnelt), F-R3-4 (a
+  PreClearOrdering teszt uid-je nem termelés-alakú -- jegyzetként hagyva, a tényleges viselkedés
+  helyes), F-R3-5 (Buffer.from(content,'utf-8') lossy nem-UTF-8 bájtokra, alacsony hatású JSON-ra).
+
+Ellenőrzés: `egress-allowlist-os-lock-trust.test.ts` + `-selftest-wiring.test.ts` +
+`egress-allowlist-selfedit.test.ts` + `prompt-injection-defense.test.ts` +
+`quarantine-allowlist-render.test.ts`: 270/270 zöld. `tsc --noEmit`: tiszta. `egress-allowlist-os-
+lock-fd.selftest.py`: 15/15 (volt 9, +6 CheckPreflight). `yt-ingest.test.py`: 22/22, 1 skip (volt
+21). `egress-allowlist-os-lock.selftest.sh`: 30/30 (volt 27, +3 preflight-wiring pin). TDD: a
+call-shape pin (TS + python) és a preflight fix mindegyike igazolt RED egy kézi mutánson a fix
+előtt, majd GREEN utána.
+
+**Ki döntött:** cybersec2 (lelet, GO 40765), cybered (lelet, GO 40752), MikroB (összevonás, üz.
+27012), fullstack (javítás).
+**Hivatkozás:** kártya c793fc28; kártya 6a45526a (ezzel lezárva utalással); kártya 4d923262;
+CYBERSEC GO 40765; CYBERED GO 40752.
+
+## 2026-12-01 -- Kártya c793fc28, delta kör: CYBERED NO-GO 40845 -- 3 teszt-pin hézag zárva
+
+**Mit döntöttünk:** CYBERED NO-GO 40845 (MikroB üz. 27111) nem talált kódhibát (a kód helyes),
+csak teszt-pin hézagot három tételen -- a fix egy-egy új teszt, nem kódváltozás, kivéve a bash
+selftest bővítését.
+
+1. **N-1, harmadik olvasó** (MEDIUM, cybered): az F-R3-1/N-1 call-shape pin eddig csak a trust.ts
+   két függvényét fedte; a `scripts/hooks/egress-gate.mjs` saját `loadRuntimeAllowlist`-je ugyanazt
+   a nyitás-egyszer/fstat-az-fd-n/olvasás-ugyanazzal-az-fd-vel logikát függetlenül duplikálja (önálló
+   .mjs, nem importálja a trust.ts-t). Ugyanaz a `vi.mock('node:fs', ...)` már a tesztfájl elején
+   él, és ÁT IS ÉR a .mjs importjáig (mérve: a mutáns pirosra vált). Új teszt: fstatSync és
+   readFileSync is a nyitott fd-t kapja, sosem az útvonalat.
+2. **N-2** (MEDIUM, cybered): a meglévő "env var hatástalan" tesztek csak egy HIÁNYZÓ útra
+   állított env-et próbáltak -- egy mutáns, ami az env-et olvassa el a konstans előtt, zöld marad,
+   amíg az env egy valós, OLVASHATÓ fájlra mutat (ilyenkor a mutáns kapcsoló-jelenlétet érzékelne).
+   Új tesztek (hook + trust.ts mindkét függvénye): az env egy e teszt saját fixture-fájljára mutat
+   (sosem a valós /etc/marveen/egress-lock-enabled-re), és az eredmény azonos kell legyen az env
+   nélküli hívással -- host-független, mert a két hívást EGYMÁSSAL hasonlítja, nem egy kemény
+   elvárt értékkel.
+3. **F-R3-3, abort-ág** (MEDIUM-LOW, cybered): a bash selftest korábbi preflight-pontjai csak
+   DRY-RUN előnézeti SOROKAT számoltak -- `--dry-run` alatt a `preflight()` sosem futtatja a
+   valódi do_check-et vagy a hibaágat, így a "failed=1 sosem áll" vagy "exit 1 kivéve" mutáns zöld
+   maradt. Új teszt: a valós szkriptet `status` módban forrásolva (root nélkül, mert status nem
+   mutál) ez a shell is megkapja a `preflight()` függvényt és a globális változókat; `DRY_RUN=0`-ra
+   állítva és egy REGISZTRÁLÓ stub-ra cserélve a `$HELPER`-t (a `check` akciót a VALÓS fd-helperre
+   delegálja -- az root nélkül is fut, csak stat-ol --, minden hívást naplóz), egy valós hard
+   linkelt célon futtatva a `preflight()` valóban exit 1-et ad, és a napló szerint NULLA mutáló
+   (lock/unlock) hívás történt. Mindkét mért mutáns (a `failed=1` törlése, a `exit 1` törlése)
+   pirosra fordítja ezt az új ellenőrzést, a korábbi dry-run-alapú ellenőrzések érintetlenek.
+
+**REVIEW-szöveg javítás (nem kód):** a 40843-as REVIEW komment felcserélte az N-5/N-6 jelöléseket
+(cybered saját 40752 jelölése szerint N-5 a helyreállítási mondat, N-6 a 2. lépés) -- ez a
+DECISIONS.md-ben és a szkriptben helyesen áll, csak a kommentben volt felcserélve; egy külön
+kanban-kommentben javítva (a 40843 már posztolt, nem szerkeszthető).
+
+**Mért számok:** egress-allowlist-os-lock-trust.test.ts + a 4 testvér fájl: 274/274 zöld (volt
+270, +4). `tsc --noEmit`: tiszta. `egress-allowlist-os-lock.selftest.sh`: 33/33 (volt 30, +3).
+Python (fd-helper selftest, yt-ingest) érintetlen, ezen a körön nem változott.
+
+**Ki döntött:** cybered (lelet, NO-GO 40845), MikroB (dispatch üz. 27111), fullstack (javítás).
+**Hivatkozás:** kártya c793fc28; CYBERED NO-GO 40845; a kiegészített REVIEW korrekciós komment.
+
+## 2026-12-01 -- Kártya c793fc28, 3. kör: CYBERSEC NO-GO 40858 -- F-R3-2 valóban lezárva (globális seam)
+
+**Mit döntöttünk:** CYBERSEC NO-GO 40858 (MikroB üz. 27116) megmérte, hogy az előző kör F-R3-2
+lezárását kizárólag 3 TS tesztre korlátozta (lásd a lenti korrekciót) -- a switchPath paramétert
+default-ként használó ÖSSZES másik hívás (3 másik vitest fájl + a python yt-ingest suite nagy
+része) változatlanul a VALÓS `/etc/marveen/egress-lock-enabled`-re volt kötve. F-1 mérése: egy
+szimulált kapcsoló-jelenlét (a három konstans egy root-tulajdonú, létező fájlra állítva, cybersec2
+MB mutánsa) 30/310 vitest tesztet és 8/22 python tesztet buktatott.
+
+1. **F-1** (MEDIUM, cybersec2, blokkoló): egyetlen helyen zárt szeám, nem tesztenkénti felülírás.
+   `src/web/egress-allowlist-trust.ts` és `scripts/hooks/egress-gate.mjs` mostantól egy KÜLÖN,
+   `node:fs`-től és minden üzleti logikától független állapot-modulból
+   (`scripts/hooks/egress-lock-switch-seam-state.mjs`) olvassa a default switchPath-ot
+   (`getDefaultEgressLockSwitchPath()`); `ownerAllowedDomains`/`quarantineReaderDomains`
+   (agent-scaffold.ts) és `readLastHistoryEntry`/`readHistoryEntryBytes`/
+   `checkEgressAllowlistBaseline` (egress-allowlist-baseline.ts) ugyanezt a trust.ts-ből importált
+   függvényt hívják. Egy ÚJ globális vitest `setupFile`
+   (`src/__tests__/setup/egress-lock-switch-seam.ts`, bekötve a `vitest.config.ts`
+   `setupFiles`-ába) ezt az állapot-modult állítja egy sosem-létező scratch útvonalra MINDEN
+   tesztfájl elején -- NEM `process.env` (B-2 marad: semmilyen produkciós kódút nem hívja a
+   settert, csak teszt-setup). Egy explicit switchPath argumentum TOVÁBBRA IS felülírja a
+   default-ot (ugyanaz a "scoped, not blanket" minta, mint a `default-ssh-dir-seam.ts`-nél).
+   `egress-allowlist-os-lock-trust.test.ts` saját `beforeEach`-je VISSZAÁLLÍTJA a settert
+   `undefined`-ra minden tesztje előtt, mert ennek a fájlnak pont a VALÓS default kapcsoló
+   viselkedését kell pinnelnie (a "no switchPath arg ignores env" blokkok), nem a globális seamet.
+   Python oldalon nincs ilyen in-process seam -- a valós CLI-útvonal (subprocess `gate` hívás)
+   nem patch-elhető env nélkül, ami B-2-t nyitná vissza -- ezért a `scripts/__tests__/
+   yt-ingest.test.py` 9 CLI-úton futó tesztje `@unittest.skipUnless(not _REAL_SWITCH_PRESENT,
+   ...)`-ot kapott, explicit okkal, és egy ÚJ in-process teszt
+   (`test_allowlist_trust_check_open_when_switch_absent_in_process`) fedi a "switch hiányzik"
+   ágat `lib._open_trusted` közvetlen hívásával, immunis a skip-re (a "jelen van, root-tulajdonú"
+   és "jelen van, nem root" ágak már korábbi körökből megvoltak in-process).
+   **Mérés (mindkét oszlop, sha-jelölve a Gate-SHA-n):** alapállapot (kapcsoló hiányzik):
+   274/274 vitest zöld; `yt-ingest.test.py` 22 teszt zöld, 1 skip. Szimulált kapcsoló-jelenlét
+   (cybersec2 MB mutánsa): UGYANAZ az 5 vitest fájl 274/274 zöld (volt 30 piros javítás előtt);
+   `yt-ingest.test.py` 13 teszt zöld, 10 skip (volt 8 piros javítás előtt, skip ok szövegezve).
+   Módszer: a 3 konstans (`DEFAULT_EGRESS_LOCK_SWITCH_PATH`, `EGRESS_LOCK_SWITCH_PATH` a hookban
+   és a python libben) ideiglenesen `/etc/hostname`-re (valós, root-tulajdonú fájl) állítva, a
+   suite-ok lefuttatva, utána a fájlok byte-azonosra visszaállítva (`git diff --stat` ellenőrizve
+   üres a visszaállítás után).
+   **Buktató, amit a javítás során találtunk:** az ELSŐ próbálkozás a globális setupFile-ban
+   KÖZVETLENÜL importálta `egress-allowlist-trust.ts`-t és `egress-gate.mjs`-t a setterük
+   hívásához -- ez a 3 call-shape-pin tesztet törte el
+   (`egress-allowlist-os-lock-trust.test.ts`), mert a setupFile korábban futtatta ezeket a
+   modulokat, mint a tesztfájl saját `vi.mock('node:fs', ...)`-ja, így a VALÓS `fstatSync`
+   kötődött be, nem a mock (mért tünet: a mock `uid:0`-t állított, de a teszt a VALÓS uid-et
+   [1000] kapta vissza). Megoldás: a megosztott állapot egy KÜLÖN, `node:fs`-t sosem importáló
+   modulba került, amit a setupFile importál -- így a két produkciós modul betöltése a teszt
+   saját `vi.mock`-ja UTÁN, helyesen történik.
+2. **F-2** (MEDIUM-LOW, cybersec2): ugyanaz a tétel, mint a cybered-kör F-R3-3 abort-ága (lásd
+   fent) -- már az előző körben lezárva, ezen a körön csak VISSZAELLENŐRIZVE: a `|| failed=1` ->
+   `|| true` mutáns (cybersec2 saját "MC" jelölése) kézzel visszaállítva, `egress-allowlist-os-
+   lock.selftest.sh` PASS=32 FAIL=1-re váltott ("preflight() with a hard-linked target should
+   exit 1, got rc=0"), majd a fájl byte-azonosra visszaállítva és PASS=33 FAIL=0 újra. Nincs új
+   kódváltozás.
+3. **F-3** (LOW, cybersec2, elfogadva írásban): a preflight `find -type f` hívása kihagyja a
+   history mappa SZIMLINK bejegyzéseit -- a "egy telepített szimlink mindent megakaszt" állítás a
+   HELPER által megnyitott fájlokra igaz, a mappában álló szimlink-bejegyzésekre nem. TOCTOU-
+   ablak marad preflight és az első mutáció között. Nem javítva: a preflight külön folyamat a
+   mutációtól, egy preflight UTÁN és az első cél elérése ELŐTT telepített link a mutáló útvonal
+   SAJÁT ellenőrzésein még mindig elhasal (fail-closed marad) -- "minden mutáció előtt megáll"
+   csak a preflight idején fennálló állapotra igaz.
+4. **F-4** (LOW, cybersec2, elfogadva írásban): F-R3-1 a kézzel igazolt call-shape pin formájában
+   lett szállítva (nyit egyszer O_NOFOLLOW-val, fstat az fd-n, olvas ugyanarról az fd-ről), NEM a
+   MikroB verdikt 40729 által nevezett "0 elfogadás 50000-ből" csere-ciklusos race-tesztként, és
+   az M1 mutáns állítást fullstack nem mérte (cybered mérte az A/B és C/C2/D mutánsokat, nem
+   M1-et névszerint). Indok: egy valós uid-0 csere nem hajtható végre jogosultság nélküli
+   ügynökről ezen a hoston. A REVIEW ezt a korlátot explicit kimondja.
+5. **F-5, korrekció (nem szerkesztés -- az append-only elv szerint):** a 2026-12-01-i "F-R3-1..3 +
+   N-1/N-2/N-5/N-6" bejegyzés F-R3-2 pontja ("a host állapotától függetlenül helyesek maradnak")
+   TÚLÁLLÍTOTT volt: csak a saját 3 TS tesztjére igaz volt, nem minden hívóra. A teljes, valódi
+   lezárás ez a mai bejegyzés (1. pont).
+
+**Mért számok (Gate-SHA-n):** lásd az 1. pont "Mérés" alpontját; `tsc --noEmit`: tiszta;
+`egress-allowlist-os-lock.selftest.sh`: 33/33 (változatlan ezen a körön, csak visszaellenőrizve).
+
+**Ki döntött:** cybersec2 (lelet, NO-GO 40858), MikroB (dispatch üz. 27116), fullstack (javítás).
+**Hivatkozás:** kártya c793fc28; CYBERSEC NO-GO 40858; CYBERED NO-GO 40845; a korábbi,
+túlállított F-R3-2 bejegyzés korrekciója.
+
+## 2026-12-01 -- Kártya c793fc28, 4. kör: CYBERED NO-GO 40872 / CYBERSEC NO-GO 40873 -- a regisztrációs lint pótlása + a seam saját viselkedésének rögzítése
+
+A 3. kör (CYBERSEC NO-GO 40858 javítása, lásd fent) két gate-nél egymástól függetlenül
+ugyanazt a hiányt találta meg az `1a4a80c0f` + `2e9f3563e` shán: az új
+`scripts/hooks/egress-lock-switch-seam-state.mjs` fájl a `scripts/hooks/` mappában fekszik, a
+`hook-registration-completeness.test.ts` pedig minden `.mjs`-t ott hook-nak néz -- az új fájl se
+nem regisztrált, se nincs `EXEMPT` listán, így a teszt 7/8-ra esett (`unregistered hooks with no
+exemption: egress-lock-switch-seam-state.mjs`). A REVIEW 40868 öt-fájlos és 7-fájlos száma ezt nem
+fedte le, a 190/190 pedig a teljes `store-selftests-all-run.test.ts` egyetlen fájlja, nem az
+egész suite -- egy valódi landolás ezen elhasalt volna.
+
+1. **F-1 (MEDIUM a landolásra, nem biztonsági lelet)**: `EXEMPT` bejegyzés az új fájlnak, indokkal
+   ("shared in-process test-seam state ... imported by egress-gate.mjs ... not itself a hook"),
+   nem áthelyezés (3 import-útvonalat érintene feleslegesen). Mérve: a bejegyzés nélkül 7/8, a
+   bejegyzéssel 8/8.
+2. **N-9 / L-2 (LOW, mindkét gate ugyanaz)**: a seam saját kezdőállapota és a globális setupFile
+   bekötése eddig nem volt rögzítve -- a mutáns, ami a `let override`-ot `undefined` helyett egy
+   kőbe vésett útvonalra állítja (S2/U3), és a mutáns, ami kiveszi a setupFile-bejegyzést
+   `vitest.config.ts`-ből (U4), mindkettő zölden maradt az 5-fájlos halmazon, mert minden MÁSIK
+   teszt a globális setupFile-lal fut. Új fájl: `src/__tests__/egress-lock-switch-seam-state.test.ts`
+   -- `vi.resetModules()` + friss dinamikus import ad egy olyan modulpéldányt, amit a setupFile
+   settere SOHA nem ért el (a setter a RÉGI, gyorsítótárazott példányon futott a reset előtt), ez
+   rögzíti a kezdőállapotot; egy másik teszt (resetModules NÉLKÜL, a fájl ELSŐ tesztjeként, mert a
+   sorrend itt számít) rögzíti, hogy a globális setupFile tényleg lefutott ezen a futáson.
+   **Buktató, amit a javítás során találtunk:** az U4-teszt első verziója a setup-fájlt magát
+   importálta a konstans kiolvasásához -- ez a setupFile saját setterét ÚJRA lefuttatta mellékhatásként,
+   így a mutáns (a setupFiles-bejegyzés kivéve) is zölden maradt. Megoldás: a konstanst a setup-fájl
+   FORRÁSSZÖVEGÉBŐL olvassuk ki regexszel (`readFileSync`), sosem importból.
+   Mérve: S2/U3 mutáns -> 3 teszt piros (269 változatlan zöld marad); U4 mutáns -> 1 teszt piros
+   (3 változatlan zöld marad); mindkettő visszaállítva byte-azonosra, `git diff --stat` üres.
+3. **L-1 (LOW, cybersec2, előzőtől független, nem gyengült e kártyával)**: semmi nem rögzítette,
+   hogy minden olvasó (trust.ts, egress-gate.mjs, yt_ingest_lib.py) és a zároló szkript
+   (`store/egress-allowlist-os-lock.sh`) UGYANAZT a switch-útvonalat nézi. Új fájl:
+   `src/__tests__/egress-lock-switch-path-parity.test.ts` -- a négy hely literálját közvetlenül
+   a forrásszövegből olvassa ki (anchor az értékadás sorára, nem kommentre) és byte-egyenlőséget
+   vár. Mérve: U5 mutáns (trust.ts konstansa megváltoztatva) -> 3/3 piros; U6 mutáns (a hook saját
+   konstansa megváltoztatva) -> 1/3 piros (a másik kettő, ami nem a hookot nézi, zöld marad --
+   helyes, mert azok nem erről a konstansról állítanak semmit); mindkettő visszaállítva
+   byte-azonosra.
+4. Teljes mandátumos suite (nem egyetlen fájl): `store/fleet-test.sh --ref <Gate-SHA> src/__tests__/store-selftests-all-run.test.ts`
+   a szemaforon át -- lásd a REVIEW-ban a sha-jelölt számot.
+
+**Mért számok (az új Gate-SHA-n):** célzott 8-fájlos halmaz (az 5 eredeti + a 3 új teszt-fájl)
+289/289; `tsc --noEmit` tiszta; mutáns-eredmények a fenti 3 pontban.
+
+**Ki döntött:** cybered (lelet, NO-GO 40872), cybersec (lelet, NO-GO 40873), MikroB (döntés,
+komment 40875, dispatch üz. 27130), fullstack (javítás).
+**Hivatkozás:** kártya c793fc28; CYBERED NO-GO 40872; CYBERSEC NO-GO 40873; a 3. köri bejegyzés
+(fent) F-1 lezárása, amit ez a kör csak a landolási regresszióval korrigál.
+
 ## 2026-12-01 -- Kártya dd7c7488: self-pace-gate.mjs PROTECTED_STORE_FILES hatos, OS-szintű zárolás (4d923262 kiterjesztése)
 
 **Mit döntöttünk:** a 4d923262-ben épült OS-szintű (chown root + chattr +i) zárolás eddig csak az
