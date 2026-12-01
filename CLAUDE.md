@@ -598,11 +598,11 @@ Ez a rendszer össze van kötve más, azonos keretrendszerű példányokkal. A t
 `<rendszer>/<ügynök>` alakban címzed a MEGSZOKOTT üzenet-API-n át — például:
 
 ```bash
-printf 'Authorization: Bearer %s\n' "$(cat store/.dashboard-token)" \
-| curl -s -H @- -X POST http://localhost:3420/api/messages \
-  -H 'Content-Type: application/json' \
-  -d '{"from":"mikrob","to":"<rendszer>/<ügynök>","content":"..."}'
+bash scripts/marveen-api.sh message mikrob <rendszer>/<ügynök> uzenet.txt
 ```
+
+(Az `uzenet.txt` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a `message`
+(`agent-msg.sh`) a tokent és a szöveget argv-ben adja a curlnek.)
 
 FONTOS kivétel az inter-agent szabályok alól: a `/`-t tartalmazó címekre NEM
 vonatkozik a "csak futó tmux-os ügynök" és a "/api/agents-lista" szabály — a
