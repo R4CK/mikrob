@@ -39085,3 +39085,26 @@ visszaállítás, `md5sum` igazolva).
 implementálta. Cybersec + Cybersec2 lelte és mérte.
 **Hivatkozás:** kártya 789bd586; CYBERSEC NO-GO 41020; CYBERSEC NO-GO 41021; MikroB
 döntés 41024; QA PASS 41019 (az előző körre).
+
+## 2026-12-01 -- 789bd586 N-1: non-dict var-cache file crashed the hook (cybered 41025)
+**Döntés:** `_cached_session_vars` most `isinstance(data, dict)` őrt futtat a betöltött
+cache-JSON-on, a `.pop("_ts", 0)` hívás elé. Előtte egy nem-dict cache-fájl (lista, string,
+szám, bool) kezeletlen TypeError/AttributeError-t dobott, amit a fölötte álló
+`except (OSError, ValueError)` nem fogott el -- ez egy VALÓDI, nem is a cache-ben
+hivatkozott Bash-hívást is fail-closed letiltott (kirprodukálva: egy `echo hi`
+2-es kóddal bukott, egy odatett `[]` cache-fájl miatt). Mivel a cache-útvonal egy
+kiszámítható `sha256(session_id)` kulcs egy közös, azonos-uid alatt bárki által írható
+`/tmp` könyvtárban, ez egy cross-session DoS: bármely session (sérült vagy szándékosan
+rossz tartalmú fájllal) le tudja tiltani egy MÁSIK session MINDEN Bash-hívását.
+**Miért most, nem a 41024 körben:** Cybered NO-GO 41025 (komment 1796124911) ezt a
+41024 MikroB-döntés (komment 1796124673) UTÁN, külön N-1 tételként kérte a körbe --
+a döntés már zárva volt, amikor a lelet beérkezett. Ugyanaz az óvintézkedés-osztály,
+mint F-1/F-2/F-5 (biztonsági oldalra eső típus-/alak-őr), ezért a backend ezt a kört
+bővítve zárta, nem új kört nyitva.
+**Ellenőrzés:** 4 új eset (list/string/int/bool) a
+`scripts/__tests__/outgoing-copy-gate-var-cache-hardening.test.py`-ben; mutáció-tesztelve
+(az őr inline visszafordítva, PONTOSAN ez a 4 eset pirosodott, semmi más, majd a teljes
+suite zöld visszaállítás után). `tsc --noEmit` tiszta.
+**Ki döntött:** backend (a javítás, saját felismerés a cybered-lelet nyomán). Cybered
+lelte (41025).
+**Hivatkozás:** kártya 789bd586; CYBERED NO-GO 41025; commit 66deb6333.
