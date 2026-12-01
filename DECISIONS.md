@@ -38836,3 +38836,18 @@ merge UTÁNI commitban adja hozzá ugyanazt a hivatkozást, hogy a Gate-SHA diff
 
 **Ki döntött:** fullstack (kártya 553a2f05 landolás-előkészítése).
 **Hivatkozás:** kártya 553a2f05.
+
+## 2026-12-01 -- Kártya a9417631: round-3 merge+fleet-test REVIEW, split recommended
+
+**Mit döntöttünk:** a kártya round-3 köre (dispatch 27091/27086) a 9 névvel megnevezett
+fork-pin tesztet zöldre hozta, az origin/develop-et beolvasztotta (5 konfliktus, Gate-SHA
+77b8ba29f25688d8b9352d4eed32575182c18b5d), és lefuttatta a kötelező teljes fleet-testet.
+A fleet-test 13 piros fájlt/37 piros tesztet mutatott -- NEM a 9 névvel megnevezett pin,
+hanem egy új halmaz. Mérve (nem feltételezve): ugyanezen 13 fájl origin/develop csúcsán
+(4e1eba88c8aaad7a1cde9439b511575aab342622) 12/13 zölden fut (381/381 teszt), a 13. fájl
+(skill-propose-instructions.test.ts) a develop-on egyáltalán nem létezik. Tehát mind a 13
+valós regresszió ezen a kártyán, nem előzetes develop-piros.
+
+**Ki döntött:** backend2 (mérés, REVIEW komment 40862).
+**Hivatkozás:** kártya a9417631; REVIEW 40862; CYBERED NO-GO 40823 (round-2, hasonló minta);
+MikroB döntés 40701 (round-2 stop-szabály precedens).
