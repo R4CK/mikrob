@@ -39432,3 +39432,14 @@ suite zöld visszaállítás után). `tsc --noEmit` tiszta.
 **Ki döntött:** backend (a javítás, saját felismerés a cybered-lelet nyomán). Cybered
 lelte (41025).
 **Hivatkozás:** kártya 789bd586; CYBERED NO-GO 41025; commit 66deb6333.
+
+## 2026-12-01 -- Kártya 789bd586: fleet-test zöld, REVIEW postázva (gate-sha pointer)
+
+**Döntés:** a kártya 789bd586 javítási köre (F-1/F-2/F-5 + cybered 41025 N-1 tétel) teljes
+fleet-test futással lezárva: 1527/1530 teszt-fájl, 55181/55342 teszt zöld, lint-ratchet nem
+romlott. A `b301440a3` egy konfliktusos merge-commit (origin/develop `card/789bd586`-ba), ezért
+a `DECISIONS.md` ottani kombinált diffje (`diff --cc`) nem egyértelmű egysoros `+` jelölésre --
+ez a sor egy sima, egy-szülős utó-commit, ami a kártya azonosítóját egyértelműen hivatkozza a
+tényleges Gate-SHA-hoz (`b301440a3`) tartozó, már lefuttatott mérés mellett.
+**Ki döntött:** backend (gate-diff egyértelműsítés, dokumentáció-only, kódváltozás nélkül).
+**Hivatkozás:** kártya 789bd586; Gate-SHA b301440a3b305cd44544d9d9635c708dbe5ad246.
