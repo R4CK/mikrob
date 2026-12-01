@@ -73,7 +73,7 @@ async function post(path: string, body: unknown, auth: unknown = { kind: 'token'
   const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { headers: {} })
   const res = { setHeader() {}, writeHead(s: number) { status = s }, end(b?: string) { out = b ?? '' } }
   const url = new URL(`http://localhost${path}`)
-  await tryHandleOnboarding({ req, res, path: url.pathname, method: 'POST', url, auth } as any)
+  await tryHandleOnboarding({ req, res, path: url.pathname, method: 'POST', url, auth } as unknown as Parameters<typeof tryHandleOnboarding>[0])
   return { status, json: out ? JSON.parse(out) : null }
 }
 
@@ -169,7 +169,7 @@ describe('onboarding routes refuse a body that did not arrive in full', () => {
     setImmediate(() => req.destroy())
     const res = { setHeader() {}, writeHead(s: number) { status = s }, end(b?: string) { out = b ?? '' } }
     const url = new URL(`http://localhost${path}`)
-    await tryHandleOnboarding({ req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as any)
+    await tryHandleOnboarding({ req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as unknown as Parameters<typeof tryHandleOnboarding>[0])
     return { status, json: out ? JSON.parse(out) : null }
   }
 

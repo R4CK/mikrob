@@ -317,11 +317,13 @@ describe('federation inbox -- remote_ref', () => {
     const peer = fakeCtx('POST', '/api/federation/inbox', { from: 'teodor/teodor', to: MAIN_AGENT_ID, content: 'a', ref: '31' }, 'teodor')
     await tryHandleFederation(peer.ctx)
     expect(peer.state.statusCode).toBe(202)
-    expect(getAgentMessage(JSON.parse(peer.state.body).id)!.remote_ref).toBe('31')
+    const peerBody = JSON.parse(peer.state.body) as { id: number }
+    expect(getAgentMessage(peerBody.id)!.remote_ref).toBe('31')
 
     const dash = fakeCtx('POST', '/api/federation/inbox', { from: 'teodor/teodor', to: MAIN_AGENT_ID, content: 'b', ref: '32' }, null)
     await tryHandleFederation(dash.ctx)
     expect(dash.state.statusCode).toBe(202)
-    expect(getAgentMessage(JSON.parse(dash.state.body).id)!.remote_ref).toBeNull()
+    const dashBody = JSON.parse(dash.state.body) as { id: number }
+    expect(getAgentMessage(dashBody.id)!.remote_ref).toBeNull()
   })
 })

@@ -38,7 +38,7 @@ async function recall(pathAndQuery: string) {
   const res: any = {
     writeHead(status: number) { out.status = status; return res },
     setHeader() {},
-    end(chunk?: any) { if (chunk) out.body = JSON.parse(chunk.toString()) },
+    end(chunk?: string | Buffer) { if (chunk) out.body = JSON.parse(chunk.toString()) },
   }
   const req: any = Readable.from([])
   req.headers = {}

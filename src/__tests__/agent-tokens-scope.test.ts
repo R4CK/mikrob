@@ -473,7 +473,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     agentTok = readFileSync(agentTokenPath(AGENT, base), 'utf-8')
     ACL.value = { 'teszt-sajat': [AGENT], 'teszt-masik': [OTHER] }
     const resolveAgentToken = createAgentTokenResolver({ baseDir: base })
-    server = http.createServer(async (req, res) => {
+    server = http.createServer((req, res) => { void (async () => {
       const url = new URL(req.url || '/', 'http://127.0.0.1')
       const path = url.pathname
       const method = req.method || 'GET'
@@ -504,7 +504,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
       } catch (err) {
         res.writeHead(500); res.end(String(err))
       }
-    })
+    })() })
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   })

@@ -209,7 +209,7 @@ describe('readBody on a real socket', () => {
     let outcome: Promise<Outcome> | null = null
     server = http.createServer((req, res) => {
       outcome = settleWithin(readBody(req), 2000)
-      outcome.then(() => res.end('ok'))
+      outcome.then(() => res.end('ok')).catch(() => {})
     })
     await new Promise<void>((r) => server!.listen(0, '127.0.0.1', () => r()))
     const { port } = server!.address() as AddressInfo

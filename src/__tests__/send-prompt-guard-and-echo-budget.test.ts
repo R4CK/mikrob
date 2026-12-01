@@ -197,7 +197,7 @@ describe('#2144: the pre-Enter waits of one call share one budget', () => {
   // Settled-at time (fake clock, ms after t0); Infinity while still running.
   function track(p: Promise<unknown>, t0: number): Tracked {
     const r: Tracked = { done: false, at: Number.POSITIVE_INFINITY }
-    p.then((v) => { r.value = v }, (e) => { r.error = e }).then(() => { r.done = true; r.at = Date.now() - t0 })
+    void p.then((v) => { r.value = v }, (e) => { r.error = e }).then(() => { r.done = true; r.at = Date.now() - t0 })
     return r
   }
   async function runUntil(done: () => boolean): Promise<void> {

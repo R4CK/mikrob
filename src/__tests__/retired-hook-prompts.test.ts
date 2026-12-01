@@ -140,7 +140,7 @@ describe('ensureAgentHooks migrates a stock PreCompact prompt', () => {
   const write = (prompt: string) => writeFileSync(settings, JSON.stringify({
     hooks: { PreCompact: [{ hooks: [{ type: 'agent', prompt, timeout: 180 }] }] },
   }, null, 2))
-  const read = () => agentPrompt(JSON.parse(readFileSync(settings, 'utf-8')).hooks, 'PreCompact')
+  const read = () => agentPrompt((JSON.parse(readFileSync(settings, 'utf-8')) as { hooks: Hooks }).hooks, 'PreCompact')
 
   // Refuses, before and after each case, to remove a directory that looks like a live agent.
   const cleanup = () => {

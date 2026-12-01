@@ -27,6 +27,15 @@ function functionBody(name: string): string {
   return DB_TS.slice(start, next > start ? next : undefined)
 }
 
+/** Same as functionBody, but for a module-private (non-exported) top-level function. */
+function privateFunctionBody(name: string): string {
+  const start = DB_TS.indexOf(`function ${name}(`)
+  expect(start, `${name} not found in db.ts`).toBeGreaterThan(-1)
+  const next = DB_TS.indexOf('\n}', start)
+  expect(next, `${name} body never closes`).toBeGreaterThan(start)
+  return DB_TS.slice(start, next)
+}
+
 describe('both memory writers vectorise on write', () => {
   // Upstream #2168 (embedding_model stamped per row) + #2124 (retract/supersede): saveAgentMemory
   // now shares its embed-and-write step with backfillEmbeddings via scheduleEmbedding() instead of
@@ -39,7 +48,9 @@ describe('both memory writers vectorise on write', () => {
     const body = functionBody(fn)
     const delegates = /\bscheduleEmbedding\(/.test(body)
     expect(body).toMatch(delegates ? /\bscheduleEmbedding\(/ : /\bgenerateEmbedding\(/)
-    expect(delegates ? DB_TS : body).toMatch(EMBEDDING_UPDATE_RX)
+    const embedPath = delegates ? privateFunctionBody('scheduleEmbedding') : body
+    if (delegates) expect(embedPath).toMatch(/\bgenerateEmbedding\(/)
+    expect(embedPath).toMatch(EMBEDDING_UPDATE_RX)
   })
 
   it.each(['saveMemory', 'saveAgentMemory'])('%s captures lastInsertRowid to update the right row', (fn) => {

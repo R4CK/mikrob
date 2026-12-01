@@ -214,8 +214,8 @@ describe('POST /api/memories with supersedes', () => {
     expect(r.body).toMatchObject({ ok: true, superseded: [a, b], skipped: [] })
     expect(row(a).retracted_at).toEqual(expect.any(Number))
     expect(row(b).retracted_at).toEqual(expect.any(Number))
-    expect(row(r.body.id).supersedes).toBe(`${a},${b}`)
-    expect(row(r.body.id).retracted_at).toBeNull()
+    expect(row(r.body.id as number).supersedes).toBe(`${a},${b}`)
+    expect(row(r.body.id as number).retracted_at).toBeNull()
   })
 
   it('another agent\'s memory, a missing one and an already retracted one are skipped and named; the save still happens', async () => {
@@ -231,7 +231,7 @@ describe('POST /api/memories with supersedes', () => {
       { id: gone, reason: 'already_retracted' },
     ])
     expect(row(theirs).retracted_at).toBeNull()
-    expect(row(r.body.id).supersedes).toBeNull()
+    expect(row(r.body.id as number).supersedes).toBeNull()
   })
 
   it('a malformed supersedes is a 400 and nothing is saved', async () => {
@@ -270,7 +270,7 @@ describe('POST /api/memories with supersedes', () => {
     expect(r.body.superseded).toEqual([mine])
     expect(r.body.skipped).toEqual([{ id: mains, reason: 'not_owner' }])
     expect(row(mains).retracted_at).toBeNull()
-    expect(row(r.body.id).agent_id).toBe('dex')
+    expect(row(r.body.id as number).agent_id).toBe('dex')
     // and a body agent_id that contradicts the header is refused, nothing saved
     const before = (getDb().prepare('SELECT COUNT(*) AS n FROM memories').get() as { n: number }).n
     expect((await call('POST', '/api/memories', { agent_id: MAIN_AGENT_ID, content: 'x', supersedes: [mains] }, 'dex')).status).toBe(400)
@@ -288,6 +288,6 @@ describe('POST /api/memories with supersedes', () => {
   it('control: without supersedes the answer and the row are as before', async () => {
     const r = await call('POST', '/api/memories', { agent_id: 'dex', content: 'plain' })
     expect(r.body).toEqual({ ok: true, id: r.body.id })
-    expect(row(r.body.id).supersedes).toBeNull()
+    expect(row(r.body.id as number).supersedes).toBeNull()
   })
 })

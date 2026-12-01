@@ -31,7 +31,7 @@ async function call(method: string, path: string, body: unknown, auth: Auth, han
   const req = Readable.from(raw) as unknown as http.IncomingMessage
   req.headers = {}
   const url = new URL(`http://localhost${path}`)
-  expect(await handler({ req, res, path: url.pathname, method, url, auth } as any)).toBe(true)
+  expect(await handler({ req, res, path: url.pathname, method, url, auth } as unknown as Parameters<typeof handler>[0])).toBe(true)
   return out
 }
 const TOKEN: Auth = { kind: 'token', agent: 'soma' }
@@ -53,8 +53,8 @@ describe('POST /api/skills/propose', () => {
     expect(r.status).toBe(200)
     expect(r.body).toMatchObject({ ok: true, pending: true, replaces: false })
     expect(typeof r.body.id).toBe('string')
-    expect(q.getPending(r.body.id)!.reason).toBe('why')
-    expect(q.getPending(r.body.id)!.proposedBy).toBe('soma')
+    expect(q.getPending(r.body.id as string)!.reason).toBe('why')
+    expect(q.getPending(r.body.id as string)!.proposedBy).toBe('soma')
     expect(existsSync(join(GLOBAL, 'good-skill'))).toBe(false)
   })
 

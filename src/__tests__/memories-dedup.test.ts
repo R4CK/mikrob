@@ -117,7 +117,7 @@ describe('POST /api/memories duplicate refusal', () => {
     const content = 'the nightly archive job writes its output to the cold storage bucket'
     const first = await post({ agent_id: 'agent-r1', content })
     expect(first.status).toBe(200)
-    expect(retractMemory(first.body.id, 'agent-r1')).toBe('retracted')
+    expect(retractMemory(first.body.id as number, 'agent-r1')).toBe('retracted')
     const second = await post({ agent_id: 'agent-r1', content })
     expect(second.status).toBe(200)
     expect(second.body.ok).toBe(true)
@@ -129,7 +129,7 @@ describe('POST /api/memories duplicate refusal', () => {
     const first = await post({ agent_id: 'agent-r2', content })
     expect(first.status).toBe(200)
     await saveFillers('agent-r2', 'agent-r2')
-    expect(retractMemory(first.body.id, 'agent-r2')).toBe('retracted')
+    expect(retractMemory(first.body.id as number, 'agent-r2')).toBe('retracted')
     const again = await post({ agent_id: 'agent-r2', content })
     expect(again.status).toBe(200)
     expect(again.body.ok).toBe(true)
@@ -143,7 +143,7 @@ describe('POST /api/memories duplicate refusal', () => {
     expect(r.status).toBe(200)
     expect(r.body.ok).toBe(true)
     expect(r.body.superseded).toEqual([first.body.id])
-    expect(rowById(first.body.id)?.retracted_at).not.toBeNull()
+    expect(rowById(first.body.id as number)?.retracted_at).not.toBeNull()
   })
 
   it('the superseded row is not a candidate even when it is older than the window', async () => {
@@ -168,7 +168,7 @@ describe('POST /api/memories duplicate refusal', () => {
     expect(r.status).toBe(409)
     expect(r.body.error).toBe('duplicate')
     expect(r.body.duplicate_of[0].id).toBe(first.body.id)
-    expect(rowById(second.body.id)?.retracted_at).toBeNull()
+    expect(rowById(second.body.id as number)?.retracted_at).toBeNull()
   })
 
   it('superseding three newer copies still finds an older live copy past the window', async () => {
@@ -180,7 +180,7 @@ describe('POST /api/memories duplicate refusal', () => {
     for (let i = 0; i < 3; i++) {
       const c = await post({ agent_id: 'agent-d9', content: x, allow_duplicate: true })
       expect(c.status).toBe(200)
-      copies.push(c.body.id)
+      copies.push(c.body.id as number)
     }
     const r = await post({ agent_id: 'agent-d9', content: x, supersedes: copies })
     expect(r.status).toBe(409)

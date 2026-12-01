@@ -46,7 +46,7 @@ beforeAll(async () => {
   initDatabase(':memory:')
   fake = await startFakeMxdDash()
   env.MXD_DASH_SOCK = fake.path
-  server = http.createServer(async (req, res) => {
+  server = http.createServer((req, res) => { void (async () => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const method = req.method ?? 'GET'
     // the same Origin gate web.ts runs before any route
@@ -55,7 +55,7 @@ beforeAll(async () => {
     }
     const ctx = { req, res, path: url.pathname, method, url, auth: principal } as never
     if (!(await tryHandleGromzo(ctx))) { res.writeHead(404); res.end() }
-  })
+  })() })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
   origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
 })

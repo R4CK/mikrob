@@ -463,7 +463,8 @@ describe('stale hold records (no restart decision follows)', () => {
     await boot()
     await at(270)                                   // held, recorded
     expect(restarts()).toBe(0)
-    expect(Object.keys(JSON.parse(readFileSync(HOLDS, 'utf-8')).boni.jobs)).toHaveLength(1)
+    const holds = JSON.parse(readFileSync(HOLDS, 'utf-8')) as { boni: { jobs: Record<string, unknown> } }
+    expect(Object.keys(holds.boni.jobs)).toHaveLength(1)
     h.tokens = 10_000                               // the context dropped: no restart decision any more
     await at(600)                                   // that sweep closes the episode
     expect(JSON.parse(readFileSync(HOLDS, 'utf-8'))).toEqual({})
