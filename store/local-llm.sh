@@ -560,6 +560,15 @@ except Exception:
   PROMPT="${USER_TPL//\{\{INPUT\}\}/${ESCAPED_INPUT//&/\\&}}"
 fi
 
+# FREELLM-FIRST CAPTURE (card a8e6362e, part of ec34da99): snapshot the task-templated prompt
+# BEFORE the Ollama-specific skill-pack prepend just below touches $PROMPT. freellm-call.sh
+# prepends its OWN pack for the same --task name (its own F8 block, same mechanism), so handing
+# it the already-packed $PROMPT would double the pack text. SYSTEM has no separate field in
+# freellm-call.sh's single-message request, so it is folded into the text here, same as this
+# fleet's other single-message callers.
+FREELLM_FIRST_PROMPT="$PROMPT"
+[[ -n "$SYSTEM" ]] && FREELLM_FIRST_PROMPT="$SYSTEM"$'\n\n'"$FREELLM_FIRST_PROMPT"
+
 # F8 skill pack (card 2746165b, phase 82a113ba): prepend the compiled rule+pitfall pack for
 # this task type (store/llm-skill-packs/<task>.txt, built by llm-skill-pack-build.py from the
 # F3 route-table task types). TASK is already charset-validated above when non-empty; an empty
@@ -575,6 +584,49 @@ if [[ -f "$PACK_FILE" ]]; then
   PROMPT="$(cat "$PACK_FILE")"$'\n\n---\n\n'"$PROMPT"
   printf '%s\t%s\t%s\tlocal\tpack=%s@%s\n' "$(date +%s)" "${CALLER:-direct}" "$PACK_TASK" "$PACK_TASK" "$PACK_SHA" \
     >> "$HERE/llm-skill-pack-usage.log" 2>/dev/null || true
+fi
+
+# FREELLM-FIRST FOR DAILY-LOG / MORNING-BRIEF DRAFTS (card a8e6362e, part of ec34da99).
+# offload-dispatch.sh's try_freellm_first_for_leaf (card 6d8ef952) already tries freellm BEFORE
+# local for kanban-leaf dispatch, but nothing wired the same attempt here -- the ONE call site
+# (direct or via local-llm-rag.sh) these two --task templates actually go through, per
+# docs/rules/reggeli-napindito.md -- so a --task morning-brief/daily-log draft went straight to
+# Ollama and, if Ollama was down, straight to the calling agent drafting it online itself, with no
+# freellm attempt in between. This is deliberately NOT a call into offload-dispatch.sh's own
+# is_freellm_blocked/cooldown machinery: that gate is about which KANBAN PROJECT may use freellm
+# (project allowlist keyed off a card's title/tags/labels) -- there is no kanban card and no
+# project behind a daily-log/morning-brief prompt, so that extra layer does not apply here.
+# freellm-call.sh's OWN switch + content gate (secrets/PII -- real email/calendar text in these
+# prompts routinely trips the PII gate and falls through, by design) still enforce safety
+# unconditionally, same as every other freellm-call.sh caller.
+# Allowlisted via an overridable var, not hardcoded, so a test (or a future task) can point
+# elsewhere without editing this file.
+# `${VAR-default}`, no colon: an explicitly-set EMPTY value must disable the attempt entirely
+# (the opt-out an operator would reach for), not fall back to the default like `${VAR:-default}`
+# would -- only a genuinely UNSET var gets the default.
+FREELLM_FIRST_TASKS="${LOCAL_LLM_FREELLM_FIRST_TASKS-morning-brief daily-log}"
+FREELLM_CALL_SCRIPT="${LOCAL_LLM_FREELLM_CALL:-$HERE/freellm-call.sh}"
+freellm_first_eligible() {
+  local t="$1" x
+  [[ -z "$t" ]] && return 1
+  for x in $FREELLM_FIRST_TASKS; do [[ "$x" == "$t" ]] && return 0; done
+  return 1
+}
+if freellm_first_eligible "$TASK" && [[ -x "$FREELLM_CALL_SCRIPT" ]]; then
+  # `|| FREELLM_FIRST_RC=$?`, not a bare `FREELLM_FIRST_RC=$?` after the assignment: this script
+  # runs under `set -e`, and a plain `var=$(failing_cmd)` is a simple command whose own nonzero
+  # status trips -e immediately, before the next line ever runs -- same reasoning as GEN_CMD's
+  # `|| { gen_rc=$?; ... }` further down in this file. Measured: without this, any freellm-call.sh
+  # failure (the expected, common case once real PII-bearing prompts hit its content gate) killed
+  # the whole script instead of falling through to Ollama.
+  FREELLM_FIRST_RC=0
+  FREELLM_FIRST_OUT=$(printf '%s' "$FREELLM_FIRST_PROMPT" \
+    | FREELLM_CALLER="${CALLER:-direct}" FREELLM_TASK_LABEL="$TASK" "$FREELLM_CALL_SCRIPT" 2>/dev/null) || FREELLM_FIRST_RC=$?
+  if [[ "$FREELLM_FIRST_RC" -eq 0 && -n "${FREELLM_FIRST_OUT// }" ]]; then
+    echo "$FREELLM_FIRST_OUT"
+    exit 0
+  fi
+  echo "local-llm: freellm-first attempt for --task $TASK skipped/failed (rc=$FREELLM_FIRST_RC) -- falling back to local" >&2
 fi
 
 # GATEWAY MODE (card f3f4b571, F2): a pure switch-file read, no dependency on anything defined
