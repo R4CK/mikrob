@@ -38606,6 +38606,103 @@ Playwright-tesztekkel mérve (`tests/browser/gamemodeb0c42cb2.spec.ts`).
 **Hivatkozás:** kártya b0c42cb2 (Pair-BE 77f70f8f); mikrob dispatch msg_id:26403; Peti Telegram
 14912/14914.
 
+## 2026-11-30 -- Kártya 553a2f05: korrekció a f3dc1e58 LOW-1 bejegyzéséhez (exportált shell-függvény TOCTOU)
+
+**Mit döntöttünk:** a f3dc1e58 LOW-1 bejegyzése (CYBERED GO 40028, lásd fentebb, "`cd -P` ...
+hatástalan") erősebb állítást tett, mint amit mértünk. Az ottani állítás csak egy PATH-ra tett
+KÜLSŐ BINÁRIS (realpath/cd/pwd néven) ellen igaz -- egy EXPORTÁLT BASH FÜGGVÉNY, ugyanazzal a
+névvel, ugyanaz a user/environment, VISSZANYITJA a TOCTOU-t: egy exportált `pwd` függvény, ami a
+fel-nem-oldott útvonalat írja ki, CYBERED GO 40339 mérésében 30/60 wrong-tree volt (kontroll,
+piszkálás nélkül: 0/60) -- mert bash a FÜGGVÉNYEKET a builtin-ok ELŐTT nézi, a `cd -P`/`pwd -P`
+alak önmagában ezt nem zárja ki.
+
+**Javítás:** a `builtin` kulcsszó (`builtin cd -P -- "$wt" && builtin pwd -P`) kényszeríti a
+shell-t egyenesen a builtin-ra, a saját nevű függvényt átlépve -- CYBERED mérése ezzel a formával
+0/60 wrong-tree (exportált `pwd` függvény alak). A helyes, mért állítás: "egy PATH bináris VAGY
+egy exportált shell függvény ugyanazzal a névvel egyaránt hatástalan" -- de egy exportált
+függvény, amit MAGÁT a `builtin` névre neveznek el, ezt is megkerülheti (cybered saját jelzése),
+ami a threat model-ön kívül esik (same-user, same-environment, nem egy privilégium-határ, amit ez
+a script véd).
+
+**Miért a fájl végére, nem a f3dc1e58 bejegyzés mellé:** a Döntésnapló szabály (root CLAUDE.md)
+KIZÁRÓLAG a fájl VÉGÉRE engedi új bejegyzést; egy korábbi bejegyzés közepébe szúrt korrekció
+mid-file splice-t ad, ami pontosan az a hibaosztály, amit a `decisions-tail-append-guard.sh`
+(és az 5 egy-reggeli mopsion-landolási incidens, amire a szkript saját fejsora hivatkozik) véd.
+Ezt a bejegyzést QA (40744) találta meg -- a korrekció szövege korábban a f3dc1e58 LOW-1
+paragrafusa KÖZEPÉBE volt szúrva (36514. sor körül, 32 sorral a base saját vége előtt), ide lett
+áthelyezve.
+
+**Ki döntött:** cybered (mérés, GO 40339), QA (40744, a mid-file splice lelete), fullstack
+(áthelyezés a fájl végére).
+**Hivatkozás:** kártya 553a2f05; CYBERED GO 40339; QA FAIL 40744; a korrigált bejegyzés: kártya
+f3dc1e58, "LOW-1" (lásd fentebb).
+
+## 2026-11-30 -- Kártya 553a2f05: merge origin/develop-ra, Gate-SHA rögzítve
+
+**Mit döntöttünk:** a fenti korrekció a merge-commit ELSŐ szülőjén (a saját ág csúcsán,
+`b953586b8`) már benn volt, mielőtt a `3f136098e` (origin/develop csúcs) beolvasztása megtörtént
+(`8785adc12`). A kanban decisions-guard a Gate-SHA-t a SAJÁT ELSŐ szülőjéhez (`^1`) diffeli, ezért
+egy korábbi, nem a merge-commit-ban hozzáadott bejegyzésre önmagában nem lát rá -- ez a sor a
+merge UTÁNI commitban adja hozzá ugyanazt a hivatkozást, hogy a Gate-SHA diffje is lássa.
+
+**Ki döntött:** fullstack (kártya 553a2f05 landolás-előkészítése).
+**Hivatkozás:** kártya 553a2f05.
+
+## 2026-11-30 -- Kártya 2f9eb805: card-landings-guard elfogadja a gate-megerősített, nem-REVIEW-kezdetű hand-offot
+
+**Mit döntöttünk:** a `kanban-card-landings-guard.ts` `latestGatedSha()` függvénye korábban
+KIZÁRÓLAG olyan kommentből ismerte fel a kártya gate-elt sháját, amely szó szerint a "review"
+szóval kezdődött. Egy builder hand-off, amely kihagyta ezt a szó szerinti első sort (ez egy
+KÜLÖN, a 4c. szabályt sértő eset, amit a review-presence-guard külön már jelez, de nem blokkol),
+ezért vagy semmilyen bizonyítékot nem talált, vagy -- egy több-körös kártyán -- egy RÉGEBBI,
+megfelelő formájú körre állt rá (stale-pin) a valódi legutóbbi, helyesen landolt és gate-elt kör
+helyett. Ezt az F8 (4465c76c) 7-napos warn-naplójának osztályozása közben mértük: a 20 warn
+eseményből 7 hamis volt, pontosan ez az ok (kártyák 54765aa6, 2ba5fa66, a1c38d36, de0bd561,
+d037b970, 1124f53f, 9309c0f8).
+
+**Javítás:** egy nem-megfelelő formájú hand-off jelölt sháját MOST is elfogadja a guard, de
+KIZÁRÓLAG akkor, ha egy valódi gate független PASS/GO verdikttel megerősíti UGYANAZT a sát
+(`gateConfirmedSha`, az `anchoredGateVerdict` újrahasznosításával). Az önellenőrzés elleni védelem
+(cybersec2 NO-GO F3, kártya 339ad171) érintetlen marad: egy gate-komment csak egy MÁR javasolt
+jelöltet erősíthet meg, önmagában sosem adhat jelöltet.
+
+**Ki döntött:** fullstack (lelet + javítás), MikroB (priorizálás, komment 26997 -- ez a kártya
+indítja az F8 7-napos tiszta-warn órát).
+**Hivatkozás:** kártya 2f9eb805; kártya 4465c76c (F8) komment 40779 (osztályozás); kártya ed332869
+(FÁZIS).
+
+## 2026-11-30 -- Kártya 2f9eb805 (2. kör): gateConfirmedSha a LEGUTÓBBI verdiktet nézze, ne bármelyik korábbi PASS/GO-t
+
+**Mit döntöttünk:** QA FAIL 40792 lelete: az 1. kör `gateConfirmedSha()`-ja `.some()`-mel MINDEN
+olyan gate-kommentet elfogadott, amely valaha PASS/GO-t adott a jelölt sára -- egy gate saját
+visszavonása (ugyanarra a sára egy KÉSŐBBI FAIL, új commit nélkül) így örökké megerősítettnek
+mutatta a sát. Javítás: csak a kronológiailag LEGUTÓBBI, a sát megnevező gate-komment verdiktje
+számít (ugyanaz a "legutóbbi nyer" elv, amit a `latestGatedSha` már a körök között is alkalmaz) --
+egy visszavonás így maga lesz az új legutóbbi, és helyesen leállítja a megerősítést; egy KÉSŐBBI,
+MÁSIK gate-től jövő GO egy korábbi FAIL után továbbra is megerősít.
+
+**Ki döntött:** qa (lelet, FAIL 40792), fullstack (javítás).
+**Hivatkozás:** kártya 2f9eb805; QA FAIL 40792.
+
+## 2026-11-30 -- Kártya 2f9eb805 (3. kör): a SKIP nem verdikt, nem törölheti egy korábbi PASS/GO megerősítését
+
+**Mit döntöttünk:** CYBERSEC NO-GO 40795 lelete: a 2. kör "legutóbbi verdikt nyer" ciklusa a
+`SKIP`-et (egy gate saját "már gate-elve, nincs új" jelölését) is verdiktnek vette, így egy
+KÉSŐBBI, Gate-SHA sort viselő SKIP-komment meg tudta szüntetni egy VALÓS, korábbi PASS/GO
+megerősítését ugyanazon a sán -- ez pontosan ennek a kártyának a saját hamis-warn osztályát
+nyitotta vissza egy valós, landolt kártyán (cbeeba61, teljes board differenciál: 1/3975 kártya
+érintett, alakja ismétlődő). Javítás: a ciklus a SKIP-et is figyelmen kívül hagyja, pont úgy, mint
+egy nem-verdikt kommentet (`if (!verdict || verdict.outcome === 'SKIP') continue`) -- csak
+PASS/FAIL/GO/NO-GO mozdítja a `latest` értéket. Emellett a cybersec L-1 leletében jelzett 4
+viselkedés (más sán lévő verdikt nem erősít meg; nem-gate szerzőjű verdikt nem erősít meg; önálló
+SKIP önmagában nem erősít meg; nem-verdikt gate-jegyzet nem törli a korábbi megerősítést) már a 2.
+körben is helyes volt, csak teszt nem pinnelte -- most pinnelve (H2/H3/H5/H7), és a teszt-fájl
+`anchoredGateVerdict` helyettesítője (L-3) a valós regexhez igazítva (WHITEHAT/REDHAT alias,
+`(?![-\w])` határ, nem puszta `\b`), plusz egy nem-mockolt kontroll-teszt a valós implementáción.
+
+**Ki döntött:** cybersec (lelet, NO-GO 40795), fullstack (javítás + L-1/L-3 pinek).
+**Hivatkozás:** kártya 2f9eb805; CYBERSEC NO-GO 40795.
+
 ## 2026-11-30 -- Kártya 4d923262: egress-allowlist OS-szintű zárolás, szűkített hatókörrel
 
 Peti döntése (Telegram 11361, 2026-10-14): legyen OS-szintű (root-tulajdon + `chattr +i`)
@@ -38831,6 +38928,408 @@ zöld; `fleet-test.sh --ref 94eb3a5c3` a develop-pal összefésült fán 188/188
 
 **Ki döntött:** fullstack (DevO), MikroB dispatch 27015 alapján.
 **Hivatkozás:** kártya 4d923262; MikroB komment 27015; REVIEW 40799 (Gate-SHA 94eb3a5c3).
+
+## 2026-12-01 -- Kártya da11fbb3 (F8 prep): card_landings.card_mode oszlop + marveen-land.sh bekötés
+
+**Mit döntöttünk:** az F8 (4465c76c) cutover-kritériumok megkövetelik, hogy a `card_landings`
+táblában meg lehessen különböztetni egy `marveen-land.sh --card`/`--batch` landolást (card-mode,
+CARD_BRANCH_MODE=1) egy sima `agent/<agent>/work` landolástól (agent-mode) -- korábban erre nem
+volt mező (ellenőrizve közvetlenül a sémán, kártya 4465c76c komment 1796064145).
+
+Hozzáadtuk a `card_mode INTEGER NOT NULL DEFAULT 0` oszlopot (friss telepítésnél a CREATE TABLE-be
+égetve, meglévő telepítésnél try/catch ALTER TABLE migrációval, a db.ts-ben már meglévő minta
+szerint). A `recordCardLanding()`/`listCardLandings()` (card-landings-record.ts) és a POST
+`/api/card-landings` route (src/web/routes/card-landings.ts) átvezeti az opcionális `card_mode`
+boolean-t (hiányzó mező = false, nem-boolean érték = 400). A `kanban-comment-lib.sh`
+`record_card_landing()` bash függvénye egy 6. opcionális argumentumot kapott ("1"/"0", hiányzó =
+"0"), és a `marveen-land.sh` MINDHÁROM hívási helye (land_one két ága -- --card mód és a sima
+agent-mód -- plusz a --batch ág saját, duplikált payload-ja) a már létező `$CARD_BRANCH_MODE`
+változót adja át rajta.
+
+Visszaállási út (kódminőségi elv 11): az oszlop additív és NOT NULL DEFAULT 0, ezért egy régi
+sor vagy egy a mezőt soha nem ismerő író (direkt sqlite3-írás, egy még nem frissített
+mopsion-land.sh) változatlanul működik tovább -- ha a kódváltozást visszavonnánk, az oszlop
+ártalmatlanul alapértéken marad, semmi downstream nem olvassa előfeltételként. Ezt egy dedikált
+teszt futtatja (nem csak feltételezi): egy FÁJL-DB-n (nem :memory:) létrehozott, oszlop NÉLKÜLI
+régi séma + valódi `initDatabase()` újrafutás -- a migráció hozzáadja az oszlopot, a meglévő sor
+0-ra alapértékelődik.
+
+Mutáció-tesztelve: a `marveen-land.sh` --card hívási helyén a `$CARD_BRANCH_MODE` argumentumot
+visszavonva a `marveen-land-card-branch.selftest.sh` új "card_mode: true" ellenőrzése pirosra
+vált, majd a visszaállítás után (byte-azonosság ellenőrizve) ismét 87/87 zöld.
+
+Nincs benne (külön, nem ebben a körben): a LANDING_GUARD enforce-ra váltása (F8 requirement 1) és
+az agent-mode branch-ek kivezetése (F8 requirement 3) -- ezek saját kritériumaikra várnak.
+
+**Mért számok:** card-landings-schema.test.ts 14/14 (volt 11), card-landings-route.test.ts
+34/34 (volt 31), kanban-comment-lib.selftest.sh 7/7 (volt 4), marveen-land-card-branch.selftest.sh
+87/87 (volt 86). tsc --noEmit -p tsconfig.json: tiszta, 0 hiba.
+
+**Ki döntött:** fullstack (kártya da11fbb3, MikroB üz. 27012 sorrendi utasítása szerint, F8
+4465c76c komment 1796064145 saját korábbi tervezete alapján).
+**Hivatkozás:** kártya da11fbb3; kártya 4465c76c (F8, szülő).
+## 2026-11-30 -- Kártya 29206a91: a self-pace-gate.mjs "KNOWN RESIDUAL" lezárva (`bash -c
+"$(echo at now + 5 minutes)"` mostantól DENY)
+
+**Döntés:** a `self-pace-english-word-binaries.test.ts` fájl develop-örökölt "KNOWN RESIDUALS"
+tesztje eddig megengedte a `bash -c "$(echo at now + 5 minutes)"` alakot (az "at" időzítő-szó egy
+`$(...)` parancs-helyettesítésbe csomagolva, közvetlenül a shell `-c` kódjaként). Az upstream
+self-pace-gate.mjs port új `substitutionInCommandPosition()` motorja ezt mostantól helyesen
+MEGTAGADJA (dynamic-command), mivel egy `-c` kódargumentum belsejében álló parancs-helyettesítés
+pontosan az a persistence-osztály, amire a kapu épült (önmagát időzítő ágens). A régi, lazább
+viselkedés egy KIMONDOTTAN elfogadott rés volt develop-on, nem követelmény -- a szigorúbb, most már
+helyes viselkedést tartjuk meg, a tesztet ALLOW-ból DENY-ra írtuk át.
+
+**Miért:** MikroB döntése (inter-agent üzenet 26950, backend kérdésére msg 26949): "Keep the
+stricter behavior: bash -c "at now + 5 minutes" is a scheduler in command position, the exact
+persistence class the gate exists for; the develop residual was accepted as a gap, not as a
+requirement." Egyúttal kötelezte a fordított oldal lefedését is: az "at" szó mint sima angol szó
+(adat vagy prózai szövegben -- `echo`, `grep`, commit-üzenet) NEM válhat hamis-tagadássá a
+szigorítás mellékhatásaként.
+
+**Ellenőrzés:** a módosított teszt + 4 új pin (echo "meet at noon", grep at file.txt, git commit -m
+"fix: retry at startup", és egy `$(echo ...)` ami CSAK sima argumentum, nem `-c` kód) mind zöld:
+`self-pace-english-word-binaries.test.ts` 99/99 teszt zöld (volt 94/94). A reszidum-zárás és az
+"at" mint sima szó megkülönböztetése ugyanazon a mechanizmuson (parancs-POZÍCIÓ, nem szó-egyezés)
+nyugszik, amit a fájl saját fejléce már dokumentál (card 442f3289).
+
+**Ki döntött:** MikroB (inter-agent üzenet 26950). Backend implementálta.
+
+**Hivatkozás:** kártya 29206a91 (self-pace-gate.mjs upstream port); kártya 442f3289 (az eredeti
+"English word binaries" fix); inter-agent üzenetek 26949/26950.
+
+## 2026-11-30 -- Kártya 29206a91: a 4f32f1f9 "harmadik út" megépül, elfogadott hamis-pozitív a
+parancsszó-pozícióban álló helyettesítés + literál útvonal-utótag alakra
+
+**Döntés:** a kártya 4f32f1f9 DECISIONS.md-bejegyzése (2026-08-22) egy "harmadik utat" írt le a
+jövőre, amit NEM épített meg: egy szűkebb szabály, ami CSAK a parancsszó-POZÍCIÓBAN álló
+helyettesítést tiltja (nem az argumentum-pozíciót), és saját maga nevezte meg a hamis-pozitív
+osztályát is ($(npm bin)/eslint, $(go env GOPATH)/bin/x parancsszó-pozícióban legitim). A kártya
+29206a91 upstream self-pace-gate.mjs portja pontosan ezt a harmadik utat építette meg
+(`substitutionInCommandPosition()`), és a saját teszt-korpusza (self-pace-dynamic-command-word.test.ts)
+MINDEN parancsszó-pozícióbeli helyettesítést tilt, a $(npm bin)/eslint alakot is. Ez a
+governance-gates.test.ts meglévő CONTROL tesztjét törte (korábban ALLOW volt). MikroB döntése
+(inter-agent üzenet 27038): a SZIGORÍTÁST fogadjuk el, nem a régi ALLOW-ot -- a (b) opció
+(parancs-helyettesítés általános tiltása) azért rossz, mert egy helyettesítés + literál útvonal-
+utótag EGYFORMÁN veszélyes marad ($(printf /usr/bin)/at, $(cat f)/x bármilyen bináris nevet
+felvehet), tehát ez NEM biztonságos alak -- a hamis pozitívja fail-closed és olcsón elkerülhető
+(npx, literál útvonal, korábbi sorban definiált változó).
+
+**Elfogadott hamis-pozitív osztály:** parancsszó-pozícióban álló `$(...)`/backtick helyettesítés,
+amit KÖZVETLENÜL követ egy literál `/útvonal-utótag` ugyanabban a szóban (pl. `$(npm bin)/eslint`,
+`$(go env GOPATH)/bin/x`). Munkakörül: `npx <parancs>`, literál útvonal, vagy egy korábbi sorban
+`$(...)`-ból kiszámolt változó átadása.
+
+**Ellenőrzés:** `governance-gates.test.ts`-ben a `$(npm bin)/eslint .` eset ALLOW-ból DENY-ra
+írva, saját teszttel ("DECISION CHANGED"); `self-pace-dynamic-command-word.test.ts` DENY-korpusza
+kibővült mindkét alakkal (`$(npm bin)/eslint .`, `$(go env GOPATH)/bin/x`), reason='dynamic-command'
+pinnel. Minden más CONTROL-eset (ls $(which node), echo $(which python3),
+PATH=$(dirname $(which git)):$PATH ls -- argumentum/értékadás-pozícióban) változatlanul ALLOW.
+
+**Ki döntött:** MikroB (inter-agent üzenet 27038, válasz a backend 27037 jelentésére). Backend
+implementálta.
+
+**Hivatkozás:** kártya 29206a91; kártya 4f32f1f9 (a "harmadik út" eredeti leírása,
+`src/__tests__/governance-gates.test.ts` utolsó blokkja); inter-agent üzenetek 27037/27038.
+
+## 2026-12-01 -- Kártya 29206a91: case-pattern alternation fix + syntax-error KNOWN GAP, a 2 port
+regresszió lezárva (MikroB üzenet 27066)
+
+**Döntés:** a `substitutionInCommandPosition()` (self-pace-gate.mjs) belső `scanCode(i, close)`
+függvénye nem ismerte a `case`/`in`/`esac` mintaállapotot, ezért egy `case x in a|b) ...` alakban a
+minta-alternáló `|` karaktert pipe-ként olvasta -- ez a 84e31b40 F-8 CONTROL regressziója volt. A
+javítás: `case`/`in`/`esac` mintaállapot-követés + egy `|`-elnyomó blokk, hogy a minta-szavakban álló
+`|` adat maradjon, amíg a `)` le nem zárja a mintát. Pinnelve a meglévő CONTROL plusz egy új MUTANT
+PIN teszttel (`self-pace-nested-command-context.test.ts`): `case x in a|b) echo hi | $(echo
+crontab -r) ;; esac` az arm body-n belüli VALÓDI pipe+dinamikus-parancs miatt továbbra is DENY.
+Mutáció-ellenőrzött: a javítás visszavétele kizárólag ezt az egy tesztet buktatja.
+
+A másik port-regresszió (ec20dd23 r3 CONTROL, 3 nem-futtatható `bash -c` szintaxis-hiba alak) NEM
+javítás, hanem NÉVEN NEVEZETT ISMERT RÉS, MikroB explicit iránya szerint (üzenet 27066): egy olyan
+programot megtagadni, amit a bash maga sem tudna elemezni, semmit nem ér (semmi nem futna le
+amúgy), és egy szintaxis-ellenőrzés a gate-ben új parser-felületet nyitna. A
+`self-pace-wrapper-and-keyword-positions.test.ts` érintett tesztje átnevezve ("KNOWN GAP,
+fail-closed on a syntax error, accepted, 29206a91: the lookahead claim holds, the gate denies
+anyway"), 3 állítás `.toBe(false)`-ról `.toBe(true)`-ra fordítva.
+
+**Ellenőrzés:** teljes szemafor-futás (fleet-test.sh, card 29206a91 branch), 5 failed | 1516
+passed | 3 skipped (1524) teszt-fájl, 5 failed | 54727 passed | 161 skipped (54893) teszt. Mindkét
+upstream új teszt-fájl zöld. A fennmaradó 5 bukásból 1 (self-pace-gate-oversize-failclosed.test.ts)
+ISMERT RESIDUAL (MikroB-nak jelezve, nem ezen a kártyán javítva), 4 (hook-guards-are-code-wired,
+hook-registration-completeness, outgoing-copy-gate-role-wiring, shebang-files-executable) pedig
+mért, nem feltételezett módon megosztott-fa torlódási flake: izoláltan lefuttatva mind a develop-on
+(1433054f7), mind ezen a kártya-ágon (saját sha-n) 4/4 fájl, 65/65 teszt PASS.
+
+**Ki döntött:** MikroB (inter-agent üzenet 27066). Backend implementálta.
+
+**Hivatkozás:** kártya 29206a91; inter-agent üzenet 27066; `self-pace-gate.mjs`,
+`self-pace-nested-command-context.test.ts`, `self-pace-wrapper-and-keyword-positions.test.ts`.
+
+## 2026-12-01 -- Kártya 29206a91 (round 3): sebesség-elfogadás + 4 regresszió + 2 flotta-szintű
+téves-megtagadási osztály lezárva (MikroB döntés 40887/40891/40894, QA FAIL 40888, CYBERED
+NO-GO 40889, CYBERSEC NO-GO 40892)
+
+**Döntés (sebesség):** a self-pace-gate.mjs upstream port kb. 0,12 ms/hívás abszolút
+többletköltséggel jár normál parancson (0,175-0,181 ms/hívás ezen az ágon, szemben a develop
+0,061-0,063 ms/hívás értékével, 2,8-3,1x relatív), és 2,1-2,9x-et az oversize-failclosed
+ellenséges filler-alakon (lineáris marad, a 10 s hook-határidő alatt). MikroB elfogadta ezt az
+abszolút költséget (egy Bash tool-hívás önmagában százas ms-nagyságrendű, a 0,12 ms nem
+felhasználó- vagy flotta-szinten érzékelhető), és a relatív 1,2x-es plafont (korábbi döntés,
+komment 40883) felülírta egy abszolút, 0,5 ms/hívás plafonra. Az `self-pace-gate-oversize-
+failclosed.test.ts` "scales roughly LINEARLY" tesztjének 5 s/15-körös wall-clock budget-je
+(valójában a vitest 5000 ms alapértelmezett teszt-timeout-ja, nem szándékos biztonsági határ)
+explicit, bőséges timeout-ra váltott; az egyetlen-hívásos határidő-ellenőrzés mostantól a VALÓS
+hook-határidőt (10 s) nézi, nem egy tetszőlegesen szűkebb számot. Új fájl,
+`self-pace-gate-normal-path-cost.test.ts`: abszolút 0,5 ms/hívás plafon a 10 mindennapi
+parancs-alakon (kb. 3x ráhagyás a mai 0,175-0,181 ms fölött), hogy egy jövőbeli ~3x-os vagy
+rosszabb regresszió is elkapható legyen anélkül, hogy egy második develop-checkout kellene a
+összehasonlításhoz. Önálló, LOW prioritású kártya nyílt a többletköltség felbontására
+(`b7ee677c`, assignee backend, Gate: QA), nem blokkolja ezt a kártyát.
+
+**Döntés (4 determinisztikus regresszió, F-1(a)-(d), MikroB 40891 item 1):** négy teszt-fájl
+(shebang-files-executable, hook-registration-completeness, hook-guards-are-code-wired,
+outgoing-copy-gate-role-wiring) zöld a develop-on, de determinisztikusan piros ezen az ágon
+(nem megosztott-fa torlódási flake, amit a 40878/40880 REVIEW téves állított -- CYBERED és
+CYBERSEC egymástól függetlenül megmérte, 4/4 fájl pirosan, izoláltan is). (a)
+`scripts/hooks/db-write-gate.mjs` 100644 módban volt trackelve shebang mellett (`git
+update-index --chmod=+x`). (b) `hook_switches.py` (kártya 29206a91, c10421df7) egy önálló
+segédkönyvtár, amit semmi nem importál -- EXEMPT bejegyzés. (c) `injectDbWriteGate` illeszkedik
+a `hook-guards-are-code-wired.test.ts` forrás-levezetett injektor-mintájára, ami egy önálló
+`ensureDbWriteGate(name)` függvényt és egy `web.ts` boot-backfill hívást követel -- a valós
+visszapótlás csak az `ensureGovernanceGateCommands` `needDbGate` ágában élt; hozzáadva önálló
+`ensureDbWriteGate` (ugyanaz a minta, mint `ensureOutgoingCopyGate`/`ensureDestructiveGate`).
+(d) az `outgoing-copy-gate-role-wiring.test.ts` "otherwise-current agent" fixture-je nem
+seedelte a db-write-gate-et, így a switch-OFF eset mellékhatásként vezette be.
+
+**Döntés (F-2, cwd=telepítési-gyökér téves megtagadás, MikroB 40891 item 2):**
+`protectedPatternWord`-nek a cwdProtected ága (ÚJ ebben a kártyában, 3426b1e40) bármely
+feloldatlan `$VAR` kifejezést relatívnak olvasott, ha a cwd maga a projekt-gyökér vagy a
+store-dir -- így egy puszta, horgony nélküli wildcard (a teljes szó `*`-ra egyszerűsödik) a
+"szülő == védett könyvtár" ágon megtagadást okozott FELTÉTEL NÉLKÜL, mert a globMatchesName és
+a szülő-egyezés semmilyen literál horgonyt nem igényelt. Egy for-ciklus, egy case-állítás vagy
+egy változóba tett útszakasz a fő ágens saját cwd-jéből (a telepítési gyökér) megtagadást
+kapott. Javítás: a per-target glob-illesztő ciklus kihagyja a tisztán wildcard szegmenseket
+(literal.length === 0) -- egy valódi támadásnak horgony kell (már pinnelve) vagy a pontos név
+(máshol elkapva).
+
+**Döntés (B-1, HERESTRING/-c co-match pin, MikroB 40891 item 3):** a `bash -c 'bash -s' <<< P`
+alakú 5-elemű korpusz (cybered 40697 B-1) már DENY volt a kódban (STDIN_READING_C_PROGRAM_RX),
+de egyetlen teszt sem fedte -- egy "bármely -c program kihagyja" mutáns 4/5 alakot visszanyitott
+volna csendben. Pinnelve, mutáció-ellenőrzve.
+
+**Döntés (F-3, db-write-gate git-szabály wrapper-bypass, MikroB 40891 item 4):** a `gitWords()`
+csak az `env`-et szűrte le a git-szó-lista elől; `command git`, `time git`, `nohup git` és
+`xargs git ...` mind átment a git-írás-szabály mellett (pl. `git config remote.origin.url`).
+Javítás: `gitWords()` általánosítva, bármennyi env/command/time/nohup/xargs wrapper-szót és
+saját flag-jeiket leszűri. A `bash -c "git ..."`/`sh -c "git ..."` (egy idézett argumentum
+újraelemzése, nem egy puszta wrapper-szó ugyanabban a szegmensben) NÉVEN NEVEZETT ISMERT RÉS
+marad, külön kártyára utalva, mert az új fék maga nem regresszió, hanem új kontroll.
+
+**Döntés (CYBERSEC NO-GO 40892 F-2, 2 flotta-szintű téves-megtagadási osztály, MikroB 40894 item
+6, az UTOLSÓ kör ezen a sha-családon): CYBERSEC 110 341 valós flotta-parancs lejátszásán mérte,
+hogy 2092 (1,93%) korábban engedélyezett parancs újonnan megtagadott lett.** (a)
+[dynamic-command], 1631 sor: az `executableStrings` "idézett literál egy shellnek adva"
+heurisztikája (HAS_PIPE_RX + egy puszta shell-név BÁRHOL a parancsban -- szándékosan tág, lásd a
+függvény saját megjegyzését) egy dupla-idézett helyettesítést a `$(...)` burkolattal
+EGYÜTT kivon és önálló parancsként dönt rá -- ez a kártya új `substitutionInCommandPosition`
+szabálya ekkor téves kategóriahibával megtagadja, mert a literál valójában egy idézett
+ARGUMENTUM volt a parancs egy másik, kapcsolat nélküli helyén. Javítás: `isSoleSubstitution()`
+-- egy literál, ami KIZÁRÓLAG egy helyettesítésből áll, nem kerül be az `executableStrings`
+kimenetébe, mert a tartalmát a `substitutionInCommandPosition` saját `bodies` tömbje már
+függetlenül, helyesen megítélte az EREDETI parancson. (b) [egress-allowlist], 103 sor: egy
+visszafelé tartomány (`[:-1]`, Python slice-szintaxis) érvénytelen JS regex-et ad, a
+`globMatchesName` `catch { return true }`-ja ezt "minden célponttal egyezik"-ként olvassa.
+Javítás: `sanitizeBracketContent()` -- egy nem-növekvő tartományt literál kötőjellé alakít új
+RegExp()-hívás előtt, egy növekvő tartományt (`[a-z]`) érintetlenül hagyva.
+
+**Ellenőrzés:** minden fenti javítás saját mutáció-teszttel pinnelve (a javítás visszavétele
+pontosan az új pin(eke)t buktatja, a kontrollok és a teljes self-pace/governance/db-write-
+gate/egress család zölden marad, 1604/1604 a legszélesebb célzott futásban). Teljes
+fleet-test.sh futás a develop-fal összefésült fán (sha-tagelt szám a REVIEW-ban).
+
+**Ki döntött:** MikroB (kommentek 40887, 40891, 40894). Backend implementálta.
+
+**Hivatkozás:** kártya 29206a91; QA FAIL 40888; CYBERED NO-GO 40889; CYBERSEC NO-GO 40892;
+MikroB döntések 40887/40891/40894; follow-up kártya b7ee677c (sebesség-felbontás, LOW,
+assignee backend, Gate: QA).
+
+## 2026-12-01 -- Kártya 29206a91 (round 4): sanitizeBracketContent TELJES VISSZAVONÁSA
+(CYBERED NO-GO 40922 N-1, MikroB DECISION 40927, az utolsó kör)
+
+**Lelet (N-1, HIGH, regresszió, CYBERED NO-GO 40922):** a round 3-as `sanitizeBracketContent`
+(lásd a fenti bejegyzés (b) pontja) egy visszafelé tartomány kötőjelét literál kötőjellé
+alakította, hogy egy ártalmatlan Python slice (`idx[:-1]`) ne essen a `globMatchesName`
+`catch { return true }` fail-closed ágába. Ez egy NEM-negált osztálynál biztonságos (a
+túlillesztés a biztonságos irány), de egy NEGÁLT osztálynál a ROSSZ irány: bash-ben egy
+visszafelé tartomány egy negált osztályon belül az ÜRES HALMAZ, tehát a negált osztály BÁRMELY
+karakterrel egyezik. Mérve: `echo evil >> egress-a[!l-a]lowlist.json` a valós
+`egress-allowlist.json` fájlt éri el. A develop és a round-3 előtti sha (c53bc4fb) mind a 7
+védett névre (az allowlist + 6 `PROTECTED_STORE_FILES`: `egress-vendor-hosts.json`,
+`config-overrides.json`, `bash-sandbox-write-paths.json`, `email-standing-recipients.json`,
+`.approval-bot-token`, `.approval-bot-key`) és mind az 5 írás-alakra (append `>>`, `cp`,
+`sed -i`, `rm`, `mv`, összesen 35 eset) MEGTAGAD; a round-3 tip mind a 35-öt ENGEDÉLYEZTE.
+Mutáció-attribúció (CYBERED saját mérése, M3): a `sanitizeBracketContent` identitásra
+cserélése visszafordítja az engedélyt megtagadásra.
+
+**Döntés (MikroB 40927, biztonság a kényelem felett):** `sanitizeBracketContent` TELJESEN
+visszavonva -- a `globMatchesName` bracket-ág visszatér a round 3 előtti, nyers alakra
+(`glob.slice(i+1,j).replace(...)`, szanitizálás nélkül). A 35 eset mind újra MEGTAGAD
+(mérve, lásd lent). A round 3-ban ezzel kezelt ártalmatlan Python slice (`idx[:-1]`,
+`idx[::-1]`) false-deny-ja VISSZAJÖN -- ez EGY ELFOGADOTT RESZIDUÁLIS, nem javítva ebben a
+körben: `idx[-1:]` alakra (a kötőjel a zárójel ELSŐ karaktere, így sosem ütötte a
+fail-closed throw-t) a megtagadás sosem is létezett, csak `idx[:-1]`/`idx[::-1]` érintett
+(CYBERSEC 40892 103 sora; CYBERED saját 6542-parancsos korpuszán az egress-allowlist
+osztály visszamegy ~17-re, a round-3 tip 1-ről).
+
+**Lelet + döntés (QA FAIL 40915 pont A, DECISIONS.md tail-append):** a `c53bc4fb` bázishoz
+mérve a guard rc=1-et adott, de a LANDOLÁSNÁL számító bázis a jelenlegi develop merge-base
+(`1433054f72b2bb049e13973659718f1640a4ef2e`), amihez mérve `decisions_tail_append_ok` rc=0-t
+ad, 0 eltávolított sorral -- CYBERED saját mérése (40915 "Other seats" szakasz) ugyanezt
+találta. Nincs külön javítás, csak a helyes bázis rögzítve.
+
+**Megerősítés (CYBERSEC NO-GO 40947, független reprodukció, MikroB kiegészítés a 40927-hez,
+komment 27203, UGYANEBBEN a körben, új hatókör nélkül):** CYBERSEC saját 110 341 valós
+parancsos korpuszán (108 366 engedélyezett develop-en) mérte, hogy a visszavonás előtt mind a
+7 védett névre MEGEGYEZIK CYBERED leletével (D->A 18 cwd=none-nál, 0 a visszavonás után), és
+70/70 alakot (7 név x 2 negáló karakter, `!` ÉS `^` -- mindkettő ugyanúgy kiváltja a hibát
+bash-ben -- x 5 írás-művelet) ALLOW-ra fordít a round-3 tip, mind DENY develop-en és
+c53bc4fb-en. A2 mutáns (sanitizer = identitás, azaz ez a visszavonás) mind a 70-et visszafordítja
+DENY-ra -- CYBERSEC saját megerősítése, hogy a visszavonás a helyes javítás.
+
+**Döntés (MikroB 40927 item 5 + 27203 kiegészítés, elfogadott reziduális téves-megtagadás --
+CYBERSEC nagyobb korpuszának száma a mérvadó, 110 341 valós parancs, a visszavont sha-n):**
+A->D 1086 sor cwd=none-nál (1,00%), 1169 cwd=telepítési-gyökérnél (1,08%), D->A 0 mindkét
+helyen. Okok szerint cwd=none-nál: `shell-code` 647, `dynamic-command` 334,
+`egress-allowlist` 103, `plain` 2. (CYBERED saját, kisebb, 6542-parancsos korpusza ugyanezt
+az irányt mutatta más abszolút számokkal: `shell-code` 52, `dynamic-command` 40 -- a nagyobb
+minta számai mennek a döntésbe.) Mindhárom osztály NEM warn-only, elfogadott ismert
+hiányosság. Egy-egy LOW follow-up kártya nyitva a két nagy osztályra, assignee backend:
+- `2247b3f5` -- shell-code osztály izolálása
+- `ec81ee48` -- dynamic-command osztály izolálása
+
+A `plain` (2 sor) és az `egress-allowlist` (103 sor, a round 3-ban már dokumentált Python
+slice reziduál) nem kap külön kártyát -- az előbbi túl kicsi, az utóbbi története már a
+fenti (round 3) bejegyzésben él.
+
+**Döntés (CYBERSEC NO-GO 40947 L-1..L-5, MikroB 27203: egy közös LOW follow-up kártya, NEM ez
+a kör):** öt LOW lelet (a bare-wildcard őr a saját indoklásánál szélesebb kört enged; a F-3
+git-wrapper fix új téves megtagadást hoz `command -v git`-re; a wrapper-fék csak önálló
+opció-argumentum NÉLKÜLI wrapperekre zár; `ensureDbWriteGate`-nek nincs saját pinje, E1 mutáns
+túlél; és egy puszta folyamat-megjegyzés a REVIEW post-fix differenciáljáról) -- mind egyetlen
+kártyára bontva, assignee backend, LOW:
+- `167346e8` -- CYBERSEC 40947 L-1..L-5
+
+**Döntés (DECISIONS.md merge a jelenlegi develop-fel, MikroB 27203):** a branch a
+`1433054f7` merge-base óta elavult (develop `b3fbe88fa`-ra lépett, `da11fbb3` landolt);
+a DECISIONS.md-n kívül más fájlban nincs átfedés. A merge-konfliktust a
+`decisions-append-union.sh` unió-eljárása oldja (mindkét oldal puszta tail-append).
+
+**Ellenőrzés:** a 70 N-1 alak (7 név x 2 negáló karakter x 5 írás-művelet) mind
+mutáció-tesztelve (`src/__tests__/protected-pattern-word-quadratic.test.ts`, `it.each` 70
+eset) -- a javítás (visszavonás) nélkül mind a 70 piros, a 2 reziduális (elfogadott)
+slice-teszt is piros, semmi más nem mozdul. A régi (round 3) "Python slice allow" teszt 3
+állítása frissítve a visszavont viselkedésre (2 igaz, 1 hamis -- lásd a teszt saját
+megjegyzését `idx[-1:]`-ről).
+
+**Ki döntött:** MikroB (kommentek 40927, 27203, "a kihirdetett utolsó kör" + kiegészítés).
+Backend implementálta. Cybered lelte és mérte (40922); Cybersec függetlenül reprodukálta,
+kiterjesztette (`^` negáció, 20-fájlos üteg, nagyobb korpusz) és megerősítette (40947).
+
+**Hivatkozás:** kártya 29206a91; CYBERED NO-GO 40922; CYBERSEC NO-GO 40947; QA FAIL 40915;
+MikroB döntések 40927, 27203; follow-up kártyák 2247b3f5, ec81ee48, 167346e8.
+
+## 2026-12-01 -- Kártya da11fbb3 (F8 prep): card_landings.card_mode oszlop + marveen-land.sh bekötés
+
+**Mit döntöttünk:** az F8 (4465c76c) cutover-kritériumok megkövetelik, hogy a `card_landings`
+táblában meg lehessen különböztetni egy `marveen-land.sh --card`/`--batch` landolást (card-mode,
+CARD_BRANCH_MODE=1) egy sima `agent/<agent>/work` landolástól (agent-mode) -- korábban erre nem
+volt mező (ellenőrizve közvetlenül a sémán, kártya 4465c76c komment 1796064145).
+
+Hozzáadtuk a `card_mode INTEGER NOT NULL DEFAULT 0` oszlopot (friss telepítésnél a CREATE TABLE-be
+égetve, meglévő telepítésnél try/catch ALTER TABLE migrációval, a db.ts-ben már meglévő minta
+szerint). A `recordCardLanding()`/`listCardLandings()` (card-landings-record.ts) és a POST
+`/api/card-landings` route (src/web/routes/card-landings.ts) átvezeti az opcionális `card_mode`
+boolean-t (hiányzó mező = false, nem-boolean érték = 400). A `kanban-comment-lib.sh`
+`record_card_landing()` bash függvénye egy 6. opcionális argumentumot kapott ("1"/"0", hiányzó =
+"0"), és a `marveen-land.sh` MINDHÁROM hívási helye (land_one két ága -- --card mód és a sima
+agent-mód -- plusz a --batch ág saját, duplikált payload-ja) a már létező `$CARD_BRANCH_MODE`
+változót adja át rajta.
+
+Visszaállási út (kódminőségi elv 11): az oszlop additív és NOT NULL DEFAULT 0, ezért egy régi
+sor vagy egy a mezőt soha nem ismerő író (direkt sqlite3-írás, egy még nem frissített
+mopsion-land.sh) változatlanul működik tovább -- ha a kódváltozást visszavonnánk, az oszlop
+ártalmatlanul alapértéken marad, semmi downstream nem olvassa előfeltételként. Ezt egy dedikált
+teszt futtatja (nem csak feltételezi): egy FÁJL-DB-n (nem :memory:) létrehozott, oszlop NÉLKÜLI
+régi séma + valódi `initDatabase()` újrafutás -- a migráció hozzáadja az oszlopot, a meglévő sor
+0-ra alapértékelődik.
+
+Mutáció-tesztelve: a `marveen-land.sh` --card hívási helyén a `$CARD_BRANCH_MODE` argumentumot
+visszavonva a `marveen-land-card-branch.selftest.sh` új "card_mode: true" ellenőrzése pirosra
+vált, majd a visszaállítás után (byte-azonosság ellenőrizve) ismét 87/87 zöld.
+
+Nincs benne (külön, nem ebben a körben): a LANDING_GUARD enforce-ra váltása (F8 requirement 1) és
+az agent-mode branch-ek kivezetése (F8 requirement 3) -- ezek saját kritériumaikra várnak.
+
+**Mért számok:** card-landings-schema.test.ts 14/14 (volt 11), card-landings-route.test.ts
+34/34 (volt 31), kanban-comment-lib.selftest.sh 7/7 (volt 4), marveen-land-card-branch.selftest.sh
+87/87 (volt 86). tsc --noEmit -p tsconfig.json: tiszta, 0 hiba.
+
+**Ki döntött:** fullstack (kártya da11fbb3, MikroB üz. 27012 sorrendi utasítása szerint, F8
+4465c76c komment 1796064145 saját korábbi tervezete alapján).
+**Hivatkozás:** kártya da11fbb3; kártya 4465c76c (F8, szülő).
+
+## 2026-12-01 -- Kártya 29206a91 round 4 LEZÁRVA (post-review decisions_entry_required pointer)
+
+A round 4 teljes tartalma (`sanitizeBracketContent` visszavonása, 70 N-1 DENY pin, az
+elfogadott reziduális téves-megtagadás CYBERSEC-számai, a két LOW follow-up kártya) a fenti,
+korábbi "Kártya 29206a91 (round 4)" bejegyzésben él -- ez a sor csak azért van a fájl VALÓS
+végén, mert a develop-merge (MikroB 27203, "branch saját bejegyzései előbb, develop
+beérkező bejegyzései utána" sorrend) a fájl utolsó blokkját egy MÁSIK kártyáéra (da11fbb3,
+develop-ről érkezett) cserélte -- a kanban `decisions_entry_required` kapuja a fájl valós
+végét nézi, nem csak bármely előfordulást. Kód- vagy tartalmi változás nincs ebben a sorban,
+csak a hivatkozás a tényleges tail-re.
+
+**Ki döntött:** backend (kártya 29206a91, a round 4 REVIEW landolás-előfeltétele).
+**Hivatkozás:** kártya 29206a91; a fenti "round 4" bejegyzés; kártya da11fbb3 (a develop-merge
+előző tail-je, nem ezen kártya hatóköre).
+
+## 2026-12-01 -- Kártya e41f45ee: a LOCAL/ONLINE kártya-router és a kártyánkénti helyi-LLM
+draft-kör kivezetése (Peti jóváhagyás, Telegram 15014)
+
+Önaudit 1e1ba781 3. kör mérése (store/self-audit/1e1ba781-round3-2026-12-01.md): a
+`card-build-route.sh` router 65 verdiktből 0-szor adott LOCAL-t szabad GPU mellett is (a
+router teljes naplójában 1 LOCAL / 1456 ONLINE), a kártyánkénti draft-kör 70 draftból 1-et
+fogadott el változatlanul, 57-et vetett el. Peti jóváhagyása szó szerint: "Az 1-2-3 javítás
+mehet azonnal, a 4-5 kivezetés is."
+
+Kivezetve: a `card-build-route.sh`/`offload-dispatch.sh` kártyánkénti hívása a
+`store/self-advance-pickup.sh`-ban (a korábbi 0-4. lépés: INSTALLED-kapu, LOCAL_FIRST_DRAFT
+flag, Ollama health check, a router hívása, az offload-dispatch.sh hívása) TELJESEN eltávolítva,
+nem csak kapcsolóval kikapcsolva -- Peti jóváhagyása a tényleges megszüntetésre vonatkozott, nem
+csak egy flag átállítására. A fájl 4b. lépése (kártya cd3e577b, per-kártya worktree) ÉRINTETLEN,
+az egy független funkció. A heartbeat-consolidated ütemezett feladat A szekciójának
+(offload-sweep) és C szekció 4b lépésének (dispatch-idejű klasszifikáció + draft) szöveges
+frissítése a schedules API-n át MikroB saját hatásköre (a self-pace-gate strukturálisan tiltja,
+hogy egy szerep-ügynök írjon az /api/schedules-ra) -- ezt backend2 inter-agent üzenettel kérte
+MikroB-tól a pontos, idézett szövegcserével.
+
+Érintetlen marad: a `local-llm.sh` maga, és a reggeli napindító/`tg-draft`/`daily-log`/
+`board-reconcile` közvetlen használata (`docs/rules/reggeli-napindito.md`) -- azok sosem mentek a
+routeren vagy az offload-dispatch.sh-n keresztül, közvetlenül hívják a `local-llm.sh`-t.
+
+Dokumentáció: a munkavégzési szabályok 16. pontja (`docs/rules/munkavegzesi-szabalyok.md`)
+KIVEZETVE jelöléssel kiegészítve (a szabály eredeti szövege megmaradt, történeti kontextusként),
+a root CLAUDE.md 16. szabály index-sora ugyanígy frissítve.
+
+Mért számok: `self-advance-pickup.selftest.sh` 34/34 zöld (a régi A/B/B2/C/G szekciók helyén egy
+"RETIRED" szekció bizonyítja, hogy a card-build-route.sh/offload-dispatch.sh többé nem hívódik
+meg, még a régi override env-változók megléte esetén sem; a H szekció, a 4b per-kártya worktree
+tesztjei, változatlanok és zöldek).
+
+**Ki döntött:** backend2 (kártya e41f45ee, MikroB dispatch üz. 27176, Peti jóváhagyás Telegram
+15014 alapján).
+**Hivatkozás:** kártya e41f45ee; önaudit 1e1ba781 (3. kör); kártya 79f62fd7 (a router eredeti
+bevezetése, most ettől a körtől kivezetve).
 
 ## 2026-12-01 -- Kártya c793fc28 (+ 6a45526a utalással lezárva): egress-lock pre-apply feltételek F-R3-1..3 + N-1/N-2/N-5/N-6 javítva
 

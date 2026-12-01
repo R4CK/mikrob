@@ -637,4 +637,48 @@ describe('POST /api/card-landings (route-level, real git)', () => {
     expect(out.status).toBe(422)
     expect(listCardLandings('c1111111')).toHaveLength(0)
   })
+
+  // --- Card da11fbb3 (F8 prep): card_mode passthrough --------------------------------------------
+
+  it('card da11fbb3: card_mode omitted (existing callers, not yet updated) records card_mode: false', async () => {
+    process.env.MARVEEN_MAIN = workPath
+    const { initDatabase, createKanbanCard, listCardLandings } = await import('../db.js')
+    initDatabase(':memory:')
+    createKanbanCard({ id: 'c1111111', title: 'card one' })
+    const { tryHandleCardLandings } = await import('../web/routes/card-landings.js')
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const { ctx, out } = fakeCtx({ card_id: 'c1111111', work_sha: workSha, merge_sha: mergeSha, repo: 'marveen', landed_by: 'backend3' })
+    expect(await tryHandleCardLandings(ctx)).toBe(true)
+    expect(out.status).toBe(200)
+    const rows = listCardLandings('c1111111')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].card_mode).toBe(false)
+  })
+
+  it('card da11fbb3: card_mode: true (marveen-land.sh --card/--batch landing) is recorded as true', async () => {
+    process.env.MARVEEN_MAIN = workPath
+    const { initDatabase, createKanbanCard, listCardLandings } = await import('../db.js')
+    initDatabase(':memory:')
+    createKanbanCard({ id: 'c1111111', title: 'card one' })
+    const { tryHandleCardLandings } = await import('../web/routes/card-landings.js')
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const { ctx, out } = fakeCtx({ card_id: 'c1111111', work_sha: workSha, merge_sha: mergeSha, repo: 'marveen', landed_by: 'backend3', card_mode: true })
+    expect(await tryHandleCardLandings(ctx)).toBe(true)
+    expect(out.status).toBe(200)
+    const rows = listCardLandings('c1111111')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].card_mode).toBe(true)
+  })
+
+  it('card da11fbb3: a non-boolean card_mode is a 400, not silently coerced', async () => {
+    process.env.MARVEEN_MAIN = workPath
+    const { initDatabase, createKanbanCard } = await import('../db.js')
+    initDatabase(':memory:')
+    createKanbanCard({ id: 'c1111111', title: 'card one' })
+    const { tryHandleCardLandings } = await import('../web/routes/card-landings.js')
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const { ctx, out } = fakeCtx({ card_id: 'c1111111', work_sha: workSha, merge_sha: mergeSha, repo: 'marveen', landed_by: 'backend3', card_mode: 'yes' })
+    expect(await tryHandleCardLandings(ctx)).toBe(true)
+    expect(out.status).toBe(400)
+  })
 })

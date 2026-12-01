@@ -31,14 +31,26 @@ export function recordCardLanding(landing: {
   merge_sha: string
   repo: string
   landed_by: string
+  // Card da11fbb3 (F8 prep): distinguishes a marveen-land.sh --card/--batch landing (true) from a
+  // plain agent/<agent>/work landing (false/omitted). Optional so existing callers that never set
+  // it keep working unchanged -- the column defaults to 0 at the schema level too (db.ts).
+  card_mode?: boolean
 }): boolean {
   const now = Math.floor(Date.now() / 1000)
   const { changes } = getDb()
     .prepare(
-      `INSERT OR IGNORE INTO card_landings (card_id, work_sha, merge_sha, repo, landed_at, landed_by)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO card_landings (card_id, work_sha, merge_sha, repo, landed_at, landed_by, card_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(landing.card_id, landing.work_sha, landing.merge_sha, landing.repo, now, landing.landed_by)
+    .run(
+      landing.card_id,
+      landing.work_sha,
+      landing.merge_sha,
+      landing.repo,
+      now,
+      landing.landed_by,
+      landing.card_mode ? 1 : 0,
+    )
   return changes > 0
 }
 
@@ -51,18 +63,22 @@ export function listCardLandings(cardId: string): {
   repo: string
   landed_at: number
   landed_by: string
+  card_mode: boolean
 }[] {
-  return getDb()
-    .prepare(
-      `SELECT card_id, work_sha, merge_sha, repo, landed_at, landed_by
+  return (
+    getDb()
+      .prepare(
+        `SELECT card_id, work_sha, merge_sha, repo, landed_at, landed_by, card_mode
        FROM card_landings WHERE card_id = ? ORDER BY landed_at DESC`,
-    )
-    .all(cardId) as {
-    card_id: string
-    work_sha: string
-    merge_sha: string
-    repo: string
-    landed_at: number
-    landed_by: string
-  }[]
+      )
+      .all(cardId) as {
+      card_id: string
+      work_sha: string
+      merge_sha: string
+      repo: string
+      landed_at: number
+      landed_by: string
+      card_mode: number
+    }[]
+  ).map((row) => ({ ...row, card_mode: row.card_mode === 1 }))
 }
