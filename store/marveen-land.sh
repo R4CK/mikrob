@@ -3001,10 +3001,18 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
     local tf; tf="$(_kc_token_file 2>/dev/null)"
     local http_code="000" rec_code="000"
     if [ -n "$tf" ] && [ -f "$tf" ]; then
+      # Card 595c8f7c F-2: hardcoded "1", not $CARD_BRANCH_MODE -- a batch item is a card:agent
+      # pair by definition (land_batch's own argument shape), so this landing is card-mode
+      # regardless of CARD_BRANCH_MODE, which land_one's SHARED refusal checks (verdict_mode,
+      # carry-forward) also read for a different purpose and which several selftest cases
+      # deliberately exercise at 0 (report-mode) when calling land_batch() directly. Previously
+      # this read $CARD_BRANCH_MODE, which only the real --batch CLI dispatch block (not a direct
+      # land_batch() call, i.e. every selftest case) ever set to "1" -- so every batch landing this
+      # selftest covered silently recorded card_mode: false.
       local rpayload; rpayload="$(python3 -c '
 import json,sys
-print(json.dumps({"card_id":sys.argv[1],"work_sha":sys.argv[2],"merge_sha":sys.argv[3],"repo":"marveen","landed_by":sys.argv[4],"card_mode":sys.argv[5] == "1"}))' \
-        "$card" "${surv_work_sha[$card]}" "${surv_gate_sha[$card]}" "${surv_agent[$card]}" "$CARD_BRANCH_MODE" 2>/dev/null)"
+print(json.dumps({"card_id":sys.argv[1],"work_sha":sys.argv[2],"merge_sha":sys.argv[3],"repo":"marveen","landed_by":sys.argv[4],"card_mode":True}))' \
+        "$card" "${surv_work_sha[$card]}" "${surv_gate_sha[$card]}" "${surv_agent[$card]}" 2>/dev/null)"
       rec_code="$(printf 'Authorization: Bearer %s\n' "$(cat "$tf")" \
         | curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H @- \
           -X POST "$KANBAN_COMMENT_API/api/card-landings" -H 'Content-Type: application/json' \
@@ -3617,13 +3625,29 @@ for l in sys.stdin:
   # all before. A tiny real HTTP stub (not a mock of record_card_landing/kanban_comment_on --
   # those functions run FOR REAL and make a real HTTP call, just to this stub) distinguishes the
   # two cards by id, so only f2's calls fail.
+  #
+  # Card 595c8f7c F-2: the stub also captures each /api/card-landings POST body (same
+  # landing-<card_id>.ndjson shape marveen-land-card-branch.selftest.sh already uses for --card),
+  # so this case doubles as the --batch pin for card_mode: true that was missing entirely before
+  # (mutant Q1 -- a hardcoded "card_mode": false on the batch payload survived every prior run of
+  # this selftest, including the full store-selftests-all-run suite, because nothing here read the
+  # posted body back).
   cat >"$LBTMP/stub-dashboard.py" <<'EOS'
-import http.server, json, os, socketserver, sys
+import http.server, json, os, re, socketserver, sys
 FAIL_CARD = os.environ.get("STUB_FAIL_CARD", "")
+CAPTURE_DIR = os.environ.get("STUB_CAPTURE_DIR", "")
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get('Content-Length', 0) or 0)
         body = self.rfile.read(length) if length else b""
+        if CAPTURE_DIR and self.path.startswith("/api/card-landings"):
+            try:
+                data = json.loads(body or b"{}")
+                cid = data.get("card_id", "unknown")
+                with open(f"{CAPTURE_DIR}/landing-{cid}.ndjson", "a") as f:
+                    f.write(body.decode("utf-8", "replace") + "\n")
+            except Exception:
+                pass
         bad = bool(FAIL_CARD) and (FAIL_CARD in self.path)
         if FAIL_CARD and not bad:
             try:
@@ -3645,7 +3669,8 @@ EOS
   _lb_mkcard f1 f1.txt hello
   _lb_mkcard f2 f2.txt world
   : >"$LBTMP/stub-dash-port"
-  STUB_FAIL_CARD=f2 python3 "$LBTMP/stub-dashboard.py" >"$LBTMP/stub-dash-port" 2>/dev/null &
+  CAPTURE_DIR_F="$LBTMP/captured-f"; mkdir -p "$CAPTURE_DIR_F"
+  STUB_FAIL_CARD=f2 STUB_CAPTURE_DIR="$CAPTURE_DIR_F" python3 "$LBTMP/stub-dashboard.py" >"$LBTMP/stub-dash-port" 2>/dev/null &
   stub_pid=$!
   for _i in 1 2 3 4 5 6 7 8 9 10; do
     [ -s "$LBTMP/stub-dash-port" ] && break
@@ -3682,6 +3707,23 @@ for l in sys.stdin:
     echo "  ok   case F (A4): both cards landed (1 push, bump commits=$bumps_f), f2's record/comment failure named in a batch-landed-unrecorded line, push not retried"
   else
     echo "  FAIL case F: unrecorded=[$f_unrec] (want f2), bump commits=$bumps_f (want 1); output:"; echo "$out_f" | sed 's/^/    /'; fail=1
+  fi
+
+  # --- case F2 (595c8f7c, F-2): the /api/card-landings POST land_batch actually sent for EACH
+  # survivor (captured above, both f1's 200 and f2's 500) must carry "card_mode": true -- a batch
+  # item is a card:agent pair by definition, so this is never optional. Before the CARD_BRANCH_MODE=1
+  # fix at the top of land_batch(), this call site inherited the function's (unset-by-caller) global
+  # default of 0 and silently posted "card_mode": false for every batch landing this selftest ever
+  # ran, with nothing here to catch it.
+  n=$((n+1))
+  if [ -f "$CAPTURE_DIR_F/landing-f1.ndjson" ] && [ -f "$CAPTURE_DIR_F/landing-f2.ndjson" ] \
+     && grep -q '"card_mode": true' "$CAPTURE_DIR_F/landing-f1.ndjson" \
+     && grep -q '"card_mode": true' "$CAPTURE_DIR_F/landing-f2.ndjson"; then
+    echo "  ok   case F2 (595c8f7c F-2): both batch survivors' /api/card-landings POST carried card_mode: true"
+  else
+    echo "  FAIL case F2: f1 capture:"; cat "$CAPTURE_DIR_F/landing-f1.ndjson" 2>/dev/null | sed 's/^/    /'
+    echo "               f2 capture:"; cat "$CAPTURE_DIR_F/landing-f2.ndjson" 2>/dev/null | sed 's/^/    /'
+    fail=1
   fi
 
   # --- case I (L1, WhiteHat2 NO-GO 30647): the combined run is red AND every fallback attempt is
