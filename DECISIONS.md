@@ -39659,3 +39659,33 @@ egész suite -- egy valódi landolás ezen elhasalt volna.
 komment 40875, dispatch üz. 27130), fullstack (javítás).
 **Hivatkozás:** kártya c793fc28; CYBERED NO-GO 40872; CYBERSEC NO-GO 40873; a 3. köri bejegyzés
 (fent) F-1 lezárása, amit ez a kör csak a landolási regresszióval korrigál.
+
+## 2026-12-01 -- Kártya 325c7c53: local-llm-host-guard.selftest.sh valódi modellt töltött be a nem létező --status flag miatt
+
+`store/local-llm-host-guard.selftest.sh` a `bash "$LLM" --status`-t hívta minden esetben. A
+`local-llm.sh` SOHA nem ismerte fel a `--status` kapcsolót (csak `--health`/`--list`/`--help`/
+`--model`/`--task`/...-t), így az a catch-all `*) ARGS+=("$1")` ágon landolt, és a szöveg szó
+szerint PROMPT lett egy rendes generate híváshoz. A szelftest minden ALLOW esete szándékosan
+valódi loopback OLLAMA_HOST-ot használ -- azon a gépen, ahol a valódi Ollama éppen ezen a cmen
+figyel (ez a flotta sajátgépe, az alapértelmezett eset), minden ALLOW eset valódi modell-betöltést
+és generálást indított el, nem csak egy olvasás-jellegű ellenőrzést, ahogy a fájl saját
+(mára javított) kommentje állította. Élesben mérve (Peti/MikroB üzenet 27495/27498): a GPU
+pörgésnek a Qwen3.5-9b betöltése volt az oka, egy a teszt lefutása után is futó `llama-server`
+folyamaton keresztül.
+
+**Javítás:** mind a négy `--status` hívási pont `--health`-re váltva (ezt a módot a `local-llm.sh`
+valóban ismeri). Ugyanaz az OLLAMA_HOST-kapu, ugyanazon a helyen fut (a
+`require_loopback_ollama_host` MODE-elágazás ELŐTT, feltétel nélkül fut mindkét esetben), de az
+engedélyezett ágon csak egy olcsó `GET /api/tags` fut, SOHA egy `POST /api/generate`.
+
+**Mért bizonyíték, a valódi GPU újbóli megérintése NÉLKÜL:** a javított fájlt visszaállítva
+`--status`-ra, majd mindkét variánst `bash -x`-szel egy hermetikus stub Ollama (127.0.0.1:29901,
+nincs valódi modell) ellen futtatva: a `--status` valódi `POST .../api/generate`-ig jut (a
+`"--status"` szó szerint bekerül a prompt JSON-ba), a `--health` sosem lép túl a `GET
+.../api/tags`-en. 23/23 teszteset továbbra is PASS; `ps`/`pgrep -fa llama-server` a futás előtt és
+után ugyanazt az egyetlen, a javítástól független, már korábban is futó embedding-szervert
+mutatja (PID azonos, nincs új folyamat).
+
+**Ki döntött:** Peti (észlelés, Telegram 15063), MikroB (döntés/kártya-leválasztás, üzenet
+27495/27498), backend2 (gyökér-ok + javítás).
+**Hivatkozás:** kártya 325c7c53 (leválasztva a8e6362e-ből); kártya a8e6362e.
