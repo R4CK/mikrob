@@ -96,7 +96,7 @@ bash scripts/marveen-api.sh message ${id.mainAgentId} <rendszer>/<ügynök> uzen
 \`\`\`
 
 (Az \`uzenet.txt\` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a \`message\`
-(\`agent-msg.sh\`) a tokent és a szöveget argv-ben adja a curlnek.)
+(\`agent-msg.sh\`) a szöveget argv-ben adja a curlnek, a tokent egy 0600-as fejlécfájlon át.)
 
 FONTOS kivétel az inter-agent szabályok alól: a \`/\`-t tartalmazó címekre NEM
 vonatkozik a "csak futó tmux-os ügynök" és a "/api/agents-lista" szabály — a
@@ -142,7 +142,7 @@ bash scripts/marveen-api.sh message ${id.mainAgentId} <system>/<agent> message.t
 \`\`\`
 
 (\`message.txt\` is the message text: write it with your file tool first. Exception:
-\`message\` (\`agent-msg.sh\`) puts the token and the text on curl's argv.)
+\`message\` (\`agent-msg.sh\`) puts the text on curl's argv; the token goes through a 0600 header file.)
 
 IMPORTANT exception to the inter-agent rules: addresses containing \`/\` are
 NOT subject to the "only running tmux agents" and "/api/agents list" rules —
@@ -215,7 +215,7 @@ bash ${helper} message <sajat-neved> <rendszer>/<ügynök> uzenet.txt
 \`\`\`
 
 (Az \`uzenet.txt\` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a \`message\`
-(\`agent-msg.sh\`) a tokent és a szöveget argv-ben adja a curlnek.)
+(\`agent-msg.sh\`) a szöveget argv-ben adja a curlnek, a tokent egy 0600-as fejlécfájlon át.)
 
 - Egy-ugrás: föderációból jött feladatot NE delegálj tovább másik társnak.
 - Ne küldj tartalom nélküli nyugtázást ("köszi", "ok") a hídon; egy feladatra
@@ -241,7 +241,7 @@ bash ${helper} message <your-own-id> <system>/<agent> message.txt
 \`\`\`
 
 (\`message.txt\` is the message text: write it with your file tool first. Exception:
-\`message\` (\`agent-msg.sh\`) puts the token and the text on curl's argv.)
+\`message\` (\`agent-msg.sh\`) puts the text on curl's argv; the token goes through a 0600 header file.)
 
 - One hop: do NOT re-delegate a federated task to another partner system.
 - Do not send content-free acknowledgements ("thanks", "ok") over the bridge;
