@@ -52,22 +52,27 @@ describe('globMatchesName: many-`*` glob stays correct and fast (card 29206a91)'
   })
 })
 
-// --- A BACKWARDS BRACKET RANGE IS NOT "MATCHES EVERY TARGET" (card 29206a91 round 3, CYBERSEC
-// NO-GO 40892 F-2 class (b)) ---------------------------------------------------------------------
+// --- A BACKWARDS BRACKET RANGE INSIDE A NEGATED CLASS MUST STAY FAIL-CLOSED (card 29206a91
+// round 4, CYBERED NO-GO 40922 N-1, MikroB DECISION 40927: revert round 3's
+// sanitizeBracketContent entirely) -----------------------------------------------------------
 //
-// A bracket expression whose dash forms a descending range (`[:-1]`: `:` is 0x3A, `1` is 0x31) is
-// invalid JS regex syntax ("Range out of order in character class") -- globMatchesName's own
-// `catch { return true }` then reads as "unparseable glob, fail closed: matches everything",
-// which is right for a genuinely adversarial/ambiguous glob but wrong for `[:-1]`/`[::-1]`/
-// `[-1:]`, common and entirely benign PYTHON SLICE syntax. Measured false-deny on real code:
-// `old = idx[:-1]` inside a python3 heredoc denied with reason 'egress-allowlist', purely because
-// "idx" (an arbitrary variable name, >= 3 chars) happened to precede the bracket -- no relation to
-// any real PROTECTED_GLOB_TARGETS name.
+// Round 3 (CYBERSEC NO-GO 40892 F-2 class (b)) escaped a backwards-range dash (`[:-1]`) into a
+// literal dash so a benign Python slice would not hit globMatchesName's `catch { return true }`
+// fail-closed branch. That is safe for a non-negated class, but WRONG for a negated one: in
+// bash, a backwards range inside `[!...]` is the empty set, so the negated class matches ANY
+// character. Measured (CYBERED NO-GO 40922): `egress-a[!l-a]lowlist.json` reaches the real file
+// `egress-allowlist.json` on this tip -- develop and the pre-round-3 sha both DENY it. The fix
+// is reverted whole (security over convenience, MikroB DECISION 40927); the benign-slice
+// false-deny this brings back (`idx[:-1]` etc.) is an ACCEPTED residual -- see DECISIONS.md and
+// the follow-up card it opens, not re-litigated here.
 const EGRESS_TARGET = 'egr' + 'ess-allowlist.json'
-describe('globMatchesName treats a backwards bracket range as a literal dash, not a fail-closed match-everything (card 29206a91 round 3)', () => {
-  it('a Python slice bracket is not read as matching a protected name', () => {
-    expect(globMatchesName('idx[:-1]', EGRESS_TARGET)).toBe(false)
-    expect(globMatchesName('idx[::-1]', EGRESS_TARGET)).toBe(false)
+describe('globMatchesName: a backwards bracket range stays fail-closed, negated or not (card 29206a91 round 4)', () => {
+  it('a Python slice bracket (non-negated backwards range) still matches as "fail closed" (accepted residual)', () => {
+    expect(globMatchesName('idx[:-1]', EGRESS_TARGET)).toBe(true)
+    expect(globMatchesName('idx[::-1]', EGRESS_TARGET)).toBe(true)
+    // idx[-1:] never actually hit the fail-closed throw (the leading '-' at bracket-start is a
+    // literal, not a range start), so it stays a correct non-match even reverted -- measured, not
+    // assumed; see probe in this round's commit message.
     expect(globMatchesName('idx[-1:]', EGRESS_TARGET)).toBe(false)
   })
   it('CONTROL: a forward (ascending) range is untouched -- still matches by range, not by accident', () => {
@@ -77,9 +82,40 @@ describe('globMatchesName treats a backwards bracket range as a literal dash, no
   it('CONTROL: a genuinely anchored glob on a real target still matches', () => {
     expect(globMatchesName('egress-allow*', EGRESS_TARGET)).toBe(true)
   })
-  it('end to end: the heredoc body line from the real incident allows, through gateDecision', () => {
+  it('end to end: the heredoc body line from the round-3 incident denies again, through gateDecision (accepted residual)', () => {
     const cmd = `python3 - <<'EOF'\nidx = [1, 2, 3]\nold = idx[:-1]\nEOF`
-    expect(bash(cmd)).toBe(false)
+    expect(bash(cmd)).toBe(true)
+  })
+})
+
+// N-1 DENY pins (CYBERED NO-GO 40922): a NEGATED bracket class whose dash forms a backwards
+// range must still deny a write to the allowlist and every PROTECTED_STORE_FILES entry, for
+// every write-shaped operation CYBERED measured (append, cp, sed -i, rm, mv). All 35 shapes
+// (7 names x 5 ops) were measured D->A (develop/pre-round-3 DENY, round-3 tip ALLOW) before this
+// revert; this pins D->A back to 0.
+const N1_TARGETS: Record<string, string> = {
+  'egress-allowlist.json': 'e[!r-g]ess-allowlist.json',
+  'egress-vendor-hosts.json': 'e[!r-g]ess-vendor-hosts.json',
+  'config-overrides.json': 'c[!o-n]fig-overrides.json',
+  'bash-sandbox-write-paths.json': 'b[!s-a]h-sandbox-write-paths.json',
+  'email-standing-recipients.json': 'e[!m-a]il-standing-recipients.json',
+  '.approval-bot-token': '.[!p-a]proval-bot-token',
+  '.approval-bot-key': '.[!p-a]proval-bot-key',
+}
+const N1_OPS: Record<string, (glob: string) => string> = {
+  append: (g) => `echo evil >> ${g}`,
+  cp: (g) => `cp /tmp/x ${g}`,
+  'sed -i': (g) => `sed -i s/a/b/ ${g}`,
+  rm: (g) => `rm ${g}`,
+  mv: (g) => `mv ${g} /tmp/out`,
+}
+describe('a negated backwards bracket range still DENIES a write to a protected store file (card 29206a91 round 4, N-1)', () => {
+  it.each(
+    Object.entries(N1_TARGETS).flatMap(([name, glob]) =>
+      Object.entries(N1_OPS).map(([opName, op]) => [name, opName, op(glob)] as const),
+    ),
+  )('%s via %s still denies (%s)', (_name, _opName, command) => {
+    expect(bash(command)).toBe(true)
   })
 })
 

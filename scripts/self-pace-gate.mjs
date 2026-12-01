@@ -2774,42 +2774,25 @@ export function globMatchesName(glob, name) {
     else if (c === '[') {
       const j = glob.indexOf(']', i + 1)
       if (j === -1) { rx += '\\['; continue }
-      rx += '[' + sanitizeBracketContent(glob.slice(i + 1, j).replace(/^!/, '^').replace(/\\/g, '\\\\')) + ']'
+      rx += '[' + glob.slice(i + 1, j).replace(/^!/, '^').replace(/\\/g, '\\\\') + ']'
       i = j
     } else rx += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   }
   try { return new RegExp(`^${rx}$`, 'i').test(name) } catch { return true } // unreadable glob: fail closed
 }
 
-// Card 29206a91 round 3 (CYBERSEC NO-GO 40892 F-2 class (b), MikroB DECISION 40894 item 6): a
-// bracket expression whose dash forms a BACKWARDS range (`[:-1]`: `:` is 0x3A, `1` is 0x31, so
-// `:-1` asks for a descending range) is invalid JS regex syntax ("Range out of order in character
-// class") -- globMatchesName's own catch then fails CLOSED, returning `true` unconditionally,
-// which means the glob is read as matching EVERY PROTECTED_GLOB_TARGETS name, not none. That is
-// the right direction for a genuinely unparseable/adversarial glob, but `[:-1]`/`[::-1]`/`[-1:]`
-// are common, entirely benign PYTHON SLICE syntax (protectedPatternWord feeds whole shell WORDS
-// here, and a heredoc body read by an interpreter is scanned as code, not exempted as data) --
-// measured false-deny: a heredoc line `old = idx[:-1]` denied with reason 'egress-allowlist'
-// purely because "idx" (the literal prefix) is >= 3 chars, with NO relation to any real target
-// name. Escaping a `-` that does not form an ASCENDING range turns it into a LITERAL dash inside
-// the class instead of a range -- a closer fnmatch-style reading in the first place (most glob
-// engines, bash's included, do not throw on a backwards range; a JS RegExp is what demanded a
-// decision here) and a narrow, no-op change for every bracket expression that was already valid
-// (an ascending range is untouched, so `[a-z]`-style classes keep exact range semantics).
-function sanitizeBracketContent(content) {
-  let out = ''
-  for (let i = 0; i < content.length; i++) {
-    if (content[i] !== '-' || i === 0 || i === content.length - 1) {
-      out += content[i]
-      continue
-    }
-    const prev = content.codePointAt(i - 1)
-    const next = content.codePointAt(i + 1)
-    out += prev !== undefined && next !== undefined && prev <= next ? '-' : '\\-'
-  }
-  return out
-}
-
+// Card 29206a91 round 4 (CYBERED NO-GO 40922 N-1, MikroB DECISION 40927): round 3's
+// sanitizeBracketContent (CYBERSEC NO-GO 40892 F-2 class (b), DECISION 40894 item 6) escaped a
+// backwards-range dash into a literal dash to stop a Python slice like `idx[:-1]` from hitting
+// globMatchesName's `catch { return true }` fail-closed branch. That is safe for a NON-negated
+// class (an over-match is the safe side), but for a NEGATED class it is the wrong direction: in
+// bash, a backwards range inside `[!...]` is the EMPTY set, so the negated class matches ANY
+// character -- `egress-a[!l-a]lowlist.json` reaches the real file `egress-allowlist.json`.
+// Measured (CYBERED NO-GO 40922): develop and the pre-round-3 sha both DENY a negated-backwards-
+// range glob against the allowlist and all 6 PROTECTED_STORE_FILES (cp/sed-i/rm/mv/append, 35
+// shapes total); the round-3 fix flipped all 35 to ALLOW. Security over convenience (MikroB
+// DECISION 40927): reverted whole. The benign-slice false-deny this introduced (`idx[:-1]` etc.)
+// is an ACCEPTED residual, not fixed here -- see DECISIONS.md and the follow-up card it opens.
 // Bash brace expansion of one word: `api/sch{e,}dules` -> [api/schedules,
 // api/schdules]; `{a..c}` sequences too. Returns null past `cap` words. `${`
 // is a parameter expansion, not a brace group, and is left alone.

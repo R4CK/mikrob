@@ -39112,3 +39112,59 @@ fleet-test.sh futás a develop-fal összefésült fán (sha-tagelt szám a REVIE
 **Hivatkozás:** kártya 29206a91; QA FAIL 40888; CYBERED NO-GO 40889; CYBERSEC NO-GO 40892;
 MikroB döntések 40887/40891/40894; follow-up kártya b7ee677c (sebesség-felbontás, LOW,
 assignee backend, Gate: QA).
+
+## 2026-12-01 -- Kártya 29206a91 (round 4): sanitizeBracketContent TELJES VISSZAVONÁSA
+(CYBERED NO-GO 40922 N-1, MikroB DECISION 40927, az utolsó kör)
+
+**Lelet (N-1, HIGH, regresszió, CYBERED NO-GO 40922):** a round 3-as `sanitizeBracketContent`
+(lásd a fenti bejegyzés (b) pontja) egy visszafelé tartomány kötőjelét literál kötőjellé
+alakította, hogy egy ártalmatlan Python slice (`idx[:-1]`) ne essen a `globMatchesName`
+`catch { return true }` fail-closed ágába. Ez egy NEM-negált osztálynál biztonságos (a
+túlillesztés a biztonságos irány), de egy NEGÁLT osztálynál a ROSSZ irány: bash-ben egy
+visszafelé tartomány egy negált osztályon belül az ÜRES HALMAZ, tehát a negált osztály BÁRMELY
+karakterrel egyezik. Mérve: `echo evil >> egress-a[!l-a]lowlist.json` a valós
+`egress-allowlist.json` fájlt éri el. A develop és a round-3 előtti sha (c53bc4fb) mind a 7
+védett névre (az allowlist + 6 `PROTECTED_STORE_FILES`: `egress-vendor-hosts.json`,
+`config-overrides.json`, `bash-sandbox-write-paths.json`, `email-standing-recipients.json`,
+`.approval-bot-token`, `.approval-bot-key`) és mind az 5 írás-alakra (append `>>`, `cp`,
+`sed -i`, `rm`, `mv`, összesen 35 eset) MEGTAGAD; a round-3 tip mind a 35-öt ENGEDÉLYEZTE.
+Mutáció-attribúció (CYBERED saját mérése, M3): a `sanitizeBracketContent` identitásra
+cserélése visszafordítja az engedélyt megtagadásra.
+
+**Döntés (MikroB 40927, biztonság a kényelem felett):** `sanitizeBracketContent` TELJESEN
+visszavonva -- a `globMatchesName` bracket-ág visszatér a round 3 előtti, nyers alakra
+(`glob.slice(i+1,j).replace(...)`, szanitizálás nélkül). A 35 eset mind újra MEGTAGAD
+(mérve, lásd lent). A round 3-ban ezzel kezelt ártalmatlan Python slice (`idx[:-1]`,
+`idx[::-1]`) false-deny-ja VISSZAJÖN -- ez EGY ELFOGADOTT RESZIDUÁLIS, nem javítva ebben a
+körben: `idx[-1:]` alakra (a kötőjel a zárójel ELSŐ karaktere, így sosem ütötte a
+fail-closed throw-t) a megtagadás sosem is létezett, csak `idx[:-1]`/`idx[::-1]` érintett
+(CYBERSEC 40892 103 sora; CYBERED saját 6542-parancsos korpuszán az egress-allowlist
+osztály visszamegy ~17-re, a round-3 tip 1-ről).
+
+**Lelet + döntés (QA FAIL 40915 pont A, DECISIONS.md tail-append):** a `c53bc4fb` bázishoz
+mérve a guard rc=1-et adott, de a LANDOLÁSNÁL számító bázis a jelenlegi develop merge-base
+(`1433054f72b2bb049e13973659718f1640a4ef2e`), amihez mérve `decisions_tail_append_ok` rc=0-t
+ad, 0 eltávolított sorral -- CYBERED saját mérése (40915 "Other seats" szakasz) ugyanezt
+találta. Nincs külön javítás, csak a helyes bázis rögzítve.
+
+**Döntés (MikroB 40927 item 5, elfogadott reziduális téves-megtagadás, ~1,4% CYBERED saját
+6542-parancsos korpuszán, a tipen 20df596a2):** A->D 93 sor, ebből `shell-code` 52 (a
+pre-round-3 sha-n 34 volt -- CYBERED szerint a növekedés részben csak ok-átsorolás, nem
+feltétlenül új téves megtagadás) és `dynamic-command` 40 (a pre-round-3 sha-n 144 volt --
+a round 3 F-1(a) `isSoleSubstitution` javítása már 104-et zárt, ez a maradék). Mindkettő
+NEM warn-only, elfogadott ismert hiányosság. Egy-egy LOW follow-up kártya nyitva
+osztályonként, assignee backend:
+- `2247b3f5` -- shell-code osztály izolálása
+- `ec81ee48` -- dynamic-command osztály izolálása
+
+**Ellenőrzés:** a 35 N-1 alak (7 név x 5 írás-művelet) mind mutáció-tesztelve
+(`src/__tests__/protected-pattern-word-quadratic.test.ts`, `it.each` 35 eset) -- a javítás
+(visszavonás) nélkül mind a 35 piros, a 2 reziduális (elfogadott) slice-teszt is piros, semmi
+más nem mozdul. A régi (round 3) "Python slice allow" teszt 3 állítása frissítve a visszavont
+viselkedésre (2 igaz, 1 hamis -- lásd a teszt saját megjegyzését `idx[-1:]`-ről).
+
+**Ki döntött:** MikroB (komment 40927, "a kihirdetett utolsó kör"). Backend implementálta,
+Cybered lelte és mérte (40922).
+
+**Hivatkozás:** kártya 29206a91; CYBERED NO-GO 40922; QA FAIL 40915; MikroB döntés 40927;
+follow-up kártyák 2247b3f5, ec81ee48.
