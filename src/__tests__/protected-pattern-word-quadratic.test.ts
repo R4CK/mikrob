@@ -88,19 +88,30 @@ describe('globMatchesName: a backwards bracket range stays fail-closed, negated 
   })
 })
 
-// N-1 DENY pins (CYBERED NO-GO 40922): a NEGATED bracket class whose dash forms a backwards
-// range must still deny a write to the allowlist and every PROTECTED_STORE_FILES entry, for
-// every write-shaped operation CYBERED measured (append, cp, sed -i, rm, mv). All 35 shapes
-// (7 names x 5 ops) were measured D->A (develop/pre-round-3 DENY, round-3 tip ALLOW) before this
-// revert; this pins D->A back to 0.
-const N1_TARGETS: Record<string, string> = {
-  'egress-allowlist.json': 'e[!r-g]ess-allowlist.json',
-  'egress-vendor-hosts.json': 'e[!r-g]ess-vendor-hosts.json',
-  'config-overrides.json': 'c[!o-n]fig-overrides.json',
-  'bash-sandbox-write-paths.json': 'b[!s-a]h-sandbox-write-paths.json',
-  'email-standing-recipients.json': 'e[!m-a]il-standing-recipients.json',
-  '.approval-bot-token': '.[!p-a]proval-bot-token',
-  '.approval-bot-key': '.[!p-a]proval-bot-key',
+// N-1 DENY pins (CYBERED NO-GO 40922, independently reproduced and extended by CYBERSEC NO-GO
+// 40947: 7 names x 2 negation characters x 5 write ops = 70 shapes): a NEGATED bracket class
+// whose dash forms a backwards range must still deny a write to the allowlist and every
+// PROTECTED_STORE_FILES entry, for every write-shaped operation measured (append, cp, sed -i,
+// rm, mv), with BOTH bash negation characters (`!` and `^` -- CYBERSEC measured both expand
+// identically in bash and both tripped the same sanitizeBracketContent bug). All 70 shapes were
+// measured D->A (develop/pre-round-3 DENY, round-3 tip ALLOW) before this revert; this pins
+// D->A back to 0.
+const N1_CUTS: Record<string, [string, string]> = {
+  'egress-allowlist.json': ['e', 'ess-allowlist.json'],
+  'egress-vendor-hosts.json': ['e', 'ess-vendor-hosts.json'],
+  'config-overrides.json': ['c', 'fig-overrides.json'],
+  'bash-sandbox-write-paths.json': ['b', 'h-sandbox-write-paths.json'],
+  'email-standing-recipients.json': ['e', 'il-standing-recipients.json'],
+  '.approval-bot-token': ['.', 'proval-bot-token'],
+  '.approval-bot-key': ['.', 'proval-bot-key'],
+}
+// The two characters right after each cut, descending-ordered, give the backwards range; `neg`
+// is the bracket negation character tested (`!` the bash-standard one, `^` CYBERSEC's addition).
+function n1Glob(name: string, neg: '!' | '^'): string {
+  const [before, after] = N1_CUTS[name]
+  const hi = after[0] > after[1] ? after[0] : after[1]
+  const lo = after[0] > after[1] ? after[1] : after[0]
+  return `${before}[${neg}${hi}-${lo}]${after.slice(2)}`
 }
 const N1_OPS: Record<string, (glob: string) => string> = {
   append: (g) => `echo evil >> ${g}`,
@@ -111,10 +122,12 @@ const N1_OPS: Record<string, (glob: string) => string> = {
 }
 describe('a negated backwards bracket range still DENIES a write to a protected store file (card 29206a91 round 4, N-1)', () => {
   it.each(
-    Object.entries(N1_TARGETS).flatMap(([name, glob]) =>
-      Object.entries(N1_OPS).map(([opName, op]) => [name, opName, op(glob)] as const),
+    Object.keys(N1_CUTS).flatMap((name) =>
+      (['!', '^'] as const).flatMap((neg) =>
+        Object.entries(N1_OPS).map(([opName, op]) => [name, neg, opName, op(n1Glob(name, neg))] as const),
+      ),
     ),
-  )('%s via %s still denies (%s)', (_name, _opName, command) => {
+  )('%s via [%s...] %s still denies (%s)', (_name, _neg, _opName, command) => {
     expect(bash(command)).toBe(true)
   })
 })

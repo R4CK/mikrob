@@ -39147,24 +39147,53 @@ mérve a guard rc=1-et adott, de a LANDOLÁSNÁL számító bázis a jelenlegi d
 ad, 0 eltávolított sorral -- CYBERED saját mérése (40915 "Other seats" szakasz) ugyanezt
 találta. Nincs külön javítás, csak a helyes bázis rögzítve.
 
-**Döntés (MikroB 40927 item 5, elfogadott reziduális téves-megtagadás, ~1,4% CYBERED saját
-6542-parancsos korpuszán, a tipen 20df596a2):** A->D 93 sor, ebből `shell-code` 52 (a
-pre-round-3 sha-n 34 volt -- CYBERED szerint a növekedés részben csak ok-átsorolás, nem
-feltétlenül új téves megtagadás) és `dynamic-command` 40 (a pre-round-3 sha-n 144 volt --
-a round 3 F-1(a) `isSoleSubstitution` javítása már 104-et zárt, ez a maradék). Mindkettő
-NEM warn-only, elfogadott ismert hiányosság. Egy-egy LOW follow-up kártya nyitva
-osztályonként, assignee backend:
+**Megerősítés (CYBERSEC NO-GO 40947, független reprodukció, MikroB kiegészítés a 40927-hez,
+komment 27203, UGYANEBBEN a körben, új hatókör nélkül):** CYBERSEC saját 110 341 valós
+parancsos korpuszán (108 366 engedélyezett develop-en) mérte, hogy a visszavonás előtt mind a
+7 védett névre MEGEGYEZIK CYBERED leletével (D->A 18 cwd=none-nál, 0 a visszavonás után), és
+70/70 alakot (7 név x 2 negáló karakter, `!` ÉS `^` -- mindkettő ugyanúgy kiváltja a hibát
+bash-ben -- x 5 írás-művelet) ALLOW-ra fordít a round-3 tip, mind DENY develop-en és
+c53bc4fb-en. A2 mutáns (sanitizer = identitás, azaz ez a visszavonás) mind a 70-et visszafordítja
+DENY-ra -- CYBERSEC saját megerősítése, hogy a visszavonás a helyes javítás.
+
+**Döntés (MikroB 40927 item 5 + 27203 kiegészítés, elfogadott reziduális téves-megtagadás --
+CYBERSEC nagyobb korpuszának száma a mérvadó, 110 341 valós parancs, a visszavont sha-n):**
+A->D 1086 sor cwd=none-nál (1,00%), 1169 cwd=telepítési-gyökérnél (1,08%), D->A 0 mindkét
+helyen. Okok szerint cwd=none-nál: `shell-code` 647, `dynamic-command` 334,
+`egress-allowlist` 103, `plain` 2. (CYBERED saját, kisebb, 6542-parancsos korpusza ugyanezt
+az irányt mutatta más abszolút számokkal: `shell-code` 52, `dynamic-command` 40 -- a nagyobb
+minta számai mennek a döntésbe.) Mindhárom osztály NEM warn-only, elfogadott ismert
+hiányosság. Egy-egy LOW follow-up kártya nyitva a két nagy osztályra, assignee backend:
 - `2247b3f5` -- shell-code osztály izolálása
 - `ec81ee48` -- dynamic-command osztály izolálása
 
-**Ellenőrzés:** a 35 N-1 alak (7 név x 5 írás-művelet) mind mutáció-tesztelve
-(`src/__tests__/protected-pattern-word-quadratic.test.ts`, `it.each` 35 eset) -- a javítás
-(visszavonás) nélkül mind a 35 piros, a 2 reziduális (elfogadott) slice-teszt is piros, semmi
-más nem mozdul. A régi (round 3) "Python slice allow" teszt 3 állítása frissítve a visszavont
-viselkedésre (2 igaz, 1 hamis -- lásd a teszt saját megjegyzését `idx[-1:]`-ről).
+A `plain` (2 sor) és az `egress-allowlist` (103 sor, a round 3-ban már dokumentált Python
+slice reziduál) nem kap külön kártyát -- az előbbi túl kicsi, az utóbbi története már a
+fenti (round 3) bejegyzésben él.
 
-**Ki döntött:** MikroB (komment 40927, "a kihirdetett utolsó kör"). Backend implementálta,
-Cybered lelte és mérte (40922).
+**Döntés (CYBERSEC NO-GO 40947 L-1..L-5, MikroB 27203: egy közös LOW follow-up kártya, NEM ez
+a kör):** öt LOW lelet (a bare-wildcard őr a saját indoklásánál szélesebb kört enged; a F-3
+git-wrapper fix új téves megtagadást hoz `command -v git`-re; a wrapper-fék csak önálló
+opció-argumentum NÉLKÜLI wrapperekre zár; `ensureDbWriteGate`-nek nincs saját pinje, E1 mutáns
+túlél; és egy puszta folyamat-megjegyzés a REVIEW post-fix differenciáljáról) -- mind egyetlen
+kártyára bontva, assignee backend, LOW:
+- `167346e8` -- CYBERSEC 40947 L-1..L-5
 
-**Hivatkozás:** kártya 29206a91; CYBERED NO-GO 40922; QA FAIL 40915; MikroB döntés 40927;
-follow-up kártyák 2247b3f5, ec81ee48.
+**Döntés (DECISIONS.md merge a jelenlegi develop-fel, MikroB 27203):** a branch a
+`1433054f7` merge-base óta elavult (develop `b3fbe88fa`-ra lépett, `da11fbb3` landolt);
+a DECISIONS.md-n kívül más fájlban nincs átfedés. A merge-konfliktust a
+`decisions-append-union.sh` unió-eljárása oldja (mindkét oldal puszta tail-append).
+
+**Ellenőrzés:** a 70 N-1 alak (7 név x 2 negáló karakter x 5 írás-művelet) mind
+mutáció-tesztelve (`src/__tests__/protected-pattern-word-quadratic.test.ts`, `it.each` 70
+eset) -- a javítás (visszavonás) nélkül mind a 70 piros, a 2 reziduális (elfogadott)
+slice-teszt is piros, semmi más nem mozdul. A régi (round 3) "Python slice allow" teszt 3
+állítása frissítve a visszavont viselkedésre (2 igaz, 1 hamis -- lásd a teszt saját
+megjegyzését `idx[-1:]`-ről).
+
+**Ki döntött:** MikroB (kommentek 40927, 27203, "a kihirdetett utolsó kör" + kiegészítés).
+Backend implementálta. Cybered lelte és mérte (40922); Cybersec függetlenül reprodukálta,
+kiterjesztette (`^` negáció, 20-fájlos üteg, nagyobb korpusz) és megerősítette (40947).
+
+**Hivatkozás:** kártya 29206a91; CYBERED NO-GO 40922; CYBERSEC NO-GO 40947; QA FAIL 40915;
+MikroB döntések 40927, 27203; follow-up kártyák 2247b3f5, ec81ee48, 167346e8.
