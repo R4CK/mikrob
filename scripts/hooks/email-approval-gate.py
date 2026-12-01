@@ -174,11 +174,19 @@ _EMAIL_SERVER_RE = re.compile(r"__[a-z0-9_-]*(?:gmail|resend)[a-z0-9_-]*__", re.
 # a deny-list inside an allow-list, so a FUTURE unenumerated synonym is still a residual risk
 # (the durable fix the card points at is an explicit full-name allowlist, left as a separate,
 # larger change).
+#
+# Card f3ecb2a7 (Cybersec GO LOW on bb562959 @7f7ff1243, comment 28430, L1, same twin finding as
+# the copy-gate's own fix above): `[A-Za-z0-9]*[-_]?` let the prefix end on an ordinary LETTER
+# right before the verb, so the verb match was a substring search, not a token match --
+# target_x/forget_x read as safe via the embedded "get". Fixed the same way: the prefix, if
+# consumed at all, must end in a digit or a separator -- the shape every real vendor prefix in
+# this file's own tests already has (v2_, work-), while an English word whose tail merely spells
+# a verb never does.
 _EMAIL_SAFE_TOOL_RE = re.compile(
     r"^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond"
-    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))[A-Za-z0-9]*[-_]?(?:search|get|list|read|draft)[-_]"
+    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))(?:[A-Za-z0-9]*[0-9_-])?(?:search|get|list|read|draft)[-_]"
     r"|^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond"
-    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))[A-Za-z0-9]*[-_]?(?:create|update)[-_]draft$",
+    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))(?:[A-Za-z0-9]*[0-9_-])?(?:create|update)[-_]draft$",
     re.I,
 )
 

@@ -585,6 +585,15 @@ def test_fork_mcp_send_classification():
     r = gate(store, "mcp__google_workspace__send_gmail_message", {"to": "ugyfel@example.invalid", "body": LETTER})
     check("F-M1: off-brand mcp__google_workspace__send_gmail_message is in scope and denied", r.returncode == 2, r.stderr)
 
+    # Card f3ecb2a7 (Cybersec GO LOW on bb562959, comment 28430, L1): this gate reuses
+    # outgoing-copy-gate.py's _EMAIL_SAFE_TOOL_RE directly, so the same substring-vs-token fix
+    # must close the same bypass here too -- a credential in a "target_x"/"forget_x" call used
+    # to exit 0 (out of scope) instead of being checked.
+    r = gate(store, "mcp__gmail__target_x", {"to": "ugyfel@example.invalid", "body": LETTER})
+    check("L1: mcp__gmail__target_x (verb embedded in a word) is in scope and denied", r.returncode == 2, r.stderr)
+    r = gate(store, "mcp__gmail__forget_x", {"to": "ugyfel@example.invalid", "body": LETTER})
+    check("L1: mcp__gmail__forget_x (verb embedded in a word) is in scope and denied", r.returncode == 2, r.stderr)
+
 
 if __name__ == "__main__":
     os.environ.pop("CREDENTIAL_GATE_STORE", None)

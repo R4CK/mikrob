@@ -49,9 +49,18 @@ import {
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DEAD_LAND_SELFTEST_ENV as DEAD_SELFTEST_ENV } from './setup/isolate-land-selftest-state.js'
+import { loadQuarantineEntries, runQuarantined, AlwaysFatalSelftestError } from '../selftest-quarantine.js'
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..')
 const STORE = join(REPO_ROOT, 'store')
+
+// Card 1ce518d9: a selftest named here is still run and its failure is still printed below, but
+// does not fail THIS suite -- so a known slow/flaky one cannot block every land behind it the way
+// wsl-cleanup did (card a1c38d36). Loading throws on a malformed file (missing card/owner/expiry,
+// a 4th entry, a bad date range, a non-hex card id, a duplicate selftest name, an added_at/expiry
+// that out-runs the real clock) -- see src/selftest-quarantine.ts -- so a bad entry fails the
+// suite loudly instead of silently either blocking or silently not-blocking.
+const QUARANTINE_ENTRIES = loadQuarantineEntries(join(STORE, 'selftest-quarantine.json'))
 
 // Card 1634bf55 (backend report msg 23386 + MikroB comment 37609; CYBERED NO-GO 37616
 // F-3: a locally-redefined copy here could drift from the global one and nobody would
@@ -187,7 +196,9 @@ function runGuardedSelftest(repoRoot: string, runner: string, file: string, args
       .map((line) => line.slice(3).trim())
       .map((path) => `--- diff head for ${path} ---\n${diffHead(repoRoot, path)}`)
       .join('\n')
-    throw new Error(
+    // CYBERSEC NO-GO 39413 F-3: AlwaysFatalSelftestError, not a plain Error -- this guard must
+    // never be swallowed by quarantine (card 1ce518d9), even for an actively-quarantined selftest.
+    throw new AlwaysFatalSelftestError(
       `${file} left the shared tracked tree dirty (card 99a4a2d4): ${dirtied.join(', ')}. ` +
         `A selftest may read the shared tree freely, but must not modify or delete a tracked ` +
         `file in it -- write to a disposable copy/mktemp sandbox instead.\n${diffs}`,
@@ -449,6 +460,18 @@ describe('every store/*.selftest.{sh,py} actually runs (cards 711a7e57, 2003e04b
     }
   })
 
+  it('every quarantine entry names a real, currently-discovered selftest (card 1ce518d9)', () => {
+    // Same shape as the mode-selftest/exclusion existence controls above: a typo'd or stale
+    // `selftest` name in the quarantine file would silently quarantine nothing, while reading as
+    // a live decision that something is shielded.
+    const names = ALL.map((s) => s.name)
+    for (const e of QUARANTINE_ENTRIES) {
+      expect(names, `quarantine entry "${e.selftest}" (card ${e.card}) does not match any discovered selftest`).toContain(
+        e.selftest,
+      )
+    }
+  })
+
   // PORT OWNERSHIP ACROSS SELFTESTS (card 0ebeff55's own consequence, found 2026-09-11).
   //
   // Wiring the never-run selftests into this file made two of them RUN TOGETHER for the first
@@ -503,7 +526,19 @@ describe('every store/*.selftest.{sh,py} actually runs (cards 711a7e57, 2003e04b
       // around the SAME execFileSync this test needs to make anyway -- no separate invocation, so a
       // selftest that leaves tracked files dirty cannot slip through in the gap. It throws on its
       // own if the tree came out dirty; this is the ONLY place that decides pass/fail for that part.
-      const out = runGuardedSelftest(REPO_ROOT, script.runner, script.file, script.args)
+      // Card 1ce518d9, narrowed per CYBERSEC NO-GO 39413 F-3: runQuarantined only ever swallows
+      // the selftest's OWN exec failure (quarantine, active entry only -- an expired one throws
+      // exactly as before, which is what makes it "block again automatically"). The dirty-tree
+      // guard (AlwaysFatalSelftestError above) and the OK_SHAPES check below are never swallowed,
+      // quarantined or not.
+      const out = runQuarantined(
+        script.name,
+        QUARANTINE_ENTRIES,
+        new Date(),
+        () => runGuardedSelftest(REPO_ROOT, script.runner, script.file, script.args),
+        (message) => console.warn(message),
+      )
+      if (out === undefined) return // swallowed: an actively-quarantined selftest's own failure
       const matched = OK_SHAPES.some((re) => re.test(out))
       expect(
         matched,

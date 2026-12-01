@@ -148,6 +148,7 @@ import { tryHandleVaultSshKeys } from './web/routes/vault-ssh-keys.js'
 import { tryHandleFreellmKeys } from './web/routes/freellm-keys.js'
 import { tryHandleFreellmStatus } from './web/routes/freellm-status.js'
 import { tryHandleLocalLlm } from './web/routes/local-llm.js'
+import { tryHandleGameMode } from './web/routes/game-mode.js'
 import { tryHandleIntegratedRepos } from './web/routes/integrated-repos.js'
 import type { RouteContext } from './web/routes/types.js'
 import { isMalformedBodyError } from './web/malformed-body.js'
@@ -351,6 +352,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleFreellmStatus(routeCtx)) return
       if (await tryHandleVaultSsh(routeCtx)) return
       if (await tryHandleLocalLlm(routeCtx)) return
+      if (await tryHandleGameMode(routeCtx)) return
       if (await tryHandleIntegratedRepos(routeCtx)) return
       if (await tryHandleAuditLog(routeCtx)) return
       if (await tryHandleFleetQ(routeCtx)) return

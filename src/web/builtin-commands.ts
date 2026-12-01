@@ -49,6 +49,7 @@ import { registerModelWriteCommands, readModelChoices as readChoiceList, readHol
 import { contextClear } from './session-control.js'
 import { pullFleetBrake } from './routes/fleet-freeze.js'
 import { readFleetFreeze, REASON_MAX as FLEET_REASON_MAX } from './fleet-freeze.js'
+import { setGameMode } from '../game-mode.js'
 
 function clip(s: string, n: number): string {
   const one = s.replace(/\s+/g, ' ').trim()
@@ -850,6 +851,27 @@ export function registerBuiltinCommands(): void {
       const st = readFleetFreeze()
       if (!st) return reply(ctx, 'A flotta nincs fagyasztva.')
       return reply(ctx, `A flotta ${st.mode === 'stop' ? 'leállítva' : 'fagyasztva'} (${st.by}): ${st.reason}\n${UNFREEZE_HOW}`)
+    },
+  })
+
+  // Card 77f70f8f (Peti Telegram 14912/14914): one-command GPU free/restore for gaming, owner-only
+  // (same as every command here -- dispatchForChat's own ownerId check, no extra gate needed). The
+  // actual transition is shared with the dashboard button via src/game-mode.ts -- one behavior, not
+  // two drifting implementations. Hyphenated names are not valid command names (commands.ts's
+  // NAME_RE), hence "gpufree"/"gpuback" rather than the card text's illustrative "/gpu-free".
+  registerCommand({
+    name: 'gpufree', kind: 'write', usage: '/gpufree [<indok>]',
+    description: 'Jatek mod BE: GPU felszabaditas (helyi LLM ki, modellek lepakolva, Ollama + orzo leallitva)',
+    run: async (ctx, args) => {
+      const result = await setGameMode('on', 'telegram-owner', args.join(' ').trim())
+      return reply(ctx, result.message)
+    },
+  })
+  registerCommand({
+    name: 'gpuback', kind: 'write', description: 'Jatek mod KI: GPU visszaallitas (Ollama + orzo-timer inditva, helyi LLM visszaallitva)',
+    run: async ctx => {
+      const result = await setGameMode('off', 'telegram-owner')
+      return reply(ctx, result.message)
     },
   })
 

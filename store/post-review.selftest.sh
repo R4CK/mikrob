@@ -456,10 +456,14 @@ git -C "$CKPT_WT_DEFAULT_REAL" commit -q --allow-empty -m "default head"
 echo def_only_file > "$CKPT_WT_DEFAULT_REAL/def.txt"
 git -C "$CKPT_WT_DEFAULT_REAL" add def.txt
 
+# card f3dc1e58 LOW-2 (CYBERED NO-GO 40327): agent-checkpoint.sh now refuses any path whose
+# git-dir equals its git-common-dir (the shared clone itself, a subdirectory of it, or any
+# standalone repo) -- only a genuine LINKED worktree passes. A plain `git init` here would be
+# refused (exit 3) exactly like that, and the checkpoint call would silently no-op (non-fatal
+# by design), leaving no ref to find below. Use a real `git worktree add` off the default repo
+# instead, matching what agent-worktree-marveen.sh actually hands production code.
 CKPT_WT_CARD_REAL="$WORK/ckpt-real-card"
-git init -q "$CKPT_WT_CARD_REAL"
-git -C "$CKPT_WT_CARD_REAL" config user.email t@t
-git -C "$CKPT_WT_CARD_REAL" config user.name t
+git -C "$CKPT_WT_DEFAULT_REAL" worktree add -q -b ckpt-real-card-branch "$CKPT_WT_CARD_REAL" >/dev/null
 git -C "$CKPT_WT_CARD_REAL" commit -q --allow-empty -m "card head"
 echo card_only_file > "$CKPT_WT_CARD_REAL/card.txt"
 CKPT_HEAD_CARD_REAL="$(git -C "$CKPT_WT_CARD_REAL" rev-parse HEAD)"

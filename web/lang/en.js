@@ -2258,4 +2258,21 @@ window._i18n.en = {
   'gromzo.err.identity_reset_stalled': 'The security reset of your account is stuck, so no code can be issued right now. Contact your administrator.',
   'gromzo.err.team_lapsed': 'Your subscription has lapsed, so no code can be issued right now.',
   'gromzo.err.generic': 'Could not request a code ({code}). Try again later.',
+  // Game mode GPU-free toggle (card b0c42cb2, pair-BE 77f70f8f): global widget, visible on
+  // every page -- see web/app-game-mode.js.
+  'gameMode.state.on': 'Game mode: ON',
+  'gameMode.state.off': 'Game mode: OFF',
+  'gameMode.hint.off': 'Stops the local LLM and frees the GPU for gaming.',
+  'gameMode.hint.on': 'Restarts the local LLM and reloads its models.',
+  'gameMode.sub.vram': 'VRAM {vram}',
+  'gameMode.sub.ollama_up': 'Ollama up',
+  'gameMode.sub.ollama_down': 'Ollama down',
+  'gameMode.sub.models': '{n} model(s) loaded',
+  'gameMode.aria.on': 'Turn game mode off (restart the local LLM)',
+  'gameMode.aria.off': 'Turn game mode on (free the GPU)',
+  'gameMode.toast.on': 'Game mode on: GPU freed.',
+  'gameMode.toast.off': 'Game mode off: local LLM restarting.',
+  'gameMode.toast.partial_fail': 'Some steps failed, see the error below.',
+  'gameMode.toast.forbidden': 'Only the owner (signed in with a browser login) can do this.',
+  'gameMode.toast.network_error': 'Could not reach the server, try again.',
 }

@@ -228,7 +228,7 @@ UPDATE_PIDFILE_TMP="$UPDATE_PIDFILE.$$.tmp"
 # still holds its placeholder lock. Clean up only the tmp file if it
 # leaked; leave the dashboard's pidfile alone so the lock does not
 # disappear on a write error.
-trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE_TMP"' EXIT
+trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE_TMP"; touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-end" 2>/dev/null || true' EXIT
 # Wall-clock epoch in ms for the pidfile's second line. date +%s%3N is
 # GNU-only: on BSD (macOS) %3N is no conversion at all, and uutils
 # coreutils (the Rust date, 0.8.0) ignores the width and prints the full
@@ -256,7 +256,7 @@ mv "$UPDATE_PIDFILE_TMP" "$UPDATE_PIDFILE"
 # Only after mv succeeds do we own the lock; extend the trap to remove
 # the final pidfile too. Until this point a mv failure left the
 # dashboard's placeholder intact for its normal age-based recovery.
-trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"' EXIT
+trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"; touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-end" 2>/dev/null || true' EXIT
 
 # Tee the full run into store/update.log so failures are inspectable
 # after the fact. The dashboard launches this script detached with
@@ -415,6 +415,17 @@ if [ "$POST_MERGE_MODE" != "1" ]; then
   RESULT_PHASE="checkpoint"
   "$INSTALL_DIR/recovery-prev-version.sh" checkpoint "pre-update auto"
 fi
+
+# Card ddea2bb5: arm the node_modules write-detector's sanction window HERE, after preflight
+# (version/rollback-distance checks above, the mandatory checkpoint just above) has already
+# decided this run will proceed -- not at the top of the script (CYBERSEC/CYBERED finding on
+# the earlier version of this line: arming unconditionally at the very top left an open window
+# on every invocation, including one that refuses before doing anything). The matching END
+# touch lives in every EXIT trap below (scripts/node-modules-integrity-guard.sh treats an
+# unterminated START as stale after SANCTION_WINDOW_SEC and alerts instead of sanctioning, so a
+# crash between here and the first EXIT trap assignment at worst opens a bounded, self-closing
+# window, never a silent permanent one). Never fails the run (best-effort touch only).
+touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-start" 2>/dev/null || true
 
 # Guard 2: refuse to run with a dirty tracked working tree.
 # Untracked files (CLAUDE.md.backup-*, SOUL.md mid-edit, agent-generated
@@ -2113,10 +2124,10 @@ if [ -d "$MARKETPLACE_PLUGIN_DIR" ]; then
       fi
     fi
     SLACK_REF_TMP="$(mktemp "${SLACK_REF_FILE}.XXXXXX")"
-    trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP" "$SLACK_REF_TMP"' EXIT
+    trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP" "$SLACK_REF_TMP"; touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-end" 2>/dev/null || true' EXIT
     echo "$CURRENT_REF" > "$SLACK_REF_TMP"
     mv "$SLACK_REF_TMP" "$SLACK_REF_FILE"
-    trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"' EXIT
+    trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"; touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-end" 2>/dev/null || true' EXIT
   fi
 fi
 
