@@ -93,6 +93,24 @@ exit 0
 '''
 
 
+# CYBERSEC NO-GO 40858 F-1: every test below that calls self.gate() goes through the REAL CLI
+# entrypoint (a separate `python3 ... gate` subprocess), which resolves _open_trusted's
+# switch_path from lib.EGRESS_LOCK_SWITCH_PATH with no override -- there is no in-process seam
+# to patch here (a CLI flag or env var controllable by the same party who'd otherwise set an env
+# var would reopen exactly the B-2 hole this module closed). Once Peti's real apply creates that
+# switch file, this fixture's allowlist (owned by this test's own uid, never root) starts failing
+# the trust check and these tests go red for a reason that has nothing to do with a regression.
+# Honest fix per Fix-Direction (4): skip them while the real switch is present, with the reason
+# stated; the three branches (absent, present+root-owned, present+non-root) each keep a dedicated
+# IN-PROCESS test elsewhere in this class that calls lib._open_trusted directly with its own
+# switch_path override, immune to this skip.
+_REAL_SWITCH_PRESENT = os.path.lexists(lib.EGRESS_LOCK_SWITCH_PATH)
+_SKIP_REASON = (
+    f'real egress-lock switch present at {lib.EGRESS_LOCK_SWITCH_PATH} -- the real CLI `gate` '
+    'entrypoint cannot be seamed without an env var, which B-2 forbids'
+)
+
+
 class Gate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -112,6 +130,7 @@ class Gate(unittest.TestCase):
         return subprocess.run([sys.executable, os.path.join(YT, 'yt_ingest_lib.py'), 'gate', url,
                                allow or self.allow], capture_output=True, text=True, env=full_env)
 
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_accepts_the_url_shapes(self):
         for url in (f'https://www.youtube.com/watch?v={VID}&t=30s', f'https://youtu.be/{VID}?si=x',
                     f'https://m.youtube.com/shorts/{VID}', f'http://youtube.com/embed/{VID}',
@@ -119,6 +138,7 @@ class Gate(unittest.TestCase):
             r = self.gate(url)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, VID), url)
 
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_rejects_and_echoes_nothing(self):
         bad = ['https://example.com/watch?v=' + VID,            # allowlisted but not YouTube
                'https://youtube.com.evil.test/watch?v=' + VID,
@@ -139,6 +159,7 @@ class Gate(unittest.TestCase):
             self.assertNotIn('evil', r.stderr)
             self.assertNotIn(VID, r.stderr)
 
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_host_must_be_in_the_allowlist_file(self):
         only = os.path.join(self.tmp, 'only.json')
         with open(only, 'w') as f:
@@ -161,12 +182,24 @@ class Gate(unittest.TestCase):
     # expose) instead of going through the CLI with an env override -- this is the SAME function
     # gate() calls internally, just invoked in-process so the test can point it at a fixture
     # switch path without needing real root or a real /etc/marveen file.
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_allowlist_trust_check_switch_absent_is_a_noop(self):
         switch = os.path.join(self.tmp, 'switch-does-not-exist')
         r = self.gate(f'https://www.youtube.com/watch?v={VID}',
                       env={'EGRESS_LOCK_SWITCH_PATH': switch})
         self.assertEqual(r.returncode, 0)
 
+    # In-process counterpart, immune to the skip above (CYBERSEC NO-GO 40858, Fix-Direction 4):
+    # proves the "switch absent" branch directly through the same function gate() calls
+    # internally, so this branch stays covered even while the real switch exists on this host.
+    def test_allowlist_trust_check_open_when_switch_absent_in_process(self):
+        switch = os.path.join(self.tmp, 'switch-does-not-exist')
+        kind, fobj = lib._open_trusted(self.allow, switch_path=switch)
+        self.assertEqual(kind, 'open')
+        self.assertIsNotNone(fobj)
+        fobj.close()
+
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_env_var_has_no_effect_on_the_real_cli_path(self):
         """CYBERED NO-GO 40728 B-2: pointing the env var at a switch file that DOES exist (i.e.
         trying to force the lock into the 'active' state from the agent's own environment) must
@@ -213,6 +246,55 @@ class Gate(unittest.TestCase):
         self.assertIsNotNone(fobj)
         fobj.close()
 
+    def test_call_shape_pin_open_once_fstat_and_fdopen_the_same_fd(self):
+        """F-R3-1 / N-1 (cybersec2 GO 40765, cybered GO 40752): a real race needs a uid-0 target,
+        which no test on this host can create, so the trusted branch above can only be exercised
+        with os.fstat mocked (same as the positive control above) -- it can never be driven
+        through a real race here either. The achievable pin: assert os.fstat and os.fdopen both
+        receive the EXACT fd os.open returned, and os.lstat is never called with `path` -- the
+        round-2 regression this guards against did os.lstat(path) as a separate check, then
+        opened the path again by path for the actual read."""
+        switch = os.path.join(self.tmp, 'switch')
+        open(switch, 'w').close()
+        real_lstat = os.lstat
+        seen_lstat_paths = []
+
+        def tracking_lstat(p, *a, **kw):
+            seen_lstat_paths.append(p)
+            return real_lstat(p, *a, **kw)
+
+        # Gather the real stat shape BEFORE patching os.open/os.fstat -- both are about to become
+        # mocks, so this has to happen first, not inside the patched block (unlike the simpler
+        # positive control above, which only patches os.fstat).
+        real_fd = os.open(self.allow, os.O_RDONLY)
+        real = os.fstat(real_fd)
+        os.close(real_fd)
+        trusted_stat = os.stat_result(
+            (0o100644, real.st_ino, real.st_dev, real.st_nlink,
+             0, real.st_gid, real.st_size, real.st_atime, real.st_mtime, real.st_ctime))
+
+        FAKE_FD = 999
+        with unittest.mock.patch('os.open') as fake_open, \
+             unittest.mock.patch('os.fstat') as fake_fstat, \
+             unittest.mock.patch('os.fdopen') as fake_fdopen, \
+             unittest.mock.patch('os.lstat', side_effect=tracking_lstat):
+            fake_open.return_value = FAKE_FD
+            fake_fstat.return_value = trusted_stat
+            fake_fdopen.return_value = unittest.mock.sentinel.trusted_file
+
+            kind, fobj = lib._open_trusted(self.allow, switch_path=switch)
+
+        self.assertEqual(kind, 'trusted')
+        self.assertIs(fobj, unittest.mock.sentinel.trusted_file)
+        fake_open.assert_called_once()
+        self.assertEqual(fake_open.call_args[0][0], self.allow)
+        self.assertTrue(fake_open.call_args[0][1] & os.O_NOFOLLOW)
+        fake_fstat.assert_called_once_with(FAKE_FD)
+        fake_fdopen.assert_called_once()
+        self.assertEqual(fake_fdopen.call_args[0][0], FAKE_FD)
+        self.assertNotIn(self.allow, seen_lstat_paths)
+
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_binary_egress_key_is_the_switch(self):
         off = os.path.join(self.tmp, 'off.json')
         with open(off, 'w') as f:
@@ -374,6 +456,11 @@ class FakeRun(unittest.TestCase):
                            capture_output=True, text=True, env=env, timeout=120)
         return r, out, tmpd
 
+    # CYBERSEC NO-GO 40858 F-1 (same real-CLI coupling as the Gate class tests above, found
+    # separately because this class is itself gated by SANDBOX_OK and so was not counted in
+    # cybersec2's original 8-of-22 measurement on a host without bwrap/ffmpeg): run_ingest's
+    # allowlist fixture is never root-owned, so once the real switch exists these go red too.
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_full_run_boundary(self):
         r, out, tmpd = self.run_ingest()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -394,6 +481,7 @@ class FakeRun(unittest.TestCase):
         self.assertIn('store=absent', probe)
         self.assertIn('tok=absent', probe)
 
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_default_run_stays_out_of_agents(self):
         # 10: a fake-yt-dlp run with neither --out nor YT_INGEST_OUT_BASE.
         r, out, _ = self.run_ingest(extra=('--subs-only',), default_out=True)
@@ -409,6 +497,7 @@ class FakeRun(unittest.TestCase):
             self.skipTest('no ~/marveen/store on this host')
         self.assertTrue(os.path.exists(self.store))
 
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_failure_after_video_still_cleans_temp(self):
         r, out, tmpd = self.run_ingest(failvideo=1)
         self.assertNotEqual(r.returncode, 0)
@@ -417,6 +506,7 @@ class FakeRun(unittest.TestCase):
 
     @unittest.skipUnless(os.path.isfile(SAFETY),
                          'dist/prompt-safety.js not built')
+    @unittest.skipUnless(not _REAL_SWITCH_PRESENT, _SKIP_REASON)
     def test_read_wraps_and_scrubs(self):
         r, out, _ = self.run_ingest(extra=('--subs-only',))
         self.assertEqual(r.returncode, 0, r.stderr)

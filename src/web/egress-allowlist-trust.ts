@@ -12,6 +12,30 @@ import { lstatSync, openSync, fstatSync, closeSync, readFileSync, constants as f
 // applies.
 export const DEFAULT_EGRESS_LOCK_SWITCH_PATH = '/etc/marveen/egress-lock-enabled'
 
+// CYBERSEC NO-GO 40858 F-1: 30 vitest tests across 3 unrelated files (egress-allowlist-selfedit,
+// quarantine-allowlist-render, prompt-injection-defense) plus 1 wiring test call these readers
+// with NO switchPath argument, so once Peti's real apply creates the switch file, every one of
+// their non-root fixtures starts failing the trust check and the suites go red -- not a
+// regression, just coupling nobody closed. This mutable, IN-PROCESS-ONLY override is what the
+// global setupFile (src/__tests__/setup/egress-lock-switch-seam.ts) points at a scratch path, so
+// every caller that omits switchPath gets a harmless default regardless of the real host state.
+// NOT process.env (B-2, CYBERED NO-GO 40728/40752, CYBERSEC NO-GO 40641/40648/40858): nothing in
+// production code ever calls the setter -- only test setup does.
+//
+// The override state itself lives in a separate, dependency-free module (not here, not in
+// egress-gate.mjs) -- see egress-lock-switch-seam-state.mjs's own header for the module-caching
+// bug that forced that split: a setupFile importing THIS file directly (to call a locally-defined
+// setter) caches it with the real node:fs before egress-allowlist-os-lock-trust.test.ts's own
+// vi.mock('node:fs', ...) can intercept it.
+// @ts-expect-error -- plain .mjs state module, no types
+import { getEgressLockSwitchPathOverrideForTests, __setDefaultEgressLockSwitchPathForTests } from '../../scripts/hooks/egress-lock-switch-seam-state.mjs'
+
+export function getDefaultEgressLockSwitchPath(): string {
+  return (getEgressLockSwitchPathOverrideForTests() as string | undefined) ?? DEFAULT_EGRESS_LOCK_SWITCH_PATH
+}
+
+export { __setDefaultEgressLockSwitchPathForTests }
+
 // Round 3 (MikroB verdict 40729, CYBERED NO-GO 40728):
 //
 // B-1 (HIGH): the round-2 version here did lstatSync(path) for the check, and every caller then
@@ -96,7 +120,7 @@ function openTrustedFd(path: string, kind: 'file' | 'dir', switchPath: string): 
 export function checkAllowlistTrust(
   path: string,
   kind: 'file' | 'dir',
-  switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH,
+  switchPath: string = getDefaultEgressLockSwitchPath(),
 ): AllowlistTrustResult {
   if (!switchPresent(switchPath)) return { trusted: true }
   const opened = openTrustedFd(path, kind, switchPath)
@@ -114,7 +138,7 @@ export type TrustedRead = { trusted: true; content: string | null } | { trusted:
  *  wrong-owner file -- it is not treated as "legitimately absent". */
 export function readTrustedAllowlistFile(
   path: string,
-  switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH,
+  switchPath: string = getDefaultEgressLockSwitchPath(),
 ): TrustedRead {
   if (!switchPresent(switchPath)) {
     try {

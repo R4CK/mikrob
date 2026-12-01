@@ -13,45 +13,25 @@
 # "Local-first" therefore lived on exactly one of the fleet's two dispatch paths.
 #
 # What this does, IN ORDER, and every step fails toward "pick the card up anyway":
-#   0. INSTALLED GATE (Peti Telegram 8928, 2026-09-19): "ha nincs telepitve local-llm akkor ez az ag
-#      el se induljon" -- local-llm-installed.sh, a network-free ollama-binary + configured-model
-#      check. NOT installed -> the whole branch (steps 1-4) is skipped, one log line, straight to
-#      step 5, exactly like LOCAL_FIRST_DRAFT=off. This is a DIFFERENT state from "installed but not
-#      running" (step 2's health check) -- a host that never ran first-run-llm.sh should never pay a
-#      classify pipeline's timeout budget discovering that on its own.
-#   1. LOCAL_FIRST_DRAFT flag (env var, or store/local-first-draft.json {"enabled":false}). Default ON;
-#      the flag's ABSENCE means ON. OFF skips straight to step 5 -- the pre-3906d77b self-advance
-#      behaviour: PUT in_progress, no draft attempt, exactly like the flag never existed.
-#   2. Ollama health check FIRST (plan-grilling point 3): `local-llm.sh --health`, the SAME check
-#      local-llm.sh's own --mode health already performs -- not reinvented. Down -> one log line,
-#      skip straight to step 5. This is a genuinely measured failure mode: Ollama did not survive the
-#      2026-09-18 07:21 WSL restart and stayed down until 08:22 (MikroB, comment 5355) -- without a
-#      fast explicit check here, every leaf attempt inside offload-dispatch.sh would instead spend its
-#      own internal timeout budget discovering the same thing, one leaf at a time.
-#   3. card-build-route.sh <cardId>, with CARD_BUILD_ROUTE_DISPATCHER=self-advance exported so the log
-#      (and card-build-route-24h-measure.sh's dispatcher breakdown) can tell this call apart from the
-#      heartbeat's own orchestrator-dispatch calls -- the actual measurement gap this card was opened to close.
-#   4. offload-dispatch.sh <cardId> <agent> -- called REGARDLESS of VERDICT (card 2be7e3e5, Peti
-#      Telegram 11175: "minden feladat menjen oda a kello kontextussal eloszor"). Before this card, a
-#      non-LOCAL verdict skipped the call entirely, so the categorical-online leaves never reached
-#      offload-dispatch.sh's own advisory-draft path (card ee43a6ac, already handles rc=9 by drafting
-#      anyway and marking it "KOTELEZO A TELJES, FUGGETLEN ONLINE FELULVIZSGALAT") -- measured via
-#      card-build-route.log: the large majority of verdicts are deterministic ONLINE, so the local
-#      model got almost nothing through this entry point. VERDICT now only feeds the measurement log
-#      (card-build-route-24h-measure.sh), not whether a draft is attempted; offload-dispatch.sh's own
-#      per-leaf classification (inside local-llm-rag.sh) decides LOCAL-draft vs advisory-draft vs
-#      nothing, same as it already does for the offload-batch-run.sh sweep. That script already
-#      resolves the card's open leaves, posts its own draft comment, and nudges the owner -- nothing
-#      here duplicates that.
-#   4b. CARD-WORKTREE (card cd3e577b, F1 of the b8ac0ef1 "software factory" phase), independent of
-#      steps 0-4 above (local-llm) -- gated by its OWN flag, MARVEEN_CARD_WORKTREE, default OFF
+#   0-4. RETIRED (card e41f45ee, Peti Telegram 15014, 2026-12-01: "Az 1-2-3 javítás mehet azonnal, a
+#      4-5 kivezetés is"). Self-audit 1e1ba781 round 3 measured this call site's contribution to the
+#      card-build-route.sh router (0 LOCAL of 65 verdicts even with the GPU free, 1 LOCAL / 1,456
+#      ONLINE in the router's whole log) and to the per-card draft loop (1 of 70 drafts accepted
+#      outright, 57 rejected) -- not worth the maintenance cost. The INSTALLED gate, LOCAL_FIRST_DRAFT
+#      flag, Ollama health check, card-build-route.sh classify call and offload-dispatch.sh draft call
+#      that used to live here (history: `git log -p` on this file before this commit) are gone, not
+#      disabled behind a flag -- Peti's approval covers the removal itself, not just turning it off.
+#      local-llm.sh and the morning-brief/tg-draft uses (docs/rules/reggeli-napindito.md) are
+#      untouched: they call local-llm.sh directly and never went through this file.
+#   4b. CARD-WORKTREE (card cd3e577b, F1 of the b8ac0ef1 "software factory" phase), unrelated to the
+#      retired local-llm steps above -- gated by its OWN flag, MARVEEN_CARD_WORKTREE, default OFF
 #      (plan-grilling change 4: "kapcsolo OFF -> a mai ut"). ON means: if this card looks like a
 #      marveen-repo card (see SCOPING below), create/top up a PER-CARD worktree+branch
 #      (card/<cardId>, via agent-worktree-marveen.sh --card) instead of leaving the agent to keep
 #      committing this card's work onto its own shared agent/<agent>/work branch -- the structural
 #      fix for the class measured three times on 2026-10-11 (1cdac111 riding along inside
 #      c40385b1's landing, watched-repos.json inside e25a549a's, and 21abfe0b's two commits inside
-#      9835e4ff's). Best-effort and NEVER blocks the pickup, same contract as steps 0-4.
+#      9835e4ff's). Best-effort and NEVER blocks the pickup, same contract as every step here.
 #
 #      SCOPING (a judgment call, stated here rather than left implicit): self-advance-pickup.sh is
 #      called for EVERY card any agent picks up, marveen-repo infra cards and ordinary mopsion
@@ -79,7 +59,7 @@
 #      branch above -- drafting is advisory, pickup is not, and so is the card-worktree step.
 #
 # Usage: self-advance-pickup.sh <agent> <cardId>
-# Exit 0 on a successful pickup (steps 1-4 are all best-effort and never change the exit code).
+# Exit 0 on a successful pickup (step 4b is best-effort and never changes the exit code).
 # Exit 1 only if step 5 itself fails (no token, or the API call did not return 200) -- the one failure
 # the caller actually needs to react to, since nothing else in this script blocks the pickup.
 # Exit 2 on bad usage.
@@ -89,14 +69,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LLM="${SELF_ADVANCE_PICKUP_LLM:-$HERE/local-llm.sh}"
-ROUTE="${SELF_ADVANCE_PICKUP_ROUTE:-$HERE/card-build-route.sh}"
-OFFLOAD="${SELF_ADVANCE_PICKUP_OFFLOAD:-$HERE/offload-dispatch.sh}"
-INSTALLED="${SELF_ADVANCE_PICKUP_INSTALLED:-$HERE/local-llm-installed.sh}"
 API="${SELF_ADVANCE_PICKUP_API:-http://localhost:3420}"
 TOKEN_FILE="${SELF_ADVANCE_PICKUP_TOKEN_FILE:-$HERE/.dashboard-token}"
-FLAG_FILE="${SELF_ADVANCE_PICKUP_FLAG_FILE:-$HERE/local-first-draft.json}"
-LOG="${SELF_ADVANCE_PICKUP_LOG:-$HERE/card-build-route.log}"
 # Card cd3e577b (F1), step 4b.
 MARVEEN_WORKTREE_SCRIPT="${SELF_ADVANCE_PICKUP_WORKTREE_SCRIPT:-$HERE/agent-worktree-marveen.sh}"
 MARVEEN_MAIN="${MARVEEN_MAIN:-/home/neon/marveen}"
@@ -115,57 +89,9 @@ if ! printf '%s' "$CARD_ID" | grep -Eq '^[0-9a-f]{6,40}$'; then
   exit 2
 fi
 
-# EVIDENCE THAT THIS RAN, on the SAME log card-build-route.sh writes to, so a reader piecing together
-# "why did/didn't card X get a draft" has one file to look at, not two. A SKIP line here (flag off,
-# Ollama down) is deliberately shaped like a card-build-route.sh verdict line -- same field count, same
-# tab layout -- so card-build-route-24h-measure.sh's capacity-reason regex can recognise it later if a
-# future measurement wants to (it does not need to today; these two reasons never reach that script
-# today because they short-circuit before card-build-route.sh would have logged anything at all).
-log_skip() { # $1 = reason
-  printf '%s\t%s\tONLINE\t%s\tcalls=0\tchars=0\tdispatcher=self-advance\n' \
-    "$(date '+%Y-%m-%d %H:%M:%S')" "$CARD_ID" "$1" >> "$LOG" 2>/dev/null || true
-}
-
-# --- 0. INSTALLED GATE, BEFORE ANYTHING ELSE (Peti Telegram 8928, 2026-09-19): "ha nincs telepitve
-# local-llm akkor ez az ag el se induljon". A cheap, network-free precheck -- see
-# local-llm-installed.sh's own header for why this is not the same question as "is it running".
-# Checked once, up front: everything below (the flag, the health check, the classifier) is moot on
-# a host that never had a local model installed at all.
-LOCAL_LLM_INSTALLED=0
-bash "$INSTALLED" >/dev/null 2>&1 && LOCAL_LLM_INSTALLED=1
-
-# --- 1. FLAG --------------------------------------------------------------------------------------
-# card d57d8a01: the read logic itself now lives in local-first-draft-check.sh (shared with every
-# other local-first entry point, DRY), not duplicated here. LOCAL_FIRST_DRAFT_FLAG_FILE lets this
-# script keep its own FLAG_FILE override (tests already rely on SELF_ADVANCE_PICKUP_FLAG_FILE).
-# shellcheck source=./local-first-draft-check.sh
-. "$HERE/local-first-draft-check.sh"
-LOCAL_FIRST_DRAFT_FLAG_FILE="$FLAG_FILE"
-
-if [ "$LOCAL_LLM_INSTALLED" -eq 0 ]; then
-  echo "local-llm: not installed, branch skipped" >&2
-  log_skip not-installed
-elif ! local_first_draft_enabled; then
-  echo "self-advance-pickup: $CARD_ID -> LOCAL_FIRST_DRAFT=off, skipping local draft" >&2
-  log_skip flag-off
-else
-  # --- 2. OLLAMA HEALTH, BEFORE ANYTHING ELSE (plan-grilling point 3) ------------------------------
-  if ! bash "$LLM" --health >/dev/null 2>&1; then
-    echo "self-advance-pickup: $CARD_ID -> ollama down, skipping local draft (never blocks pickup)" >&2
-    log_skip ollama-down
-  else
-    # --- 3. CLASSIFY, ATTRIBUTED TO self-advance (measurement only, see step 4 comment above) --------
-    VERDICT="$(CARD_BUILD_ROUTE_DISPATCHER=self-advance bash "$ROUTE" "$CARD_ID" 2>/dev/null | tr -d '[:space:]')"
-    # --- 4. DRAFT, REGARDLESS OF VERDICT (card 2be7e3e5). offload-dispatch.sh posts its own draft
-    # comment and nudge (LOCAL-LLM DRAFT, or an advisory draft for a categorical-online leaf); nothing
-    # here duplicates that. Its own output goes to stderr so it never corrupts this script's stdout.
-    bash "$OFFLOAD" "$CARD_ID" "$AGENT" >&2 || true
-  fi
-fi
-
 # --- 4b. CARD-WORKTREE (card cd3e577b) -------------------------------------------------------------
-# Best-effort, same contract as steps 0-4: every failure here is logged to stderr and swallowed,
-# never changes the exit code, never blocks step 5.
+# Best-effort: every failure here is logged to stderr and swallowed, never changes the exit code,
+# never blocks step 5.
 if [ "${MARVEEN_CARD_WORKTREE:-}" = "1" ]; then
   _board_card_field() { # $1 = card id, $2 = field name -> prints the value, or nothing on failure
     local id="$1" field="$2" tok
