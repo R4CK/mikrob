@@ -34,12 +34,14 @@ import base64
 import codecs
 import email
 import email.header
+import hashlib
 import html
 import json
 import os
 import re
 import stat
 import sys
+import tempfile
 import threading
 import time
 
@@ -2372,9 +2374,65 @@ def _ia_segment(cmd: str):
 # else stays unresolved and is warned about.
 _IA_ASSIGN = re.compile(r"""(?:^|[;&|\n(]\s*|\s)(?:export\s+)?([A-Za-z_]\w*)=(?:"([^"$`]*)"|'([^']*)'|([^\s;&|$`'"()]+))""")
 
+# Card 789bd586 req 2 (self-audit 1e1ba781 round 2: ~10/day "body not inspectable", every
+# MikroB dispatch): the everyday fleet pattern is `D=<scratchpad path>` set in an EARLIER,
+# SEPARATE Bash tool call (e.g. `mkdir -p "$D"`), then `--data-binary @$D/msg.json` in a
+# LATER call. Each hook invocation only ever sees its OWN command string, so a variable
+# assigned in a prior call was previously unresolvable by construction -- not a bug in the
+# regex, a missing cross-call memory. This persists literal VAR=value assignments seen on
+# ANY Bash call in the session (see _record_session_vars in main()), so a later @$VAR/file
+# ref can still resolve. Best-effort only: a write/read failure degrades to "unresolved"
+# (the existing loud, fail-open-with-warning path), never to a crash or a silent skip.
+_VAR_CACHE_ROOT = os.environ.get("OUTGOING_COPY_GATE_VAR_CACHE_DIR") or os.path.join(
+    tempfile.gettempdir(), f"outgoing-copy-gate-vars-{os.getuid()}")
+_VAR_CACHE_MAX_AGE_S = 24 * 3600
 
-def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
-    local = {}
+
+def _session_var_cache_path(session_id: str) -> str:
+    key = hashlib.sha256((session_id or "nosession").encode("utf-8")).hexdigest()[:32]
+    return os.path.join(_VAR_CACHE_ROOT, f"{key}.json")
+
+
+def _record_session_vars(session_id: str, cmd: str) -> None:
+    found = {m.group(1): next(g for g in m.groups()[1:] if g is not None)
+             for m in _IA_ASSIGN.finditer(cmd)}
+    if not found:
+        return
+    path = _session_var_cache_path(session_id)
+    try:
+        os.makedirs(_VAR_CACHE_ROOT, exist_ok=True)
+        existing = {}
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    existing = json.load(fh)
+            except (OSError, ValueError):
+                existing = {}
+        existing.update(found)
+        existing["_ts"] = time.time()
+        tmp = path + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(existing, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass  # best-effort cache; a write failure must not block the real gate
+
+
+def _cached_session_vars(session_id: str) -> dict:
+    path = _session_var_cache_path(session_id)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    ts = data.pop("_ts", 0)
+    if not isinstance(ts, (int, float)) or time.time() - ts > _VAR_CACHE_MAX_AGE_S:
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, str)}
+
+
+def _ia_resolve_local_vars(cmd: str, ref: str, extra_vars: dict = None) -> str:
+    local = dict(extra_vars or {})
     for m in _IA_ASSIGN.finditer(cmd):
         local[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
     def sub(m):
@@ -2383,7 +2441,7 @@ def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
     return re.sub(r"\$\{(\w+)\}|\$(\w+)", sub, ref)
 
 
-def _curl_payload_raw(cmd: str, toks, all_flags: bool = False):
+def _curl_payload_raw(cmd: str, toks, all_flags: bool = False, extra_vars: dict = None):
     """(raw_body, unreadable_reason) of a curl data flag, from the three shapes
     (inline -d, @file, quoted heredoc via @-). raw_body is None when the call
     carries no data flag at all. Shared by the inter-agent homoglyph gate and
@@ -2419,7 +2477,7 @@ def _curl_payload_raw(cmd: str, toks, all_flags: bool = False):
                     return None, "a heredoc NEM idezett, es shell-behelyettesitest tartalmaz"
                 raw = m.group(2)
             else:
-                path = os.path.expandvars(os.path.expanduser(_ia_resolve_local_vars(cmd, ref)))
+                path = os.path.expandvars(os.path.expanduser(_ia_resolve_local_vars(cmd, ref, extra_vars)))
                 if "$" in path:
                     return None, f"a torzs fel nem oldhato @utvonalrol jon (@{ref})"
                 try:
@@ -2439,9 +2497,9 @@ def _curl_payload_raw(cmd: str, toks, all_flags: bool = False):
     return raw, None
 
 
-def _ia_payload(cmd: str, toks):
+def _ia_payload(cmd: str, toks, extra_vars: dict = None):
     """(text, unreadable_reason) of the message body, from the three shapes."""
-    raw, unreadable = _curl_payload_raw(cmd, toks)
+    raw, unreadable = _curl_payload_raw(cmd, toks, extra_vars=extra_vars)
     if unreadable:
         return None, unreadable
     if raw is None:
@@ -2462,13 +2520,13 @@ def _ia_payload(cmd: str, toks):
     return "\n".join(strings), None
 
 
-def inter_agent_homoglyph_gate(cmd: str) -> None:
+def inter_agent_homoglyph_gate(cmd: str, extra_vars: dict = None) -> None:
     """Exit 2 on a homoglyph, exit 0 otherwise (loudly when unreadable).
     Only called for a command that is NOT an email send."""
     toks = _ia_segment(cmd)
     if toks is None:
         sys.exit(0)
-    text, unreadable = _ia_payload(cmd, toks)
+    text, unreadable = _ia_payload(cmd, toks, extra_vars)
     if unreadable:
         msg = ("outgoing-copy-gate (inter-agent, homoglifa): a torzs NEM vizsgalhato -- "
                f"{unreadable}. Az uzenet ATMENT, homoglifa-ellenorzes NELKUL. "
@@ -2732,11 +2790,14 @@ def telegram_bash_gate(cmd: str) -> None:
 
 
 def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
-    """Audit a channel reply (Telegram or Discord). FAIL-OPEN on any internal
-    error (exit 0 + loud log): email is deferrable, but these are the owner's
-    ONLY supervision channels -- a gate crash that silences one costs more
-    than a slipped accent. A FOUND problem still blocks (exit 2): that is the
-    gate's whole point."""
+    """Audit a channel reply (Telegram or Discord). Discord FAILS OPEN on any
+    internal error (exit 0 + loud log): a gate crash that silences the
+    owner's supervision channel costs more than a slipped accent. Telegram
+    FAILS CLOSED instead (card 789bd586 req 1, 2026-12-01): measured 5194
+    silent FAIL-OPENs in 30 days on that channel, almost all a tool_input
+    shape this branch could not parse -- an invisible hole, not an occasional
+    loud block. A FOUND problem always blocks (exit 2) on either channel:
+    that is the gate's whole point."""
     try:
         # A non-dict tool_input (card 4f15966e, backend, 2026-09-07: found via a new
         # merge-borne test) used to reach collect_channel_body()'s .get() calls and crash
@@ -2793,6 +2854,21 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
                 fh.write(warn)
         except OSError:
             pass
+        if label == "Telegram":
+            # Card 789bd586 req 1 (self-audit 1e1ba781 round 2: 5194 FAIL-OPEN lines in 30
+            # days, almost all "tool_input nem szotar (dict), hanem int" -- a shape this
+            # branch cannot parse): an invisible failure on the owner's ONLY supervision
+            # channel is worse than an occasionally-blocked send. Fail-open was SILENT (the
+            # log nobody reads); fail-closed is LOUD (exit 2, the model sees it and can
+            # retry or report). Discord keeps the old fail-open -- not the measured channel,
+            # not named in req 1, and this card does not re-litigate it.
+            sys.stderr.write(
+                "KIMENO-SZOVEG KAPU (Telegram): TILTVA, belso hiba a torzs vizsgalata "
+                f"kozben ({type(exc).__name__}: {exc}). Ez a felugyeleti csatorna, ezert a "
+                "kuldes NEM mehet ki ellenorzes nelkul -- javitsd a hivas alakjat, vagy "
+                "jelezd a hibat (lasd a fenti log-sort).\n"
+            )
+            sys.exit(2)
         sys.exit(0)
     if problems:
         sys.stderr.write(
@@ -3320,6 +3396,11 @@ def main():
                 sys.exit(0)
     elif tool == "Bash":
         cmd = str(tool_input.get("command") or "")
+        # Card 789bd586 req 2: record this call's literal VAR=value assignments for the
+        # session BEFORE any branch below, so a LATER, separate Bash call's @$VAR/file.json
+        # can still resolve $VAR even though that later hook invocation never sees this
+        # command's text. Unconditional and best-effort -- see _record_session_vars.
+        _record_session_vars(str(payload.get("session_id") or ""), cmd)
         # Card 74181db2: a Bot API send written in Bash is the ONLY Telegram route a role
         # agent has (see telegram_bash_gate).
         #
@@ -3351,7 +3432,7 @@ def main():
             telegram_bash_gate(cmd)  # exits; never falls through
         else:
             http_channel_gate(cmd)  # exits if a covered HTTP channel send; else returns
-            inter_agent_homoglyph_gate(cmd)  # exits; never falls through
+            inter_agent_homoglyph_gate(cmd, _cached_session_vars(str(payload.get("session_id") or "")))  # exits; never falls through
             sys.exit(0)
     else:
         sys.exit(0)

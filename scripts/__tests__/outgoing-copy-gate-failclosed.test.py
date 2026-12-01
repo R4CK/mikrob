@@ -5,8 +5,14 @@ Regression guard: a non-dict tool_input crashed the gate with an unhandled
 AttributeError -> exit 1. PreToolUse treats exit 1 as NON-blocking, so the
 send ran UNCHECKED -- the exact opposite of the email path's fail-closed
 contract. The fix is a top-level fail-closed net: any unexpected crash on the
-email/Bash send paths exits 2 (block), while the telegram path keeps its own
-deliberate fail-open handling (exit 0) and non-send tools stay untouched.
+email/Bash send paths exits 2 (block), and non-send tools stay untouched.
+
+Card 789bd586 req 1 (2026-12-01, self-audit 1e1ba781 round 2): the Telegram
+branch used to keep its OWN deliberate fail-open handling on a parse error
+(exit 0) -- measured 5194 silent FAIL-OPEN lines in 30 days, almost all a
+bare int tool_input. That design is now reversed: Telegram fails CLOSED on
+any internal parse error (exit 2), one case per observed/plausible shape.
+Discord is UNCHANGED (still fail-open) -- this card names only Telegram.
 
 Run: python3 <thisfile>   Exit 0 = all pass.
 """
@@ -34,8 +40,23 @@ CASES = [
      {"tool_name": "mcp__x__send_email", "tool_input": ["x"]}, 2),
     ("Bash with non-dict tool_input BLOCKS (command is uninspectable)",
      {"tool_name": "Bash", "tool_input": "not-a-dict"}, 2),
-    ("telegram reply with non-dict tool_input stays FAIL-OPEN by design",
-     {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": 42}, 0),
+    # Card 789bd586 req 1: the measured real shape (int, ~5194/30d) plus every other
+    # non-dict shape a malformed/truncated tool call could plausibly produce -- each
+    # must now BLOCK (exit 2) on the Telegram reply/edit_message path, not pass silently.
+    ("telegram reply with int tool_input BLOCKS (the measured real shape, was fail-open)",
+     {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": 42}, 2),
+    ("telegram edit_message with int tool_input BLOCKS (same branch, other matcher arm)",
+     {"tool_name": "mcp__plugin_telegram_telegram__edit_message", "tool_input": 42}, 2),
+    ("telegram reply with string tool_input BLOCKS",
+     {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": "not-a-dict"}, 2),
+    ("telegram reply with list tool_input BLOCKS",
+     {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": ["x"]}, 2),
+    ("telegram reply with bool tool_input BLOCKS",
+     {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": True}, 2),
+    ("telegram reply with a dict tool_input and real text still passes clean (control)",
+     {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": {"text": "rendben"}}, 0),
+    ("discord reply with non-dict tool_input stays FAIL-OPEN (out of this card's scope)",
+     {"tool_name": "mcp__plugin_discord_discord__reply", "tool_input": 42}, 0),
     ("non-send tool with malformed input passes (the net never widens the gate)",
      {"tool_name": "Read", "tool_input": ["x"]}, 0),
     ("unparseable stdin still exits 0 (must not wedge the session)",
