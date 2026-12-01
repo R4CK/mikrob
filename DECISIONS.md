@@ -39379,3 +39379,77 @@ kompatibilis a régi viselkedéssel). Mindkét mutáció visszaállítva, `md5su
 igazolt byte-azonos, teljes suite újra zöld.
 **Ki döntött:** MikroB (üz. 27358), backend (gyökér-ok nyomozás + javítás).
 **Hivatkozás:** kártya b13ff4f8; commit f6c88d985.
+
+## 2026-12-01 -- Kártya b13ff4f8 (3. kör): a feloldás-majd-osztályozás valódi bypass-okat nyitott (CYBERSEC NO-GO 41150/41147)
+
+A 2. kör javítása (tainted literál behelyettesítés) megszüntette az élő false deny-t, de a
+CYBERSEC és a CYBERSEC2 gate egymástól függetlenül, ugyanazon a shán (119d9f91e) 36 kézzel épített,
+védett-célú alakon deny->allow váltást mért -- azaz a kapu gyengült olyan alakokon, amiket a
+develop ma is tilt. MikroB döntése (41151) három gyökér-okot jelölt ki, mindhármat javítottam:
+
+1. **F-1 (feloldás után maradt mention "biztonságosnak" számított).** A resolveTaintedWord csak a
+   `$NAME`/`${NAME}` alakot írja át. Egy MÁSIK, soha nem nyomkövetett változó egy nyomkövetett
+   mellett ($S/$T -- T saját, nulla-találatos hozzárendelése korábban simán early-continue-olt,
+   sosem került be a tainted térbe), vagy a nyomkövetett név MÁSIK operátoros alakja (${S%zzz},
+   ${S:-d}, ${S#zzz}, ${S/zzz/}) a feloldott szövegben ÉRINTETLENÜL maradt, a hitsIn() pedig nem
+   talált benne semmi gyanúsat. Javítás: a taintResolvedSafe mostantól azt is megköveteli, hogy a
+   feloldott szövegben SEMMILYEN feloldatlan kifejezés ne maradjon (UNRESOLVED_RX teszt) -- egy
+   feloldás UTÁN is megemlített név definíció szerint feloldatlan.
+2. **F-2 (a literál-tár folyamvezérlés-vak, az utolsó LEXIKAI hozzárendelés nyer).** Egy if/else ág,
+   egy ciklus későbbi iterációja, egy újra-hozzárendelés UTÁN hívott függvénytörzs, egy szubshell-
+   hozzárendelés (ami valódi bashban NEM szivárog ki), egy kihagyott and/or-lista ág, egy futásidejű
+   `read` felülírás, egy `for NAME in <dir>`, vagy egy `declare -n` nameref-indirekció mind
+   "biztonságosnak" tűnő, de a tényleges íráskor NEM garantáltan aktuális literált hagyhatott a
+   térben. Javítás: új `unresolvableAssignmentNames()` előfutás a fő ítélő-ciklus ELŐTT egyszer
+   végigmegy a szegmenseken, és "megmérgezi" (örökre feloldatlanná teszi) minden nevet, ami NEM
+   bizonyíthatóan egyetlen, egyenes-vonalú, felső szintű hozzárendelés -- több hozzárendelés
+   bárhol a parancsban, egy do/then/else/elif/if/while/until/!/szubshell-prefixű szegmensben vagy
+   egy megelőző &&/||-vel feltételezett hozzárendelés, egy felismert függvénydefiníció-törzsön
+   belüli hozzárendelés vagy említés, egy `for NAME in` cél, egy `read` cél (shellWords-ön át
+   gyűjtve, hogy egy záró redirekt, pl. `read S < fájl`, ne bújtassa el), vagy egy `declare -n
+   R=NAME` bármelyik oldala. A fő ciklus hozzárendelés-rögzítő lépése ezt a halmazt nézi, és egy
+   megmérgezett névnél null-t rögzít a saját literálja helyett, bármilyen "ártalmatlannak" néz is ki
+   AZ az egy hozzárendelés.
+3. **F-3 (a NAME=$(...) ítélő blokk csak gitet és a szűk writesIntoCwd-esetet nézte).** Egy olyan
+   író, ami a telepítés gyökerét vagy egy védett könyvtárat EXPLICIT ARGUMENTUMKÉNT nevez meg --
+   rm -rf, mv, tar -C, unzip -d, cp, rsync -- érintetlenül ment át, mivel semelyik sem implicit
+   cwd-író writesIntoCwd értelmében. Javítás: minden belső, durván-bontott parancs, ami NEM git (a
+   meglévő git-szabály útján) ÉS NEM igazoltan csak-olvasó (READERS vagy isReadOnlyFsCommand), írás-
+   nak számít; csak ha MINDEN belső parancs csak-olvasó, válik a hozzárendelt név feloldatlanná és
+   a szegmens csak-olvasóvá.
+
+Mérés: új 22 teszt (src/__tests__/db-write-gate.test.ts, 3d. szakasz) -- F-1 5, F-2 8, F-3 6
+alakja mind TILT, a kártya három élő allow-repro-ja (1. kör literál store-path, 2. kör for-each-
+ref/rev-list ciklus, 2. kör `read S`) továbbra is ENGED. Teljes célzott suite: 476/476 zöld (454
+meglévő + 22 új). tsc --noEmit tiszta. Egy önmagában instabil, lineáris-növekedés-időzítő teszt
+(self-pace-wrapper-and-keyword-positions.test.ts, ami a self-pace-gate.mjs-t importálja, a
+db-write-gate.mjs-t SOHA -- tehát a mi változásunktól független) csak a 31-fájlos egyidejű
+futásban akad el időtúllépésbe, egyedül vagy kisebb batch-ben mindig zöld -- erőforrás-verseny,
+nem regresszió.
+
+Mutáció-tesztelve, mindhárom visszaállítva byte-azonosnak (md5sum): az F-1 UNRESOLVED_RX
+ellenőrzés kikapcsolása pontosan az 5 F-1-es esetet bukja; az F-2 előfutás kikapcsolása (üres
+mérgezett-halmaz) pontosan a 8 F-2-es esetet bukja; az F-3 csak-olvasó szűkítés visszaállítása a
+régi writesIntoCwd-csak ellenőrzésre pontosan a 6 F-3-as esetet bukja -- semelyik mutáció nem
+mozdít mást.
+
+Talált, de EZEN a körön SZÁNDÉKOSAN nem javított rés (MikroB 5 pontján kívül esik, külön kártyára
+jelölve): `S=$(echo x); python3 $S/settings.json` (egy feloldatlan parancs-behelyettésítéses
+hozzárendelés, ahol a későbbi felhasználás literál farka sosem írja ki a TELJES védett utat, pl.
+csupasz "settings.json" a ".claude/settings.json" helyett) továbbra is ENGED -- igazoltan MÁR
+119d9f91e-nél is megvolt (a 3. kör előtt), a classifyWord feloldatlan-farok illesztésének
+architekturális korlátja (megköveteli, hogy a feloldatlan kifejezés UTÁNI szöveg szó szerint
+kiírja a védett relatív út farkát), nem a 3. kör okozta és nem is MikroB 5 pontjának része. Egy
+szűkebb, részleges javítási kísérlet (legalább egy ancestor-találat megkövetelése az am-blokk
+belépése előtt) nem zárta be a rést, és visszavontam, hogy a kör diffje a tényleg kért három
+pontra maradjon fókuszban.
+
+Korpusz-differenciál: ÁLTALAM NEM futtatva -- a CYBERSEC 110 341-parancsos korpuszához
+(sp-real-corpus.json) és eszközeihez nincs hozzáférésem (ugyanaz az őszinte hiány, mint az 1-2.
+körben); a CYBERSEC saját, 119d9f91e-n mért 2. köri eredménye (41150. komment) a viszonyítási
+alap -- a differenciál újrafuttatása ezen a sháján, és a védett-célú D->A nullára hozása (MikroB
+5. pontja) a CYBERSEC saját gate-mérése, ismét kérve.
+
+**Ki döntött:** MikroB (döntés 41151, CYBERSEC NO-GO 41150 + CYBERSEC2 NO-GO 41147 alapján),
+backend (gyökér-ok nyomozás, javítás, mérés).
+**Hivatkozás:** kártya b13ff4f8; commit 8e54f1263.
