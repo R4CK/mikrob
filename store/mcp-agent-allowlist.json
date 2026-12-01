@@ -1,8 +1,9 @@
 {
-  "_comment": "Card c69a8da2: per-agent EXTRA servers to keep from the global ~/.claude.json set (code-review-graph/context7 are always kept, never listed here; a server already in an agent's own .mcp.json is also always kept, never listed here). Measured from full transcript scans of mcp__<server>__ tool_use calls (store/mcp-agent-usage-measure.py), window: full available history per agent as of 2026-11-23. Widening this list later is a one-line edit, not a code change.",
+  "_comment": "Card c69a8da2: per-agent EXTRA servers to keep from the global ~/.claude.json set (code-review-graph/context7 are always kept, never listed here; a server already in an agent's own .mcp.json is also always kept, never listed here). Measured from full transcript scans of mcp__<server>__ tool_use calls (store/mcp-agent-usage-measure.py), window: full available history per agent as of 2026-11-23. Widening this list later is a one-line edit, not a code change. Card 047cc758 (MikroB msg 27265): fron-ted and fron-teddy also get \"Stitch\" -- role need established by Peti's decision (15018: Fron Teddy takes all frontend work on every project) and by the mandatory Playwright browser-test step in Fron Teddy's own QA-PASSed workflow (card 7ed2c3bd), not by usage, which cannot exist yet for a brand-new entry. Neither agent's own .mcp.json declares Stitch (both are {} -- checked at this sha), so without this entry Stitch could only ever have reached them through the global/ancestor discovery path this list exists to make a deliberate, named grant instead of an accident.",
   "backend2": ["playwright"],
   "cybered": ["playwright"],
-  "fron-ted": ["playwright"],
+  "fron-ted": ["playwright", "Stitch"],
+  "fron-teddy": ["playwright", "Stitch"],
   "qa": ["playwright"],
   "qa2": ["playwright"]
 }

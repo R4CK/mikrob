@@ -101,25 +101,55 @@ def do_status(kind, path):
     print(f"OK uid={st.st_uid} gid={st.st_gid} mode={oct(stat.S_IMODE(st.st_mode))} immutable={immutable}")
 
 
+def _check_preconditions(action, path, fd, st, uid, gid, mode, expected_uid):
+    """Returns True when `path` is already in the desired no-op state (nothing to mutate), False
+    when it needs mutating and has passed the owner precondition below. Calls die() (never
+    returns) when the owner precondition fails. Shared by do_lock_or_unlock (which then mutates)
+    and do_check (F-R3-3: a read-only preflight pass over EVERY target before any of them is
+    mutated, so a planted hard link or unexpected owner on a LATER target in the list is caught
+    before an EARLIER target has already been locked/unlocked -- see egress-allowlist-os-lock.sh's
+    preflight() for why a mid-run abort left the store half-applied)."""
+    already_immutable = get_immutable(fd)
+    already_right_owner = st.st_uid == uid and st.st_gid == gid
+    already_right_mode = stat.S_IMODE(st.st_mode) == mode
+    target_immutable = action == "lock"
+    if already_immutable == target_immutable and already_right_owner and already_right_mode:
+        return True
+    # Round 3, B-4 (CYBERED NO-GO 40728): the caller states who OUGHT to own this target
+    # before the mutation (the agent uid before `lock`, uid 0 -- already-locked -- before
+    # `unlock`). Checked on the OPENED descriptor's own fstat, so this is still the one
+    # atomic open+fstat this helper already performs, not a second path-based check. A
+    # target that is neither the expected pre-state NOR the already-matching no-op case
+    # above is unexpected drift (a foreign uid, a half-applied prior run under a different
+    # owner) and must not be silently mutated into the requested state.
+    if st.st_uid != expected_uid:
+        die(f"{path}: owned by uid {st.st_uid}, expected {expected_uid} before {action} -- refusing to mutate an unexpected owner")
+    return False
+
+
+def do_check(action, kind, path, uid, gid, mode, expected_uid):
+    """F-R3-3 (cybersec2 GO 40765): read-only precondition check -- open_no_follow already
+    refuses a symlink or a file with more than one hard link; this adds the SAME owner/no-op
+    check do_lock_or_unlock would make, without mutating anything. Exits non-zero (via die) on
+    the first target that would be refused, exactly as the real mutation would."""
+    fd, st = open_no_follow(path, kind == "dir")
+    try:
+        if _check_preconditions(action, path, fd, st, uid, gid, mode, expected_uid):
+            print(f"OK noop {path}")
+        else:
+            print(f"OK check {path}")
+    finally:
+        os.close(fd)
+
+
 def do_lock_or_unlock(action, kind, path, uid, gid, mode, expected_uid):
     fd, st = open_no_follow(path, kind == "dir")
     try:
-        already_immutable = get_immutable(fd)
-        already_right_owner = st.st_uid == uid and st.st_gid == gid
-        already_right_mode = stat.S_IMODE(st.st_mode) == mode
-        target_immutable = action == "lock"
-        if already_immutable == target_immutable and already_right_owner and already_right_mode:
+        if _check_preconditions(action, path, fd, st, uid, gid, mode, expected_uid):
             print(f"OK noop {path}")
             return
-        # Round 3, B-4 (CYBERED NO-GO 40728): the caller states who OUGHT to own this target
-        # before the mutation (the agent uid before `lock`, uid 0 -- already-locked -- before
-        # `unlock`). Checked on the OPENED descriptor's own fstat, so this is still the one
-        # atomic open+fstat this helper already performs, not a second path-based check. A
-        # target that is neither the expected pre-state NOR the already-matching no-op case
-        # above is unexpected drift (a foreign uid, a half-applied prior run under a different
-        # owner) and must not be silently mutated into the requested state.
-        if st.st_uid != expected_uid:
-            die(f"{path}: owned by uid {st.st_uid}, expected {expected_uid} before {action} -- refusing to mutate an unexpected owner")
+        already_immutable = get_immutable(fd)
+        target_immutable = action == "lock"
         try:
             if already_immutable:
                 set_immutable(fd, False)  # metadata of an immutable inode cannot change, root included
@@ -135,9 +165,35 @@ def do_lock_or_unlock(action, kind, path, uid, gid, mode, expected_uid):
 
 
 def main(argv):
+    if len(argv) < 2:
+        die("usage: lock|unlock <file|dir> <path> <uid> <gid> <mode-octal> <expected-current-uid> | "
+            "check <lock|unlock> <file|dir> <path> <uid> <gid> <mode-octal> <expected-current-uid> | "
+            "status <file|dir> <path>")
+    action = argv[1]
+
+    # F-R3-3 (cybersec2 GO 40765): `check` previews a lock/unlock call without mutating anything,
+    # so egress-allowlist-os-lock.sh's preflight() can run it over EVERY target before any real
+    # lock/unlock touches the first one. Own arg shape (the previewed action comes right after
+    # "check", everything else lines up with lock/unlock's own shape) -- the lock/unlock shape
+    # below is UNCHANGED so no existing caller needs updating.
+    if action == "check":
+        if len(argv) != 9:
+            die("usage: check <lock|unlock> <file|dir> <path> <uid> <gid> <mode-octal> <expected-current-uid>")
+        preview_action, kind, path, uid_s, gid_s, mode_s, expected_uid_s = argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8]
+        if preview_action not in ("lock", "unlock"):
+            die("check's own action argument must be 'lock' or 'unlock'")
+        if kind not in ("file", "dir"):
+            die("kind must be 'file' or 'dir'")
+        try:
+            uid, gid, mode, expected_uid = int(uid_s), int(gid_s), int(mode_s, 8), int(expected_uid_s)
+        except ValueError:
+            die("uid/gid/expected-current-uid must be decimal, mode must be octal")
+        do_check(preview_action, kind, path, uid, gid, mode, expected_uid)
+        return
+
     if len(argv) < 3:
         die("usage: lock|unlock|status <file|dir> <path> [<uid> <gid> <mode-octal> <expected-current-uid>]")
-    action, kind = argv[1], argv[2]
+    kind = argv[2]
     if kind not in ("file", "dir"):
         die("kind must be 'file' or 'dir'")
     if action == "status":
@@ -146,7 +202,7 @@ def main(argv):
         do_status(kind, argv[3])
         return
     if action not in ("lock", "unlock"):
-        die("action must be 'lock', 'unlock' or 'status'")
+        die("action must be 'lock', 'unlock', 'check' or 'status'")
     if len(argv) != 8:
         die("usage: lock|unlock <file|dir> <path> <uid> <gid> <mode-octal> <expected-current-uid>")
     path, uid_s, gid_s, mode_s, expected_uid_s = argv[3], argv[4], argv[5], argv[6], argv[7]
