@@ -1265,6 +1265,21 @@ function protectedPatternWord(text, ctx) {
         // every form of the pattern: the raw one keeps its bracket ranges as written
         for (const seg of nameForms(segs[i])) {
           const literal = seg.replace(/\[[^\]]*\]|[*?]/g, '')
+          // A BARE wildcard segment (literal === '', nothing survives stripping the glob/bracket
+          // chars -- the whole segment is one opaque `$VAR` with no anchor at all) carries no
+          // discriminating signal: it matches EVERY PROTECTED_GLOB_TARGETS entry by definition
+          // (globMatchesName('*', anything) is true), so without this guard it denied any lone
+          // unresolved variable reference whose resolved parent happened to equal the protected
+          // dir -- which, when the cwd itself IS that dir (cwdProtected above), is the parent of
+          // EVERY relative word in the command: a for-loop variable, a case subject, the RHS of
+          // an unrelated assignment. Measured (card 29206a91 round 3, CYBERED NO-GO 40889 F-2 /
+          // CYBERSEC NO-GO 40892 F-2): `for f in a b c; do echo $f; done`, `case $x in a|b) ...
+          // esac`, `WT=/tmp/w; git -C $WT status` all denied from cwd=root, none of them touches
+          // a protected file. A genuine attack still needs SOME literal anchor (`egress-vendor*`,
+          // `*.json` -- both already covered by the existing self-pace-protected-store-files.test.ts
+          // DENY pins, unaffected by this guard) or the exact name (caught elsewhere, by
+          // mentionsProtectedName's literal-text match, not this glob path at all).
+          if (!literal) continue
           for (const target of PROTECTED_GLOB_TARGETS) {
             if (!globMatchesName(seg, target)) continue
             const isFile = PROTECTED_FILE_SUFFIX_RX.test(target)

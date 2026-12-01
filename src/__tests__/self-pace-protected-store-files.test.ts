@@ -137,6 +137,42 @@ describe('Bash is fail-closed on the protected files', () => {
   })
 })
 
+// --- A BARE, ANCHOR-LESS UNRESOLVED WORD IS NOT A GLOB MATCH ON ITS OWN (card 29206a91 round 3,
+// CYBERED NO-GO 40889 F-2 / CYBERSEC NO-GO 40892 F-2) -----------------------------------------
+//
+// protectedPatternWord's cwdProtected branch (added by this card's upstream port) reads an
+// unresolved expansion as "relative to the cwd" when the cwd itself IS the protected root/store
+// dir -- so EVERY bare `$VAR` in an ordinary command run from the project root (the main agent's
+// own cwd) resolved to a path whose PARENT is that root, and a parent-equals-root match fired
+// with no literal anchor at all: a for-loop variable, a case subject, the right-hand side of an
+// unrelated variable assignment. Measured: these 8 shapes, none of which touches a protected
+// file, all denied with reason 'egress-allowlist' from cwd=root before the fix.
+describe('a lone unresolved variable, with no literal anchor, is not a protected-file glob match '
+  + '(card 29206a91 round 3)', () => {
+  it.each([
+    'for f in a b c; do echo $f; done',
+    'for id in a b c; do bash store/gate-dispatch-check.sh check $id mikrob; done',
+    'while read l; do echo $l; done',
+    'WT=/tmp/w; git -C $WT status',
+    'D=/tmp; cp a $D/b',
+    'S=/tmp/x; python3 $S/probe.py',
+    'case $x in a|b) echo hi ;; esac',
+    'PATH=$(dirname $(which node)):$PATH; ls',
+  ])('allows, run with cwd=root: %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(false)
+  })
+
+  // CONTROL: a bare wildcard is not special-cased into NEVER matching -- it is special-cased
+  // into not matching WITHOUT a literal anchor. The existing 'a glob that starts on the name is
+  // denied' cases above (egress-vendor*, config-overrides.*, etc.) already cover PROTECTED_STORE_FILES;
+  // this control proves the same distinction for protectedPatternWord's OWN target list
+  // (PROTECTED_GLOB_TARGETS: egress-allowlist.json/.history, extra-hooks.json, local-hooks),
+  // which is what the 8 allow-pins above actually run through (reason 'egress-allowlist').
+  it('CONTROL: an anchored glob on a real PROTECTED_GLOB_TARGETS name still denies from cwd=root', () => {
+    expect(decide('Bash', { command: 'rm -rf egress-allow*' }).deny).toBe(true)
+  })
+})
+
 describe('the hook end to end', () => {
   const hook = join(__dirname, '..', '..', 'scripts', 'self-pace-gate.mjs')
   const run = (payload: unknown) =>
