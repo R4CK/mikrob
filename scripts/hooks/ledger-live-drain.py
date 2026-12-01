@@ -13,9 +13,16 @@ agent answers it WITHOUT waiting for a respawn.
 Deterministic + safe:
 - GRACE: only surface an open question older than NOW-60s, so we never fight an
   in-flight reply the agent is composing right this moment.
-- DEDUP: a statefile next to the ledger DB holds the last surfaced message_id;
-  re-surfacing the same id is suppressed (backstop for the surface->reply window,
-  so a single missed question is surfaced ONCE, not every tick).
+- DEDUP: a statefile next to the ledger DB holds a BOUNDED SET of already-
+  surfaced message_ids (card fbeea522 Cybersec NO-GO F-1), not just the last
+  one -- a single remembered id stops the drain dead the moment it finds a
+  row that never gets answered (a pure ack, or a cluster closed by one later
+  reply that lands outside an older row's bounded answered-window, see
+  ledger_lib.oldest_open_question_with_age's docstring): the function keeps
+  returning that SAME still-open row forever, and a single-id dedup then
+  suppresses it every time without ever reaching anything newer. Excluding
+  every already-surfaced id instead lets the scan move past a stuck row to
+  the next genuinely new one.
 - Never blocks: ANY error -> exit 0, silent (a drain failure must never wedge the
   session or emit noise).
 
@@ -42,24 +49,39 @@ GRACE_SECONDS = 60
 
 
 def _statefile(agent_id):
-    """Last-surfaced-id marker, kept beside the ledger DB so it is isolated in
-    tests (LEDGER_DB_PATH override) and lands in store/ in production."""
+    """Surfaced-id-history marker, kept beside the ledger DB so it is isolated
+    in tests (LEDGER_DB_PATH override) and lands in store/ in production."""
     safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(agent_id))
     return os.path.join(os.path.dirname(ledger_lib.db_path()), f".ledger-drain-{safe}")
 
 
-def _last_surfaced(path):
+# Bounded history of surfaced ids kept in the statefile -- matches
+# OPEN_QUESTION_SCAN_LIMIT, since an id older than the scan window can never
+# be returned by oldest_open_question_with_age again anyway.
+SURFACED_HISTORY_LIMIT = ledger_lib.OPEN_QUESTION_SCAN_LIMIT
+
+
+def _surfaced_ids(path):
+    """Every message_id already surfaced, oldest first. One per line; a
+    legacy single-id statefile (pre card-fbeea522 format) reads as a
+    one-element list, so an upgrade mid-flight loses nothing."""
     try:
         with open(path) as f:
-            return f.read().strip()
+            return [line.strip() for line in f if line.strip()]
     except Exception:
-        return ""
+        return []
 
 
 def _record_surfaced(path, message_id):
     try:
+        ids = _surfaced_ids(path)
+        mid = str(message_id)
+        if mid in ids:
+            ids.remove(mid)
+        ids.append(mid)
+        ids = ids[-SURFACED_HISTORY_LIMIT:]
         with open(path, "w") as f:
-            f.write(str(message_id))
+            f.write("\n".join(ids) + "\n")
     except Exception:
         pass
 
@@ -78,13 +100,14 @@ def main():
         sys.exit(0)
 
     agent_id = ledger_lib.agent_id_from_cwd(os.getcwd())
+    path = _statefile(agent_id)
 
     try:
-        oq = ledger_lib.oldest_open_question_with_age(agent_id)
+        oq = ledger_lib.oldest_open_question_with_age(agent_id, exclude=_surfaced_ids(path))
     except Exception:
         nothing()  # ledger unavailable -> silent no-op
     if not oq:
-        nothing()  # nothing open (none, or already answered)
+        nothing()  # nothing open (none, already answered, or already surfaced)
     # Prefix-slice on purpose (HOOKARITAS821): this unpack sits outside the
     # try above, so a widened open_question_with_age() tuple would kill the
     # hook with a ValueError -- and a dead drain hook fails OPEN: the unanswered
@@ -92,17 +115,14 @@ def main():
     # for ten days (#1028).
     chat_id, message_id, text, ts, created_at, att_kind, att_file_id = oq[:7]
 
-    # GRACE: skip a fresh inbound the agent may be answering right now.
+    # GRACE: skip a fresh inbound the agent may be answering right now. Not
+    # excluded (it was never surfaced), so a later tick re-checks the same row.
     try:
         if created_at is None or (int(time.time()) - int(created_at)) < GRACE_SECONDS:
             nothing()
     except Exception:
         nothing()
 
-    # DEDUP: surface a given message_id at most once.
-    path = _statefile(agent_id)
-    if _last_surfaced(path) == str(message_id):
-        nothing()
     if precheck:
         sys.exit(0)  # something to surface: empty stdout lets the turn run
 

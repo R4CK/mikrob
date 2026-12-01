@@ -462,7 +462,7 @@ def open_question_with_age(agent_id):
 OPEN_QUESTION_SCAN_LIMIT = 50
 
 
-def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
+def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT, exclude=None):
     """Like open_question_with_age(), but returns the OLDEST unanswered inbound
     among the most recent `limit` inbound rows, not just the single latest one.
 
@@ -474,12 +474,23 @@ def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
     unbounded check open_question_with_age() uses -- there is no next message
     to bound it by.
 
-    Does not special-case acknowledgements (see open_question_with_age's
-    docstring) -- an unanswered "köszi" would surface too, which is harmless
-    noise for a drain (the running session just sees nothing to act on), the
-    trade-off this function's only caller (ledger-live-drain.py) accepts in
-    exchange for never losing a real question behind one."""
+    exclude: message_ids (any stringifiable value) to skip even though the
+    answered-window check still finds them "open" (card fbeea522 Cybersec
+    NO-GO F-1). Without this, a row that never gets a later outbound within
+    its window -- a pure acknowledgement with no reply owed, or a cluster
+    answered by a single reply sent after every message in it landed (see
+    open_question_with_age's docstring trade-off) -- is returned on EVERY
+    call forever, since nothing about it ever changes. A caller that surfaces
+    it once and remembers its id must exclude it afterwards, or every message
+    newer than that stuck row is masked just as permanently as the single-row
+    bug this function was written to fix.
+
+    Does not special-case acknowledgements by content (see
+    open_question_with_age's docstring) -- an unanswered "köszi" is found like
+    any other open row; a caller that surfaces it once is expected to exclude
+    its id afterwards like any other already-surfaced row."""
     con = connect()
+    excluded = frozenset(str(m) for m in exclude) if exclude else frozenset()
     try:
         rows = con.execute(
             "SELECT chat_id, message_id, text, ts, created_at, id,"
@@ -493,6 +504,8 @@ def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
         ordered = list(reversed(rows))  # oldest first within the scanned window
         for idx, row in enumerate(ordered):
             chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
+            if str(message_id) in excluded:
+                continue
             arrived = _arrival_epoch(ts, created_at)
             next_row = ordered[idx + 1] if idx + 1 < len(ordered) else None
             if next_row is not None:

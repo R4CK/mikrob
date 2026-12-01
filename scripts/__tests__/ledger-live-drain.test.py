@@ -21,6 +21,20 @@ scans a bounded window of recent inbound rows oldest-first instead of only
 the latest (open_question_with_age() itself is UNCHANGED -- telegram-reply-
 guard and other callers still want "is the latest message answered").
 
+CYBERSEC NO-GO (comment 40935, Gate-SHA 4bdfa998e): the oldest-first scan
+paired with a SINGLE-id dedup statefile reintroduced the card's own failure
+in a new shape. A row that never gets a later outbound inside its bounded
+window (a pure ack with no reply owed, or an older message in a cluster that
+a single later reply answers only for the newest member) is returned by
+oldest_open_question_with_age() on EVERY call forever, since nothing about it
+ever changes -- and the old single-id dedup then suppressed that SAME
+unchanging row every time, never advancing to anything newer. Fix (this
+revision): the statefile now holds a BOUNDED SET of every already-surfaced id
+(ledger_lib.oldest_open_question_with_age gained an `exclude` parameter), so a
+stuck row is skipped once surfaced and the scan reaches the next genuinely
+open one. The S2/S3/S5 cases below are cybersec2's own probe shapes, red
+against the exclude-less revision (4bdfa998e), green after this fix.
+
 Drives the real hook as a subprocess against an isolated ledger DB
 (LEDGER_DB_PATH). Run: python3 <thisfile>. Exit 0 = all pass; non-zero = fail.
 """
@@ -139,6 +153,133 @@ with tempfile.TemporaryDirectory() as tmp:
           "chat_id=100" in real_out and "message_id=1" in real_out)
     check("real run does NOT surface message B instead",
           "message_id=2" not in real_out)
+
+def _mid(out):
+    """Extract message_id=<id> from a surfaced OPEN_QUESTION block, or None."""
+    for part in out.split():
+        if part.startswith("message_id="):
+            return part.split("=", 1)[1]
+    return None
+
+
+print("ledger-live-drain: S2 (cluster answered by one reply, then a new unanswered C) -- C must surface")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+
+    ledger_lib.log_inbound("tester", "100", "1", "A", "ts-A")
+    set_created_at(db, "1", now - 400)
+    ledger_lib.log_inbound("tester", "100", "2", "B", "ts-B")
+    set_created_at(db, "2", now - 300)
+    ledger_lib.log_outbound("tester", "100", "one reply after both landed")
+    import sqlite3
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (now - 250, "one reply after both landed"))
+    con.commit()
+    con.close()
+
+    r1 = _mid(run_real(env)[0])
+    check("S2 tick1: surfaces A (the stuck row, accepted trade-off, see F-2)", r1 == "1")
+
+    ledger_lib.log_inbound("tester", "100", "3", "C, new and unanswered", "ts-C")
+    set_created_at(db, "3", now - 200)
+
+    r2 = _mid(run_real(env)[0])
+    check("S2 tick2: surfaces C, not stuck on A forever", r2 == "3")
+
+print("ledger-live-drain: S3 (unanswered ack, then unanswered real question) -- both surface, none twice")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+
+    ledger_lib.log_inbound("tester", "100", "1", "köszi 👍", "ts-ack")
+    set_created_at(db, "1", now - 300)
+    ledger_lib.log_inbound("tester", "100", "2", "és mikor jössz?", "ts-q")
+    set_created_at(db, "2", now - 200)
+
+    r1 = _mid(run_real(env)[0])
+    check("S3 tick1: surfaces the ack first (oldest, no content-based skip)", r1 == "1")
+
+    r2 = _mid(run_real(env)[0])
+    check("S3 tick2: the real question surfaces next, not masked by the stuck ack", r2 == "2")
+
+print("ledger-live-drain: S5 (C answered, then D, then E arrive) -- D and E both eventually surface")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    import sqlite3
+
+    ledger_lib.log_inbound("tester", "100", "1", "A", "ts-A")
+    set_created_at(db, "1", now - 500)
+    ledger_lib.log_inbound("tester", "100", "2", "B", "ts-B")
+    set_created_at(db, "2", now - 450)
+    ledger_lib.log_outbound("tester", "100", "reply1")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (now - 400, "reply1"))
+    con.commit()
+    con.close()
+    r1 = _mid(run_real(env)[0])  # surfaces A (stuck row), same shape as S2
+
+    ledger_lib.log_inbound("tester", "100", "3", "C", "ts-C")
+    set_created_at(db, "3", now - 350)
+    ledger_lib.log_outbound("tester", "100", "reply2")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (now - 300, "reply2"))
+    con.commit()
+    con.close()
+    r2 = _mid(run_real(env)[0])  # C now answered by reply2; nothing new yet
+
+    ledger_lib.log_inbound("tester", "100", "4", "D", "ts-D")
+    set_created_at(db, "4", now - 250)
+    r3 = _mid(run_real(env)[0])
+    check("S5: D surfaces", r3 == "4")
+
+    ledger_lib.log_inbound("tester", "100", "5", "E", "ts-E")
+    set_created_at(db, "5", now - 200)
+    r4 = _mid(run_real(env)[0])
+    check("S5: E surfaces too (not stuck after D)", r4 == "5")
+
+print("ledger-live-drain: no message_id is ever surfaced twice across a run of ticks")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+
+    for i in range(1, 6):
+        ledger_lib.log_inbound("tester", "100", str(i), f"message {i}", f"ts-{i}")
+        set_created_at(db, str(i), now - (500 - i * 10))
+
+    surfaced = [_mid(run_real(env)[0]) for _ in range(8)]
+    seen = [s for s in surfaced if s is not None]
+    check("at most once per id across 8 ticks", len(seen) == len(set(seen)))
+    check("every message surfaced exactly once (none left behind, none stuck)",
+          set(seen) == {"1", "2", "3", "4", "5"})
 
 if failed:
     print(f"FAIL: {len(failed)} check(s): {failed}", file=sys.stderr)
