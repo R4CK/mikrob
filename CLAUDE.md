@@ -602,7 +602,7 @@ bash scripts/marveen-api.sh message mikrob <rendszer>/<ügynök> uzenet.txt
 ```
 
 (Az `uzenet.txt` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a `message`
-(`agent-msg.sh`) a tokent és a szöveget argv-ben adja a curlnek.)
+(`agent-msg.sh`) a szöveget argv-ben adja a curlnek, a tokent egy 0600-as fejlécfájlon át.)
 
 FONTOS kivétel az inter-agent szabályok alól: a `/`-t tartalmazó címekre NEM
 vonatkozik a "csak futó tmux-os ügynök" és a "/api/agents-lista" szabály — a
