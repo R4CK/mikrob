@@ -39330,3 +39330,49 @@ tesztjei, változatlanok és zöldek).
 15014 alapján).
 **Hivatkozás:** kártya e41f45ee; önaudit 1e1ba781 (3. kör); kártya 79f62fd7 (a router eredeti
 bevezetése, most ettől a körtől kivezetve).
+
+## 2026-12-01 -- Kártya 5c44d8cf: string-konkatenációs bypass a self-pace-gate mention-scanjén
+
+A 29206a91 kártya landolás utáni ellenőrzésekor talált (nem a landolás okozta -- a landolás
+előtti develop merge-base-en, b3fbe88fa-n is reprodukálható). Egy két utasításra bontott
+string-konkatenációval épített változó sosem rakja a teljes védett fájlnevet EGY összefüggő
+literálként a parancs szövegébe sehova, ezért a self-pace-gate.mjs flat, szegmensenkénti
+mention-scanje (PROTECTED_MENTION_RX/ALLOWLIST_MENTION_RX) rajta sosem akad el:
+
+  f=store/egress-vendor-hosts; f+=.json; echo evil >> "$f"          (protected-store-file, ENGEDVE volt)
+  a=egress; a+=-allowlist.json; echo evil >> store/"$a"             (egress-allowlist, ENGEDVE volt)
+
+A kontroll (közvetlen literál forma, és az egy-utasításos literál forma konkatenáció nélkül)
+már a javítás előtt is helyesen TILTOTT -- ez izolálta a hibát magára a konkatenációs lépésre.
+
+Gyökér-ok: a protectedContext() már nyilvántartja a NAME=literál hozzárendeléseket egy `assigns`
+Map-ben, amiből allowlistBashSegmentAllowed fel tudja oldani egy feloldható $NAME-et a mention-
+teszt előtt -- de a `NAME+=literál` (bash append-assignment operátora) felismerése hiányzott,
+így a felosztott név második fele csendben elveszett; és protectedStoreBashSegmentAllowed (a
+másik 6 védett store-fájl testvér-ellenőrzése) EGYÁLTALÁN nem kapta meg ezt a ctx/assigns map-et,
+még egy EGYSZERŰ, nem-konkatenált $NAME dereferálásnál sem.
+
+Javítás: új APPEND_ASSIGN_RX a `NAME+=` felismerésére; protectedContext() a literál jobb oldalt
+minden meglévő NAME-érték-jelöltre rárakja (f=store/x; f+=.json -> store/x.json jelölt), ha NAME-
+nek még nincs ismert literálja, sima hozzárendelésként kezeli (a bash is ugyanúgy viselkedik egy
+friss `+=`-nél). protectedStoreBashSegmentAllowed(seg, ctx) most már ugyanazt az opcionális ctx-et
+kapja, és a mention-teszt előtt helyettesíti a hozzárendelt értékeket, pontosan úgy, ahogy
+allowlistBashSegmentAllowed már eddig is tette; az egyetlen hívási hely (a Bash szegmensenkénti
+ciklus) most átadja a már ott épített protectedCtx-et.
+
+Mérés: mind a 30 teszt-fájl, amely importálja a self-pace-gate.mjs-t -- 2448 zöld | 98 skip, 0
+piros (nincs regresszió). tsc --noEmit tiszta. Két mutáció-teszt külön-külön visszaigazolta: a
+ctx-átadás kikapcsolása pontosan a store-file repro-t bukja (az allowlist repro érintetlen, mert
+annak saját ctx-drótozása már megvolt); a `+=` kezelés kikapcsolása mindkét repro-t bukja, semmi
+más nem mozdul. Mindkét mutáció byte-azonos visszaállítva (md5sum).
+
+A->D mérés: a CYBERSEC 110k-parancsos korpuszához nincs hozzáférésem (ugyanaz az őszinte hiány,
+mint a 789bd586/b13ff4f8 kártyáknál) -- saját szeletet mértem: a self-pace-gate.mjs-t importáló
+mind a 30 teszt-fájl 775 egyedi parancs-literálja (a kapu SAJÁT meglévő teszt-korpusza, nem valós
+forgalom). Régi (origin/develop) vs új self-pace-gate.mjs ezen a 775-ös szeleten: 775/775 azonos
+döntés, 0 A->D, 0 D->A (nincs regresszió a meglévő lefedettségen). A két explicit repro-parancson:
+mindkettő allow->deny-ra vált (A->D=2); a kontrollok és egy védett nevet nem építő, nem kapcsolódó
+konkatenáció érintetlen marad.
+
+**Ki döntött:** MikroB (kártya 5c44d8cf), backend (gyökér-ok nyomozás + javítás + mérés).
+**Hivatkozás:** kártya 5c44d8cf; commit 40b060796.
