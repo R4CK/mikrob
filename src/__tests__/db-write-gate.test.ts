@@ -485,6 +485,37 @@ describe('3b. a tainted variable resolves before the protected-path test', () =>
   })
 })
 
+// MikroB 27358: a second false-deny shape, live on the main agent after b13ff4f8's first fix --
+// a read-only `NAME=$(...)` assignment inside a while-loop body denied whenever the command
+// substitution happened to mention an ancestor path (e.g. `git -C <root> ...`). Root cause was
+// two-fold: subshellParts stripped the substitution's OWN closing paren as if it were an
+// unmatched subshell-close (corrupting the segment text one character short of balanced), and
+// even with that fixed, shellWords never parses a bare `NAME=$(...)` assignment at all.
+describe('3c. a read-only NAME=$(...) assignment with only an ancestor-path mention passes', () => {
+  it('the exact MikroB repro: a for-each-ref listing piped into a read-only while loop', () => {
+    const cmd = "now=$(date +%s); git -C @ROOT@ for-each-ref --format='%(refname:short) %(committerdate:unix)' 'refs/remotes/origin/card/*' | while read r t; do n=$(git -C @ROOT@ rev-list --count origin/develop..$r 2>/dev/null); echo $r $n; done"
+    expect(bash(cmd).deny).toBe(false)
+  })
+  it('a read-only git command substitution assignment outside a loop also passes', () => {
+    expect(bash('n=$(git -C @ROOT@ rev-list --count origin/develop..HEAD 2>/dev/null); echo $n').deny).toBe(false)
+  })
+  it('an unresolved $S from `read` (not an assignment) exec-ing a non-protected script passes', () => {
+    writeFileSync(join(root, 'store', 'myscript.py'), '')
+    expect(bash('read S; python3 $S/myscript.py').deny).toBe(false)
+  })
+  it('regression guard: a write hidden inside such an assignment still denies', () => {
+    expect(bash('n=$(echo evil > @ROOT@/.claude/settings.json)').deny).toBe(true)
+  })
+  it('regression guard: a git WRITE inside such an assignment still denies (git reason)', () => {
+    gitScaffold()
+    expect(bash('n=$(git -C @ROOT@ push origin --delete refs/heads/card/foo)')).toEqual({ deny: true, reason: 'git' })
+  })
+  it('regression guard: a real subshell whose close shares a segment with a later write still denies (Bence 57071 shape, unaffected by the substitution-skeleton fix)', () => {
+    gitScaffold()
+    expect(bash('(cd @WT@; git status); git reset --hard HEAD~1')).toEqual({ deny: true, reason: 'git' })
+  })
+})
+
 // Samu 56294/56299/56310, Dani 56284/56308; the base claim measured on a throwaway clone first
 // (probes/gitprobe-2b-1030.txt: a ref rewritten from a worktree is taken by `merge --ff-only origin/develop`, not by
 // `pull --ff-only origin develop`; the pull is redirected by url.*.insteadOf from -c, the environment or the user config).

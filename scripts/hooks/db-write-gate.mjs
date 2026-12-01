@@ -541,12 +541,68 @@ export function subshellParts(own) {
     if (m[0].startsWith('(')) opens++
     body = body.slice(m[0].length)
   }
+  // Card b13ff4f8 (2nd shape): a trailing ")" that CLOSES a `$(...)`/`` `...` `` substitution
+  // inside `body` (e.g. `do n=$(git ... 2>/dev/null)`) is not a subshell-closing paren at
+  // all, even with opens=0 (no subshell was opened for THIS segment). The old unconditional
+  // strip ate that character anyway, corrupting `body` one character short of balanced for
+  // every do/then/else/elif/if/while/until/!/{-prefixed segment whose last word ends in a
+  // command substitution. `skeleton` mirrors `body` 1:1 except every substitution's span
+  // (parens included) is blanked out, so the strip-loop's regex only ever matches a BARE
+  // closing paren -- one actually left over from an earlier/outer subshell -- never one
+  // that belongs to a substitution opened within this same body.
+  let skeleton = substitutionSkeleton(body)
   let closes = 0
-  for (let m; (m = /(?<!\\)\s*\)$/.exec(body));) {
+  for (let m; (m = /(?<!\\)\s*\)$/.exec(skeleton));) {
     closes++
     body = body.slice(0, m.index)
+    skeleton = skeleton.slice(0, m.index)
   }
   return { opens, body: body.trim(), closes }
+}
+
+// Same char-by-char scan as liveSubstitutions, but FILLS each matched span with
+// same-length 'X' instead of extracting it, so a position-based check (e.g. "does the
+// string end in a bare, unmatched paren?") can tell a substitution's own closing
+// character apart from a bare one, without losing the original length/positions.
+function substitutionSkeleton(s) {
+  const s2 = String(s ?? '')
+  let i = 0
+  let out = ''
+  while (i < s2.length) {
+    const c = s2[i]
+    if (c === '\\') { out += 'X'.repeat(Math.min(2, s2.length - i)); i += 2; continue }
+    if (c === "'") {
+      const e = s2.indexOf("'", i + 1)
+      const end = e < 0 ? s2.length : e + 1
+      out += 'X'.repeat(end - i); i = end; continue
+    }
+    if (c === '$' && s2[i + 1] === "'") {
+      let j = i + 2
+      while (j < s2.length && s2[j] !== "'") j += s2[j] === '\\' ? 2 : 1
+      j = Math.min(j + 1, s2.length)
+      out += 'X'.repeat(j - i); i = j; continue
+    }
+    if (c === '`') {
+      let j = i + 1
+      while (j < s2.length && s2[j] !== '`') j += s2[j] === '\\' ? 2 : 1
+      j = Math.min(j + 1, s2.length)
+      out += 'X'.repeat(j - i); i = j; continue
+    }
+    if (c === '$' && s2[i + 1] === '(' && s2[i + 2] !== '(') {
+      let j = i + 2
+      let depth = 1
+      while (j < s2.length && depth > 0) {
+        if (s2[j] === '\\') { j += 2; continue }
+        if (s2[j] === "'") { const e = s2.indexOf("'", j + 1); j = e < 0 ? s2.length : e + 1; continue }
+        if (s2[j] === '(') depth++
+        else if (s2[j] === ')') depth--
+        j++
+      }
+      out += 'X'.repeat(j - i); i = j; continue
+    }
+    out += c; i++
+  }
+  return out
 }
 
 // Bash: does the command write a protected install path? true = deny.
@@ -660,6 +716,31 @@ export function installFileDeny(command, opts = {}) {
       for (const rough of roughCommands(own)) {
         const g = gitWords(rough)
         if (g && gitDecision(g, ctx) === 'deny') return 'git'
+      }
+      // Card b13ff4f8 (2nd shape): shellWords never splits `NAME=$(...)`/`` NAME=`...` ``
+      // at all (null for every such assignment, whatever the substitution does) -- so
+      // `n=$(git -C <root> rev-list ... 2>/dev/null)` fell through to the unconditional
+      // "can't parse -> deny" below whenever the inner command happened to mention an
+      // ancestor path (e.g. the install root in `git -C <root> ...`), even though the
+      // inner command only reads. When the WHOLE segment is exactly one such assignment,
+      // judge the substitution's own content instead of blanket-denying: a git write
+      // inside it still denies (git rule, unchanged); any other write into the cwd
+      // inside it still denies; otherwise the name is tainted UNRESOLVED (the same value
+      // a parsed `NAME=$(...)` would get: the RHS has a `$`, so UNRESOLVED_RX already
+      // marks it null) and this segment is treated as read-only, continuing to the next.
+      const am = ASSIGN_RX.exec(own)
+      if (am && rawHits.every((h) => h.kind === 'ancestor')) {
+        const rhs = own.slice(am[0].length)
+        const subs = liveSubstitutions(rhs)
+        if (subs.length === 1 && (rhs === `$(${subs[0]})` || rhs === `\`${subs[0]}\``)) {
+          let innerWrites = false
+          for (const rough of roughCommands(subs[0])) {
+            const g = gitWords(rough)
+            if (g) { if (gitDecision(g, ctx) === 'deny') return 'git'; continue }
+            if (writesIntoCwd(rough, commandName(rough)) && cwdReaches(ctx.cwd)) innerWrites = true
+          }
+          if (!innerWrites) { tainted.set(am[1], null); continue }
+        }
       }
     }
     const name = words ? commandName(words) : ''
