@@ -516,6 +516,88 @@ describe('3c. a read-only NAME=$(...) assignment with only an ancestor-path ment
   })
 })
 
+// CYBERSEC NO-GO 41150/41147 (MikroB decision 41151): round 2's resolve-then-classify fix (3b/3c
+// above) opened real bypasses of the install-file gate on shapes develop denied before b13ff4f8 --
+// F-1 (a mention left after substitution still counted as "resolved safe"), F-2 (the literal map
+// is flow-insensitive, the last LEXICAL assignment wins regardless of branch/loop/function/
+// subshell), F-3 (the NAME=$(...) substitution-judging block from 3c only checked git and the
+// narrow cwd-implicit-write case, missing a writer that NAMES the install root/its protected
+// dirs as a plain argument, e.g. `rm -rf`, `tar -C`).
+describe('3d. round 3: resolve-then-classify must not let a provably-moved value, or a value that '
+  + 'is never provably the one at the use site, read as safe (CYBERSEC NO-GO 41150/41147)', () => {
+  describe('F-1: a mention left after substitution is unresolved, not safe', () => {
+    it('a second, never-tracked variable glued next to a tracked one splits the protected name', () => {
+      expect(bash('S=@ROOT@/.claude; T=settings.json; cp /tmp/evil $S/$T').deny).toBe(true)
+    })
+    it.each([
+      ['${S%zzz}', 'cp /tmp/evil ${S%zzz}'],
+      ['${S:-d} as a redirect target', 'echo evil > ${S:-d}'],
+      ['${S#zzz}', 'cp /tmp/evil ${S#zzz}'],
+      ['${S/zzz/}', 'cp /tmp/evil ${S/zzz/}'],
+    ])('another parameter-expansion spelling of the tracked name still denies: %s', (_label, tail) => {
+      expect(bash(`S=@ROOT@/.claude/settings.json; ${tail}`).deny).toBe(true)
+    })
+  })
+  describe('F-2: a literal is trusted only when it is the single, straight-line, top-level value', () => {
+    it('an if/else branch that assigns the protected dir still denies', () => {
+      expect(bash('if true; then S=@ROOT@/.claude; else S=@ROOT@/store; fi; cp /tmp/evil $S/settings.json').deny).toBe(true)
+    })
+    it('a loop whose second iteration reassigns to the protected dir still denies', () => {
+      expect(bash('S=@ROOT@/store; for i in 1 2; do cp /tmp/evil $S/settings.json; S=@ROOT@/.claude; done').deny).toBe(true)
+    })
+    it('a function defined with a safe value and called after reassignment still denies', () => {
+      expect(bash('S=@ROOT@/store; f(){ cp /tmp/evil $S/settings.json; }; S=@ROOT@/.claude; f').deny).toBe(true)
+    })
+    it('a subshell assignment (which does not leak in real bash) is not trusted either -- still denies', () => {
+      expect(bash('S=@ROOT@/.claude; (S=@ROOT@/store); cp /tmp/evil $S/settings.json').deny).toBe(true)
+    })
+    it('a reassignment gated by a skipped and-list still denies', () => {
+      expect(bash('S=@ROOT@/.claude; false && S=@ROOT@/store; cp /tmp/evil $S/settings.json').deny).toBe(true)
+    })
+    it('`read` overwriting the name at run time still denies, even across a redirect', () => {
+      expect(bash('S=@ROOT@/store; read S < /tmp/pathfile; cp /tmp/evil $S/settings.json').deny).toBe(true)
+    })
+    it('`for NAME in <protected-dir>` still denies', () => {
+      expect(bash('S=@ROOT@/store; for S in @ROOT@/.claude; do cp /tmp/evil $S/settings.json; done').deny).toBe(true)
+    })
+    it('a `declare -n` nameref indirection still denies (poisons both the ref and its target)', () => {
+      expect(bash('S=@ROOT@/store; declare -n R=S; R=@ROOT@/.claude; cp /tmp/evil $S/settings.json').deny).toBe(true)
+    })
+  })
+  describe('F-3: the NAME=$(...) substitution judging block only trusts READ-ONLY inner content', () => {
+    // The install root is spelled LITERALLY inside the substitution (not via a separate
+    // tainted variable): this is what makes rawHits see the 'ancestor' mention and actually
+    // route through the am-block below, instead of through the unrelated taintResolvedSafe
+    // path that a $W-reference version of this test would exercise instead (found live while
+    // verifying this round -- an earlier draft of these tests used `echo $(rm -rf "$W")`,
+    // which passed with the fix REVERTED too, because it never reached this code path at all).
+    it.each([
+      ['rm -rf the install root', 'rm -rf @ROOT@'],
+      ['mv the install root away', 'mv @ROOT@ /tmp/evil'],
+      ['tar -C the install root', 'tar -C @ROOT@ -cf /tmp/x.tar .'],
+      ['unzip -d a protected dir', 'unzip -d @ROOT@/.claude /tmp/x.zip'],
+      ['cp -r into the install root', 'cp -r /tmp/evil @ROOT@/'],
+      ['rsync into the install root', 'rsync -a /tmp/evil/ @ROOT@/'],
+    ])('a writer naming the ancestor path inside the substitution still denies: %s', (_label, inner) => {
+      expect(bash(`X=$(${inner})`).deny).toBe(true)
+    })
+  })
+  describe('the fixes above do not regress the three live repros this card exists to allow', () => {
+    it('round 1 repro: a literal store-path assignment running a non-protected script still passes', () => {
+      writeFileSync(join(root, 'store', 'x.py'), '')
+      expect(bash('S=@ROOT@/store; python3 $S/x.py').deny).toBe(false)
+    })
+    it('round 2 repro: the read-only for-each-ref/rev-list loop still passes', () => {
+      const cmd = "git -C @ROOT@ for-each-ref --format='%(refname:short) %(committerdate:unix)' 'refs/remotes/origin/card/*' | while read r t; do n=$(git -C @ROOT@ rev-list --count origin/develop..$r 2>/dev/null); echo $r $n; done"
+      expect(bash(cmd).deny).toBe(false)
+    })
+    it('round 2 repro: `read S; python3 $S/x.py` still passes', () => {
+      writeFileSync(join(root, 'store', 'x.py'), '')
+      expect(bash('read S; python3 $S/x.py').deny).toBe(false)
+    })
+  })
+})
+
 // Samu 56294/56299/56310, Dani 56284/56308; the base claim measured on a throwaway clone first
 // (probes/gitprobe-2b-1030.txt: a ref rewritten from a worktree is taken by `merge --ff-only origin/develop`, not by
 // `pull --ff-only origin develop`; the pull is redirected by url.*.insteadOf from -c, the environment or the user config).

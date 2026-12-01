@@ -529,6 +529,67 @@ function roughCommands(cmd) {
 }
 
 const ASSIGN_RX = /^([A-Za-z_]\w*)=/
+const FOR_IN_RX = /^for\s+([A-Za-z_]\w*)\s+in\b/
+// `declare -n R=S` makes R a NAMEREF to S: a later plain `R=...` actually writes S (and a
+// later `$R` reads S), so BOTH names are poisoned, not just the one spelled on this line.
+const DECLARE_N_RX = /^declare\s+-n\s+([A-Za-z_]\w*)=([A-Za-z_]\w*)$/
+const FUNC_OPEN_RX = /(?:^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)\s*|^\{)\s*\{?\s*$|\{\s*$/
+const DECL_WORD_RX = /^(?:export|local|declare|readonly|typeset)$/
+
+// CYBERSEC NO-GO 41150/41147 F-2 (MikroB decision 41151 point 2): a name is only trustworthy
+// to resolve when it is PROVABLY the value at every later use -- exactly one plain
+// NAME=literal assignment, at the command's own top level, never gated by if/else, a loop,
+// a function body, a subshell, an and/or-list, and never targeted by read, `for NAME in` or
+// `declare -n`. This pre-pass walks the segments ONCE before the main judging loop and
+// returns the set of names that fail that rule -- every assignment to a poisoned name is then
+// recorded as UNRESOLVED (null) in the main loop below, however literal its own RHS looks, so
+// a branch-, loop- or function-dependent "last assignment wins" value is never trusted.
+function unresolvableAssignmentNames(segs) {
+  const assignCount = new Map()
+  const poisoned = new Set()
+  const funcMentions = new Set()
+  let funcDepth = 0
+  let prevSep = ''
+  for (const seg of segs) {
+    const sub = subshellParts(seg.own)
+    const own = sub.body
+    const controlPrefixed = sub.opens > 0 || /^(?:do|then|else|elif|if|while|until|!)\s+/.test(seg.own)
+      || prevSep === '&&' || prevSep === '||'
+    if (FUNC_OPEN_RX.test(seg.own)) funcDepth++
+    const insideFunc = funcDepth > 0
+    if (insideFunc) {
+      for (const m of own.matchAll(/\$\{?([A-Za-z_]\w*)(?!\w)/g)) funcMentions.add(m[1])
+    }
+    const fm = FOR_IN_RX.exec(own)
+    if (fm) poisoned.add(fm[1])
+    const dm = DECLARE_N_RX.exec(own)
+    if (dm) { poisoned.add(dm[1]); poisoned.add(dm[2]) }
+    const words = shellWords(own)
+    // `read [-flags] NAME...`: every target word is poisoned forever, whatever follows it on
+    // the line (a redirect, e.g. `read S < /tmp/pathfile` -- a hand-written regex anchored to
+    // end-of-string missed exactly this shape, since the redirect is parsed OFF the word list).
+    if (words && words.length && words[0].value === 'read') {
+      for (const w of words.slice(1)) if (!w.value.startsWith('-')) poisoned.add(w.value)
+    }
+    if (words && words.length) {
+      const declPrefixed = DECL_WORD_RX.test(words[0].value)
+      if (words.every((w) => ASSIGN_RX.test(w.value)) || declPrefixed) {
+        const rest = declPrefixed ? words.slice(1) : words
+        for (const w of rest) {
+          const m = ASSIGN_RX.exec(w.value)
+          if (!m) continue
+          assignCount.set(m[1], (assignCount.get(m[1]) ?? 0) + 1)
+          if (controlPrefixed || insideFunc) poisoned.add(m[1])
+        }
+      }
+    }
+    if (/^\}\s*$/.test(seg.own) && funcDepth > 0) funcDepth--
+    prevSep = seg.sep
+  }
+  for (const [n, count] of assignCount) if (count > 1) poisoned.add(n)
+  for (const n of funcMentions) if (assignCount.has(n)) poisoned.add(n)
+  return poisoned
+}
 
 // A segment's subshell parentheses: the "(" that open one before its command (after a control word too) and the ")"
 // that close one after it, counted, and the command between. The word reader cannot split a parenthesis, and a
@@ -687,6 +748,7 @@ export function installFileDeny(command, opts = {}) {
     return false
   }
   const tainted = new Map()
+  const poisonedNames = unresolvableAssignmentNames(segs)
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
@@ -708,7 +770,14 @@ export function installFileDeny(command, opts = {}) {
     // early-continue below). An unresolved name (null value) or a resolved hit still falls
     // through to the existing deny-leaning path, unchanged.
     const resolvedOwn = usesTainted ? resolveTaintedWord(own, tainted) : own
-    const taintResolvedSafe = usesTainted && resolvedOwn !== null && !hitsIn(resolvedOwn, ctx).length
+    // CYBERSEC NO-GO 41150/41147 F-1 (MikroB decision 41151 point 1): resolveTaintedWord only
+    // rewrites the plain `$NAME`/`${NAME}` spellings of a TRACKED name. Any expansion still
+    // left in resolvedOwn -- a second, never-tracked variable next to a tracked one
+    // ($S/$T), or another spelling of the tracked name itself (${S%zzz}, ${S:-d}, ${S#zzz},
+    // ${S/zzz/}) -- means the text is NOT actually resolved, whatever hitsIn() says about the
+    // literal pieces around it: a mention left after substitution is unresolved by definition.
+    const taintResolvedSafe = usesTainted && resolvedOwn !== null && !UNRESOLVED_RX.test(resolvedOwn)
+      && !hitsIn(resolvedOwn, ctx).length
     const words = shellWords(own)
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
@@ -723,11 +792,16 @@ export function installFileDeny(command, opts = {}) {
       // "can't parse -> deny" below whenever the inner command happened to mention an
       // ancestor path (e.g. the install root in `git -C <root> ...`), even though the
       // inner command only reads. When the WHOLE segment is exactly one such assignment,
-      // judge the substitution's own content instead of blanket-denying: a git write
-      // inside it still denies (git rule, unchanged); any other write into the cwd
-      // inside it still denies; otherwise the name is tainted UNRESOLVED (the same value
-      // a parsed `NAME=$(...)` would get: the RHS has a `$`, so UNRESOLVED_RX already
-      // marks it null) and this segment is treated as read-only, continuing to the next.
+      // judge the substitution's own content instead of blanket-denying -- but (CYBERSEC
+      // NO-GO 41150/41147 F-3, MikroB decision 41151 point 3) ONLY when every inner command
+      // is read-only (a reader, or git via the existing git rule): round 2 only checked git
+      // and the narrow writesIntoCwd/cwdReaches case, so a writer that NAMES the ancestor
+      // path as a plain argument instead of relying on an implicit cwd -- rm -rf, mv, tar -C,
+      // unzip -d, cp, rsync naming the install root or its .claude/store dirs -- passed
+      // through untouched. Any inner command that is NOT git and NOT a confirmed reader is
+      // now treated as a write; only when every inner command is read-only does the name
+      // become tainted UNRESOLVED (the same value a parsed `NAME=$(...)` would get: the RHS
+      // has a `$`, so UNRESOLVED_RX already marks it null) and this segment read-only.
       const am = ASSIGN_RX.exec(own)
       if (am && rawHits.every((h) => h.kind === 'ancestor')) {
         const rhs = own.slice(am[0].length)
@@ -737,7 +811,8 @@ export function installFileDeny(command, opts = {}) {
           for (const rough of roughCommands(subs[0])) {
             const g = gitWords(rough)
             if (g) { if (gitDecision(g, ctx) === 'deny') return 'git'; continue }
-            if (writesIntoCwd(rough, commandName(rough)) && cwdReaches(ctx.cwd)) innerWrites = true
+            const rname = commandName(rough)
+            if (!READERS.has(rname) && !isReadOnlyFsCommand(rough, rname)) innerWrites = true
           }
           if (!innerWrites) { tainted.set(am[1], null); continue }
         }
@@ -775,8 +850,10 @@ export function installFileDeny(command, opts = {}) {
         const rhs = w.value.slice(m[0].length)
         // A literal RHS (no further expansion/substitution of its own) can be
         // substituted later; anything else (a command substitution, another
-        // variable, a glob) stays explicitly unresolved (null), never guessed.
-        tainted.set(m[1], UNRESOLVED_RX.test(rhs) || GLOB_CHAR_RX.test(rhs) ? null : rhs)
+        // variable, a glob) stays explicitly unresolved (null), never guessed. A name the
+        // pre-pass flagged as not provably-single-assignment (F-2) is unresolved too,
+        // however literal THIS one assignment's own RHS looks.
+        tainted.set(m[1], poisonedNames.has(m[1]) || UNRESOLVED_RX.test(rhs) || GLOB_CHAR_RX.test(rhs) ? null : rhs)
       }
       continue
     }
