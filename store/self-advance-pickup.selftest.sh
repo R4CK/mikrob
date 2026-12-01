@@ -121,7 +121,11 @@ print(json.dumps(rows))
 CARD="abcdef0123456789"
 
 run() { # env overrides via caller, then the two positional args
-  rm -f "$TMP/offload-was-called" "$TMP/route-saw-dispatcher" "$TMP/reqs/last-move-body.json"
+  rm -f "$TMP/offload-was-called" "$TMP/route-saw-dispatcher" "$TMP/reqs/last-move-body.json" "$TMP/route.log"
+  # The SELF_ADVANCE_PICKUP_LLM/ROUTE/OFFLOAD/INSTALLED/FLAG_FILE/LOG vars and LOCAL_FIRST_DRAFT are
+  # still passed through here on purpose (card e41f45ee retired the code that read them) -- section A
+  # below asserts that setting them does nothing, proving the dead code is actually gone and not just
+  # quietly short-circuited.
   SELF_ADVANCE_PICKUP_LLM="${STUB_LLM:-$TMP/llm-up.sh}" \
   SELF_ADVANCE_PICKUP_ROUTE="${STUB_ROUTE:-$TMP/route-online.sh}" \
   SELF_ADVANCE_PICKUP_OFFLOAD="${STUB_OFFLOAD:-$TMP/offload-stub.sh}" \
@@ -163,15 +167,6 @@ assert_offload_called() { # $1 expect(yes|no) $2 label
     printf 'FAIL offload-dispatch called=%s wanted %s      %s\n' "$called" "$1" "$2"
   fi
 }
-assert_dispatcher_seen() { # $1 expected $2 label
-  local got; got="$(cat "$TMP/route-saw-dispatcher" 2>/dev/null || echo none)"
-  if [ "$got" = "$1" ]; then
-    PASS=$((PASS+1)); printf 'OK   card-build-route saw DISPATCHER=%-14s %s\n' "$1" "$2"
-  else
-    FAIL=$((FAIL+1)); FAILED+=("$2 (wanted DISPATCHER=$1, got $got)")
-    printf 'FAIL DISPATCHER=%s wanted %s                 %s\n' "$got" "$1" "$2"
-  fi
-}
 assert_exit() { # $1 got-rc $2 expected-rc $3 label
   if [ "$1" -eq "$2" ]; then
     PASS=$((PASS+1)); printf 'OK   exit %-3s                                %s\n' "$1" "$3"
@@ -181,40 +176,28 @@ assert_exit() { # $1 got-rc $2 expected-rc $3 label
   fi
 }
 
-echo "=== A. THE HARD INVARIANT: pickup always happens, whatever step 1-4 decide ==="
+echo "=== A. RETIRED (card e41f45ee): card-build-route.sh/offload-dispatch.sh are never called, even if the old override env vars are still set ==="
 STUB_ROUTE="$TMP/route-online.sh" run >/dev/null 2>&1; rc=$?
-assert_exit "$rc" 0 "ONLINE verdict -> still picks up"
-assert_moved "ONLINE verdict"
-# card 2be7e3e5 (Peti 11175): VERDICT no longer gates the draft attempt, only the measurement log --
-# offload-dispatch.sh's own per-leaf classification decides local-draft vs advisory-draft vs nothing.
-assert_offload_called yes "ONLINE verdict still drafts (advisory, card 2be7e3e5)"
-assert_dispatcher_seen self-advance "card-build-route.sh sees the attribution env var"
+assert_exit "$rc" 0 "pickup still succeeds"
+assert_moved "pickup still succeeds"
+assert_offload_called no "offload-dispatch.sh is never invoked any more"
+if [ ! -f "$TMP/route-saw-dispatcher" ]; then
+  PASS=$((PASS+1)); printf 'OK   card-build-route.sh never invoked        retired (card e41f45ee)\n'
+else
+  FAIL=$((FAIL+1)); FAILED+=("card-build-route.sh must never be invoked any more (card e41f45ee)")
+  printf 'FAIL card-build-route.sh was still invoked      retired (card e41f45ee)\n'
+fi
+if [ ! -f "$TMP/route.log" ]; then
+  PASS=$((PASS+1)); printf 'OK   no card-build-route.log line written     retired (card e41f45ee)\n'
+else
+  FAIL=$((FAIL+1)); FAILED+=("no card-build-route.log line should be written any more (card e41f45ee)")
+  printf 'FAIL a card-build-route.log line was written     retired (card e41f45ee)\n'
+fi
 
-STUB_ROUTE="$TMP/route-local.sh" run >/dev/null 2>&1; rc=$?
-assert_exit "$rc" 0 "LOCAL verdict -> picks up AND drafts"
-assert_moved "LOCAL verdict"
-assert_offload_called yes "LOCAL verdict triggers offload-dispatch"
-
-echo
-echo "=== B. FLAG OFF -- skips the draft entirely, still picks up (grilling point 2) ==="
-STUB_LOCAL_FIRST_DRAFT=off STUB_ROUTE="$TMP/route-local.sh" run >/dev/null 2>&1; rc=$?
-assert_exit "$rc" 0 "flag off -> still picks up"
-assert_moved "flag off"
-assert_offload_called no "flag off never even asks the router"
-
-echo
-echo "=== B2. FLAG FILE (no env var) -- store/local-first-draft.json {\"enabled\":false} ==="
-printf '{"enabled":false}\n' > "$TMP/flag-off.json"
-STUB_FLAG="$TMP/flag-off.json" STUB_ROUTE="$TMP/route-local.sh" run >/dev/null 2>&1; rc=$?
-assert_exit "$rc" 0 "flag-file off -> still picks up"
-assert_offload_called no "flag-file off never asks the router"
-
-echo
-echo "=== C. OLLAMA DOWN -- skips the draft, NEVER blocks pickup (grilling point 3) ==="
-STUB_LLM="$TMP/llm-down.sh" STUB_ROUTE="$TMP/route-local.sh" run >/dev/null 2>&1; rc=$?
-assert_exit "$rc" 0 "ollama down -> still picks up"
-assert_moved "ollama down"
-assert_offload_called no "ollama down never reaches the router or offload-dispatch"
+STUB_ROUTE="$TMP/route-local.sh" STUB_LOCAL_FIRST_DRAFT=off STUB_INSTALLED="$TMP/installed-no.sh" STUB_LLM="$TMP/llm-down.sh" run >/dev/null 2>&1; rc=$?
+assert_exit "$rc" 0 "pickup still succeeds with every old override set at once"
+assert_moved "every old override set at once"
+assert_offload_called no "offload-dispatch.sh still never invoked with every old override set"
 
 echo
 echo "=== D. BAD USAGE -- exit 2, never touches the board ==="
@@ -242,20 +225,6 @@ rm -f "$TMP/reqs/last-move-body.json"
 STUB_TOKEN="$TMP/empty-token" STUB_ROUTE="$TMP/route-online.sh" run >/dev/null 2>&1; rc=$?
 assert_exit "$rc" 1 "empty token file"
 assert_not_moved "empty token file"
-
-echo
-echo "=== G. NOT INSTALLED -- whole branch skipped, still picks up (Peti Telegram 8928) ==="
-STUB_INSTALLED="$TMP/installed-no.sh" STUB_ROUTE="$TMP/route-local.sh" run >/dev/null 2>&1; rc=$?
-assert_exit "$rc" 0 "not installed -> still picks up"
-assert_moved "not installed"
-assert_offload_called no "not installed never even asks the router"
-tail_reason="$(awk -F'\t' 'END{print $4}' "$TMP/route.log" 2>/dev/null)"
-if [ "$tail_reason" = "not-installed" ]; then
-  PASS=$((PASS+1)); printf 'OK   log reason=not-installed                 not-installed logs its own reason, distinct from ollama-down/flag-off\n'
-else
-  FAIL=$((FAIL+1)); FAILED+=("not-installed log reason (wanted not-installed, got ${tail_reason:-none})")
-  printf 'FAIL log reason=%s wanted not-installed       not-installed\n' "${tail_reason:-none}"
-fi
 
 echo
 echo "=== H. CARD-WORKTREE, step 4b (card cd3e577b) ==="

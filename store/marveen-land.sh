@@ -2354,7 +2354,7 @@ Cards: $merge_cards"
     # child, so passing $merge_sha here made every normal landing's record_card_landing call 422,
     # silently swallowed by the caller's best-effort curl.
     if [ -n "$LAND_CARD" ]; then
-      record_card_landing "$LAND_CARD" "$work_sha" "$gate_sha" marveen "$agent"
+      record_card_landing "$LAND_CARD" "$work_sha" "$gate_sha" marveen "$agent" "$CARD_BRANCH_MODE"
       if [ -n "$GATE_SHA_TIP_CARRY_FORWARD_DETAIL" ]; then
         # Cybered NO-GO 38261 F-5: posted HERE, after push+fetch+ancestor-check all confirmed the
         # merge is actually on origin/$DEFAULT_BRANCH -- never before, so a refusal anywhere in
@@ -2377,7 +2377,7 @@ No new gate verdict was requested; the designated gates' latest verdicts on $GAT
     else
       local _lc
       for _lc in $(printf '%s\n' "$down_log" | distinct_cards); do
-        record_card_landing "$_lc" "$work_sha" "$gate_sha" marveen "$agent"
+        record_card_landing "$_lc" "$work_sha" "$gate_sha" marveen "$agent" "$CARD_BRANCH_MODE"
       done
     fi
     # Card 0711c19b, reported three times before it got a card. This line used to print ONLY the
@@ -3003,8 +3003,8 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
     if [ -n "$tf" ] && [ -f "$tf" ]; then
       local rpayload; rpayload="$(python3 -c '
 import json,sys
-print(json.dumps({"card_id":sys.argv[1],"work_sha":sys.argv[2],"merge_sha":sys.argv[3],"repo":"marveen","landed_by":sys.argv[4]}))' \
-        "$card" "${surv_work_sha[$card]}" "${surv_gate_sha[$card]}" "${surv_agent[$card]}" 2>/dev/null)"
+print(json.dumps({"card_id":sys.argv[1],"work_sha":sys.argv[2],"merge_sha":sys.argv[3],"repo":"marveen","landed_by":sys.argv[4],"card_mode":sys.argv[5] == "1"}))' \
+        "$card" "${surv_work_sha[$card]}" "${surv_gate_sha[$card]}" "${surv_agent[$card]}" "$CARD_BRANCH_MODE" 2>/dev/null)"
       rec_code="$(printf 'Authorization: Bearer %s\n' "$(cat "$tf")" \
         | curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H @- \
           -X POST "$KANBAN_COMMENT_API/api/card-landings" -H 'Content-Type: application/json' \

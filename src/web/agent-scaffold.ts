@@ -36,6 +36,7 @@ import { SKILL_USAGE_DATA } from './skill-usage-data.js'
 import { shellWord } from './sanitize.js'
 import { agentTokensEnabled, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
 import { EXTRA_HOOKS_FILE, applyExtraHookEntries, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps } from './extra-hook-entries.js'
+import { readTrustedAllowlistFile, DEFAULT_EGRESS_LOCK_SWITCH_PATH } from './egress-allowlist-trust.js'
 
 // Resolve the base URL agents should use to reach the dashboard API.
 // DASHBOARD_PUBLIC_URL wins when set (distributed / k3s deployment); falls
@@ -1313,11 +1314,14 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (agentGetsOutgoingCopyGate(name)) injectOutgoingCopyGate(existing)
   else removeOutgoingCopyGate(existing)
   if (agentGetsGovernanceGates(name)) injectSelfPaceGate(existing)
-  // (e) upstream's db-write-gate.mjs (APPROVALDBGATE1030) was adopted this round, then
-  // split back out: card a9417631 round 2 found the self-pace-gate.mjs port it depends on
-  // (a multi-surface-deny engine) introduced a HIGH bypass (CYBERSEC NO-GO 40694/40696),
-  // so MikroB (msg 26870/26886) pulled the whole self-pace port out, which took db-write-gate.mjs
-  // with it (DECISIONS.md 7391f09a REJECT's original reasoning). Re-adoption moves to 29206a91.
+  // (e) upstream's db-write-gate.mjs (APPROVALDBGATE1030): card a9417631 round 2 found the
+  // self-pace-gate.mjs port it depends on introduced a HIGH bypass (CYBERSEC NO-GO 40694/40696),
+  // so MikroB (msg 26870/26886) pulled the whole self-pace port out at the time. Card 29206a91
+  // fixed the bypass and re-landed both self-pace-gate.mjs and db-write-gate.mjs to develop
+  // (merge b56233562) -- this merge adopts that fixed re-landing rather than re-removing it.
+  // The dashboard DB's security surface and this install's gate wiring: every sub-agent; the
+  // main agent's entry is repo-shipped in the tracked .claude/settings.json.
+  if (agentGetsGovernanceGates(name)) injectDbWriteGate(existing)
   if (agentGetsKanbanWriteGate(name)) {
     injectKanbanWriteGate(existing)
     injectDigestProvenanceGate(existing)
@@ -2032,6 +2036,59 @@ export function injectSelfPaceGate(existing: Record<string, unknown>): void {
   ]
 }
 
+// Idempotently wire the db-write-gate PreToolUse hook (APPROVALDBGATE1030): no
+// SQL write on the dashboard's security tables, no file-level write of the
+// database, no write of this install's gate wiring or autonomy levels. Write,
+// Edit, MultiEdit and NotebookEdit are in the matcher: the install-file part is
+// reachable through the native file tools as well as Bash.
+export const DB_WRITE_GATE_MATCHER = 'Bash|Write|Edit|MultiEdit|NotebookEdit'
+export function injectDbWriteGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  if (isUnsafeHookCommand(command)) return
+  const entry = { matcher: DB_WRITE_GATE_MATCHER, hooks: [{ type: 'command', command, timeout: 10 }] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('db-write-gate.mjs')),
+    entry,
+  ]
+}
+
+// Boot-time backfill for the db-write gate, same reasoning as ensureDestructiveGate just above:
+// injectDbWriteGate alone reaches an agent only when its settings.json is regenerated, so a
+// dashboard restart arms the whole fleet. A stale MATCHER counts as not-wired, same pattern
+// (card 29206a91 round 3, hook-guards-are-code-wired.test.ts): the inject/ensure naming
+// convention that test derives from source requires a standalone ensureDbWriteGate, not only the
+// needDbGate branch already folded into ensureGovernanceGateCommands below -- same precedent as
+// ensureOutgoingCopyGate/ensureDestructiveGate, each of which also has both a standalone ensure*
+// AND a needX branch in the shared sweep, because the settings-writing paths are not one path.
+export function ensureDbWriteGate(name: string): boolean {
+  if (!agentGetsGovernanceGates(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  let settings: Record<string, unknown> = {}
+  if (existsSync(settingsPath)) {
+    try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  }
+  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse as unknown[] : []
+  const ptuJson = JSON.stringify(ptu)
+  const matcherCurrent = ptu.some(
+    (e) => JSON.stringify(e).includes('db-write-gate.mjs') &&
+      (e as { matcher?: unknown })?.matcher === DB_WRITE_GATE_MATCHER,
+  )
+  if (ptuJson.includes('db-write-gate.mjs') && hookCommandWired(ptuJson, command) && matcherCurrent)
+    return false
+  if (isUnsafeHookCommand(command)) return false
+  injectDbWriteGate(settings)
+  if (name !== MAIN_AGENT_ID) mkdirSync(join(agentDir(name), '.claude'), { recursive: true })
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
 
 // Which agents are subject to the kanban-write gate: ONLY the hidden heartbeat
 // worker (HBFUTTATOIR824). Its skill has forbidden board writes in prompt text
@@ -3495,15 +3552,25 @@ function isInwardDashQuad(label: string): boolean {
   return isInwardIPv4(m.slice(1).map((p) => parseInt(p, 10)))
 }
 
-export function ownerAllowedDomains(storeDir = STORE_DIR): string[] {
+export function ownerAllowedDomains(storeDir = STORE_DIR, switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH): string[] {
+  const path = join(storeDir, 'egress-allowlist.json')
+  // Round 3 item 1 (MikroB verdict 40729, CYBERED NO-GO 40728 B-1): the trust check and the
+  // content read share ONE open file descriptor (readTrustedAllowlistFile), not a separate
+  // check-then-reopen-by-path -- see egress-allowlist-trust.ts's header for the race this closes.
+  const read = readTrustedAllowlistFile(path, switchPath)
+  if (!read.trusted) {
+    logger.warn({ path, reason: read.reason }, 'egress-allowlist.json failed the OS-lock trust check -- treating as absent')
+    return []   // fail closed: same outcome as "no file"
+  }
+  if (read.content === null) return []   // no file: ship the template as-is
   try {
-    const raw = JSON.parse(readFileSync(join(storeDir, 'egress-allowlist.json'), 'utf-8'))
+    const raw = JSON.parse(read.content)
     const list = Array.isArray(raw?.domains) ? raw.domains : []
     return list.filter((d: unknown): d is string => typeof d === 'string')
       .map((d: string) => d.trim())
       .filter((d: string) => isPublicFetchHost(d))
   } catch {
-    return []   // no file, unreadable, or malformed: ship the template as-is
+    return []   // malformed: ship the template as-is
   }
 }
 
@@ -3514,10 +3581,17 @@ export function ownerAllowedDomains(storeDir = STORE_DIR): string[] {
 // quarantine_domains level is honored by the hook but the reader's own prompt
 // still refuses it before a fetch is ever attempted -- which is exactly what
 // stranded a research task on 2026-08-16 (EGRESSKEY816).
-export function quarantineReaderDomains(storeDir = STORE_DIR): string[] {
-  const base = ownerAllowedDomains(storeDir)
+export function quarantineReaderDomains(storeDir = STORE_DIR, switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH): string[] {
+  const base = ownerAllowedDomains(storeDir, switchPath)
+  const path = join(storeDir, 'egress-allowlist.json')
+  const read = readTrustedAllowlistFile(path, switchPath)
+  if (!read.trusted) {
+    logger.warn({ path, reason: read.reason }, 'egress-allowlist.json failed the OS-lock trust check -- treating as absent')
+    return base   // fail closed: same outcome as "no file" (ownerAllowedDomains already failed closed too)
+  }
+  if (read.content === null) return base
   try {
-    const raw = JSON.parse(readFileSync(join(storeDir, 'egress-allowlist.json'), 'utf-8'))
+    const raw = JSON.parse(read.content)
     const list = Array.isArray(raw?.quarantine_domains) ? raw.quarantine_domains : []
     const seen = new Set(base.map((d) => d.toLowerCase()))
     for (const d of list) {
@@ -3651,13 +3725,22 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   })
   const needDestructive = agentGetsDestructiveGate(name, profile)
     && (!hookCommandWired(ptuJson, destructiveCmd) || destructiveStale)
-  if (!needEmail && !needPace && !needCopyAdd && !needCopyRemove && !needDestructive) return false
+  // Stale-matcher repair for the already-adopted db-write-gate.mjs hook (injectDbWriteGate
+  // above), same pattern as destructiveStale just above -- an install can carry a
+  // correct-looking entry with the wrong matcher, and the injector needs to see
+  // that as not-wired to replace it in place.
+  const dbGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  const dbGateStale = ptu.some((e) => JSON.stringify(e).includes('db-write-gate.mjs')
+    && (e as { matcher?: unknown })?.matcher !== DB_WRITE_GATE_MATCHER)
+  const needDbGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, dbGateCmd) || dbGateStale)
+  if (!needEmail && !needPace && !needCopyAdd && !needCopyRemove && !needDbGate && !needDestructive) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needEmail) injectEmailSendGate(settings, threadReply)
   if (needPace) injectSelfPaceGate(settings)
   if (needCopyAdd) injectOutgoingCopyGate(settings)
   if (needCopyRemove) removeOutgoingCopyGate(settings)
+  if (needDbGate) injectDbWriteGate(settings)
   if (needDestructive) injectDestructiveGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true

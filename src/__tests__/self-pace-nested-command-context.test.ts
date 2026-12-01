@@ -610,6 +610,18 @@ describe('self-pace-gate: bash GRAMMAR -- a case PATTERN terminator is not a fra
     expect(bash(cmd).deny).toBe(false)
   })
 
+  // MUTANT PIN for the fix above (card 29206a91). The fix has two halves: `|` inside a pattern
+  // must not be read as a pipe (that is what the CONTROL above proves), AND the pattern's own `)`
+  // must still hand the engine back to an ordinary command context for the arm BODY -- or a REAL
+  // pipe sitting inside the arm body would ALSO be read as pattern data (the same suppression that
+  // correctly swallows the pattern's own `|`), so the command on its far side is parsed as an
+  // ARGUMENT instead of a command word and never reaches the dynamic-command check at all. Measured:
+  // reverting just the `)`-handler's state flip (leaving the `|` suppression in place) turns this
+  // red while leaving the CONTROL above green, so the CONTROL alone does not pin it.
+  it('MUTANT PIN: a genuine pipe+dynamic-command inside the arm body, after an alternation pattern, still denies', () => {
+    expect(bash('case x in a|b) echo hi | $(echo crontab -r) ;; esac').deny).toBe(true)
+  })
+
   // Generated, in the spirit of the F-5 invariant: for every case-arm head form we know of, an
   // interpreter-owned heredoc in the arm body must stay scanned. A future arm shape then fails here
   // without anyone having to think of it first.

@@ -1136,7 +1136,8 @@ export function initDatabase(dbPathOverride?: string): void {
       merge_sha TEXT NOT NULL,
       repo      TEXT NOT NULL,
       landed_at INTEGER NOT NULL CHECK (typeof(landed_at) = 'integer'),
-      landed_by TEXT NOT NULL
+      landed_by TEXT NOT NULL,
+      card_mode INTEGER NOT NULL DEFAULT 0
     )
   `)
   // "Is card X landed" is the question every reader asks (done-guard, gate-closure-check, dashboard).
@@ -1144,6 +1145,16 @@ export function initDatabase(dbPathOverride?: string): void {
   db.exec(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_card_landings_repo_merge_card ON card_landings(repo, merge_sha, card_id)`,
   )
+  // Migration: add card_mode to card_landings for installs created before card da11fbb3 (F8 prep),
+  // whose CREATE TABLE IF NOT EXISTS ran without it. Additive, NOT NULL DEFAULT 0 -- an old row or
+  // an old writer that never names this column keeps working unchanged (rollback path: reverting
+  // the code that SETS card_mode leaves the column harmlessly defaulted, nothing downstream reads
+  // it as a precondition).
+  try {
+    db.exec('ALTER TABLE card_landings ADD COLUMN card_mode INTEGER NOT NULL DEFAULT 0')
+  } catch {
+    // column already exists
+  }
 
   // --- Stuck incidents: the DETECTION as a row, not as prose (card f92671df / ac28bc6e) ---
   //
