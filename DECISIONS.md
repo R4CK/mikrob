@@ -38928,6 +38928,46 @@ zöld; `fleet-test.sh --ref 94eb3a5c3` a develop-pal összefésült fán 188/188
 
 **Ki döntött:** fullstack (DevO), MikroB dispatch 27015 alapján.
 **Hivatkozás:** kártya 4d923262; MikroB komment 27015; REVIEW 40799 (Gate-SHA 94eb3a5c3).
+
+## 2026-12-01 -- Kártya da11fbb3 (F8 prep): card_landings.card_mode oszlop + marveen-land.sh bekötés
+
+**Mit döntöttünk:** az F8 (4465c76c) cutover-kritériumok megkövetelik, hogy a `card_landings`
+táblában meg lehessen különböztetni egy `marveen-land.sh --card`/`--batch` landolást (card-mode,
+CARD_BRANCH_MODE=1) egy sima `agent/<agent>/work` landolástól (agent-mode) -- korábban erre nem
+volt mező (ellenőrizve közvetlenül a sémán, kártya 4465c76c komment 1796064145).
+
+Hozzáadtuk a `card_mode INTEGER NOT NULL DEFAULT 0` oszlopot (friss telepítésnél a CREATE TABLE-be
+égetve, meglévő telepítésnél try/catch ALTER TABLE migrációval, a db.ts-ben már meglévő minta
+szerint). A `recordCardLanding()`/`listCardLandings()` (card-landings-record.ts) és a POST
+`/api/card-landings` route (src/web/routes/card-landings.ts) átvezeti az opcionális `card_mode`
+boolean-t (hiányzó mező = false, nem-boolean érték = 400). A `kanban-comment-lib.sh`
+`record_card_landing()` bash függvénye egy 6. opcionális argumentumot kapott ("1"/"0", hiányzó =
+"0"), és a `marveen-land.sh` MINDHÁROM hívási helye (land_one két ága -- --card mód és a sima
+agent-mód -- plusz a --batch ág saját, duplikált payload-ja) a már létező `$CARD_BRANCH_MODE`
+változót adja át rajta.
+
+Visszaállási út (kódminőségi elv 11): az oszlop additív és NOT NULL DEFAULT 0, ezért egy régi
+sor vagy egy a mezőt soha nem ismerő író (direkt sqlite3-írás, egy még nem frissített
+mopsion-land.sh) változatlanul működik tovább -- ha a kódváltozást visszavonnánk, az oszlop
+ártalmatlanul alapértéken marad, semmi downstream nem olvassa előfeltételként. Ezt egy dedikált
+teszt futtatja (nem csak feltételezi): egy FÁJL-DB-n (nem :memory:) létrehozott, oszlop NÉLKÜLI
+régi séma + valódi `initDatabase()` újrafutás -- a migráció hozzáadja az oszlopot, a meglévő sor
+0-ra alapértékelődik.
+
+Mutáció-tesztelve: a `marveen-land.sh` --card hívási helyén a `$CARD_BRANCH_MODE` argumentumot
+visszavonva a `marveen-land-card-branch.selftest.sh` új "card_mode: true" ellenőrzése pirosra
+vált, majd a visszaállítás után (byte-azonosság ellenőrizve) ismét 87/87 zöld.
+
+Nincs benne (külön, nem ebben a körben): a LANDING_GUARD enforce-ra váltása (F8 requirement 1) és
+az agent-mode branch-ek kivezetése (F8 requirement 3) -- ezek saját kritériumaikra várnak.
+
+**Mért számok:** card-landings-schema.test.ts 14/14 (volt 11), card-landings-route.test.ts
+34/34 (volt 31), kanban-comment-lib.selftest.sh 7/7 (volt 4), marveen-land-card-branch.selftest.sh
+87/87 (volt 86). tsc --noEmit -p tsconfig.json: tiszta, 0 hiba.
+
+**Ki döntött:** fullstack (kártya da11fbb3, MikroB üz. 27012 sorrendi utasítása szerint, F8
+4465c76c komment 1796064145 saját korábbi tervezete alapján).
+**Hivatkozás:** kártya da11fbb3; kártya 4465c76c (F8, szülő).
 ## 2026-11-30 -- Kártya 29206a91: a self-pace-gate.mjs "KNOWN RESIDUAL" lezárva (`bash -c
 "$(echo at now + 5 minutes)"` mostantól DENY)
 
