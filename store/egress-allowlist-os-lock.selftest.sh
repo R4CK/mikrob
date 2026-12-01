@@ -207,6 +207,74 @@ else
   fail "rollback: switch removal not provably last (unlock line $last_unlock_line, switch line $switch_remove_line): $rollback_out"
 fi
 
+# --- 10. F-R3-3 abort path, REAL control flow (CYBERED NO-GO 40845, mutants E/E2): sections 2b
+# and 9 above only count/order DRY-RUN preview LINES -- under --dry-run, preflight() never calls
+# the real do_check logic or the real failure branch (see preflight()'s own DRY_RUN guard), so a
+# mutant that drops the "failed=1" assignment or the "exit 1" after it stays green there. This
+# sources the real script in `status` mode (needs no root, defines every function/global in THIS
+# shell), then calls preflight() DIRECTLY with DRY_RUN=0 and a RECORDING stub standing in for the
+# mutating helper -- the stub delegates the read-only `check` action to the REAL fd-helper (no
+# root needed for a stat-based check) and logs every call, so "the real do_check ran, found the
+# hard link, and zero mutating calls happened" is MEASURED, not assumed.
+STUB_LOG="$WORK/stub-calls.log"
+STUB_HELPER="$WORK/stub-helper.py"
+cat > "$STUB_HELPER" <<PYEOF
+#!/usr/bin/env python3
+import sys, subprocess
+args = sys.argv[1:]
+with open(${STUB_LOG@Q}, "a") as f:
+    f.write(" ".join(args) + "\n")
+if args and args[0] == "check":
+    sys.exit(subprocess.call([sys.executable, ${SBX_HELPER@Q}] + args))
+sys.exit(0)
+PYEOF
+chmod +x "$STUB_HELPER"
+
+HARDLINK_TARGET="$STORE/egress-allowlist.history/entry1.json"
+ln "$HARDLINK_TARGET" "$WORK/hardlink-side.json"  # real hard link, nlink now 2
+
+: > "$STUB_LOG"
+set +e
+(
+  # Export BEFORE sourcing: `source` runs in this subshell's own scope, and the script's
+  # top-level `STORE="$(resolve_store)"` assignment would otherwise clobber this test's own
+  # $STORE variable with whatever MARVEEN_STORE happens to be (or the status-only convenience
+  # default) -- using the script's OWN resulting $ALLOWLIST/$HISTORY_DIR below, instead of
+  # rebuilding paths from this test's $STORE, is what keeps this robust either way.
+  export MARVEEN_STORE="$STORE"
+  export EGRESS_LOCK_SWITCH_PATH="$SWITCH"
+  source "$SBX_SCRIPT" status >/dev/null 2>&1
+  DRY_RUN=0
+  HELPER="$STUB_HELPER"
+  preflight lock file "$ALLOWLIST" 0640 \
+                 file "$HISTORY_DIR/entry1.json" 0640 \
+                 dir "$HISTORY_DIR" 0750
+)
+preflight_rc=$?
+set -e
+
+if [[ "$preflight_rc" == 1 ]]; then
+  pass "preflight() with a hard-linked target exits 1 (real control flow, not a dry-run preview)"
+else
+  fail "preflight() with a hard-linked target should exit 1, got rc=$preflight_rc"
+fi
+
+check_calls="$(grep -c '^check ' "$STUB_LOG" || true)"
+if [[ "$check_calls" == 3 ]]; then
+  pass "preflight() ran the real check for all 3 targets before aborting"
+else
+  fail "preflight() check-call count: expected 3, got $check_calls -- $(cat "$STUB_LOG")"
+fi
+
+mutating_calls="$(grep -cv '^check ' "$STUB_LOG" || true)"
+if [[ "$mutating_calls" == 0 ]]; then
+  pass "preflight() with a hard-linked target made ZERO mutating (lock/unlock) calls"
+else
+  fail "preflight() should have made zero mutating calls, got $mutating_calls -- $(cat "$STUB_LOG")"
+fi
+
+rm -f "$WORK/hardlink-side.json"
+
 echo
 echo "PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]

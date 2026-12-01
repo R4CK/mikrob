@@ -38888,3 +38888,45 @@ előtt, majd GREEN utána.
 27012), fullstack (javítás).
 **Hivatkozás:** kártya c793fc28; kártya 6a45526a (ezzel lezárva utalással); kártya 4d923262;
 CYBERSEC GO 40765; CYBERED GO 40752.
+
+## 2026-12-01 -- Kártya c793fc28, delta kör: CYBERED NO-GO 40845 -- 3 teszt-pin hézag zárva
+
+**Mit döntöttünk:** CYBERED NO-GO 40845 (MikroB üz. 27111) nem talált kódhibát (a kód helyes),
+csak teszt-pin hézagot három tételen -- a fix egy-egy új teszt, nem kódváltozás, kivéve a bash
+selftest bővítését.
+
+1. **N-1, harmadik olvasó** (MEDIUM, cybered): az F-R3-1/N-1 call-shape pin eddig csak a trust.ts
+   két függvényét fedte; a `scripts/hooks/egress-gate.mjs` saját `loadRuntimeAllowlist`-je ugyanazt
+   a nyitás-egyszer/fstat-az-fd-n/olvasás-ugyanazzal-az-fd-vel logikát függetlenül duplikálja (önálló
+   .mjs, nem importálja a trust.ts-t). Ugyanaz a `vi.mock('node:fs', ...)` már a tesztfájl elején
+   él, és ÁT IS ÉR a .mjs importjáig (mérve: a mutáns pirosra vált). Új teszt: fstatSync és
+   readFileSync is a nyitott fd-t kapja, sosem az útvonalat.
+2. **N-2** (MEDIUM, cybered): a meglévő "env var hatástalan" tesztek csak egy HIÁNYZÓ útra
+   állított env-et próbáltak -- egy mutáns, ami az env-et olvassa el a konstans előtt, zöld marad,
+   amíg az env egy valós, OLVASHATÓ fájlra mutat (ilyenkor a mutáns kapcsoló-jelenlétet érzékelne).
+   Új tesztek (hook + trust.ts mindkét függvénye): az env egy e teszt saját fixture-fájljára mutat
+   (sosem a valós /etc/marveen/egress-lock-enabled-re), és az eredmény azonos kell legyen az env
+   nélküli hívással -- host-független, mert a két hívást EGYMÁSSAL hasonlítja, nem egy kemény
+   elvárt értékkel.
+3. **F-R3-3, abort-ág** (MEDIUM-LOW, cybered): a bash selftest korábbi preflight-pontjai csak
+   DRY-RUN előnézeti SOROKAT számoltak -- `--dry-run` alatt a `preflight()` sosem futtatja a
+   valódi do_check-et vagy a hibaágat, így a "failed=1 sosem áll" vagy "exit 1 kivéve" mutáns zöld
+   maradt. Új teszt: a valós szkriptet `status` módban forrásolva (root nélkül, mert status nem
+   mutál) ez a shell is megkapja a `preflight()` függvényt és a globális változókat; `DRY_RUN=0`-ra
+   állítva és egy REGISZTRÁLÓ stub-ra cserélve a `$HELPER`-t (a `check` akciót a VALÓS fd-helperre
+   delegálja -- az root nélkül is fut, csak stat-ol --, minden hívást naplóz), egy valós hard
+   linkelt célon futtatva a `preflight()` valóban exit 1-et ad, és a napló szerint NULLA mutáló
+   (lock/unlock) hívás történt. Mindkét mért mutáns (a `failed=1` törlése, a `exit 1` törlése)
+   pirosra fordítja ezt az új ellenőrzést, a korábbi dry-run-alapú ellenőrzések érintetlenek.
+
+**REVIEW-szöveg javítás (nem kód):** a 40843-as REVIEW komment felcserélte az N-5/N-6 jelöléseket
+(cybered saját 40752 jelölése szerint N-5 a helyreállítási mondat, N-6 a 2. lépés) -- ez a
+DECISIONS.md-ben és a szkriptben helyesen áll, csak a kommentben volt felcserélve; egy külön
+kanban-kommentben javítva (a 40843 már posztolt, nem szerkeszthető).
+
+**Mért számok:** egress-allowlist-os-lock-trust.test.ts + a 4 testvér fájl: 274/274 zöld (volt
+270, +4). `tsc --noEmit`: tiszta. `egress-allowlist-os-lock.selftest.sh`: 33/33 (volt 30, +3).
+Python (fd-helper selftest, yt-ingest) érintetlen, ezen a körön nem változott.
+
+**Ki döntött:** cybered (lelet, NO-GO 40845), MikroB (dispatch üz. 27111), fullstack (javítás).
+**Hivatkozás:** kártya c793fc28; CYBERED NO-GO 40845; a kiegészített REVIEW korrekciós komment.

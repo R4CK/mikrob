@@ -204,6 +204,35 @@ describe('F-R3-1 / N-1: call-shape pin -- open once, fstat and read the SAME fd,
     expect(fstatSpy).toHaveBeenCalledWith(FAKE_FD)
     expect(closeSpy).toHaveBeenCalledWith(FAKE_FD)
   })
+
+  // CYBERED NO-GO 40845 N-1 (third reader): the F-R3-1/N-1 call-shape pins above cover trust.ts's
+  // own two functions, but egress-gate.mjs's loadRuntimeAllowlist duplicates the SAME open-once/
+  // fstat-the-fd/read-the-fd discipline independently (it is a self-contained .mjs, not an
+  // importer of trust.ts -- see the header comment on openTrustedAllowlistFd there). A read-by-
+  // path regression in THAT copy was unpinned: this mirrors the same assertions against the
+  // hook's own exported entry point.
+  it('egress-gate.mjs loadRuntimeAllowlist (switch present): fstatSync and readFileSync both receive the fd openSync returned, never the path', () => {
+    writeFileSync(switchPath, '')
+    const target = join(store, 'egress-allowlist.json')
+    const FAKE_FD = 555
+
+    const openSpy = vi.mocked(fsNode.openSync).mockReturnValue(FAKE_FD as unknown as number)
+    const fstatSpy = vi
+      .mocked(fsNode.fstatSync)
+      .mockReturnValue({ isFile: () => true, isDirectory: () => false, uid: 0 } as unknown as ReturnType<typeof fsNode.fstatSync>)
+    const closeSpy = vi.mocked(fsNode.closeSync).mockImplementation(() => {})
+    const readSpy = vi.mocked(fsNode.readFileSync).mockReturnValue('{"domains":["a.example"]}')
+
+    const r = loadRuntimeAllowlist(target, switchPath)
+
+    expect(r).toEqual(expect.objectContaining({ domains: ['a.example'] }))
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy.mock.calls[0]![0]).toBe(target)
+    expect(fstatSpy).toHaveBeenCalledWith(FAKE_FD)
+    expect(readSpy).toHaveBeenCalledWith(FAKE_FD, 'utf-8')
+    expect(readSpy).not.toHaveBeenCalledWith(target, expect.anything())
+    expect(closeSpy).toHaveBeenCalledWith(FAKE_FD)
+  })
 })
 
 describe('egress-gate.mjs loadRuntimeAllowlist fails closed under the switch (CYBERED NO-GO 40728 B-3)', () => {
@@ -414,5 +443,51 @@ describe('EGRESS_LOCK_SWITCH_PATH environment variable has NO EFFECT on producti
       expect(withEnv.recorded).toBe(true)
       for (const r of reportsWithEnv) expect(r).not.toMatch(/FAILED THE OS-LOCK TRUST CHECK/)
     }
+  })
+})
+
+// CYBERED NO-GO 40845 N-2: the three tests above only set the env var to a path that DOES NOT
+// EXIST -- a mutant that reads the env var first (instead of the hardcoded constant) still
+// passes them whenever the env value happens to resolve to "absent", which is exactly the
+// opposite-direction case that was never probed. This block sets the env var to a path that IS
+// present and readable (a fixture file of this test's own making, never the real default switch)
+// and proves the result is IDENTICAL to the env var being unset -- a mutant like
+// `switchPath = process.env.EGRESS_LOCK_SWITCH_PATH ?? DEFAULT_EGRESS_LOCK_SWITCH_PATH` would see
+// this present file as "switch present" and fail closed, diverging from the unset-env result
+// whenever the real default switch is itself absent (true on every host this suite has run on so
+// far -- checked directly: /etc/marveen/egress-lock-enabled does not exist).
+describe('EGRESS_LOCK_SWITCH_PATH environment variable has NO EFFECT even when it points at a PRESENT, READABLE file (CYBERED NO-GO 40845 N-2)', () => {
+  let envPresentFile: string
+
+  beforeEach(() => {
+    envPresentFile = join(root, 'env-present-switch-decoy')
+    writeFileSync(envPresentFile, '')
+  })
+
+  it('egress-gate.mjs loadRuntimeAllowlist(path) with no switchPath arg: env pointing at a real file changes nothing', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = envPresentFile
+    const path = join(store, 'egress-allowlist.json')
+    const withEnv = loadRuntimeAllowlist(path)
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    const withoutEnv = loadRuntimeAllowlist(path)
+    expect(withEnv).toEqual(withoutEnv)
+  })
+
+  it('checkAllowlistTrust(path, kind) with no switchPath arg: env pointing at a real file changes nothing', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = envPresentFile
+    const path = join(store, 'egress-allowlist.json')
+    const withEnv = checkAllowlistTrust(path, 'file')
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    const withoutEnv = checkAllowlistTrust(path, 'file')
+    expect(withEnv).toEqual(withoutEnv)
+  })
+
+  it('readTrustedAllowlistFile(path) with no switchPath arg: env pointing at a real file changes nothing', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = envPresentFile
+    const path = join(store, 'egress-allowlist.json')
+    const withEnv = readTrustedAllowlistFile(path)
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    const withoutEnv = readTrustedAllowlistFile(path)
+    expect(withEnv).toEqual(withoutEnv)
   })
 })
