@@ -38968,3 +38968,49 @@ az agent-mode branch-ek kivezetése (F8 requirement 3) -- ezek saját kritérium
 **Ki döntött:** fullstack (kártya da11fbb3, MikroB üz. 27012 sorrendi utasítása szerint, F8
 4465c76c komment 1796064145 saját korábbi tervezete alapján).
 **Hivatkozás:** kártya da11fbb3; kártya 4465c76c (F8, szülő).
+
+## 2026-12-01 -- Kártya dd7c7488: self-pace-gate.mjs PROTECTED_STORE_FILES hatos, OS-szintű zárolás (4d923262 kiterjesztése)
+
+**Mit döntöttünk:** a 4d923262-ben épült OS-szintű (chown root + chattr +i) zárolás eddig csak az
+egress-allowlist pár-ra (store/egress-allowlist.json + store/egress-allowlist.history/) terjedt
+ki. A self-pace-gate.mjs later (kártya c556a35a) további hat fájlt vett fel UGYANAZON fenyegetés-
+modell alá (ügynök-privilegizált felülírás) szoftver-gate-ként: egress-vendor-hosts.json,
+config-overrides.json, bash-sandbox-write-paths.json, email-standing-recipients.json,
+.approval-bot-token, .approval-bot-key -- de OS-szintű réteg nélkül. Ez a kártya azt adja hozzá.
+
+Osztályozás (mért, `git ls-files store/` közvetlen kimenetére nézve): mind a hat fájl
+git-NEM-KÖVETETT -- egyikre sem áll a bash-egress-allowlist.json-nál dokumentált kizárási ok
+(tracked fájl OS-immutable zárolása megakasztaná update.sh `git pull --ff-only`-ját), tehát nincs
+szükség írásos tracked-kizárási döntésre, mind a hat zárolható.
+
+MEGLEPŐ mérés a grilling alatt: a hatból csak a `config-overrides.json` létezik most a lemezen.
+A másik öt (egress-vendor-hosts.json, bash-sandbox-write-paths.json,
+email-standing-recipients.json, .approval-bot-token, .approval-bot-key) még nem jött létre, és
+sem a src/, sem a scripts/ alatt nincs rájuk OLVASÓ (grep a literál fájlnevekre és
+"approval.bot"/"ApprovalBot"-ra is nulla eredmény) -- a self-pace-gate.mjs saját kommentje által
+hivatkozott `src/approval-bot.ts` (#2160) maga sem létezik még. Az approval-bot funkció tehát még
+nincs megépítve, csak a védett-lista és ez a szkript tartja fenn a helyét előre.
+
+Ezért az új `store/self-pace-protected-files-os-lock.sh` (testvér-szkript, az
+`egress-allowlist-os-lock.sh`-val AZONOS fd-biztos helper-t -- `egress-allowlist-os-lock-fd.py` --
+újrahasznosítva, nem duplikálva) a hat célt EGYMÁSTÓL FÜGGETLENÜL kezeli: egy hiányzó célt
+"skip (missing, not locked yet)" jelzéssel átugrik `apply`/`status`-nál, nem utasítja vissza az
+egész futást (szemben az egress-allowlist-os-lock.sh egyetlen pár-céljával, ahol a hiány
+hard-refuse). Így a script ÖT évben megépülő funkcióra is felkészült: ahogy az öt hiányzó fájl
+sorban létrejön, egy újabb `apply` futás automatikusan felveszi, kódváltás nélkül.
+
+Nincs "switch" fájl (szemben az egress-allowlist-os-lock.sh EGRESS_LOCK_SWITCH_PATH-ával): az a
+mechanizmus OLVASÓK fail-closed bizalmát szolgálja, ezekre a hat fájlra viszont (mérve) nincs
+olvasó -- az OS-zár itt tisztán védelem-mélységben van a meglévő szoftver-gate (self-pace-gate.mjs)
+mögött, nem egy olvasó által megkérdezett állapot.
+
+Nincs benne: az apply/rollback valódi (sudo) futtatása -- egy agent soha nem futtat sudo-t, Peti
+futtatja a runbook szerint, a gate-ek után.
+
+**Mért számok:** store/self-pace-protected-files-os-lock.selftest.sh 24/24 zöld (root nélkül,
+dry-run + argumentum-parsing + hiányzó-cél-skip + install-dir/tulajdon-visszautasítás lefedve).
+
+**Ki döntött:** fullstack (kártya dd7c7488, grilling a saját megfigyeléseim alapján: mind a hat
+untracked, öt az hat még nem létezik, nincs rájuk olvasó).
+**Hivatkozás:** kártya dd7c7488; kártya 4d923262 (eredeti OS-lock minta); kártya c556a35a
+(PROTECTED_STORE_FILES hatos felvétele).
