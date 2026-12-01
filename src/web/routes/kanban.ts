@@ -35,7 +35,7 @@ import {
   getKanbanCheckpoints, tryAddKanbanCheckpoint,
 } from '../../db.js'
 import { isForceActor, forceActors } from '../../kanban-force-actors.js'
-import { fireCardBuildRoute, fireCardWorktree } from '../kanban-route-dispatch.js'
+import { fireCardWorktree } from '../kanban-route-dispatch.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { parseMegoldasTarLines, recordKgUsageFeedback } from '../../kg/usage.js'
 import { openKgDb, kgDbPath } from '../../kg/store.js'
@@ -1903,11 +1903,10 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       specTemplateGuardCheck(id, specTemplatePrevStatus, data.status, actor)
       reviewPresenceGuardCheck(id, specTemplatePrevStatus, data.status, actor)
       void decisionsGuardCheck(id, specTemplatePrevStatus, data.status, actor)
-      // Card 64f56f97 requirement 1: a fresh planned->in_progress transition always routes
-      // through card-build-route.sh, even on this PUT path (which, unlike /move, never wakes
-      // an agent -- KARTYADISPATCH1010 above). Fire-and-forget; see kanban-route-dispatch.ts.
+      // Card e41f45ee: the card-build-route.sh enforcement that used to run here (card
+      // 64f56f97) is retired -- see kanban-route-dispatch.ts's own header. fireCardWorktree
+      // (card cd3e577b/562698d4) is unrelated and stays.
       if (data.status === 'in_progress' && specTemplatePrevStatus === 'planned') {
-        fireCardBuildRoute(id)
         fireCardWorktree(
           id,
           typeof data.assignee === 'string' ? data.assignee : before?.assignee,
@@ -2239,11 +2238,9 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       // Fire-and-forget: fireKanbanDispatch's own try/catch means this never rejects, and
       // awaiting it here would hold the HTTP response on a pane-idle wait (card 900178fa).
       if (effectiveStatus === 'in_progress') void fireKanbanDispatch(id, actor)
-      // Card 64f56f97 requirement 1: same enforcement as the PUT handler above, for this
-      // path's own fresh planned->in_progress transitions (self-advance-pickup.sh and
-      // MikroB's own dispatch both move cards through /move, not PUT).
+      // Card e41f45ee: same retirement as the PUT handler above (card-build-route.sh no
+      // longer fires here). fireCardWorktree stays.
       if (effectiveStatus === 'in_progress' && specTemplatePrevStatus === 'planned') {
-        fireCardBuildRoute(id)
         fireCardWorktree(id, before?.assignee, before?.title)
       }
       onKanbanCardStatusChanged(id, specTemplatePrevStatus, effectiveStatus)
