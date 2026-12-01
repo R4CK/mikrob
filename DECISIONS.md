@@ -38968,3 +38968,39 @@ az agent-mode branch-ek kivezetése (F8 requirement 3) -- ezek saját kritérium
 **Ki döntött:** fullstack (kártya da11fbb3, MikroB üz. 27012 sorrendi utasítása szerint, F8
 4465c76c komment 1796064145 saját korábbi tervezete alapján).
 **Hivatkozás:** kártya da11fbb3; kártya 4465c76c (F8, szülő).
+
+## 2026-12-01 -- d0b3f234: ledger-live-drain burst total-span cap (fbeea522 Cybersec GO 40984 residuals)
+
+**Döntés:** a `scripts/hooks/ledger_lib.py`-beli burst-összevonás (BURST_GAP_SECONDS=300, card
+fbeea522) mellé egy második korlát került: `BURST_SPAN_CAP_SECONDS = 600` (10 perc). A
+`_burst_end_index()` most a láncot akkor is megszakítja, ha az egymást követő tagok mind 300 mp-en
+belül vannak, de az első és az adott tag közti TELJES idősáv már meghaladná a 600 mp-et -- így egy
+hosszú, sűrű láncból (pl. 25 üzenet, egyenként <=300 mp-re egymástól, 2 órás teljes idősávon) nem
+lesz egyetlen burst, amit a lánc VÉGÉN érkező egyetlen válasz az egészre lezárna. Enélkül (R-1,
+Cybersec GO 40984 MEDIUM): egy ilyen klaszter 0 üzenetet surfacel -- pont az a veszteség-osztály,
+amit a fbeea522 javítás meg akart szüntetni. A 600 mp-es érték a kártya saját ajánlása ("e.g. 10
+min"); hosszú, de nem engedi egy többórás beszélgetést egyetlen burstté összeolvadni.
+
+L-5 (a 300 mp-es BURST_GAP_SECONDS határ eddig csak a szélsőértékeken volt pinnelve, a pontos 300
+vs 301 mp-es határ nem): két új teszt rögzíti, hogy pontosan 300 mp-nél MÉG egy burst, 301 mp-nél
+MÁR két külön kérdés -- mutáció-tesztelve (`<=` -> `<` a gap-feltételen pirosra vált a 300 mp-es
+tesztnél). Az új span-cap saját határát (pontosan 600 mp vs 601 mp) két külön teszt pinneli
+hasonlóan, mutáció-tesztelve.
+
+L-1 (message_id csak chat_id nélkül kulcsol a surfaced-history statefile-ban -- két csevegés
+ütközhetne) és L-2 (a statefile truncate-then-write módon íródik, egy félbeszakadt írás elveszti a
+history-t): változatlanul LOW, nem ebben a körben -- a kártya scope-ja kizárólag R-1 + L-5 volt.
+
+**Mért számok:** `scripts/__tests__/ledger-live-drain.test.py` teljes futás zöld (minden korábbi
+S1..S5/at-most-once/age-cap/first-run/corrupt-ledger eset + az új L-5/R-1/span-cap-határ tesztek).
+Red-before: a span-cap nélküli kódon (Gate-SHA 136ac71ad7ab7a333a814d72c23b12596ac18644) a 2 órás
+25-üzenetes R-1 teszt 2/2 ponton pirosra váltott. Mutáció-tesztelve mindhárom irányban (span-cap
+feltétel törölve, gap-határ `<=`->`<`, span-cap-határ `<=`->`<`) -- mindegyik a hozzá tartozó
+tesztet pirosra váltja, majd visszaállítás után ismét zöld. Teljes regressziós sweep (
+telegram-reply-guard.test.py, hook-arity.test.py, ledger-turn-failure.test.py,
+ledger-replay-reply-tool.test.py, ledger-agent-id.test.py, credential-gate.test.py) zöld.
+
+**Ki döntött:** backend3 (kártya d0b3f234, MikroB üz. 27247 sorrendi utasítása, fbeea522
+Cybersec GO 40984 R-1/L-5 nyitott leletei alapján).
+**Hivatkozás:** kártya d0b3f234; kártya fbeea522 (R-1/L-5 forrás, Cybersec GO 40984); Gate-SHA
+136ac71ad7ab7a333a814d72c23b12596ac18644 (a d0b3f234 branch ezen épül, még nem landolt alap).
