@@ -45,6 +45,8 @@ import { tmpdir } from 'node:os'
 import { checkAllowlistTrust, readTrustedAllowlistFile, DEFAULT_EGRESS_LOCK_SWITCH_PATH } from '../web/egress-allowlist-trust.js'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { loadRuntimeAllowlist } from '../../scripts/hooks/egress-gate.mjs'
+// @ts-expect-error -- plain .mjs state module, no types
+import { __setDefaultEgressLockSwitchPathForTests } from '../../scripts/hooks/egress-lock-switch-seam-state.mjs'
 import { ownerAllowedDomains, quarantineReaderDomains } from '../web/agent-scaffold.js'
 import {
   checkEgressAllowlistBaseline,
@@ -68,6 +70,12 @@ beforeEach(() => {
   // block below) that production readers ignore it -- every OTHER test in this file passes
   // switchPath explicitly and never relies on the environment.
   restoreEnv = process.env.EGRESS_LOCK_SWITCH_PATH
+  // CYBERSEC NO-GO 40858 F-1: the global setupFile (setup/egress-lock-switch-seam.ts) points
+  // every reader's DEFAULT switchPath at a scratch seam path. This file's whole job is pinning
+  // the REAL production default's behavior (DEFAULT_EGRESS_LOCK_SWITCH_PATH /
+  // EGRESS_LOCK_SWITCH_PATH, see the two "no switchPath arg" describe blocks below) -- undo the
+  // seam for the duration of this file so "no switchPath arg" still means what it says.
+  __setDefaultEgressLockSwitchPathForTests(undefined)
 })
 afterEach(async () => {
   rmSync(root, { recursive: true, force: true })

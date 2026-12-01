@@ -33,7 +33,7 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 // field nobody rejects. Card 5c5d7bc4.
 import { SYSTEM_DIRECTIVE_SENDER } from './system-directive-id.js'
 import { SKILL_USAGE_DATA } from './skill-usage-data.js'
-import { readTrustedAllowlistFile, DEFAULT_EGRESS_LOCK_SWITCH_PATH } from './egress-allowlist-trust.js'
+import { readTrustedAllowlistFile, getDefaultEgressLockSwitchPath } from './egress-allowlist-trust.js'
 
 // Resolve the base URL agents should use to reach the dashboard API.
 // DASHBOARD_PUBLIC_URL wins when set (distributed / k3s deployment); falls
@@ -3212,7 +3212,7 @@ function isInwardDashQuad(label: string): boolean {
   return isInwardIPv4(m.slice(1).map((p) => parseInt(p, 10)))
 }
 
-export function ownerAllowedDomains(storeDir = STORE_DIR, switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH): string[] {
+export function ownerAllowedDomains(storeDir = STORE_DIR, switchPath: string = getDefaultEgressLockSwitchPath()): string[] {
   const path = join(storeDir, 'egress-allowlist.json')
   // Round 3 item 1 (MikroB verdict 40729, CYBERED NO-GO 40728 B-1): the trust check and the
   // content read share ONE open file descriptor (readTrustedAllowlistFile), not a separate
@@ -3241,7 +3241,7 @@ export function ownerAllowedDomains(storeDir = STORE_DIR, switchPath: string = D
 // quarantine_domains level is honored by the hook but the reader's own prompt
 // still refuses it before a fetch is ever attempted -- which is exactly what
 // stranded a research task on 2026-08-16 (EGRESSKEY816).
-export function quarantineReaderDomains(storeDir = STORE_DIR, switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH): string[] {
+export function quarantineReaderDomains(storeDir = STORE_DIR, switchPath: string = getDefaultEgressLockSwitchPath()): string[] {
   const base = ownerAllowedDomains(storeDir, switchPath)
   const path = join(storeDir, 'egress-allowlist.json')
   const read = readTrustedAllowlistFile(path, switchPath)
