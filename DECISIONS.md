@@ -39799,3 +39799,53 @@ ki nem terjed rájuk.
 **Ki döntött:** MikroB (döntés 41049, cybersec2 Fix-Direction elfogadva); a végrehajtás fullstack.
 **Hivatkozás:** kártya dd7c7488; komment 41038 (előző REVIEW), 41043/41046 (CYBERSEC NO-GO, F-6),
 41044 (gate-bounce), 41047 (QA PASS), 41049 (MikroB döntés), 41050 (CYBERED NO-GO, N-1).
+
+## 2026-12-01 -- Kártya 3758d895: OS-lock preflight -- owner+mode/immutable end-state predikátum + symlink/dir/hard-link + wiring pinek (dd7c7488 R-1/R-2/F-8/F-9)
+
+Alacsony prioritású follow-up a dd7c7488 F-6 köréből (cybered CYBERED GO 41111, cybersec2
+CYBERSEC GO 41109 -- nem blokkolta annak landolását).
+
+1. **R-1/F-9 (owner-only predikátum vs a helper teljes végállapot-szabálya)**: `preflight()`
+   korábban csak a tulajdonost nézte ({AGENT_UID, 0}, UGYANAZ a két érték mindkét akcióra), a
+   fd-helper (`egress-allowlist-os-lock-fd.py` `_check_preconditions`) viszont csak akkor no-op-ol,
+   ha a tulajdonos+gid+mode+immutable MIND egyezik az akció végállapotával, egyébként a tulajdonos
+   == az akció SAJÁT elvárt kezdőállapota (0 unlock előtt, AGENT_UID lock előtt). Mérve (cybered
+   komment 41111): egy agent-owned, nem-kanonikus módú (0644/0600/0660) célpont mindkét akcióra
+   átment a régi preflighten, majd a helper magától visszadobta mid-run ("owned by uid 1000,
+   expected 0 before unlock"). Javítás: `preflight()` most a teljes négy-mezős predikátumot nézi
+   (uid/gid/mode a `stat`-ból, immutable az `lsattr`-ből), akciónként parametrizálva. A python
+   `check` segédparancs (F-R3-3) közvetlen hívása helyett -- amit egy ROOTLESS selftest nem tud
+   hitelesen meghamisítani uid-0/immutable esetére -- egy BASH-TÜKÖR a választott megoldás, mert
+   ez marad tesztelhető UGYANAZZAL a `stat`/`lsattr` shim-technikával, mint a F-6 kör saját pinjei
+   (Case B/C/foreign-uid control).
+   **Buktató a javítás során:** az első próbálkozás a `python3 "$HELPER" check <lock|unlock> ...`
+   közvetlen hívása volt -- ez logikailag helyes, de rootless selftestből nem reprodukálható
+   (a Python helper valódi os.fstat-ot olvas, nem shell-eli ki a `stat`-ot, tehát a meglévő
+   shim-technika nem éri el). Visszavonva, bash-tükörre váltva.
+2. **R-2/F-8 (symlink/dir/hard-link + apply/rollback wiring unpinned)**: a strukturális
+   elutasítások (szimlink, directory, extra hard link, mindkét akcióra) csak kézi méréssel álltak,
+   teszt nem pinelte -- a `status`-probe eltávolítását szimuláló mutánsok (cybersec2 M3: "if
+   false", cybered P3/P9: probe lecserélve/eldobva) zöldek maradtak a selftesten. Új esetek (8.
+   szakasz): szimlink, directory, hard-linkelt célpont, mindkét `preflight lock|unlock`-ra, a
+   `status`-probe-ágra illesztve (nem az owner-ágra). A `preflight` TÉNYLEGES meghívását
+   `apply`/`rollback`-ból (cybered P6/P7) egy root-hamisított valódi (nem --dry-run) futással
+   pineltük (9. szakasz): az `id` és `stat` shim + `PROTECTED_LOCK_INSTALL_DIR=$WORK` átjuttat a
+   `require_root`/`require_installed_self` kapukon, a célpont egy szimlink -- ha `preflight` fut,
+   a kimenet a SAJÁT ("failed the read-only status probe") szövegével áll meg, MIELŐTT a
+   `run_helper` a valódi python helperig érne; ha a `preflight`-hívást kivennénk, a kimenet a
+   helper SAJÁT ("FAIL open ... Too many levels of symbolic links") szövegével állna meg --
+   ez a két eset megkülönböztethető, nem csak "valami elhasalt".
+3. **Mutáció-teszt (futtatva, nem csak levezetve)**: M3/P9-egyenérték (status-probe `if false`-ra
+   cserélve) -> 8/44 piros (mind a 3 strukturális típus, mindkét akció, plusz mindkét wiring eset).
+   P6 (preflight lock kivéve apply-ból) -> 1/44 piros (pontosan az apply-wiring eset). P7 (preflight
+   unlock kivéve rollback-ból) -> 1/44 piros (pontosan a rollback-wiring eset). R-1 regresszió
+   (predikátum visszaállítva owner-only-ra) -> 1/44 piros (pontosan a R-1 unlock eset). Minden
+   mutáns visszaállítva, `diff` üres (byte-azonos az eredetivel).
+
+**Mért számok:** `store/self-pace-protected-files-os-lock.selftest.sh`: 44/44 PASS (a kártya előtt
+36, a 8 új eset a R-2 szakaszból); `src/__tests__/self-pace-protected-files-os-lock-drift.test.ts`:
+5/5 PASS. Teljes mandátumos suite-szám a REVIEW-ban, Gate-SHA-val jelölve.
+
+**Ki döntött:** cybered (lelet R-1/R-2, komment 41111), cybersec2 (lelet F-8/F-9, komment 41109),
+MikroB (dispatch 3758d895); a végrehajtás fullstack.
+**Hivatkozás:** kártya 3758d895; kártya dd7c7488 (F-6 kör, az előző bejegyzés); komment 41109/41111.

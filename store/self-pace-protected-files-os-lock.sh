@@ -271,26 +271,31 @@ do_status() {
 }
 
 # Read-only preflight (card dd7c7488 F-4, owner check widened per F-6: CYBERSEC NO-GO 41043/41046,
-# CYBERED NO-GO 41050, MikroB decision 41049): before the FIRST mutation of a run, probe every
-# EXISTING target the same way `status` does (the helper's open_no_follow refuses a symlink, a wrong
-# type, or more than one hard link on its own) and check its CURRENT owner BEFORE touching anything.
-# Without this, `set -e` + the per-target loop meant a refusal on target 3 of 5 left targets 1-2
-# already mutated and 4-5 untouched -- a partial, confusing state.
+# CYBERED NO-GO 41050, MikroB decision 41049; owner+mode/immutable end-state predicate per card
+# 3758d895 R-1/F-9): before the FIRST mutation of a run, probe every EXISTING target the same way
+# `status` does (the helper's open_no_follow refuses a symlink, a wrong type, or more than one hard
+# link on its own) and check its CURRENT state against the action's end state BEFORE touching
+# anything. Without this, `set -e` + the per-target loop meant a refusal on target 3 of 5 left
+# targets 1-2 already mutated and 4-5 untouched -- a partial, confusing state.
 #
-# The owner check accepts EITHER end of the action, not just the pre-state: a target can legitimately
-# already be at AGENT_UID (never locked, or already rolled back) OR at 0 (already locked, or not yet
-# rolled back) before either action runs, because the fd-helper (egress-allowlist-os-lock-fd.py,
-# lines 104-122) itself no-ops a target that is already in the requested end state -- that is how a
-# second `apply` picks up a newly-created target without re-touching ones already locked, and how
-# the runbook's step 6 (re-run apply as each of the five appears) and step 4 (rollback, edit, apply)
-# are meant to work. The first cut of this function demanded owner == AGENT_UID before lock and
-# owner == 0 before unlock for EVERY existing target -- that refused exactly those two flows (an
-# already-locked target blocks the next apply; an already-unlocked target blocks the next rollback)
-# even though the helper would have no-op'd them cleanly. Any uid OTHER than AGENT_UID or 0 still
-# refuses, same as before -- this widens the accepted set from one value to two, it does not drop the
-# check.
+# Card 3758d895 R-1/F-9 (cybered comment 41111): the previous cut judged owner ONLY, against
+# {AGENT_UID, 0}, the SAME two values for both lock and unlock -- but the fd-helper's own
+# _check_preconditions (egress-allowlist-os-lock-fd.py, mirrored here, not called directly: the
+# real helper reads via os.fstat/ioctl, which a rootless selftest cannot fake for a uid-0 or
+# foreign-uid target, so a faithful bash mirror -- kept in lockstep with the Python original -- is
+# what stays testable the same way the F-6 round's cases already were) no-ops a target only when
+# owner, gid, mode AND the immutable bit ALL already match the ACTION'S end state, and otherwise
+# demands owner == that action's OWN expected pre-state uid (0 before unlock, AGENT_UID before
+# lock) -- not "either value, for either action". An agent-owned target at a non-canonical mode
+# (0644/0600/0660 instead of 0664) passed the old preflight for BOTH lock and unlock, then was
+# refused mid-run by the helper itself once rollback's unlock path called it, because that target's
+# uid (AGENT_UID) is unlock's own no-op/pre-state case, but its mode did not also match unlock's
+# end state (0664/0600 per unlock_mode_for) -- exactly the partial-state hazard F-4 exists to
+# prevent. This widens the check from "owner in {AGENT_UID,0}" to the full four-field predicate,
+# evaluated per action -- it does not drop the owner check, it makes it action-aware.
 preflight() {
-  local name path owner
+  local run_action="$1" name path st_uid st_gid st_mode immutable attrs
+  local want_uid want_gid want_mode want_immutable expected_uid
   for name in "${TARGETS[@]}"; do
     path="$STORE/$name"
     [[ -e "$path" ]] || continue
@@ -298,9 +303,25 @@ preflight() {
       echo "preflight refuse: $path failed the read-only status probe (symlink, wrong type, or more than one hard link) -- aborting before any mutation" >&2
       exit 1
     fi
-    owner="$(stat -c '%u' "$path")"
-    if [[ "$owner" != "$AGENT_UID" && "$owner" != "0" ]]; then
-      echo "preflight refuse: $path is owned by uid $owner, expected $AGENT_UID (agent) or 0 (root/locked) -- aborting before any mutation" >&2
+    st_uid="$(stat -c '%u' "$path")"
+    st_gid="$(stat -c '%g' "$path")"
+    st_mode="$(stat -c '%a' "$path")"
+    attrs="$(lsattr -d "$path" 2>/dev/null | awk '{print $1}')"
+    if [[ "$attrs" == *i* ]]; then immutable=1; else immutable=0; fi
+
+    if [[ "$run_action" == "lock" ]]; then
+      want_uid=0; want_gid="$AGENT_GID"; want_mode="640"; want_immutable=1; expected_uid="$AGENT_UID"
+    else
+      want_uid="$AGENT_UID"; want_gid="$AGENT_GID"
+      want_mode="$(unlock_mode_for "$name")"; want_mode="${want_mode#0}"
+      want_immutable=0; expected_uid=0
+    fi
+
+    if [[ "$st_uid" == "$want_uid" && "$st_gid" == "$want_gid" && "$st_mode" == "$want_mode" && "$immutable" == "$want_immutable" ]]; then
+      continue  # already the end state for this action -- the mutation would no-op, same as the helper
+    fi
+    if [[ "$st_uid" != "$expected_uid" ]]; then
+      echo "preflight refuse: $path is owned by uid $st_uid, expected $expected_uid (the pre-state for $run_action) or already the $run_action end state -- aborting before any mutation" >&2
       exit 1
     fi
   done
