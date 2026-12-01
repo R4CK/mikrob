@@ -129,6 +129,15 @@ describe('the night gate binding in web.ts', () => {
     expect(nightGate).toBeGreaterThan(operatorGate)
     expect(nightGate).toBeLessThan(firstHandler)
     expect(SRC.slice(nightGate - 200, nightGate)).toMatch(/if \(requiresAuth\(path, method\)\) \{/)
+    // CYBERED NO-GO 41022 F-4 / MikroB 41078: indexOf finds the FIRST occurrence, so a decoy
+    // call/mention placed early (before the real wiring) would make this pin pass while the real
+    // nightGateDecision call sits anywhere, including after a handler. Each literal call pattern
+    // must appear EXACTLY ONCE in web.ts -- that rules out the decoy class structurally, not just
+    // by position, without needing to boot the real server for a true behavioural call.
+    const occurrences = (needle: string) => SRC.split(needle).length - 1
+    expect(occurrences('const auth: AuthResult | null = await gateRequest(')).toBe(1)
+    expect(occurrences('operatorGateDecision(auth, path, () => readOperatorAccess())')).toBe(1)
+    expect(occurrences('nightGateDecision(auth, path, method)')).toBe(1)
   })
 })
 
