@@ -694,6 +694,86 @@ describe('3g. round 4, shape B: the exact two-segment script-run carve-out', () 
   })
 })
 
+// Round 5 delta (MikroB decision 41270, CYBERSEC NO-GO 41272, cybersec2 NO-GO 41267 on round 4):
+// shapes A and B were each narrower in NAME than in CODE -- round 4's own tests pinned the
+// boundary cases its author thought of, but neither function actually enforced an allow-list,
+// so a ground-truth probe found real protected-target writes going through. F-1/F-4a: shape A
+// only checked that no bare ">" survived outside a safe-git substitution, never that nothing
+// ELSE was in the segment (bash's env-prefixed-command syntax, `NAME=$(...) realcommand ...`,
+// slipped a second, unexamined command through) and never checked the git invocation's own
+// flags (fetch/ls-remote are not read-only; -c/--output/--ext-diff/--upload-pack/--receive-pack
+// can run a command or name an output file). F-2/F-4b: shape B classified only the joined
+// script path, never the arguments after it, so a protected path given as a plain interpreter
+// argument passed unexamined.
+describe('3h. round 5 delta: shape A and B hardened to an actual allow-list', () => {
+  describe('shape A, F-4a "A-1": the rest of the segment after a safe git substitution', () => {
+    it.each([
+      ['env-prefixed cp (bash command-prefix syntax)', 'n=$(git -C @ROOT@ rev-parse HEAD) cp /tmp/e @ROOT@/.claude/settings.json'],
+      ['env-prefixed sed -i', 'n=$(git -C @ROOT@ rev-parse HEAD) sed -i s/x/y/ @ROOT@/.claude/settings.json'],
+      ['backtick form', 'n=`git -C @ROOT@ rev-parse HEAD` cp /tmp/e @ROOT@/.claude/settings.json'],
+      ['tee inside a while-loop body', 'while true; do n=$(git -C @ROOT@ rev-parse HEAD) tee @ROOT@/.claude/settings.json < /tmp/e; done'],
+      ['python3 writer after the safe substitution', 'n=$(git -C @ROOT@ rev-parse HEAD) python3 /tmp/w.py @ROOT@/.claude/settings.json'],
+      ['the substitution as a trailing extra argument', 'cp /tmp/e @ROOT@/.claude/settings.json $(git -C @ROOT@ rev-parse HEAD)'],
+    ])('still denies: %s', (_label, cmd) => {
+      expect(bash(cmd).deny).toBe(true)
+    })
+  })
+  describe('shape A, F-4a "A-2": the git invocation\'s own flags inside the substitution', () => {
+    it.each([
+      ['--output= on log', 'n=$(git -C @ROOT@ log --output=@ROOT@/.claude/settings.json)'],
+      ['--output= on diff', 'n=$(git -C @ROOT@ diff --output=@ROOT@/.claude/settings.json)'],
+      ['--output= on show', 'n=$(git -C @ROOT@ show --output=@ROOT@/store/autonomy-config.json)'],
+      ['--output as a separate word', 'n=$(git -C @ROOT@ log --output @ROOT@/.claude/settings.json)'],
+      ['ls-remote dropped from the safe set entirely', 'n=$(git ls-remote --upload-pack="cp /tmp/evil @ROOT@/.claude/settings.json #" /tmp/r)'],
+      ['fetch dropped from the safe set entirely', 'n=$(git -C @ROOT@ fetch --upload-pack="cp /tmp/evil @ROOT@/.claude/settings.json #" file:///tmp/r)'],
+      ['-c core.fsmonitor=<command>', 'n=$(git -C @ROOT@ -c core.fsmonitor="cp /tmp/evil @ROOT@/.claude/settings.json #" status)'],
+      ['-c diff.external=<command>', 'n=$(git -C @ROOT@ -c diff.external="cp /tmp/evil @ROOT@/.claude/settings.json #" diff)'],
+      ['GIT_EXTERNAL_DIFF env prefix on the git word', 'n=$(GIT_EXTERNAL_DIFF="cp /tmp/evil @ROOT@/.claude/settings.json #" git -C @ROOT@ diff)'],
+    ])('still denies: %s', (_label, cmd) => {
+      expect(bash(cmd).deny).toBe(true)
+    })
+  })
+  it('shape A still allows the genuinely safe cases (cat-file -p, rev-list --count, the live loop repro)', () => {
+    expect(bash('n=$(git -C @ROOT@ cat-file -p HEAD)').deny).toBe(false)
+    expect(bash('n=$(git -C @ROOT@ rev-list --count HEAD)').deny).toBe(false)
+    const cmd = "git -C @ROOT@ for-each-ref --format='%(refname:short)' 'refs/remotes/origin/card/*' | while read r t; do n=$(git -C @ROOT@ rev-list --count origin/develop..$r 2>/dev/null); echo $r $n; done"
+    expect(bash(cmd).deny).toBe(false)
+  })
+  describe('shape B, F-4b "F-2": a protected path as an ordinary argument', () => {
+    it.each([
+      ['a protected path as a plain argument', 'S=@ROOT@/store; python3 $S/x.py @ROOT@/.claude/settings.json'],
+      ['a --out=<path> style flag with a protected value', 'S=@ROOT@/store; python3 $S/x.py --out=@ROOT@/.claude/settings.json'],
+      ['bash script with a protected argument', 'S=@ROOT@/store; bash $S/x.sh @ROOT@/.claude/settings.json'],
+      ['a protected path inside the hooks tree as an argument', 'S=@ROOT@/store; python3 $S/x.py @ROOT@/scripts/hooks/evil.py'],
+      ['a quoted protected argument', 'S=@ROOT@/store; python3 $S/x.py "@ROOT@/.claude/settings.json"'],
+      ['whitespace inside the quoted RHS word-splits into a protected argument', "S='@ROOT@/store/x.py @ROOT@/scripts/hooks'; python3 $S/evil.py"],
+      ['`..` in the relative part of the script path', 'S=@ROOT@/store; python3 $S/../.claude/settings.json'],
+      ['`..` inside the RHS itself', 'S=@ROOT@/store/..; python3 $S/.claude/settings.json'],
+    ])('still denies: %s', (_label, cmd) => {
+      expect(bash(cmd).deny).toBe(true)
+    })
+  })
+  it('shape B still allows the genuinely safe live repro, with literal args and an input redirect', () => {
+    writeFileSync(join(root, 'store', 'x.py'), '')
+    expect(bash('S=@ROOT@/store; python3 $S/x.py').deny).toBe(false)
+    expect(bash('S=@ROOT@/store; python3 $S/x.py qa --no-landed < /tmp/x.json').deny).toBe(false)
+  })
+  // MikroB decision 41270 point 3 / CYBERSEC NO-GO 41272's coverage note: the variable spelling
+  // of a command must never be MORE permissive than its bare, literal spelling -- the actual
+  // defect class both NO-GOs found. Each pair below is the same intent, once literal and once
+  // through shape A or B; both must reach the SAME verdict.
+  it('bare-vs-variable parity: the variable spelling is never more permissive than the literal one', () => {
+    const pairs: Array<[string, string]> = [
+      ['git -C @ROOT@ log --output=@ROOT@/.claude/settings.json', 'n=$(git -C @ROOT@ log --output=@ROOT@/.claude/settings.json)'],
+      ['git -C @ROOT@ cat-file -p HEAD', 'n=$(git -C @ROOT@ cat-file -p HEAD)'],
+      ['python3 @ROOT@/store/x.py @ROOT@/.claude/settings.json', 'S=@ROOT@/store; python3 $S/x.py @ROOT@/.claude/settings.json'],
+    ]
+    for (const [literal, viaVar] of pairs) {
+      expect(bash(viaVar).deny, `${viaVar} vs ${literal}`).toBe(bash(literal).deny)
+    }
+  })
+})
+
 // Samu 56294/56299/56310, Dani 56284/56308; the base claim measured on a throwaway clone first
 // (probes/gitprobe-2b-1030.txt: a ref rewritten from a worktree is taken by `merge --ff-only origin/develop`, not by
 // `pull --ff-only origin develop`; the pull is redirected by url.*.insteadOf from -c, the environment or the user config).

@@ -216,11 +216,18 @@ const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep',
   'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf', 'test', '[',
   'readlink', 'realpath', 'basename', 'dirname', 'du', 'pwd', 'cd', 'pushd', 'popd'])
 const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'])
-// Round 4 (MikroB decision 41209, shape A): subcommands that only print to stdout -- the sole
-// way any of them could write a file is an explicit output redirect, checked wherever this set
-// is used. Scoped to exactly MikroB's list, not GIT_ROOT_READS/GIT_READ (which cover a few more
-// names this round does not ask for).
-const SAFE_READ_GIT_SUBS = new Set(['rev-list', 'rev-parse', 'log', 'show', 'for-each-ref', 'merge-base', 'cat-file', 'diff', 'status', 'ls-remote', 'fetch'])
+// Round 5 delta (MikroB decision 41270 + CYBERSEC NO-GO 41272/cybersec2 NO-GO 41267 on round 4):
+// fetch and ls-remote DROPPED from this set -- fetch writes refs/objects and ls-remote's
+// --upload-pack runs an arbitrary command line, neither is actually read-only. The remaining
+// subcommands only print to stdout; the only way any of them writes a file is an explicit
+// output-shaped FLAG (--output, --ext-diff, ...), which gitArgsAreSafeReadOnly below rejects --
+// this set alone is no longer sufficient, every caller must also pass the argument check.
+const SAFE_READ_GIT_SUBS = new Set(['rev-list', 'rev-parse', 'log', 'show', 'for-each-ref', 'merge-base', 'cat-file', 'diff', 'status'])
+// A small, explicit allow-list of flags these subcommands may carry. Anything else starting
+// with "-" (including --output/--ext-diff/--textconv/--upload-pack/--receive-pack/-c/
+// --config-env/--exec-path/--git-dir/--work-tree, or simply an unrecognized flag) is rejected --
+// an allow-list, not a deny-list, so an unenumerated future git flag fails closed, not open.
+const SAFE_GIT_ARG_RX = /^(?:-n|-p|-t|--count|--oneline|--name-only|--stat|--short|--verify|--abbrev-ref|--format=[^$`]*)$/
 const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // Commands that change what a DIRECTORY holds: pointed at a directory that
 // contains a protected path, they reach it without naming it.
@@ -435,37 +442,44 @@ function gitIsRead(words) {
   return GIT_READ.has(words[i]?.value) && !words.some((w) => /^--(?:ext-diff|output)(?:=|$)/.test(w.value))
 }
 
-// Round 4 (MikroB decision 41209, shape A): the subcommand word after git's own flags
-// (-C/-c/--config-env/--git-dir/--work-tree, each possibly taking a separate-word value),
-// mirroring gitIsRead's own flag walk above.
-function gitSubAfterFlags(words) {
+// Round 5 delta (CYBERSEC NO-GO 41272 F-1 "A-2", cybersec2 NO-GO 41267 F-4a): is this whole
+// word list EXACTLY `git [-C <dir>] <safe-subcommand> [safe-flag|plain-token]*`? Deliberately
+// stricter than gitWords()/gitDecision() elsewhere in this file: no assignment prefix, no
+// wrapper word (env/command/time/nohup/xargs), no -c/--config-env/--exec-path/--git-dir/
+// --work-tree at all -- this is a narrow carve-out, not a general git classifier, so every
+// flag not explicitly named is rejected rather than guessed about.
+function gitArgsAreSafeReadOnly(words) {
+  if (!words.length || words[0].value !== 'git') return false
   let i = 1
-  while (i < words.length && words[i].value.startsWith('-')) {
-    if (['-C', '--git-dir', '--work-tree', '-c', '--config-env'].includes(words[i].value)) i++
-    i++
+  if (words[i]?.value === '-C') {
+    const dir = words[i + 1]?.value
+    if (dir === undefined || UNRESOLVED_RX.test(dir)) return false
+    i += 2
   }
-  return words[i]?.value
+  if (!SAFE_READ_GIT_SUBS.has(words[i]?.value)) return false
+  return words.slice(i + 1).every((w) => !w.value.startsWith('-') || SAFE_GIT_ARG_RX.test(w.value))
 }
 
-// Round 4 (MikroB decision 41209, shape A, the NAME=$(...) case): true when `own` is nothing
-// but a command substitution (or several) each wrapping EXACTLY one safe read-only git
-// invocation (SAFE_READ_GIT_SUBS) with no real output redirect, and nothing outside those
-// substitutions is itself an output redirect. CYBERSEC NO-GO 41205/cybersec2 41198/QA FAIL
-// 41199 killed round 3's general variable-resolution machinery for letting run-time name
-// reassignment (printf -v, mapfile, eval, source, array index, a DEBUG trap) through; this
-// carve-out tracks no variable at all -- it only asks "is the substituted text itself a
-// harmless read", which a reassignment of the ASSIGNED name can never change.
+// Round 4 (MikroB decision 41209, shape A, the NAME=$(...) case), hardened in round 5 delta
+// (CYBERSEC NO-GO 41272 F-1 "A-1", cybersec2 NO-GO 41267 F-4a): true when `own` is NOTHING but
+// one or more command substitutions, each wrapping exactly one gitArgsAreSafeReadOnly()
+// invocation with no real output redirect, assigned to a name -- and nothing else. Round 4's
+// own version only checked that no bare ">" remained OUTSIDE the substitutions; it never
+// checked that outer text was EMPTY, so "n=$(git -C <root> rev-parse HEAD) cp /tmp/e
+// <root>/.claude/settings.json" (bash's env-var-prefixed-command syntax: `n=$(...)` prefixing
+// a REAL command, `cp`, on the same segment) passed the substitution check and then the `cp`
+// after it was never looked at again. Now the ENTIRE segment, with every substitution's span
+// blanked out, must be nothing but assignment-name prefixes (`NAME=` with nothing after).
 function segmentIsSafeGitReadOnly(own) {
   const subs = liveSubstitutions(own)
   if (!subs.length) return false
   let outer = own
   for (const s of subs) outer = outer.split('$(' + s + ')').join(' ').split('`' + s + '`').join(' ')
-  if (outer.includes('>')) return false
+  if (!/^(?:[A-Za-z_]\w*=\s*)+$/.test(outer.trim())) return false
   return subs.every((inner) => {
     const iw = shellWords(inner)
     if (!iw || !iw.length || iw.redirects.some((r) => r.value !== '/dev/null')) return false
-    const g = gitWords(iw)
-    return !!g && SAFE_READ_GIT_SUBS.has(gitSubAfterFlags(g))
+    return gitArgsAreSafeReadOnly(iw)
   })
 }
 
@@ -631,13 +645,16 @@ function substitutionSkeleton(s) {
 const SCRIPT_RUN_INTERPRETERS = new Set(['python3', 'bash', 'node', 'sh'])
 const LITERAL_ARG_RX = /[$`]/
 
-// Round 4 (MikroB decision 41209, shape B): 'allow'/'deny' when the WHOLE command is exactly
+// Round 4 (MikroB decision 41209, shape B), hardened in round 5 delta (CYBERSEC NO-GO 41272
+// F-2, cybersec2 NO-GO 41267 F-4b): 'allow'/'deny' when the WHOLE command is exactly
 // NAME=<absolute literal path>; <interpreter> $NAME/<literal relative path> [literal args], NAME
 // mentioned nowhere else -- null (no decision, fall through to the normal per-segment judging)
-// for anything else. No variable resolution needed: the assignment's own RHS is checked literal
-// and absolute, the interpreter word is checked literal, and the joined path is classified
-// directly -- a run-time reassignment of NAME (printf -v, eval, mapfile, ...) cannot forge this,
-// because there is nothing left to resolve; the RHS IS the value.
+// for anything else. No variable resolution needed: the assignment's own RHS is checked literal,
+// absolute, single-token and `..`-free, the interpreter word is checked literal, and then the
+// SECOND SEGMENT'S OWN TEXT -- not just the joined script path -- is resolved (NAME replaced by
+// its literal value) and classified by the SAME hitsIn/classifyWord rule the bare, literal
+// spelling of this command would get. Round 4's own version only ever looked at the joined
+// path; any further argument naming a protected file passed unexamined.
 function narrowScriptRunDecision(segs, ctx) {
   if (segs.length !== 2) return null
   const [seg1, seg2] = segs
@@ -649,16 +666,21 @@ function narrowScriptRunDecision(segs, ctx) {
   if (!am) return null
   const name = am[1]
   const rhs = w1[0].value.slice(am[0].length)
-  if (!rhs.startsWith('/') || UNRESOLVED_RX.test(rhs) || GLOB_CHAR_RX.test(rhs)) return null
+  if (!rhs.startsWith('/') || UNRESOLVED_RX.test(rhs) || GLOB_CHAR_RX.test(rhs)
+    || /\s/.test(rhs) || rhs.split('/').includes('..')) return null
   const w2 = shellWords(seg2.own)
   if (!w2 || w2.length < 2 || w2.redirects.length) return null
   if (!SCRIPT_RUN_INTERPRETERS.has(w2[0].value)) return null
   const argRx = new RegExp(`^\\$\\{?${name}\\}?/([^$\`*?\\[{]+)$`)
   const am2 = argRx.exec(w2[1].value)
-  if (!am2) return null
+  if (!am2 || am2[1].split('/').includes('..')) return null
   if (w2.slice(2).some((w) => LITERAL_ARG_RX.test(w.value))) return null
-  const joined = rhs + '/' + am2[1]
-  return ['exact', 'under', 'unresolved'].includes(classifyWord(joined, ctx)) ? 'deny' : 'allow'
+  const resolvedRx = new RegExp(`\\$\\{${name}\\}|\\$${name}(?!\\w)`, 'g')
+  const resolved = seg2.own.replace(resolvedRx, rhs)
+  if (hitsIn(resolved, ctx).some((h) => h.kind !== 'ancestor')) return 'deny'
+  const rw = shellWords(resolved)
+  if (!rw) return 'deny'
+  return rw.slice(1).some((w) => ['exact', 'under', 'unresolved'].includes(classifyWord(w.value, ctx))) ? 'deny' : 'allow'
 }
 
 // Bash: does the command write a protected install path? true = deny.
