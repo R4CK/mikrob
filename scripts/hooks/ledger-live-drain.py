@@ -80,7 +80,7 @@ def main():
     agent_id = ledger_lib.agent_id_from_cwd(os.getcwd())
 
     try:
-        oq = ledger_lib.open_question_with_age(agent_id)
+        oq = ledger_lib.oldest_open_question_with_age(agent_id)
     except Exception:
         nothing()  # ledger unavailable -> silent no-op
     if not oq:

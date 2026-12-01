@@ -406,7 +406,15 @@ def open_question_with_age(agent_id):
     """Like open_question() but also returns the open inbound's created_at (unix
     epoch). Returns (chat_id, message_id, text, ts, created_at, attachment_kind,
     attachment_file_id) or None. Used by the live-drain hook, which needs the
-    age for its grace window."""
+    age for its grace window.
+
+    Deliberately looks ONLY at the single most recent inbound row: every
+    current caller (telegram-reply-guard, ledger-replay, ledger-turn-failure)
+    wants "is the LATEST message answered", and an older inbound that will
+    never get an outbound (e.g. a pure acknowledgement, see _is_ack in
+    telegram-reply-guard.py) must not keep blocking visibility of whatever
+    comes after it. See oldest_open_question_with_age() for a consumer that
+    needs to find an older unanswered message instead (card fbeea522)."""
     con = connect()
     try:
         row = con.execute(
@@ -439,6 +447,76 @@ def open_question_with_age(agent_id):
         if later_out:
             return None  # the last inbound has already been answered
         return (chat_id, message_id, text, ts, created_at, att_kind, att_file_id)
+    finally:
+        con.close()
+
+
+# How many of the most recent inbound rows oldest_open_question_with_age()
+# scans for an unanswered one. Card fbeea522: ledger-live-drain used
+# open_question_with_age(), which checks ONLY the single most recent inbound
+# -- so a NEWER message that got answered through some OTHER path (e.g. the
+# live session replying to the latest of a cluster while busy with something
+# else) masked an OLDER, never-addressed one forever: the drain reported
+# "nothing open" and the question was lost. A bounded scan keeps the query
+# cheap while covering any realistic cluster of inbound messages.
+OPEN_QUESTION_SCAN_LIMIT = 50
+
+
+def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
+    """Like open_question_with_age(), but returns the OLDEST unanswered inbound
+    among the most recent `limit` inbound rows, not just the single latest one.
+
+    For a row that is NOT the most recent inbound, "later outbound" is bounded
+    above by the NEXT inbound's arrival: an outbound sent after that next
+    message already landed answered THAT message, not this older one (an
+    unrelated reply sent hours later must not retroactively mark an older,
+    never-addressed question as answered). The most recent inbound keeps the
+    unbounded check open_question_with_age() uses -- there is no next message
+    to bound it by.
+
+    Does not special-case acknowledgements (see open_question_with_age's
+    docstring) -- an unanswered "köszi" would surface too, which is harmless
+    noise for a drain (the running session just sees nothing to act on), the
+    trade-off this function's only caller (ledger-live-drain.py) accepts in
+    exchange for never losing a real question behind one."""
+    con = connect()
+    try:
+        rows = con.execute(
+            "SELECT chat_id, message_id, text, ts, created_at, id,"
+            "       attachment_kind, attachment_file_id"
+            " FROM conversation_log"
+            " WHERE agent_id=? AND direction='in' ORDER BY created_at DESC, id DESC LIMIT ?",
+            (str(agent_id), limit),
+        ).fetchall()
+        if not rows:
+            return None
+        ordered = list(reversed(rows))  # oldest first within the scanned window
+        for idx, row in enumerate(ordered):
+            chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
+            arrived = _arrival_epoch(ts, created_at)
+            next_row = ordered[idx + 1] if idx + 1 < len(ordered) else None
+            if next_row is not None:
+                upper_created_at, upper_rid = next_row[4], next_row[5]
+                later_out = con.execute(
+                    "SELECT 1 FROM conversation_log"
+                    " WHERE agent_id=? AND direction='out'"
+                    "   AND (created_at > ? OR (created_at = ? AND id > ?) OR created_at > ?)"
+                    "   AND (created_at < ? OR (created_at = ? AND id < ?))"
+                    " LIMIT 1",
+                    (str(agent_id), created_at, created_at, rid, arrived,
+                     upper_created_at, upper_created_at, upper_rid),
+                ).fetchone()
+            else:
+                later_out = con.execute(
+                    "SELECT 1 FROM conversation_log"
+                    " WHERE agent_id=? AND direction='out'"
+                    "   AND (created_at > ? OR (created_at = ? AND id > ?) OR created_at > ?)"
+                    " LIMIT 1",
+                    (str(agent_id), created_at, created_at, rid, arrived),
+                ).fetchone()
+            if not later_out:
+                return (chat_id, message_id, text, ts, created_at, att_kind, att_file_id)
+        return None  # every scanned inbound has already been answered
     finally:
         con.close()
 
