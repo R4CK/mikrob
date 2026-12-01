@@ -220,6 +220,24 @@ with tempfile.TemporaryDirectory() as root:
     check("F-4: the FAIL line carries a session-id HASH, not the raw id",
           session_hash in combined and "sess-f4-abcdef" not in combined, combined)
 
+# ---------------------------------------------------------------------------
+# N-1 (cybered NO-GO 41025, cybersec 41021 F-1): a non-dict cache file (planted,
+# corrupted, or from a future format) must never crash the hook. Before the fix,
+# data.pop("_ts", 0) on a list/str/int raised an uncaught TypeError/AttributeError,
+# fail-closing an ORDINARY Bash call that never even mentions the cached name --
+# a cross-session DoS against the victim's every Bash call.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    cache_dir = os.path.join(root, "cache")
+    os.makedirs(cache_dir)
+    for shape, bad_value in (("list", []), ("string", "x"), ("int", 5), ("bool", True)):
+        key = hashlib.sha256(f"sess-n1-{shape}".encode()).hexdigest()[:32]
+        with open(os.path.join(cache_dir, f"{key}.json"), "w", encoding="utf-8") as fh:
+            json.dump(bad_value, fh)
+        rc, out, err = run(bash_payload(f"sess-n1-{shape}", "echo hi"), cache_dir)
+        check(f"N-1: a non-dict ({shape}) cache file never crashes an unrelated Bash call",
+              rc == 0, f"exit={rc} out={out!r} err={err!r}")
+
 print()
 if failed:
     print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)

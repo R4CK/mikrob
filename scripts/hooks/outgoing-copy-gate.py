@@ -2473,6 +2473,13 @@ def _cached_session_vars(session_id: str) -> dict:
             data = json.load(fh)
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict):
+        # N-1 (cybered NO-GO 41025, cybersec 41021 F-1): a non-dict cache file
+        # (planted, corrupted, or from a future format) must not crash the
+        # hook -- data.pop("_ts", 0) on a list/str/int raises TypeError, which
+        # is uncaught above and fail-closes every Bash call in the victim
+        # session. Treated as unreadable: same as a missing/corrupt file.
+        return {}
     ts = data.pop("_ts", 0)
     if not isinstance(ts, (int, float)) or time.time() - ts > _var_cache_ttl_s():
         return {}
