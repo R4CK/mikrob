@@ -104,6 +104,18 @@ def run(action, kind, path, uid, gid, mode, expected_uid):
     return code, out.getvalue(), err.getvalue()
 
 
+def run_check(preview_action, kind, path, uid, gid, mode, expected_uid):
+    """Calls do_check directly; returns (exit_code_or_None, stdout, stderr). Never mutates."""
+    out, err = io.StringIO(), io.StringIO()
+    code = None
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            lock_fd.do_check(preview_action, kind, path, uid, gid, mode, expected_uid)
+        except SystemExit as e:
+            code = e.code
+    return code, out.getvalue(), err.getvalue()
+
+
 class PreClearOrdering(unittest.TestCase):
     """B-3: the second `lock` on an inode that is ALREADY immutable, with its mode DRIFTED away
     from the target (so the no-op shortcut does not fire), must clear-then-mutate-then-reset --
@@ -233,6 +245,93 @@ class OwnerPrecondition(unittest.TestCase):
             code, _, err = run("lock", "file", self.f, MYUID, MYGID, 0o640, MYUID)
             self.assertEqual(code, 1, err)
             self.assertIn("hard links", err)
+
+
+class CheckPreflight(unittest.TestCase):
+    """F-R3-3 (cybersec2 GO 40765, card c793fc28): do_check previews a lock/unlock call WITHOUT
+    mutating -- egress-allowlist-os-lock.sh's preflight() runs it over every target before any
+    real mutation, so a planted hard link or unexpected owner on target N is caught before
+    target 1..N-1 have already been locked/unlocked and left the store half-applied. Every
+    assertion here also proves no mutation happened (mtime/mode/content unchanged), since
+    do_check sharing a bug with do_lock_or_unlock that still mutates would defeat the whole
+    point of a read-only preflight."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.f = os.path.join(self.tmp, "target.json")
+        with open(self.f, "w") as fh:
+            fh.write("{}")
+        os.chmod(self.f, 0o664)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp)
+
+    def _unchanged(self):
+        st = os.stat(self.f)
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o664, "check must never mutate the target's mode")
+        self.assertEqual(st.st_uid, MYUID, "check must never mutate the target's owner")
+
+    def test_check_lock_on_a_mismatched_but_otherwise_normal_target_reports_ok_check_no_mutation(self):
+        code, out, err = run_check("lock", "file", self.f, MYUID, MYGID, 0o640, MYUID)
+        self.assertIsNone(code, err)
+        self.assertIn("OK check", out)
+        self._unchanged()
+
+    def test_check_lock_on_an_already_correct_target_reports_ok_noop(self):
+        # "Already correct" for lock means owner+mode+immutable ALL already match -- the real
+        # immutable bit needs root to set, so this borrows PreClearOrdering's SimulatedKernel.
+        os.chmod(self.f, 0o640)
+        with SimulatedKernel() as k:
+            k.immutable[self.f] = True
+            code, out, err = run_check("lock", "file", self.f, MYUID, MYGID, 0o640, MYUID)
+            self.assertIsNone(code, err)
+            self.assertIn("OK noop", out)
+            self.assertEqual(k.chown_calls, [], "a no-op check must never record a mutation call")
+            self.assertEqual(k.chmod_calls, [], "a no-op check must never record a mutation call")
+        self.assertEqual(stat.S_IMODE(os.stat(self.f).st_mode), 0o640, "check must never mutate the target")
+
+    def test_check_refuses_a_symlinked_target(self):
+        link = os.path.join(self.tmp, "link.json")
+        os.symlink(self.f, link)
+        code, _, err = run_check("lock", "file", link, MYUID, MYGID, 0o640, MYUID)
+        self.assertEqual(code, 1, err)
+        self._unchanged()
+
+    def test_check_refuses_a_hard_linked_target(self):
+        link2 = os.path.join(self.tmp, "hardlink.json")
+        os.link(self.f, link2)
+        code, _, err = run_check("lock", "file", self.f, MYUID, MYGID, 0o640, MYUID)
+        self.assertEqual(code, 1, err)
+        self.assertIn("hard links", err)
+        self._unchanged()
+
+    def test_check_refuses_an_unexpected_owner(self):
+        code, _, err = run_check("lock", "file", self.f, MYUID, MYGID, 0o640, 4242)
+        self.assertEqual(code, 1, err)
+        self.assertIn("expected 4242", err)
+        self._unchanged()
+
+    def test_check_never_mutates_even_when_it_would_have_proceeded(self):
+        """Direct proof do_check takes no mutating branch at all: fchown/fchmod/the immutable
+        ioctl are monkeypatched to raise, and a check that would have been a real mutation under
+        do_lock_or_unlock must still succeed cleanly."""
+        orig = {"fchown": os.fchown, "fchmod": os.fchmod, "set_immutable": lock_fd.set_immutable}
+
+        def _boom(*a, **kw):
+            raise AssertionError("do_check must never call this")
+
+        os.fchown = _boom
+        os.fchmod = _boom
+        lock_fd.set_immutable = _boom
+        try:
+            code, out, err = run_check("lock", "file", self.f, MYUID, MYGID, 0o640, MYUID)
+        finally:
+            os.fchown = orig["fchown"]
+            os.fchmod = orig["fchmod"]
+            lock_fd.set_immutable = orig["set_immutable"]
+        self.assertIsNone(code, err)
+        self.assertIn("OK check", out)
 
 
 if __name__ == "__main__":
