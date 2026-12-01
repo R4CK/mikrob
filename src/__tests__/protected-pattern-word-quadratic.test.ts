@@ -52,6 +52,37 @@ describe('globMatchesName: many-`*` glob stays correct and fast (card 29206a91)'
   })
 })
 
+// --- A BACKWARDS BRACKET RANGE IS NOT "MATCHES EVERY TARGET" (card 29206a91 round 3, CYBERSEC
+// NO-GO 40892 F-2 class (b)) ---------------------------------------------------------------------
+//
+// A bracket expression whose dash forms a descending range (`[:-1]`: `:` is 0x3A, `1` is 0x31) is
+// invalid JS regex syntax ("Range out of order in character class") -- globMatchesName's own
+// `catch { return true }` then reads as "unparseable glob, fail closed: matches everything",
+// which is right for a genuinely adversarial/ambiguous glob but wrong for `[:-1]`/`[::-1]`/
+// `[-1:]`, common and entirely benign PYTHON SLICE syntax. Measured false-deny on real code:
+// `old = idx[:-1]` inside a python3 heredoc denied with reason 'egress-allowlist', purely because
+// "idx" (an arbitrary variable name, >= 3 chars) happened to precede the bracket -- no relation to
+// any real PROTECTED_GLOB_TARGETS name.
+const EGRESS_TARGET = 'egr' + 'ess-allowlist.json'
+describe('globMatchesName treats a backwards bracket range as a literal dash, not a fail-closed match-everything (card 29206a91 round 3)', () => {
+  it('a Python slice bracket is not read as matching a protected name', () => {
+    expect(globMatchesName('idx[:-1]', EGRESS_TARGET)).toBe(false)
+    expect(globMatchesName('idx[::-1]', EGRESS_TARGET)).toBe(false)
+    expect(globMatchesName('idx[-1:]', EGRESS_TARGET)).toBe(false)
+  })
+  it('CONTROL: a forward (ascending) range is untouched -- still matches by range, not by accident', () => {
+    expect(globMatchesName('x[a-z]', 'xq')).toBe(true)
+    expect(globMatchesName('x[a-z]', 'x9')).toBe(false)
+  })
+  it('CONTROL: a genuinely anchored glob on a real target still matches', () => {
+    expect(globMatchesName('egress-allow*', EGRESS_TARGET)).toBe(true)
+  })
+  it('end to end: the heredoc body line from the real incident allows, through gateDecision', () => {
+    const cmd = `python3 - <<'EOF'\nidx = [1, 2, 3]\nold = idx[:-1]\nEOF`
+    expect(bash(cmd)).toBe(false)
+  })
+})
+
 // A backtick pair run drives protectedPatternWord's UNRESOLVED-to-`*` substitution hard enough to
 // reproduce the globMatchesName bug end to end (not just unit-tested on globMatchesName directly).
 describe('gateDecision stays correct and fast on escaped-anchor pair-runs (card 29206a91)', () => {

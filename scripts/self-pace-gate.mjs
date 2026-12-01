@@ -2774,11 +2774,40 @@ export function globMatchesName(glob, name) {
     else if (c === '[') {
       const j = glob.indexOf(']', i + 1)
       if (j === -1) { rx += '\\['; continue }
-      rx += '[' + glob.slice(i + 1, j).replace(/^!/, '^').replace(/\\/g, '\\\\') + ']'
+      rx += '[' + sanitizeBracketContent(glob.slice(i + 1, j).replace(/^!/, '^').replace(/\\/g, '\\\\')) + ']'
       i = j
     } else rx += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   }
   try { return new RegExp(`^${rx}$`, 'i').test(name) } catch { return true } // unreadable glob: fail closed
+}
+
+// Card 29206a91 round 3 (CYBERSEC NO-GO 40892 F-2 class (b), MikroB DECISION 40894 item 6): a
+// bracket expression whose dash forms a BACKWARDS range (`[:-1]`: `:` is 0x3A, `1` is 0x31, so
+// `:-1` asks for a descending range) is invalid JS regex syntax ("Range out of order in character
+// class") -- globMatchesName's own catch then fails CLOSED, returning `true` unconditionally,
+// which means the glob is read as matching EVERY PROTECTED_GLOB_TARGETS name, not none. That is
+// the right direction for a genuinely unparseable/adversarial glob, but `[:-1]`/`[::-1]`/`[-1:]`
+// are common, entirely benign PYTHON SLICE syntax (protectedPatternWord feeds whole shell WORDS
+// here, and a heredoc body read by an interpreter is scanned as code, not exempted as data) --
+// measured false-deny: a heredoc line `old = idx[:-1]` denied with reason 'egress-allowlist'
+// purely because "idx" (the literal prefix) is >= 3 chars, with NO relation to any real target
+// name. Escaping a `-` that does not form an ASCENDING range turns it into a LITERAL dash inside
+// the class instead of a range -- a closer fnmatch-style reading in the first place (most glob
+// engines, bash's included, do not throw on a backwards range; a JS RegExp is what demanded a
+// decision here) and a narrow, no-op change for every bracket expression that was already valid
+// (an ascending range is untouched, so `[a-z]`-style classes keep exact range semantics).
+function sanitizeBracketContent(content) {
+  let out = ''
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] !== '-' || i === 0 || i === content.length - 1) {
+      out += content[i]
+      continue
+    }
+    const prev = content.codePointAt(i - 1)
+    const next = content.codePointAt(i + 1)
+    out += prev !== undefined && next !== undefined && prev <= next ? '-' : '\\-'
+  }
+  return out
 }
 
 // Bash brace expansion of one word: `api/sch{e,}dules` -> [api/schedules,
@@ -3429,6 +3458,51 @@ const ECHO_ARG_WORD_RX = /(?:[^\s'"]|'[^']*'|"(?:\\.|[^"\\])*")+/g
 // live bypass of this very fix.
 const ECHO_OPTION_WORD_RX = /^(?:-[neE]+|--)$/
 
+// Card 29206a91 round 3 (CYBERSEC NO-GO 40892 F-2 class (a), MikroB DECISION 40894 item 6): is
+// `text` (trimmed) NOTHING BUT one substitution construct -- $(...), $((...)), ${...} or a
+// backtick pair -- with no other literal content outside it? Depth-checked rather than a naive
+// `/^\$\(.*\)$/` (which a nested `$(a $(b) c)` would also satisfy without proving the OUTER
+// parens are the ones that actually close at the end).
+//
+// WHY THIS MATTERS: the QUOTED_LITERAL_RX/ECHO_TAIL_RX extraction below models "a literal that
+// MIGHT be fed to a shell as data" -- but a literal that is PURELY a substitution has no such
+// data at parse time; its real value is whatever the substitution's OWN output turns out to be at
+// runtime, which this file already judges correctly and separately (substitutionInCommandPosition's
+// own `bodies` array, pushed from the ORIGINAL full command, independent of this heuristic).
+// Recursing decide() on the SOURCE SYNTAX instead (`"$(date)"` verbatim, dollar-paren intact) hits
+// substitutionInCommandPosition's OWN "a bare substitution occupying the entire text is, by
+// definition, in command position" rule (self-pace-dynamic-command-word.test.ts's own pin, by
+// design, for the case where that text IS the actual command) -- a category error when the text
+// came from inside a quoted ARGUMENT elsewhere in the command, never from command position at
+// all. Measured false-deny: `echo "$(date)" | cat; bash x.sh` (dynamic-command) -- `cat` reads the
+// pipe, `bash x.sh` is an unrelated later statement, and "date" is independently safe via the
+// bodies mechanism (confirmed: decide('Bash', {command: 'date'}) allows).
+//
+// SCOPED NARROWLY: only a literal that IS, IN FULL, one substitution is skipped. A literal that
+// mixes a substitution with other literal text (`"crontab -r; $(date)"`) does not start with `$(`/
+// backtick/`${`, so this returns false immediately and that literal is still pushed and checked,
+// unaffected by this guard.
+function isSoleSubstitution(text) {
+  const t = String(text ?? '').trim()
+  // $((...)) (arithmetic) is left out on purpose: its closer is TWO chars, which would need its
+  // own depth rule rather than reusing the single-char one below, and it is not part of the
+  // measured false-deny this guard exists for -- falling through to `false` here only means that
+  // shape keeps today's (unaffected, already-tested) extraction behavior, never a regression.
+  let openCh, closeCh, bodyStart
+  if (t.startsWith('$(')) { openCh = '('; closeCh = ')'; bodyStart = 2 }
+  else if (t.startsWith('${')) { openCh = '{'; closeCh = '}'; bodyStart = 2 }
+  else if (t.startsWith('`')) { openCh = null; closeCh = '`'; bodyStart = 1 }
+  else return false
+  if (!t.endsWith(closeCh) || t.length <= bodyStart + closeCh.length - 1) return false
+  if (!openCh) return true // backtick: no same-char nesting to depth-balance
+  let depth = 0
+  for (let i = bodyStart; i < t.length - 1; i++) {
+    if (t[i] === openCh) depth++
+    else if (t[i] === closeCh) { if (depth === 0) return false; depth-- }
+  }
+  return depth === 0
+}
+
 /** One level of "what would a shell run that is not this text itself": the argument of a `-c` shell
  *  or of `eval`, and -- only when something in the pipeline runs a program from stdin -- the quoted
  *  literals that would be fed to it. Every result is a proper substring of the input, so the caller
@@ -3481,7 +3555,7 @@ export function executableStrings(command) {
         continue
       }
       const lit = q[1] ?? q[2]
-      if (lit && lit !== text) out.push(lit)
+      if (lit && lit !== text && !isSoleSubstitution(lit)) out.push(lit)
     }
     ECHO_TAIL_RX.lastIndex = 0
     let e
@@ -3489,7 +3563,7 @@ export function executableStrings(command) {
       const words = (e[2].match(ECHO_ARG_WORD_RX) ?? []).map(unquoteWord)
       while (words.length > 0 && ECHO_OPTION_WORD_RX.test(words[0])) words.shift()
       const tail = words.join(' ')
-      if (tail && tail !== text) out.push(tail)
+      if (tail && tail !== text && !isSoleSubstitution(tail)) out.push(tail)
       // ROUND 8 (Cybersec delta-gate): printf is NOT echo. Its first remaining word is the FORMAT
       // and every later argument is substituted INTO it, reusing the format until the arguments run
       // out -- so the arguments ALONE are a line printf can emit, with the format's own text (a

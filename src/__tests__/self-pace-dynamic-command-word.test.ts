@@ -230,3 +230,35 @@ describe('self-pace-gate: a substitution in the command position', () => {
     expect(verdict("`echo crontab -r` 'unterminated").deny).toBe(true)
   })
 })
+
+// --- A QUOTED, INNOCUOUS SUBSTITUTION ELSEWHERE IN THE COMMAND IS NOT "THIS SUBSTITUTION SITS IN
+// COMMAND POSITION" (card 29206a91 round 3, CYBERSEC NO-GO 40892 F-2 class (a)) -------------------
+//
+// executableStrings' "quoted literal fed to a shell" heuristic (HAS_PIPE_RX + a bare shell name
+// ANYWHERE in the command, deliberately broader than requiring them adjacent -- see that
+// function's own long comment) extracts every double-quoted literal and recurses decide() on it
+// standalone. When that literal still contains its substitution syntax verbatim (`"$(date)"`,
+// never resolved), the recursive call hits THIS file's own "a bare substitution occupying the
+// WHOLE text is, by definition, in command position" rule -- correct for a REAL standalone
+// command (the pins above), a category error for text that was only ever a quoted ARGUMENT
+// elsewhere in the command. Measured on real fleet commands (CYBERSEC's 110,341-command replay):
+// 1,631 of 2,092 new false-denies were this one shape. `cat` reads the pipe here, `bash x.sh` is
+// an unrelated later statement; "date" is independently safe (the substitution's own body is
+// checked separately, via substitutionInCommandPosition's `bodies` array on the ORIGINAL command).
+describe('a quoted, content-innocuous substitution elsewhere in the command does not deny a later, unrelated script run (card 29206a91 round 3)', () => {
+  it.each([
+    ['semicolon', 'echo "$(date)" | cat; bash x.sh'],
+    ['sh instead of bash', 'echo "$(date)" | cat; sh x.sh'],
+    ['&& instead of ;', 'echo "$(date)" | cat && bash x.sh'],
+    ['newline instead of ;', 'echo "$(date)" | cat\nbash x.sh'],
+    ['the shell stage comes FIRST, the substitution after', 'bash x.sh | tail -1; echo "$(date)"'],
+  ])('allows: %s', (_name, cmd) => {
+    expect(verdict(cmd).deny).toBe(false)
+  })
+
+  // CONTROL: a substitution whose OWN body is genuinely dangerous still denies through this same
+  // shape -- the fix narrows WHICH recursive check fires, it does not widen what counts as safe.
+  it('CONTROL: the same shape with a genuinely dangerous substitution body still denies', () => {
+    expect(verdict('echo "$(echo crontab -r)" | cat; bash x.sh').deny).toBe(true)
+  })
+})
