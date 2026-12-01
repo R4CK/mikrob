@@ -12,6 +12,11 @@ import { EventEmitter } from 'node:events'
 import type http from 'node:http'
 
 const saveAgentMemoryMock = vi.fn(() => ({ id: 1 }))
+// Upstream dedup-by-recent-save (card f27c999b follow-up, memory-dedup.ts): the real POST
+// handler now runs an own-recent-saves lookup through getDb() BEFORE calling saveAgentMemory, so
+// a bare `vi.fn()` (returns undefined) crashes on the first `.prepare(...)` in that path. This
+// fixture never exercises a real duplicate (no row exists in it), so empty results are enough.
+const fakeDbForDedup = { prepare: vi.fn(() => ({ all: vi.fn(() => []), get: vi.fn(() => undefined), run: vi.fn() })) }
 vi.mock('../db.js', () => ({
   saveAgentMemory: saveAgentMemoryMock,
   getAgentMemories: vi.fn(() => []),
@@ -22,7 +27,7 @@ vi.mock('../db.js', () => ({
   backfillEmbeddings: vi.fn(async () => 0),
   searchMemories: vi.fn(() => []),
   getMemoriesForChat: vi.fn(() => []),
-  getDb: vi.fn(),
+  getDb: vi.fn(() => fakeDbForDedup),
   saveFailedEpisode: vi.fn(() => ({ id: 1, agentId: 'a', topicKey: 't', content: 'c' })),
   listFailedEpisodes: vi.fn(() => []),
   auditMemoryRecall: vi.fn(() => ({})),

@@ -109,14 +109,23 @@ describe('nightGateDecision over every enumerated /api path', () => {
 
 describe('the night gate binding in web.ts', () => {
   const SRC = readFileSync(join(__dirname, '../web.ts'), 'utf-8')
+  // Upstream #2325/#2328 (AGENT_TOKENS) extracted the 401-for-no-principal check out of web.ts's
+  // own request loop into auth-gate.ts's gateRequest() -- the literal 401 text moved file, the
+  // order it enforces did not. Checked separately below (auth-gate.ts's OWN text), not by this
+  // SRC's indexOf.
+  const AUTH_GATE_SRC = readFileSync(join(__dirname, '../web/auth-gate.ts'), 'utf-8')
 
-  it('runs after the 401 check, after the operator gate, and before ANY handler', () => {
-    const unauthorized = SRC.indexOf("res.end(JSON.stringify({ error: 'Unauthorized' }))")
+  it('auth-gate.ts still answers 401 for a gated path with no principal', () => {
+    expect(AUTH_GATE_SRC).toContain("res.end(JSON.stringify({ error: 'Unauthorized' }))")
+  })
+
+  it('runs after gateRequest, after the operator gate, and before ANY handler', () => {
+    const gateRequestCall = SRC.indexOf('const auth: AuthResult | null = await gateRequest(')
     const operatorGate = SRC.indexOf('operatorGateDecision(auth, path, () => readOperatorAccess())')
     const nightGate = SRC.indexOf('nightGateDecision(auth, path, method)')
     const firstHandler = SRC.indexOf('if (await tryHandleAuth(routeCtx)) return')
-    expect(unauthorized).toBeGreaterThan(0)
-    expect(operatorGate).toBeGreaterThan(unauthorized)
+    expect(gateRequestCall).toBeGreaterThan(0)
+    expect(operatorGate).toBeGreaterThan(gateRequestCall)
     expect(nightGate).toBeGreaterThan(operatorGate)
     expect(nightGate).toBeLessThan(firstHandler)
     expect(SRC.slice(nightGate - 200, nightGate)).toMatch(/if \(requiresAuth\(path, method\)\) \{/)

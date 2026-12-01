@@ -78,14 +78,20 @@ describe('agent-process.ts never spawns a process just to wait (card 873c48df)',
   // probes above -- a scheduled remote agent's round, read from its transcript mtime over ssh,
   // with a 3s timeout and no shell. Any failure (host unreachable, timeout, garbage output)
   // returns null and never throws.
+  //
+  // EIGHTH call, justified (upstream #2369, dashboard list-sessions/list-panes batching):
+  // captureTmux()'s cached branch for `list-sessions` (tmuxBatch) is the SAME execFileSync
+  // wrapper and the SAME tmux/ssh call type the first reviewed call already covers -- one more
+  // call SITE of an already-reviewed operation, not a new kind of synchronous child, added so a
+  // single dashboard request issues `list-sessions` once instead of once per agent.
   it('the remaining synchronous children stay at the reviewed count', () => {
     const matches = code().match(/\b(?:spawnSync|execSync|execFileSync)\(/g) ?? []
     expect(
       matches.length,
-      'agent-process.ts changed its number of synchronous child calls. Seven are reviewed (four tmux/ssh ' +
+      'agent-process.ts changed its number of synchronous child calls. Eight are reviewed (five tmux/ssh ' +
         'wrappers and probes, the once-per-process-per-root memoized git toplevel lookup, the ' +
-        'pre-launch orphaned-tmux-server reap, and the remote-transcript-mtime ssh read); an EIGHTH needs ' +
+        'pre-launch orphaned-tmux-server reap, and the remote-transcript-mtime ssh read); a NINTH needs ' +
         'justification, and a smaller number means this pin is stale.',
-    ).toBe(7)
+    ).toBe(8)
   })
 })
