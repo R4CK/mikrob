@@ -46,7 +46,7 @@ vi.mock('../settings-store.js', async (orig) => {
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
 const { ensureIsolatedChannelConfigDir } = await import('../web/agent-process.js')
 const { MAIN_AGENT_ID } = await import('../config.js')
-const { filterInheritableMcpServers, readInheritableMcpServerNames, toDeniedMcpServerEntries } = await import('../web/mcp-inheritance.js')
+const { filterInheritableMcpServers, readInheritableMcpServerNames, readPerAgentExtraKeep, toDeniedMcpServerEntries } = await import('../web/mcp-inheritance.js')
 const { logger } = await import('../logger.js')
 
 const def = (cmd: string) => ({ command: 'npx', args: [cmd] })
@@ -232,6 +232,42 @@ describe('R2 fix (card c69a8da2): the user-level ~/.claude.json set survives the
     LIST = ''
     expect(() => ensureIsolatedChannelConfigDir('deny12', 'telegram')).not.toThrow()
     expect(isolatedDenied('deny12')).toEqual([])
+  })
+})
+
+// Card 047cc758 LOW-4 (cybersec delta-gate 38149 on c69a8da2): readPerAgentExtraKeep had no
+// direct test -- only the indirect coverage above (deny7/deny7-other) through the full
+// provisioning path. Mutants M2/M4 cited there as "killed through provisioning as a whole" are
+// pinned directly here instead, against the pure function itself.
+describe('readPerAgentExtraKeep (card 047cc758 LOW-4): direct coverage', () => {
+  it('an agent named in the allowlist gets its listed servers back as a Set', () => {
+    writeAllowlist({ keep1: ['playwright', 'filesystem'] })
+    expect(readPerAgentExtraKeep('keep1')).toEqual(new Set(['playwright', 'filesystem']))
+  })
+
+  it('an agent NOT named in the allowlist gets the empty set (narrow, never the wider default)', () => {
+    writeAllowlist({ keep1: ['playwright'] })
+    expect(readPerAgentExtraKeep('keep2')).toEqual(new Set())
+  })
+
+  it('missing allowlist file: empty set, never throws', () => {
+    expect(readPerAgentExtraKeep('anyone')).toEqual(new Set())
+  })
+
+  it('unparseable allowlist file: empty set, never throws', () => {
+    writeFileSync(join(SANDBOX, 'project', 'store', 'mcp-agent-allowlist.json'), '{not json')
+    expect(() => readPerAgentExtraKeep('anyone')).not.toThrow()
+    expect(readPerAgentExtraKeep('anyone')).toEqual(new Set())
+  })
+
+  it('a non-array value for the agent is treated as no entry (empty set), not a crash', () => {
+    writeAllowlist({ keep1: 'playwright' as unknown as string[] })
+    expect(readPerAgentExtraKeep('keep1')).toEqual(new Set())
+  })
+
+  it('non-string entries in the array are filtered out, valid strings kept', () => {
+    writeAllowlist({ keep1: ['playwright', 42 as unknown as string, null as unknown as string, 'filesystem'] })
+    expect(readPerAgentExtraKeep('keep1')).toEqual(new Set(['playwright', 'filesystem']))
   })
 })
 

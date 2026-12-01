@@ -39330,3 +39330,103 @@ tesztjei, változatlanok és zöldek).
 15014 alapján).
 **Hivatkozás:** kártya e41f45ee; önaudit 1e1ba781 (3. kör); kártya 79f62fd7 (a router eredeti
 bevezetése, most ettől a körtől kivezetve).
+
+## 2026-12-01 -- MCP deny-lista 4 LOW követő lezárva (kártya 047cc758, cybersec delta-gate 38149/38150 a c69a8da2 landolásán, Gate-SHA 114565d6)
+
+**Kontextus:** a c69a8da2 CYBERSEC GO-ja (2026-11-23 bejegyzés fent) 4 nem-blokkoló LOW leletet
+hagyott nyitva. Egyik sem CRITICAL/HIGH/MEDIUM, a landolást nem blokkolták (MikroB üz. 24008).
+
+**LOW-1 (fails open egy olvashatatlan ~/.claude.json-on):** `agent-process.ts`
+`provisionIsolatedConfigDir`-je a gyökér+felhasználói MCP-szerver-listát `readMcpServers()`-sel
+olvassa; egy LÉTEZŐ de nem-parse-olható fájl csendben `{}`-t ad, tehát a számított deny-lista
+SZŰKEBB lesz (kevesebbet tilt), nem szélesebb -- ez a `deny12` teszt (mcp-inheritance.test.ts)
+által már rögzített, szándékos viselkedés. Cybersec saját javaslata (nem pinnelt): a hiba esetén
+tartsa meg az ügynök ELŐZŐ `deniedMcpServers`-ét helyette.
+
+**Döntés: ELFOGADVA a jelenlegi viselkedés, nincs kódváltozás.** Indoklás: a kitettség korlátos
+(a `~/.claude.json` ritkán és rövid ideig sérül, az agent saját, izolált `.claude.json`-ja a
+valódi védelmi felszín, nem a közös fájl), és a "tartsa meg az előzőt" javítás saját
+kockázatot hoz be: ha a közös fájl LEGITIM módon szűkül (egy szerver törlődik belőle), egy
+véletlenül egyidejű, átmeneti sérült-olvasás ugyanúgy "unparseable"-nek tűnne, és a régi,
+immár hibás denylistát örökítené tovább a következő n provisionálásra -- egy másik hibamódra
+cserélné a jelenlegit, anélkül hogy bizonyíthatóan biztonságosabb lenne. Cybersec maga sem
+pinnelte, csak javaslatként jelezte.
+
+**LOW-2 (merge/rollback tartóssága):** a `store/mcp-agent-denylist-apply.sh` retrofit script
+`--apply`/`--rollback`-ja (a c69a8da2 2026-11-23 bejegyzésben leírt LOW-2 fix óta) MÁR
+EGYESÍT, nem felülír -- ez a script szintjén helyes. A tényleges tartóssági korlát máshol van:
+`agent-process.ts` `provisionIsolatedConfigDir`-je MINDEN normál ügynök-indításkor
+force-set-eli (teljesen felülírja) a `settings.deniedMcpServers` mezőt a saját, friss
+számításával (gyökér+felhasználói MCP-lista + `AGENT_INHERITED_MCP_SERVERS` +
+`readPerAgentExtraKeep` + saját `.mcp.json`). Tehát a retrofit script írása -- vagy egy kézi
+szerkesztés -- csak ELŐNÉZET: a KÖVETKEZŐ normál indulás felülírja a saját számításával,
+függetlenül attól, mit írt bele a script. Ha a számítás bemenetei (allowlist, közös config)
+helyesek, a két eredmény egyezik -- de ez nem azért van, hogy a script tartósan ír, hanem azért,
+hogy a `provisionIsolatedConfigDir` saját számítása helyes. A valódi, tartós kapcsolók:
+`store/mcp-agent-allowlist.json` (adat) és az `AGENT_INHERITED_MCP_SERVERS` beállítás -- ezek
+módosítása AZ, ami a következő indulás után is érvényben marad, mert ezeket olvassa be a
+számítás, nem a `deniedMcpServers` mezőt magát.
+
+**LOW-3 (szerep-szükséglet 4 ügynökre, akik nincsenek az allowlist-ben):** `store/
+mcp-agent-usage-measure.py fron-teddy videooo penzugy cybersec2` lefuttatva 2026-12-01-én.
+Mérés: `cybersec2` IZOLÁLT konfiggal, 5 transzkript-fájllal -- NULLA mért `mcp__*` hívás,
+tehát a jelenlegi (allowlistben nem szereplő, semmi extra nem jár neki) állapot MÉRÉSSEL
+MEGERŐSÍTVE helyes. `fron-teddy`, `videooo`, `penzugy`: a konfig-gyökerük a MEGOSZTOTT
+`~/.claude/projects`-re esik (0 saját fájl), a mérőszkript saját korlátja szerint ez
+STRUKTURÁLISAN NEM MÉRHETŐ ezzel az eszközzel. Szerep-alapú ítélet ezekre: nincs mért
+tool_use bizonyíték semelyikükre sem, és a biztonsági denylist iránya fail-closed (a szűkebb,
+nem a szélesebb a biztonságos default) -- tehát az allowlistből való jelenlegi KIHAGYÁSUK marad
+a döntés, amíg valódi mérés (saját izolált transzkript) mást nem mutat. Nincs allowlist-módosítás.
+
+**LOW-4 (teszt-lefedettség):** `readPerAgentExtraKeep`-nek ezidáig csak közvetett lefedettsége
+volt (a teljes provisioning-útvonalon át, deny7/deny7-other esetek). Közvetlen teszt hozzáadva
+(`mcp-inheritance.test.ts`, 6 új eset: listázott ügynök, nem listázott ügynök, hiányzó fájl,
+nem-parse-olható fájl, nem-tömb érték, nem-string elemek szűrése). A script-oldali
+`mcp-agent-denylist-apply.selftest.sh` bekötése a `fleet-test.sh`-ba NEM igényelt új kódot: a
+`store/*.selftest.sh` fájlok a `store-selftests-all-run.test.ts` (kártya 711a7e57) generikus
+glob-felismerésén át AMÚGY IS automatikusan lefutnak és számítanak a suite-ba -- ez a script
+nincs a `store/selftest-quarantine.json`-ban (jelenleg üres lista), tehát minden
+`fleet-test.sh` futás már ma is lefuttatja.
+
+**Teszt:** `mcp-inheritance.test.ts` 6 új eset. `fleet-test.sh --ref <Gate-SHA>
+src/__tests__/mcp-inheritance.test.ts src/__tests__/store-selftests-all-run.test.ts`.
+
+**Gate:** QA (csak dokumentáció + egy új teszt, denylist-logika nem változott -- WhiteHat a
+kártya saját Gate-sora szerint csak akkor kell, ha LOW-1/LOW-2 a tényleges tiltás-logikát
+változtatná, ami nem történt).
+
+**Ki döntött:** fullstack (kártya 047cc758, self-advance, MikroB dispatch 24008 alapján nem
+blokkoló követő-kártyaként felvéve).
+**Hivatkozás:** kártya 047cc758; kártya c69a8da2; `src/web/mcp-inheritance.ts`,
+`src/web/agent-process.ts`, `store/mcp-agent-denylist-apply.sh`, `store/mcp-agent-usage-measure.py`.
+
+## 2026-12-01 -- fron-teddy felvétele + Stitch mindkettőnek a 047cc758 MCP-engedélylistán (MikroB üzenet 27265)
+
+**Mi történt:** MikroB kérte, hogy a 047cc758 kártya REVIEW-ja előtt a
+store/mcp-agent-allowlist.json kapjon egy fron-teddy bejegyzést (["playwright"], mint fron-ted), és
+ellenőrizzem, hogy a Stitch MCP-szerver a fron-ted/fron-teddy saját .mcp.json-ján keresztül éri-e
+el őket, vagy csak a globális halmazból.
+
+**Mért tény:** sem fron-ted, sem fron-teddy saját `agents/<név>/.mcp.json`-ja NEM deklarálja a
+Stitch-et (mindkettő `{"mcpServers": {}}`, ellenőrizve ezen a sha-n). A Stitch a `~/.claude.json`
+globális listájában van (`filesystem, Stitch, playwright, hostinger`), de az
+`AGENT_INHERITED_MCP_SERVERS` alapértelmezése (`code-review-graph,context7`) nem tartalmazza, és a
+store/mcp-agent-allowlist.json eddig sem fron-ted-nek, sem fron-teddy-nek nem adott extra-keep
+bejegyzést rá. Tehát a Stitch valóban KIZÁRÓLAG a globális halmazból érhetné el őket, ha
+egyáltalán elérné -- vagyis MikroB feltételezése helyes volt, és a hiányzó, deklarált bejegyzés
+nélkül ez nem egy szándékolt, tartós grant, csak egy véletlen (vagy egyáltalán nem létező) út.
+
+**Döntés:** fron-teddy felvéve `["playwright"]`-tal (role-need Peti döntése alapján, 15018: Fron
+Teddy veszi át MINDEN frontend-munkát minden projekten, plusz a 7ed2c3bd kártya QA PASS-olt
+workflow-ja kötelező Playwright böngésző-teszt lépést ír elő -- ennek a role-need-nek nincs
+használat-mérése, mert a bejegyzés új, de a role-need maga Peti döntéséből, nem mérésből ered,
+ahogy a c69a8da2 eredeti módszertana is megengedi mérés nélküli role-need esetén). Mindkét
+ügynök (fron-ted ÉS fron-teddy) megkapja a "Stitch" extra-keep bejegyzést is, hogy a jövőben a
+Stitch-hozzáférésük DEKLARÁLT, mérhető és visszavonható legyen, ne egy ki nem mondott globális
+öröklésen lógjon. videooo és penzugy fail-closed alapértelmezése VÁLTOZATLAN (nincs bejegyzésük,
+nincs role-need-jük dokumentálva).
+
+**Ki döntött:** MikroB (üzenet 27265); a végrehajtás fullstack.
+**Hivatkozás:** kártya 047cc758; MikroB üzenet 27265; kártya 7ed2c3bd (Fron Teddy workflow, QA
+PASS); Peti döntés 15018 (Fron Teddy minden frontend-munkát átvesz); `store/mcp-agent-allowlist.json`;
+`src/web/mcp-inheritance.ts` (readPerAgentExtraKeep).
