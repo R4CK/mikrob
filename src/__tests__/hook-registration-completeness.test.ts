@@ -67,7 +67,11 @@ const EXEMPT: Record<string, string> = {
   'memory_frontmatter_lib.py':
     'shared library: the one memory-frontmatter check, imported by memory-frontmatter-gate.py (Write/Edit) and memory-frontmatter-bash-gate.py (Bash, KAPUEGYUT918); not itself a hook',
   'hook_switches.py':
-    'shared library (HOOKDRIFT926): MARVEEN_DISABLED_HOOKS + stdin size cap, imported by tool-log-capture.py and read by scripts/hook-metadata.py; not itself a hook',
+    'shared library (HOOKDRIFT926): MARVEEN_DISABLED_HOOKS + stdin size cap, imported by tool-log-capture.py and read by scripts/hook-metadata.py; not itself a hook. ' +
+    'Also (card 29206a91, c10421df7): a Python hook would import it for the same switches, but ' +
+    'db-write-gate.mjs is JavaScript and cannot import it directly -- today it is checked only for ' +
+    'documentation consistency (db-write-gate.test.ts\'s "known hook script" case: its ' +
+    'DEFAULT_NON_DISABLEABLE set lists "db-write-gate" by name).',
   'email_extract.py':
     'shared library imported by outgoing-copy-gate.py (and the level-2 email approval gate, EMAILKAPU901 PR2); not itself a hook',
   'credential_lib.py':
@@ -76,12 +80,6 @@ const EXEMPT: Record<string, string> = {
     'shared library imported by scripts/uptime-monitor.py for its outgoing-copy CONTENT check ' +
     'before a Telegram alert send (card 5dd0842a, Koteg 25, scoped port from upstream); not a ' +
     'PreToolUse/PostToolUse hook itself, same shape as email_extract.py above',
-  'hook_switches.py':
-    'self-contained shared utility (card 29206a91, c10421df7): a Python hook would import it for ' +
-    'the MARVEEN_DISABLED_HOOKS/MARVEEN_HOOK_INPUT_MAX_BYTES switches, but db-write-gate.mjs is ' +
-    'JavaScript and cannot import it directly -- today it is checked only for documentation ' +
-    'consistency (db-write-gate.test.ts\'s "known hook script" case: its DEFAULT_NON_DISABLEABLE ' +
-    'set lists "db-write-gate" by name). Not itself a PreToolUse/PostToolUse hook.',
   'memory-save.sh':
     'legacy: referenced only by a historical rebuild prompt, wired nowhere; kept pending a maintainer decision to remove it',
   'telegram-ack.py':
