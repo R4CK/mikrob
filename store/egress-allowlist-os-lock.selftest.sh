@@ -68,6 +68,34 @@ if [[ -e "$SWITCH" ]]; then fail "apply --dry-run created the switch file"; else
 if echo "$out" | grep -q "lock file .*egress-allowlist.json 0 "; then pass "dry-run shows the lock-file command for the allowlist"; else fail "dry-run missing the allowlist lock line: $out"; fi
 if echo "$out" | grep -q "lock dir .*egress-allowlist.history 0 "; then pass "dry-run shows the lock-dir command for the history dir, owner 0"; else fail "dry-run missing the history-dir lock line: $out"; fi
 
+# --- 2b. F-R3-3 (cybersec2 GO 40765): preflight() is actually WIRED into apply/rollback, checks
+# EVERY target, and runs BEFORE the first real mutation line -- real root is needed to drive a
+# genuine abort end-to-end (require_installed_self already refuses fake-root in this sandbox
+# before preflight is ever reached, same root limit as every other mutation-path assertion
+# below), so this pins the structural property instead: every target apply() would lock gets a
+# "check lock" preview line, and the LAST such line comes before the FIRST real "lock" line.
+check_count="$(echo "$out" | grep -c '^DRY-RUN: python3 .* check lock ')"
+if [[ "$check_count" == 3 ]]; then
+  pass "apply --dry-run previews a preflight check for all 3 targets (allowlist, entry1.json, history dir)"
+else
+  fail "apply --dry-run preflight check count: expected 3, got $check_count -- $out"
+fi
+first_lock_line="$(echo "$out" | grep -n '^DRY-RUN: python3 [^ ]* lock ' | head -1 | cut -d: -f1)"
+last_check_line="$(echo "$out" | grep -n '^DRY-RUN: python3 [^ ]* check lock ' | tail -1 | cut -d: -f1)"
+if [[ -n "$first_lock_line" && -n "$last_check_line" && "$last_check_line" -lt "$first_lock_line" ]]; then
+  pass "apply --dry-run: every preflight check line precedes the first real lock line"
+else
+  fail "apply --dry-run preflight/lock ordering: last_check=$last_check_line first_lock=$first_lock_line"
+fi
+
+rb_out="$(run rollback --dry-run 2>&1)"
+rb_check_count="$(echo "$rb_out" | grep -c '^DRY-RUN: python3 .* check unlock ')"
+if [[ "$rb_check_count" == 3 ]]; then
+  pass "rollback --dry-run previews a preflight check for all 3 targets"
+else
+  fail "rollback --dry-run preflight check count: expected 3, got $rb_check_count -- $rb_out"
+fi
+
 out="$(run rollback --dry-run 2>&1)"
 if echo "$out" | grep -q "rm -f $SWITCH"; then pass "rollback dry-run shows the switch removal as the last step"; else fail "rollback dry-run missing switch removal: $out"; fi
 

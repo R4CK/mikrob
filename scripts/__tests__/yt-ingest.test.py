@@ -213,6 +213,54 @@ class Gate(unittest.TestCase):
         self.assertIsNotNone(fobj)
         fobj.close()
 
+    def test_call_shape_pin_open_once_fstat_and_fdopen_the_same_fd(self):
+        """F-R3-1 / N-1 (cybersec2 GO 40765, cybered GO 40752): a real race needs a uid-0 target,
+        which no test on this host can create, so the trusted branch above can only be exercised
+        with os.fstat mocked (same as the positive control above) -- it can never be driven
+        through a real race here either. The achievable pin: assert os.fstat and os.fdopen both
+        receive the EXACT fd os.open returned, and os.lstat is never called with `path` -- the
+        round-2 regression this guards against did os.lstat(path) as a separate check, then
+        opened the path again by path for the actual read."""
+        switch = os.path.join(self.tmp, 'switch')
+        open(switch, 'w').close()
+        real_lstat = os.lstat
+        seen_lstat_paths = []
+
+        def tracking_lstat(p, *a, **kw):
+            seen_lstat_paths.append(p)
+            return real_lstat(p, *a, **kw)
+
+        # Gather the real stat shape BEFORE patching os.open/os.fstat -- both are about to become
+        # mocks, so this has to happen first, not inside the patched block (unlike the simpler
+        # positive control above, which only patches os.fstat).
+        real_fd = os.open(self.allow, os.O_RDONLY)
+        real = os.fstat(real_fd)
+        os.close(real_fd)
+        trusted_stat = os.stat_result(
+            (0o100644, real.st_ino, real.st_dev, real.st_nlink,
+             0, real.st_gid, real.st_size, real.st_atime, real.st_mtime, real.st_ctime))
+
+        FAKE_FD = 999
+        with unittest.mock.patch('os.open') as fake_open, \
+             unittest.mock.patch('os.fstat') as fake_fstat, \
+             unittest.mock.patch('os.fdopen') as fake_fdopen, \
+             unittest.mock.patch('os.lstat', side_effect=tracking_lstat):
+            fake_open.return_value = FAKE_FD
+            fake_fstat.return_value = trusted_stat
+            fake_fdopen.return_value = unittest.mock.sentinel.trusted_file
+
+            kind, fobj = lib._open_trusted(self.allow, switch_path=switch)
+
+        self.assertEqual(kind, 'trusted')
+        self.assertIs(fobj, unittest.mock.sentinel.trusted_file)
+        fake_open.assert_called_once()
+        self.assertEqual(fake_open.call_args[0][0], self.allow)
+        self.assertTrue(fake_open.call_args[0][1] & os.O_NOFOLLOW)
+        fake_fstat.assert_called_once_with(FAKE_FD)
+        fake_fdopen.assert_called_once()
+        self.assertEqual(fake_fdopen.call_args[0][0], FAKE_FD)
+        self.assertNotIn(self.allow, seen_lstat_paths)
+
     def test_binary_egress_key_is_the_switch(self):
         off = os.path.join(self.tmp, 'off.json')
         with open(off, 'w') as f:
