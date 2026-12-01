@@ -462,9 +462,9 @@ def open_question_with_age(agent_id):
 OPEN_QUESTION_SCAN_LIMIT = 50
 
 
-def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT, exclude=None):
-    """Like open_question_with_age(), but returns the OLDEST unanswered inbound
-    among the most recent `limit` inbound rows, not just the single latest one.
+def open_question_rows(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
+    """Every inbound row among the most recent `limit` for this agent that has
+    no later outbound inside ITS OWN bounded answered-window, oldest first.
 
     For a row that is NOT the most recent inbound, "later outbound" is bounded
     above by the NEXT inbound's arrival: an outbound sent after that next
@@ -474,23 +474,11 @@ def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT, excl
     unbounded check open_question_with_age() uses -- there is no next message
     to bound it by.
 
-    exclude: message_ids (any stringifiable value) to skip even though the
-    answered-window check still finds them "open" (card fbeea522 Cybersec
-    NO-GO F-1). Without this, a row that never gets a later outbound within
-    its window -- a pure acknowledgement with no reply owed, or a cluster
-    answered by a single reply sent after every message in it landed (see
-    open_question_with_age's docstring trade-off) -- is returned on EVERY
-    call forever, since nothing about it ever changes. A caller that surfaces
-    it once and remembers its id must exclude it afterwards, or every message
-    newer than that stuck row is masked just as permanently as the single-row
-    bug this function was written to fix.
-
-    Does not special-case acknowledgements by content (see
-    open_question_with_age's docstring) -- an unanswered "köszi" is found like
-    any other open row; a caller that surfaces it once is expected to exclude
-    its id afterwards like any other already-surfaced row."""
+    Shared by oldest_open_question_with_age() (adds `exclude`/`max_age_seconds`
+    filtering on top) and ledger-live-drain.py's first-run seed (card fbeea522
+    Cybersec GO 40949 C-1), which needs the FULL open set, not just the first
+    unfiltered hit. Public (no leading underscore) for that cross-module use."""
     con = connect()
-    excluded = frozenset(str(m) for m in exclude) if exclude else frozenset()
     try:
         rows = con.execute(
             "SELECT chat_id, message_id, text, ts, created_at, id,"
@@ -500,12 +488,11 @@ def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT, excl
             (str(agent_id), limit),
         ).fetchall()
         if not rows:
-            return None
+            return []
         ordered = list(reversed(rows))  # oldest first within the scanned window
+        open_rows = []
         for idx, row in enumerate(ordered):
             chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
-            if str(message_id) in excluded:
-                continue
             arrived = _arrival_epoch(ts, created_at)
             next_row = ordered[idx + 1] if idx + 1 < len(ordered) else None
             if next_row is not None:
@@ -528,10 +515,52 @@ def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT, excl
                     (str(agent_id), created_at, created_at, rid, arrived),
                 ).fetchone()
             if not later_out:
-                return (chat_id, message_id, text, ts, created_at, att_kind, att_file_id)
-        return None  # every scanned inbound has already been answered
+                open_rows.append(row)
+        return open_rows
     finally:
         con.close()
+
+
+def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT, exclude=None,
+                                   max_age_seconds=None, now=None):
+    """Like open_question_with_age(), but returns the OLDEST unanswered inbound
+    among the most recent `limit` inbound rows, not just the single latest one.
+
+    exclude: message_ids (any stringifiable value) to skip even though the
+    answered-window check still finds them "open" (card fbeea522 Cybersec
+    NO-GO F-1, comment 40935). Without this, a row that never gets a later
+    outbound within its window -- a pure acknowledgement with no reply owed,
+    or a cluster answered by a single reply sent after every message in it
+    landed (see open_question_with_age's docstring trade-off) -- is returned
+    on EVERY call forever, since nothing about it ever changes. A caller that
+    surfaces it once and remembers its id must exclude it afterwards, or
+    every message newer than that stuck row is masked just as permanently as
+    the single-row bug this function was written to fix.
+
+    max_age_seconds / now: a row older than max_age_seconds (relative to
+    `now`, default int(time.time())) is skipped, never returned (card fbeea522
+    Cybersec GO 40949 C-1). Without a cap, the trade-off above compounds: a
+    cluster of K old messages closed by one later reply surfaces K-1 stale
+    rows one per tick, and on first deploy every such pre-existing cluster in
+    the scan window replays into the live session. A capped row is skipped,
+    not excluded -- it is simply never old-but-eligible again, so there is no
+    need to remember it (unlike `exclude`, which must persist once something
+    IS surfaced).
+
+    Does not special-case acknowledgements by content (see
+    open_question_with_age's docstring) -- an unanswered "köszi" is found like
+    any other open row; a caller that surfaces it once is expected to exclude
+    its id afterwards like any other already-surfaced row."""
+    excluded = frozenset(str(m) for m in exclude) if exclude else frozenset()
+    now = now if now is not None else int(time.time())
+    for row in open_question_rows(agent_id, limit):
+        chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
+        if str(message_id) in excluded:
+            continue
+        if max_age_seconds is not None and (now - created_at) > max_age_seconds:
+            continue
+        return (chat_id, message_id, text, ts, created_at, att_kind, att_file_id)
+    return None  # every scanned inbound is already answered, excluded, or too old
 
 
 def open_question(agent_id):

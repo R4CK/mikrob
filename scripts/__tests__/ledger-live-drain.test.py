@@ -281,6 +281,73 @@ with tempfile.TemporaryDirectory() as tmp:
     check("every message surfaced exactly once (none left behind, none stuck)",
           set(seen) == {"1", "2", "3", "4", "5"})
 
+print("ledger-live-drain: a K=5 cluster closed by one later reply, all OLDER than the age cap, surfaces 0 stale rows")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    AGE_CAP = 6 * 3600
+
+    # 5 messages, all well past the age cap, closed by one later reply --
+    # cybersec2's measured shape: this used to surface K-1=4 stale rows.
+    for i in range(1, 6):
+        ledger_lib.log_inbound("tester", "100", str(i), f"old message {i}", f"ts-{i}")
+        set_created_at(db, str(i), now - AGE_CAP - 3600 + i * 60)
+    ledger_lib.log_outbound("tester", "100", "one old reply")
+    import sqlite3
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out'",
+                (now - AGE_CAP - 1000,))
+    con.commit()
+    con.close()
+
+    surfaced = [_mid(run_real(env)[0]) for _ in range(6)]
+    stale = [s for s in surfaced if s is not None]
+    check("K=5 old cluster closed by one reply: 0 stale rows surfaced", stale == [])
+
+print("ledger-live-drain: first run (no statefile yet) with pre-existing old open rows replays 0 messages")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    AGE_CAP = 6 * 3600
+
+    # Simulate a pre-existing backlog from BEFORE this fix shipped: old,
+    # never-answered messages already sitting in the ledger, no statefile.
+    for i in range(1, 4):
+        ledger_lib.log_inbound("tester", "100", str(i), f"pre-existing {i}", f"ts-{i}")
+        set_created_at(db, str(i), now - AGE_CAP - 7200 + i * 60)
+
+    statefile_before = os.path.join(tmp, ".ledger-drain-tester")
+    check("CONTROL: no statefile exists yet (this really is the first run)",
+          not os.path.exists(statefile_before))
+
+    out1, rc1 = run_real(env)
+    check("first run exits 0", rc1 == 0)
+    check("first run: 0 of the pre-existing backlog replays", _mid(out1) is None)
+    check("first run creates the statefile (seeded)", os.path.exists(statefile_before))
+
+    out2, _ = run_real(env)
+    check("second run: still nothing (seed persists, not re-evaluated every tick)",
+          _mid(out2) is None)
+
+    # A brand-new message arriving AFTER the deploy moment must still surface
+    # normally -- the seed must not swallow genuinely new traffic.
+    ledger_lib.log_inbound("tester", "100", "4", "brand new after deploy", "ts-4")
+    set_created_at(db, "4", now - 200)
+    out3 = _mid(run_real(env)[0])
+    check("a genuinely new message after the seed still surfaces", out3 == "4")
+
 if failed:
     print(f"FAIL: {len(failed)} check(s): {failed}", file=sys.stderr)
     sys.exit(1)
