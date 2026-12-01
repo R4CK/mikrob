@@ -39277,3 +39277,18 @@ az agent-mode branch-ek kivezetése (F8 requirement 3) -- ezek saját kritérium
 **Ki döntött:** fullstack (kártya da11fbb3, MikroB üz. 27012 sorrendi utasítása szerint, F8
 4465c76c komment 1796064145 saját korábbi tervezete alapján).
 **Hivatkozás:** kártya da11fbb3; kártya 4465c76c (F8, szülő).
+
+## 2026-12-01 -- Kártya 29206a91 round 4 LEZÁRVA (post-review decisions_entry_required pointer)
+
+A round 4 teljes tartalma (`sanitizeBracketContent` visszavonása, 70 N-1 DENY pin, az
+elfogadott reziduális téves-megtagadás CYBERSEC-számai, a két LOW follow-up kártya) a fenti,
+korábbi "Kártya 29206a91 (round 4)" bejegyzésben él -- ez a sor csak azért van a fájl VALÓS
+végén, mert a develop-merge (MikroB 27203, "branch saját bejegyzései előbb, develop
+beérkező bejegyzései utána" sorrend) a fájl utolsó blokkját egy MÁSIK kártyáéra (da11fbb3,
+develop-ről érkezett) cserélte -- a kanban `decisions_entry_required` kapuja a fájl valós
+végét nézi, nem csak bármely előfordulást. Kód- vagy tartalmi változás nincs ebben a sorban,
+csak a hivatkozás a tényleges tail-re.
+
+**Ki döntött:** backend (kártya 29206a91, a round 4 REVIEW landolás-előfeltétele).
+**Hivatkozás:** kártya 29206a91; a fenti "round 4" bejegyzés; kártya da11fbb3 (a develop-merge
+előző tail-je, nem ezen kártya hatóköre).
