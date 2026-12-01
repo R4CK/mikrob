@@ -457,8 +457,8 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
   {
     key: 'KG_INJECT_ENABLED',
     type: 'boolean',
-    default: '1',
-    description: 'MT-07 (card 1a350f22): bekapcsolva (alapértelmezés, Peti döntés 2026-11-07, Telegram 13239) a store/kg-for-card-block.sh lekéri a /api/kg/for-card csomagot és kiírja a keretezett blokkot. Kikapcsolva: a szkript a hívás ELŐTT kilép -- nincs hálózati hívás, self-advance-pickup.sh kimenete bájtra azonos a KG nélküli állapottal (EK-MT-7).',
+    default: '0',
+    description: 'MT-07 (card 1a350f22): KIkapcsolva (alapértelmezés, Peti döntés 2026-12-01, Telegram 15014, kártya 0c9727f0 -- a self-audit 1e1ba781 round 3 (c) pontja alapján: 0 \'used\' esemény, 84% üres keresés). Kikapcsolva: store/kg-for-card-block.sh a hívás ELŐTT kilép -- nincs hálózati hívás, self-advance-pickup.sh kimenete bájtra azonos a KG nélküli állapottal (EK-MT-7). A KG adatbázis NEM törlődik, csak az automatikus injektálás áll le; a bekapcsolás egy sor visszaállítással (default vissza \'1\'-re, vagy Settings-oldali override) újraéleszthető.',
     module: 'knowledge-graph',
     secret: false,
     requiresRestart: false,

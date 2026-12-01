@@ -72,9 +72,13 @@ describe('config-registry', () => {
   })
 
   // Card 70973ca7 (Peti döntés 2026-11-07, Telegram 13239): the knowledge graph must be ON by
-  // default fleet-wide, not opt-in -- pin the three registry defaults directly so a future revert
-  // to '0' fails this test instead of silently shipping.
-  it.each(['KG_ENABLED', 'KG_CAPTURE_ENABLED', 'KG_INJECT_ENABLED'])(
+  // default fleet-wide, not opt-in -- pin the registry defaults directly so a future revert
+  // to '0' fails this test instead of silently shipping. KG_INJECT_ENABLED is pinned separately
+  // below: card 0c9727f0 (Peti döntés 2026-12-01, Telegram 15014) retired the automatic
+  // dispatch/pickup injection specifically (0 'used' events, 84% empty searches), superseding
+  // 70973ca7 for THIS ONE key only -- the KG database and its main switch/capture stay on, only
+  // the injection and the backfill heartbeat are turned off.
+  it.each(['KG_ENABLED', 'KG_CAPTURE_ENABLED'])(
     'registers %s as on by default (card 70973ca7)',
     (key) => {
       const def = getSettingDefinition(key)
@@ -86,6 +90,20 @@ describe('config-registry', () => {
       expect(validateSettingValue(def!, false)).toEqual({ ok: true, value: '0' })
     },
   )
+
+  // Card 0c9727f0 (Peti döntés 2026-12-01, Telegram 15014): the automatic for-card injection is
+  // OFF by default -- a future revert back to '1' without a new decision fails this test instead
+  // of silently re-enabling the retired loop.
+  it('registers KG_INJECT_ENABLED as off by default (card 0c9727f0)', () => {
+    const def = getSettingDefinition('KG_INJECT_ENABLED')
+    expect(def).toBeDefined()
+    expect(def!.type).toBe('boolean')
+    expect(def!.default).toBe('0')
+    expect(def!.module).toBe('knowledge-graph')
+    // the explicit ON path must still validate and coerce to canonical '1' -- the mechanism
+    // stays revivable, only the default flips
+    expect(validateSettingValue(def!, true)).toEqual({ ok: true, value: '1' })
+  })
 
   // QA2 24234 (card 34c2d2a2): KG_MIN_SCORE's validator had no unit test.
   describe('validateUnitFloat', () => {
