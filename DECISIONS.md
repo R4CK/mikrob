@@ -39010,3 +39010,53 @@ MB mutánsa) 30/310 vitest tesztet és 8/22 python tesztet buktatott.
 **Ki döntött:** cybersec2 (lelet, NO-GO 40858), MikroB (dispatch üz. 27116), fullstack (javítás).
 **Hivatkozás:** kártya c793fc28; CYBERSEC NO-GO 40858; CYBERED NO-GO 40845; a korábbi,
 túlállított F-R3-2 bejegyzés korrekciója.
+
+## 2026-12-01 -- Kártya c793fc28, 4. kör: CYBERED NO-GO 40872 / CYBERSEC NO-GO 40873 -- a regisztrációs lint pótlása + a seam saját viselkedésének rögzítése
+
+A 3. kör (CYBERSEC NO-GO 40858 javítása, lásd fent) két gate-nél egymástól függetlenül
+ugyanazt a hiányt találta meg az `1a4a80c0f` + `2e9f3563e` shán: az új
+`scripts/hooks/egress-lock-switch-seam-state.mjs` fájl a `scripts/hooks/` mappában fekszik, a
+`hook-registration-completeness.test.ts` pedig minden `.mjs`-t ott hook-nak néz -- az új fájl se
+nem regisztrált, se nincs `EXEMPT` listán, így a teszt 7/8-ra esett (`unregistered hooks with no
+exemption: egress-lock-switch-seam-state.mjs`). A REVIEW 40868 öt-fájlos és 7-fájlos száma ezt nem
+fedte le, a 190/190 pedig a teljes `store-selftests-all-run.test.ts` egyetlen fájlja, nem az
+egész suite -- egy valódi landolás ezen elhasalt volna.
+
+1. **F-1 (MEDIUM a landolásra, nem biztonsági lelet)**: `EXEMPT` bejegyzés az új fájlnak, indokkal
+   ("shared in-process test-seam state ... imported by egress-gate.mjs ... not itself a hook"),
+   nem áthelyezés (3 import-útvonalat érintene feleslegesen). Mérve: a bejegyzés nélkül 7/8, a
+   bejegyzéssel 8/8.
+2. **N-9 / L-2 (LOW, mindkét gate ugyanaz)**: a seam saját kezdőállapota és a globális setupFile
+   bekötése eddig nem volt rögzítve -- a mutáns, ami a `let override`-ot `undefined` helyett egy
+   kőbe vésett útvonalra állítja (S2/U3), és a mutáns, ami kiveszi a setupFile-bejegyzést
+   `vitest.config.ts`-ből (U4), mindkettő zölden maradt az 5-fájlos halmazon, mert minden MÁSIK
+   teszt a globális setupFile-lal fut. Új fájl: `src/__tests__/egress-lock-switch-seam-state.test.ts`
+   -- `vi.resetModules()` + friss dinamikus import ad egy olyan modulpéldányt, amit a setupFile
+   settere SOHA nem ért el (a setter a RÉGI, gyorsítótárazott példányon futott a reset előtt), ez
+   rögzíti a kezdőállapotot; egy másik teszt (resetModules NÉLKÜL, a fájl ELSŐ tesztjeként, mert a
+   sorrend itt számít) rögzíti, hogy a globális setupFile tényleg lefutott ezen a futáson.
+   **Buktató, amit a javítás során találtunk:** az U4-teszt első verziója a setup-fájlt magát
+   importálta a konstans kiolvasásához -- ez a setupFile saját setterét ÚJRA lefuttatta mellékhatásként,
+   így a mutáns (a setupFiles-bejegyzés kivéve) is zölden maradt. Megoldás: a konstanst a setup-fájl
+   FORRÁSSZÖVEGÉBŐL olvassuk ki regexszel (`readFileSync`), sosem importból.
+   Mérve: S2/U3 mutáns -> 3 teszt piros (269 változatlan zöld marad); U4 mutáns -> 1 teszt piros
+   (3 változatlan zöld marad); mindkettő visszaállítva byte-azonosra, `git diff --stat` üres.
+3. **L-1 (LOW, cybersec2, előzőtől független, nem gyengült e kártyával)**: semmi nem rögzítette,
+   hogy minden olvasó (trust.ts, egress-gate.mjs, yt_ingest_lib.py) és a zároló szkript
+   (`store/egress-allowlist-os-lock.sh`) UGYANAZT a switch-útvonalat nézi. Új fájl:
+   `src/__tests__/egress-lock-switch-path-parity.test.ts` -- a négy hely literálját közvetlenül
+   a forrásszövegből olvassa ki (anchor az értékadás sorára, nem kommentre) és byte-egyenlőséget
+   vár. Mérve: U5 mutáns (trust.ts konstansa megváltoztatva) -> 3/3 piros; U6 mutáns (a hook saját
+   konstansa megváltoztatva) -> 1/3 piros (a másik kettő, ami nem a hookot nézi, zöld marad --
+   helyes, mert azok nem erről a konstansról állítanak semmit); mindkettő visszaállítva
+   byte-azonosra.
+4. Teljes mandátumos suite (nem egyetlen fájl): `store/fleet-test.sh --ref <Gate-SHA> src/__tests__/store-selftests-all-run.test.ts`
+   a szemaforon át -- lásd a REVIEW-ban a sha-jelölt számot.
+
+**Mért számok (az új Gate-SHA-n):** célzott 8-fájlos halmaz (az 5 eredeti + a 3 új teszt-fájl)
+289/289; `tsc --noEmit` tiszta; mutáns-eredmények a fenti 3 pontban.
+
+**Ki döntött:** cybered (lelet, NO-GO 40872), cybersec (lelet, NO-GO 40873), MikroB (döntés,
+komment 40875, dispatch üz. 27130), fullstack (javítás).
+**Hivatkozás:** kártya c793fc28; CYBERED NO-GO 40872; CYBERSEC NO-GO 40873; a 3. köri bejegyzés
+(fent) F-1 lezárása, amit ez a kör csak a landolási regresszióval korrigál.
