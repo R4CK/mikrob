@@ -317,6 +317,16 @@ test_case "F2: secret-shaped GitHub token" 4 \
   bash "$SCRIPT" "ghp_$(printf 'a%.0s' $(seq 1 36))"
 assert_true "F2 github token: zero network requests" "$([[ "$(mock_request_count)" -eq 0 ]] && echo 1 || echo 0)"
 
+# ---- Test 9d (card 5ab2e7ec): secret-shape gate is provider-agnostic -- fires the same ---
+# way when FREELLM_MODEL names a Kilo-hosted route, proving the gate (card 81eb57b5) already
+# covers any freellmapi provider, including the ones registered upstream at pin ae565be0
+# (Kilo, OpenCode Zen) without needing a per-provider redactor change.
+clear_mock_requests
+FREELLM_MODEL="kilo-auto/free" \
+test_case "F2: secret-shaped GitHub token still caught with FREELLM_MODEL=kilo-auto/free" 4 \
+  bash "$SCRIPT" "ghp_$(printf 'a%.0s' $(seq 1 36))"
+assert_true "F2 github token (kilo model): zero network requests" "$([[ "$(mock_request_count)" -eq 0 ]] && echo 1 || echo 0)"
+
 # ---- Test 9b (F2): unmapped homoglyph (Greek omicron) fails closed --------------------
 # CYBERED NO-GO 25494 repro: "t" + U+03BF (GREEK SMALL LETTER OMICRON) + "ken: <secret>" is
 # visually "token: <secret>" but survives the 12-entry Cyrillic-only _HOMOGLYPH_MAP untouched,
