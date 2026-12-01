@@ -2387,20 +2387,65 @@ _VAR_CACHE_ROOT = os.environ.get("OUTGOING_COPY_GATE_VAR_CACHE_DIR") or os.path.
     tempfile.gettempdir(), f"outgoing-copy-gate-vars-{os.getuid()}")
 _VAR_CACHE_MAX_AGE_S = 24 * 3600
 
+# 789bd586 fix round (MikroB decision 41024, CYBERSEC NO-GO 41020/41021 F-2): the cache
+# exists only to resolve @$VAR/file PATHS. Anything secret-looking, or that is not itself
+# a path, must never be persisted to /tmp.
+_SECRET_NAME_RX = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH", re.IGNORECASE)
+
+
+def _is_path_like_value(value: str) -> bool:
+    return value.startswith("/") or value.startswith("~") or value.startswith("$")
+
+
+def _var_cache_ttl_s() -> float:
+    try:
+        return float(os.environ.get("OUTGOING_COPY_GATE_VAR_CACHE_TTL_S", _VAR_CACHE_MAX_AGE_S))
+    except (TypeError, ValueError):
+        return _VAR_CACHE_MAX_AGE_S
+
+
+def _purge_expired_cache_files() -> None:
+    """F-2: TTL is enforced on WRITE too, not only on read -- an old session's file
+    otherwise sits in /tmp forever (cybersec2 41020 P1: 'nothing deletes old files')."""
+    ttl = _var_cache_ttl_s()
+    try:
+        now = time.time()
+        for name in os.listdir(_VAR_CACHE_ROOT):
+            if not name.endswith(".json"):
+                continue
+            fp = os.path.join(_VAR_CACHE_ROOT, name)
+            try:
+                if now - os.path.getmtime(fp) > ttl:
+                    os.remove(fp)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
 
 def _session_var_cache_path(session_id: str) -> str:
-    key = hashlib.sha256((session_id or "nosession").encode("utf-8")).hexdigest()[:32]
+    key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
     return os.path.join(_VAR_CACHE_ROOT, f"{key}.json")
 
 
 def _record_session_vars(session_id: str, cmd: str) -> None:
-    found = {m.group(1): next(g for g in m.groups()[1:] if g is not None)
-             for m in _IA_ASSIGN.finditer(cmd)}
+    if not session_id:
+        return  # F-5 (decision 41024 item 3): no session id, no record -- a shared
+        # "nosession" bucket would let an id-less call's vars leak across unrelated callers.
+    found = {}
+    for m in _IA_ASSIGN.finditer(cmd):
+        name = m.group(1)
+        value = next(g for g in m.groups()[1:] if g is not None)
+        if _SECRET_NAME_RX.search(name) or not _is_path_like_value(value):
+            continue  # F-2: never cache a secret-looking name or a non-path value
+        found[name] = value
     if not found:
         return
     path = _session_var_cache_path(session_id)
     try:
         os.makedirs(_VAR_CACHE_ROOT, exist_ok=True)
+        os.chmod(_VAR_CACHE_ROOT, 0o700)  # F-2: explicit mode, independent of process umask
+        _purge_expired_cache_files()
         existing = {}
         if os.path.exists(path):
             try:
@@ -2411,7 +2456,8 @@ def _record_session_vars(session_id: str, cmd: str) -> None:
         existing.update(found)
         existing["_ts"] = time.time()
         tmp = path + f".{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(existing, fh)
         os.replace(tmp, path)
     except OSError:
@@ -2419,6 +2465,8 @@ def _record_session_vars(session_id: str, cmd: str) -> None:
 
 
 def _cached_session_vars(session_id: str) -> dict:
+    if not session_id:
+        return {}  # F-5: no session id, no read either
     path = _session_var_cache_path(session_id)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -2426,13 +2474,36 @@ def _cached_session_vars(session_id: str) -> dict:
     except (OSError, ValueError):
         return {}
     ts = data.pop("_ts", 0)
-    if not isinstance(ts, (int, float)) or time.time() - ts > _VAR_CACHE_MAX_AGE_S:
+    if not isinstance(ts, (int, float)) or time.time() - ts > _var_cache_ttl_s():
         return {}
     return {k: v for k, v in data.items() if isinstance(v, str)}
 
 
+def _cmd_reassigns_name(cmd: str, name: str) -> bool:
+    """F-1 (decision 41024 item 1, CYBERSEC NO-GO 41020 F-1 / 41021 F-1): a cached
+    value for NAME must never answer for a command whose own text reassigns NAME in
+    ANY shape, not only the literal form _IA_ASSIGN can parse (a command-substitution
+    RHS, `read`, `declare`/`typeset`/`local`, a `for ... in` loop variable, or a
+    `${NAME:=...}` default-assign all count). Over-excluding is the safe side: it
+    only means the cache is skipped and the old loud 'unresolvable' warning returns,
+    never a silent false-clean."""
+    n = re.escape(name)
+    return re.search(
+        rf"\b{n}\s*="
+        rf"|\bread\b[^;&|\n]*\b{n}\b"
+        rf"|\b(?:declare|typeset|local)\b[^;&|\n]*\b{n}\b"
+        rf"|\bfor\s+{n}\s+in\b"
+        rf"|\$\{{{n}:=",
+        cmd,
+    ) is not None
+
+
 def _ia_resolve_local_vars(cmd: str, ref: str, extra_vars: dict = None) -> str:
-    local = dict(extra_vars or {})
+    local = {}
+    for name, value in (extra_vars or {}).items():
+        if _cmd_reassigns_name(cmd, name):
+            continue  # F-1: this command reassigns NAME itself -- the cache must not answer for it
+        local[name] = value
     for m in _IA_ASSIGN.finditer(cmd):
         local[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
     def sub(m):
@@ -2789,7 +2860,8 @@ def telegram_bash_gate(cmd: str) -> None:
     sys.exit(0)
 
 
-def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
+def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool,
+                  tool_name: str = "", hook_event_name: str = "", session_id: str = "") -> None:
     """Audit a channel reply (Telegram or Discord). Discord FAILS OPEN on any
     internal error (exit 0 + loud log): a gate crash that silences the
     owner's supervision channel costs more than a slipped accent. Telegram
@@ -2839,7 +2911,14 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001 -- deliberate blanket: fail-open path
-        warn = _log_stamp() + f"outgoing-copy-gate: {label.upper()}-ag belso hiba, FAIL-OPEN atengedes: {exc}\n"
+        # F-4 (decision 41024 item 5): a hook bug must leave a trace OUTSIDE Telegram
+        # too, or a silenced send goes unnoticed for a full day. tool_name/hook_event_name/
+        # a session-id HASH (never the raw id) let the origin be read from the log alone.
+        session_hash = (hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12]
+                         if session_id else "none")
+        warn = (_log_stamp() +
+                f"outgoing-copy-gate: {label.upper()}-ag belso hiba, FAIL-OPEN atengedes: {exc} "
+                f"(tool={tool_name or '?'} hook_event={hook_event_name or '?'} session={session_hash})\n")
         sys.stderr.write(warn)
         try:
             # SAME directory as every other write in this file (_log_broken_pattern/
@@ -3272,6 +3351,8 @@ def main():
 
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") or {}
+    hook_event_name = str(payload.get("hook_event_name") or "")
+    session_id = str(payload.get("session_id") or "")
     # Koteg 24 (card 57044a66, HARDERMAILGATES1019 follow-up): needed below to route a
     # formatted harder-mail letter to collect_harder_mail_text instead of the raw-markup
     # collect_mcp_body. classify_mail_tool here is the GUARDED import's fail-closed stub
@@ -3282,12 +3363,16 @@ def main():
     # can replace a working code block with a broken one). The dispatch must recognise
     # BOTH, or the edit half of the matcher invokes a hook that exits 0 without auditing.
     if re.search(r"telegram.*__(reply|edit_message)$", tool, re.I):
-        channel_gate(tool_input, "Telegram", unescape_mdv2=True)  # exits; never falls through
+        channel_gate(tool_input, "Telegram", unescape_mdv2=True,
+                     tool_name=tool, hook_event_name=hook_event_name,
+                     session_id=session_id)  # exits; never falls through
     # GATEDISCORD905: an install whose owner DM and every working thread run on
     # Discord had no gate on that path at all -- same audit, no MarkdownV2 unescaping
     # (on Discord a backslash is a literal the author typed).
     if re.search(r"discord.*__(reply|edit_message)$", tool, re.I):
-        channel_gate(tool_input, "Discord", unescape_mdv2=False)  # exits; never falls through
+        channel_gate(tool_input, "Discord", unescape_mdv2=False,
+                     tool_name=tool, hook_event_name=hook_event_name,
+                     session_id=session_id)  # exits; never falls through
     # Koteg 24 (card 57044a66, HARDERMAILGATES1019 follow-up): checked FIRST, ahead of
     # _EMAIL_DRAFT_OPTIONAL_RE below -- harder-mail's create_draft/send_mail/send_mail_auto
     # bare names ALSO match that generic draft/send-name regex (and others further down), so
@@ -3400,7 +3485,7 @@ def main():
         # session BEFORE any branch below, so a LATER, separate Bash call's @$VAR/file.json
         # can still resolve $VAR even though that later hook invocation never sees this
         # command's text. Unconditional and best-effort -- see _record_session_vars.
-        _record_session_vars(str(payload.get("session_id") or ""), cmd)
+        _record_session_vars(session_id, cmd)
         # Card 74181db2: a Bot API send written in Bash is the ONLY Telegram route a role
         # agent has (see telegram_bash_gate).
         #
@@ -3432,7 +3517,7 @@ def main():
             telegram_bash_gate(cmd)  # exits; never falls through
         else:
             http_channel_gate(cmd)  # exits if a covered HTTP channel send; else returns
-            inter_agent_homoglyph_gate(cmd, _cached_session_vars(str(payload.get("session_id") or "")))  # exits; never falls through
+            inter_agent_homoglyph_gate(cmd, _cached_session_vars(session_id))  # exits; never falls through
             sys.exit(0)
     else:
         sys.exit(0)

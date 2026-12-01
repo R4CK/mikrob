@@ -38997,3 +38997,91 @@ Mutáció-tesztelve: a két javított selftest-elvárást visszaállítva ALLOW-
 **Ki döntött:** backend (kártya 789bd586, MikroB üz. 27173 sorrendi utasítása, Peti 15014
 "azonnal" jóváhagyása alapján).
 **Hivatkozás:** kártya 789bd586; Gate-SHA 14933c07f1370c0ed4a08298edf4bd377ee5c39e.
+
+## 2026-12-01 -- Kártya 789bd586 (javítási kör): CYBERSEC NO-GO 41020/41021 öt pontja,
+MikroB döntés 41024
+
+**Lelet (CYBERSEC NO-GO 41020 F-1, CYBERSEC NO-GO 41021 F-1, blokkoló):** az első kör
+cross-call `@$VAR` gyorsítótára (Gate-SHA 77a57be36) egy korábbi hívásban rögzített
+értéket akkor is felhasznált, ha a KÉSŐBBI, valódi parancs a nevet ÚJRA hozzárendelte
+EGY OLYAN alakban, amit az `_IA_ASSIGN` reguláris kifejezés nem tud szó szerint feloldani
+(`D=$(...)`, `read D`, stb.) -- a gyorsítótár ilyenkor a RÉGI, tiszta fájlt olvasta be,
+NEM a valódi, új (akár homoglif) tartalmat, és a hangos "nem vizsgálható" figyelmeztetés
+is elmaradt. Ez egy LÁTHATÓ degradált állapotot egy HAMIS, magabiztos tiszta választ
+alakított.
+
+**Javítás:** `_ia_resolve_local_vars` a gyorsítótárból csak azokra a nevekre vesz át
+értéket, amelyekre a JELENLEGI parancs szövege SEMMILYEN hozzárendelés-szerű alakban nem
+hivatkozik (`_cmd_reassigns_name`: `NAME=`, `read NAME`, `declare`/`typeset`/`local NAME`,
+`for NAME in`, `${NAME:=`). A túl-kizárás a biztonságos irány: csak a régi, hangos
+"nem feloldható" figyelmeztetés tér vissza, sosem egy csendes hamis-tiszta válasz.
+
+**Lelet (CYBERSEC NO-GO 41020 F-2, CYBERSEC2 NO-GO 41020 F-2 -- helyesen 41020/41021
+mindkettő, lásd lent): a gyorsítótár MINDEN literál `VAR=érték` hozzárendelést titkosítás
+nélkül, `/tmp`-be írt, a kódban beégetett mód nélkül (a tényleges jogosultság a hook
+folyamat umaskjától függött), és a TTL csak OLVASÁSKOR érvényesült -- egy régi fájl
+örökre a `/tmp`-ben maradt.**
+
+**Javítás:** `_record_session_vars` csak PÁTH-SZERŰ értéket (`/`, `~` vagy `$` kezdetű) és
+NEM titok-gyanús nevet (`KEY|TOKEN|SECRET|PASS|AUTH`, kis-nagybetű-független) cache-el.
+A gyorsítótár könyvtára `0700`, a fájl `os.open(..., 0o600)` -- explicit mód, a folyamat
+umaskjától függetlenül. `_purge_expired_cache_files()` minden ÍRÁSKOR törli a TTL-nél
+régebbi fájlokat is, nem csak olvasáskor zárja ki őket.
+
+**Lelet (MikroB döntés 41024 item 3, F-5): a hiányzó `session_id` egy közös "nosession"
+vödörbe esett, ami egy id nélküli hívás változóit idegen, azonosítható hívók közé
+keverhette volna.**
+
+**Javítás:** `_record_session_vars`/`_cached_session_vars` most `session_id` hiányában
+AZONNAL visszatér -- sem írás, sem olvasás, nincs közös alap-vödör.
+
+**Lelet (MikroB döntés 41024 item 5, F-4): a Telegram-ág belső hibája kizárólag a
+Telegram-csatornán jelent meg (ami épp a letiltott csatorna) -- egy hook-hiba így
+láthatatlanul elnémíthatta volna MikroB egyetlen felügyeleti vonalát, nyom nélkül máshol.**
+
+**Javítás:** a FAIL-sor (a log fájlban ÉS stderr-en) most tartalmazza a valós
+`tool_name`-et, a `hook_event_name`-et és a `session_id` egy 12 karakteres HASH-ét (sosem
+a nyers id-t) -- az eredet egy nap alatt a log-sorból kiolvasható, anélkül hogy a nyers
+session-azonosítót kitenné.
+
+**Gyökér-ok vizsgálat (a nem-dict `tool_input` eredete, MikroB döntés 41024 item 5,
+"vagy ISMERETLEN, amit kipróbáltál"):** a 2026-12-01-i élő `store/outgoing-copy-gate.log`
+398x "tool_input nem szotar" sort tartalmazott BELÉPÉSEMKOR, mind ugyanazon a néhány
+másodpercen belül (fleet-test-futás ütemében, egyes másodpercenként 1 sor), és a saját
+`outgoing-copy-gate-failclosed.test.py`/`-log.test.py` szvit egyetlen lefuttatása ebben a
+session-ben azonnal 12 ÚJ, pontosan ugyanilyen sort írt a LIVE logba (int/str/list/bool x
+Telegram reply/edit_message + Discord int) -- ugyanaz a jelenség, amit CYBERSEC NO-GO
+41021 DERIVÁCIÓJA (a) pontja mér és állít: a szám TÖBBSÉGE teszt-futás szennyezés, nem
+valós forgalom (a teszt nem izolál `OUTGOING_COPY_GATE_RULES`-t/logot). A VALÓS forrás
+(miért küld a plugin int/str/list/bool `tool_input`-ot éles hívásnál, ha egyáltalán
+küld) nem található: a Claude Code saját rögzített tranzakciónaplóiban (self-audit
+1e1ba781, korábbi kör) 0 találat volt erre az alakra. ISMERETLEN marad, hogy VALÓDI
+Telegram-hívás okozza-e egyáltalán; a kipróbált nyomok: (1) transzkript-keresés (0 találat),
+(2) log-idősáv korreláció a teszt-futásokkal (egyezik), (3) a `tool` mező a logolt sorokban
+MOST (ez a javítás) megmutatja, hogy a 2026-12-01-i 12 teszt-eredetű sor közül melyik
+reply/edit_message hívás volt -- ez önmagában nem dönti el a kérdést, csak a KÖVETKEZŐ
+24 órát teszi kiértékelhetővé.
+
+**Kész, ha (a kártya saját sora, pontosítva): "zero FAIL-OPEN lines over 24h of live
+traffic" -- ezt MikroB méri a landolás UTÁN, éles forgalmon, nem ez a REVIEW (a teszt-futás
+maga ír FAIL-sort a logba, tehát a mérésnek ki kell zárnia a teszt-ablakokat).**
+
+**A kártya 3. tétele (`store/outgoing-copy-gate-rules.json` üres, `bad_name_patterns: []`
+2026-08-25 óta) NINCS ebben a körben kezelve -- nyitott tulajdonosi kérdés (komment 40917),
+Peti válaszára várva.** A 2. tétel ("@file bodies ... read and inspected, not skipped")
+RÉSZLEGESEN fedett: CYBERSEC NO-GO 41020/41021 saját mérése szerint a 398 "nem
+vizsgálható" élő sorból a gyorsítótár legfeljebb a 111-120 (@$VAR nem feloldható)
+osztályt oldja meg; a 151-156 (ugyanazon hívásban írt fájl, a hook előbb fut, mint a
+parancs) és a 120-121 (shell-helyettesítés a törzsben) osztály NEM ebben a körben
+megoldott, nyitott kérdés MikroB felé, NEM cache-probléma.
+
+**Ellenőrzés:** `scripts/__tests__/outgoing-copy-gate-var-cache-hardening.test.py` (20
+eset) + `src/__tests__/outgoing-copy-gate-var-cache-hardening.test.ts` (wrapper); mind a
+4 javítás (F-1, F-2, F-5, F-4) külön-külön mutáció-tesztelve (a javítás visszafordítva,
+PONTOSAN a hozzá tartozó állítás(ok) pirosodtak, semmi más nem mozdult, majd byte-azonos
+visszaállítás, `md5sum` igazolva).
+
+**Ki döntött:** MikroB (komment 41024, CYBERSEC NO-GO 41020 + 41021 alapján). Backend
+implementálta. Cybersec + Cybersec2 lelte és mérte.
+**Hivatkozás:** kártya 789bd586; CYBERSEC NO-GO 41020; CYBERSEC NO-GO 41021; MikroB
+döntés 41024; QA PASS 41019 (az előző körre).
