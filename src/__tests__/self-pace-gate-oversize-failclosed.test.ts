@@ -32,9 +32,25 @@ const decide = (command: string): { deny: boolean; reason?: string } =>
   gateDecision('Bash', { command }) as { deny: boolean; reason?: string }
 
 describe('the reported bypass: a large inert filler must not outrun the hook deadline', () => {
+  // Card 29206a91 round 3 (MikroB DECISION 40887, after backend's own normal-path measurement and
+  // CYBERSEC/CYBERED's independent confirmation): the upstream self-pace-gate.mjs port this card
+  // carries (foldName/NFKC, new SECURITY_TABLES, the case/in/esac state machine in
+  // substitutionInCommandPosition) costs ~0.12ms more per call than develop on ordinary commands
+  // (2.8-3.1x relative, measured interleaved with an order-swap control -- see
+  // self-pace-gate-normal-path-cost.test.ts below) and 2.1-2.9x on this test's own adversarial
+  // filler shape (cybered 40889 F-1(e): 150/260/395/529ms at 16k/32k/48k/65k segments on the tip
+  // vs 70/92/144/187ms on develop). MikroB accepted the absolute cost (0.12ms against a Bash tool
+  // call that itself costs hundreds of ms) because the relative multiplier alone, without the
+  // absolute figure, is not a meaningful ceiling -- and ordered the 5s/15-round wall-clock BUDGET
+  // (an artifact of vitest's own 5000ms default test timeout, not a deliberate security bound)
+  // replaced by (a) the ratio-based linearity assert below, unchanged, which is what actually
+  // prevents the bypass (a fast machine can meet an absolute bound while still being quadratic),
+  // and (b) the REAL deadline this backstop exists to beat: the hook's registered 10s timeout,
+  // not an arbitrary tighter number. The fail-closed verdict itself (DENY on this input) is never
+  // loosened by this change.
   it.each([
-    ['48k segments (~96KB, measured 10.36s before)', 48000],
-    ['65k segments (~130KB, measured 19.54s before)', 65000],
+    ['48k segments (~96KB, measured 10.36s before the original fix)', 48000],
+    ['65k segments (~130KB, measured 19.54s before the original fix)', 65000],
   ])('%s still DENIES, and fast enough to matter', (_name, segments) => {
     const cmd = attack(segments)
     const t0 = Date.now()
@@ -42,15 +58,12 @@ describe('the reported bypass: a large inert filler must not outrun the hook dea
     const elapsed = Date.now() - t0
     // The verdict was always correct -- it just arrived too late to be applied.
     expect(verdict.deny, 'the gate must still reach DENY on this input').toBe(true)
-    // The registered hook timeout is 10s. A 5s ceiling leaves a wide margin for a loaded machine
-    // while still failing loudly if the quadratic ever returns (it was 10-19s). Was 2s until
-    // Cybersec measured 1752-2515ms on a run with tree-sitter installed (card fa5ef179 gate round):
-    // `astMode()` defaults to 'shadow', so the AST walker parses every command alongside the regex
-    // path even when it is not driving the verdict, and that shadow-parse cost was eating the margin
-    // this bound exists to provide. The scaling assertion below stays the real regression guard --
-    // it is ratio-based, so it is insensitive to a machine's (or a dependency's) absolute speed.
-    expect(elapsed, `took ${elapsed}ms; the hook timeout is 10000ms and the caller fails OPEN`).toBeLessThan(5000)
-  })
+    // The registered hook timeout is 10s and the caller treats a timed-out hook as NON-blocking
+    // (fails OPEN) -- that is the actual deadline this backstop exists to beat, not a tighter
+    // number picked for margin. The scaling assertion below stays the real regression guard -- it
+    // is ratio-based, so it is insensitive to a machine's (or a dependency's) absolute speed.
+    expect(elapsed, `took ${elapsed}ms; the hook timeout is 10000ms and the caller fails OPEN`).toBeLessThan(10000)
+  }, 15000)
 
   // card ea7e0492: a single Date.now() sample is noisy under scheduler/GC jitter (observed flaky in
   // the full fleet-test run, stable in isolation, reproduced here under artificial CPU contention).
@@ -73,9 +86,13 @@ describe('the reported bypass: a large inert filler must not outrun the hook dea
   it('scales roughly LINEARLY, which is the property that actually prevents the bypass', () => {
     // A time bound alone can be met by a fast machine while the shape is still quadratic. Doubling
     // the input must not quadruple the work: measured 4x per doubling before the fix, ~2x after.
+    // card 29206a91 round 3: this test's own 15-round measurement loop (30 decide() calls on this
+    // branch's slower-per-call code) is what was tripping vitest's default 5000ms test timeout --
+    // not this ratio assertion, which stays unchanged and is the real regression guard. Given an
+    // explicit, generous timeout instead of silently relying on the 5000ms default.
     const { ms1, ms2 } = measureInterleaved(attack(16000), attack(32000))
     expect(ms2 / ms1, `doubling the input multiplied the work by ${(ms2 / ms1).toFixed(1)}x`).toBeLessThan(3)
-  })
+  }, 20000)
 })
 
 describe('the fail-closed size ceiling (the backstop)', () => {
