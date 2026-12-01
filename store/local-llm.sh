@@ -586,25 +586,71 @@ if [[ -f "$PACK_FILE" ]]; then
     >> "$HERE/llm-skill-pack-usage.log" 2>/dev/null || true
 fi
 
-# FREELLM-FIRST FOR DAILY-LOG / MORNING-BRIEF DRAFTS (card a8e6362e, part of ec34da99).
-# offload-dispatch.sh's try_freellm_first_for_leaf (card 6d8ef952) already tries freellm BEFORE
-# local for kanban-leaf dispatch, but nothing wired the same attempt here -- the ONE call site
-# (direct or via local-llm-rag.sh) these two --task templates actually go through, per
-# docs/rules/reggeli-napindito.md -- so a --task morning-brief/daily-log draft went straight to
-# Ollama and, if Ollama was down, straight to the calling agent drafting it online itself, with no
-# freellm attempt in between. This is deliberately NOT a call into offload-dispatch.sh's own
-# is_freellm_blocked/cooldown machinery: that gate is about which KANBAN PROJECT may use freellm
-# (project allowlist keyed off a card's title/tags/labels) -- there is no kanban card and no
-# project behind a daily-log/morning-brief prompt, so that extra layer does not apply here.
-# freellm-call.sh's OWN switch + content gate (secrets/PII -- real email/calendar text in these
-# prompts routinely trips the PII gate and falls through, by design) still enforce safety
-# unconditionally, same as every other freellm-call.sh caller.
-# Allowlisted via an overridable var, not hardcoded, so a test (or a future task) can point
-# elsewhere without editing this file.
+# FREELLM-FIRST FOR FLEET-TECHNICAL SUMMARIES ONLY (card a8e6362e, part of ec34da99; RESCOPED by
+# CYBERSEC NO-GO 41231 + MikroB decision 41232 after the original morning-brief/daily-log version
+# landed owner personal data on a stubbed third-party gateway -- see F-1/F-2 in that NO-GO).
+#
+# morning-brief and daily-log are PERMANENTLY OFF this route: they carry the owner's calendar/
+# email/personal text by nature, and freellm-call.sh's own content gate only matches STRUCTURED
+# identifiers (email/phone/secret shapes), not names/addresses/health/legal/family text -- measured
+# live by cybersec2 against the real scripts. The default allowlist below is therefore scoped to
+# --task templates whose INPUT IS, by construction, fleet-technical: kanban board/card/verdict
+# state (board-reconcile) and build/test log lines (log-summary). Overridable, same as before, but
+# the override is an operator's explicit choice, not this script's default.
+#
+# THREE independent fail-closed gates, all required, in this order (cheapest/least-network first):
+#   1. the platform setting FREELLM_FIRST_SUMMARIES_ENABLED (src/config-registry.ts) is "1" --
+#      checked over the dashboard API (freellm_first_summaries_enabled below), default OFF, and
+#      ANY failure to reach/parse it (dashboard down, no token, bad JSON) is treated as OFF. This
+#      is the F-4 requirement: a registered, ownable platform setting, not a bare file flag.
+#   2. --task is in the (now fleet-technical-only) allowlist.
+#   3. store/owner-pii-gate.py (F-1/F-2: a SEPARATE detector for names/address/health/legal/
+#      family/calendar text that freellm-call.sh's own structured-identifier gate does not cover)
+#      finds nothing in the task-templated prompt. ANY nonzero exit (hit, or the script itself
+#      missing/broken) fails closed -- skip freellm-first, same as a content-gate refusal.
+# Only after all three pass does freellm-call.sh run (it still runs its OWN switch + secret/PII
+# gate unconditionally, same as every other caller -- this is additive, not a replacement).
+# Deliberately NOT a call into offload-dispatch.sh's is_freellm_blocked/cooldown machinery: that
+# gate is a kanban-PROJECT allowlist keyed off a card's title/tags/labels, and there is no project
+# behind a plain board-reconcile/log-summary prompt.
+#
+# F-5 (provenance): a successful freellm-first draft is prefixed with a one-line provenance marker
+# naming the provider/model and the caller who must verify it, so it travels with the text even if
+# the caller discards stderr.
+SETTINGS_API="${LOCAL_LLM_SETTINGS_API:-http://127.0.0.1:${WEB_PORT:-3420}/api/settings}"
+OWNER_PII_GATE="${LOCAL_LLM_OWNER_PII_GATE:-$HERE/owner-pii-gate.py}"
+
+# Fail-closed: no readable dashboard token, an unreachable dashboard, or a response that does not
+# parse as "the FREELLM_FIRST_SUMMARIES_ENABLED entry's value is exactly '1'" all mean OFF. Same
+# header-file-not-argv pattern as the existing QUEUE_HDR_FILE block above (the token must never be
+# visible via /proc/<pid>/cmdline).
+freellm_first_summaries_enabled() {
+  [[ -r "$DASH_TOKEN_FILE" ]] || return 1
+  local hdr
+  hdr="$(mktemp)" && chmod 600 "$hdr" || return 1
+  printf 'Authorization: Bearer %s\n' "$(cat "$DASH_TOKEN_FILE" 2>/dev/null)" > "$hdr"
+  local body
+  body="$(curl -fsS -m 5 "$SETTINGS_API" -H "@$hdr" 2>/dev/null)"
+  local curl_rc=$?
+  rm -f "$hdr"
+  [[ "$curl_rc" -eq 0 ]] || return 1
+  SETTINGS_BODY="$body" python3 -I -c '
+import json, os, sys
+try:
+    doc = json.loads(os.environ["SETTINGS_BODY"])
+    for row in doc.get("settings", []):
+        if row.get("key") == "FREELLM_FIRST_SUMMARIES_ENABLED":
+            sys.exit(0 if str(row.get("value")) == "1" else 1)
+except Exception:
+    pass
+sys.exit(1)
+' 2>/dev/null
+}
+
 # `${VAR-default}`, no colon: an explicitly-set EMPTY value must disable the attempt entirely
 # (the opt-out an operator would reach for), not fall back to the default like `${VAR:-default}`
 # would -- only a genuinely UNSET var gets the default.
-FREELLM_FIRST_TASKS="${LOCAL_LLM_FREELLM_FIRST_TASKS-morning-brief daily-log}"
+FREELLM_FIRST_TASKS="${LOCAL_LLM_FREELLM_FIRST_TASKS-board-reconcile log-summary}"
 FREELLM_CALL_SCRIPT="${LOCAL_LLM_FREELLM_CALL:-$HERE/freellm-call.sh}"
 freellm_first_eligible() {
   local t="$1" x
@@ -612,21 +658,37 @@ freellm_first_eligible() {
   for x in $FREELLM_FIRST_TASKS; do [[ "$x" == "$t" ]] && return 0; done
   return 1
 }
-if freellm_first_eligible "$TASK" && [[ -x "$FREELLM_CALL_SCRIPT" ]]; then
-  # `|| FREELLM_FIRST_RC=$?`, not a bare `FREELLM_FIRST_RC=$?` after the assignment: this script
-  # runs under `set -e`, and a plain `var=$(failing_cmd)` is a simple command whose own nonzero
-  # status trips -e immediately, before the next line ever runs -- same reasoning as GEN_CMD's
-  # `|| { gen_rc=$?; ... }` further down in this file. Measured: without this, any freellm-call.sh
-  # failure (the expected, common case once real PII-bearing prompts hit its content gate) killed
-  # the whole script instead of falling through to Ollama.
-  FREELLM_FIRST_RC=0
-  FREELLM_FIRST_OUT=$(printf '%s' "$FREELLM_FIRST_PROMPT" \
-    | FREELLM_CALLER="${CALLER:-direct}" FREELLM_TASK_LABEL="$TASK" "$FREELLM_CALL_SCRIPT" 2>/dev/null) || FREELLM_FIRST_RC=$?
-  if [[ "$FREELLM_FIRST_RC" -eq 0 && -n "${FREELLM_FIRST_OUT// }" ]]; then
-    echo "$FREELLM_FIRST_OUT"
-    exit 0
+if freellm_first_eligible "$TASK" && [[ -x "$FREELLM_CALL_SCRIPT" ]] && freellm_first_summaries_enabled; then
+  OWNER_PII_RC=0
+  if [[ -x "$OWNER_PII_GATE" ]]; then
+    printf '%s' "$FREELLM_FIRST_PROMPT" | python3 -I "$OWNER_PII_GATE" >/dev/null 2>&1 || OWNER_PII_RC=$?
+  else
+    OWNER_PII_RC=1
+    echo "local-llm: freellm-first: owner-pii-gate not found/executable at $OWNER_PII_GATE -- failing closed, skipping" >&2
   fi
-  echo "local-llm: freellm-first attempt for --task $TASK skipped/failed (rc=$FREELLM_FIRST_RC) -- falling back to local" >&2
+  if [[ "$OWNER_PII_RC" -eq 0 ]]; then
+    # `|| FREELLM_FIRST_RC=$?`, not a bare `FREELLM_FIRST_RC=$?` after the assignment: this script
+    # runs under `set -e`, and a plain `var=$(failing_cmd)` is a simple command whose own nonzero
+    # status trips -e immediately, before the next line ever runs -- same reasoning as GEN_CMD's
+    # `|| { gen_rc=$?; ... }` further down in this file. Measured: without this, any
+    # freellm-call.sh failure (the expected, common case once real PII-bearing prompts hit its
+    # content gate) killed the whole script instead of falling through to Ollama.
+    FREELLM_FIRST_RC=0
+    FREELLM_FIRST_OUT=$(printf '%s' "$FREELLM_FIRST_PROMPT" \
+      | FREELLM_CALLER="${CALLER:-direct}" FREELLM_TASK_LABEL="$TASK" "$FREELLM_CALL_SCRIPT" 2>/dev/null) || FREELLM_FIRST_RC=$?
+    if [[ "$FREELLM_FIRST_RC" -eq 0 && -n "${FREELLM_FIRST_OUT// }" ]]; then
+      # ${FREELLM_MODEL:-auto}: this script never sets FREELLM_MODEL itself (that env var belongs
+      # to freellm-call.sh, which defaults it to "auto" -- card af8ddbf0); naming the literal
+      # default here, rather than inventing a second one, keeps the provenance line honest about
+      # what freellm-call.sh actually used unless a caller overrode it.
+      echo "[PROVENANCE: provider=freellm model=${FREELLM_MODEL:-auto} draft, verified by ${CALLER:-direct}]"
+      echo "$FREELLM_FIRST_OUT"
+      exit 0
+    fi
+    echo "local-llm: freellm-first attempt for --task $TASK skipped/failed (rc=$FREELLM_FIRST_RC) -- falling back to local" >&2
+  else
+    echo "local-llm: freellm-first attempt for --task $TASK REFUSED by owner-pii-gate (rc=$OWNER_PII_RC) -- falling back to local" >&2
+  fi
 fi
 
 # GATEWAY MODE (card f3f4b571, F2): a pure switch-file read, no dependency on anything defined
