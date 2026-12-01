@@ -558,6 +558,37 @@ def _latest_review_is_na(comments):
     return False
 
 
+def _latest_review_gate_sha_unreadable(comments):
+    """Does the single LATEST `REVIEW` comment have a Gate-SHA line that is present, is NOT the
+    n/a form (rule 4e), and yields no readable hex token at all?
+
+    CYBERSEC NO-GO 40763 F-3 / CYBERSEC NO-GO 40774 F-1 (card e4f493c2, round 2): `declared_shas()`
+    returning [] here is the SAME ambiguity `_latest_review_is_na()` already resolves for the n/a
+    case, one level up -- "no REVIEW ever named a sha" (silence, `check()` keeps the existing
+    "unchecked, but AGREE" caveat) versus "the latest REVIEW's Gate-SHA line is unreadable"
+    (`abc123`, too short; `pending, see branch`, no hex at all). `_latest_declaring_review()` itself
+    already tells the two apart -- it resets to `[]` for "has a line, unreadable" the same way it
+    does for n/a, instead of falling back to an older REVIEW's sha (the ae5617cb6 round-1
+    regression) -- but `check()`'s caller-facing answer could not: both reset to the same empty
+    `declared_shas()`, so the default-AGREE path read "unreadable" exactly like "nothing to check",
+    and a card whose newest REVIEW botched its own Gate-SHA line could still close as AGREE against
+    an older, superseded verdict. This function is `check()`'s way to ask the same question
+    `_latest_review_is_na()` asks for n/a, so the unreadable case gets its own non-AGREE answer too.
+    """
+    for c in reversed(comments):
+        if _is_generated_author(c):
+            continue
+        content = (c or {}).get("content")
+        if not isinstance(content, str):
+            continue
+        if not _REVIEW_OPEN.match(content[_LEAD_SKIP.match(content).end():]):
+            continue
+        if _is_na_gate_sha_line(content):
+            return False
+        return bool(_GATE_SHA_LINE.search(content)) and not _line_shas(content)
+    return False
+
+
 def _retraction_shas_after(comments, index, review_author):
     """The first REAL hex token (same parent/path exclusions as `_line_shas()`) on each
     `VISSZAVONVA:`/`RETRACTED:` line, in any comment AFTER `index`, written by `review_author`
@@ -1320,6 +1351,14 @@ def check(comments, designated=None, expect=None, use_declared=True, check_lande
         if source == "the latest REVIEW" and _latest_review_is_na(comments):
             return "STALE|%s|n/a|the latest REVIEW declares Gate-SHA: n/a (no commit delivered), " \
                    "but the designated gate(s) verdicted on a real commit: %s" % (_fmt_shas(shas[0]), detail)
+        # CYBERSEC NO-GO 40763 F-3 / CYBERSEC NO-GO 40774 F-1 (card e4f493c2 round 3): an unreadable
+        # Gate-SHA line on the latest REVIEW is a stated-but-botched claim, not silence -- same
+        # reasoning as the n/a branch above, one line up. Must never read as AGREE ("unchecked"):
+        # the gates DID verdict on a real commit and the newest REVIEW's own sha is unreadable, so
+        # agreement cannot be shown, not "agreement, unchecked".
+        if source == "the latest REVIEW" and _latest_review_gate_sha_unreadable(comments):
+            return "NOSHA|the latest REVIEW's Gate-SHA line is present but unreadable, so " \
+                   "agreement cannot be checked (%s)" % detail
         # Cybered's plan-grilling condition, and the one that keeps this honest: "no expectation"
         # must never read as "expectation met". It is said out loud instead, in the same place the
         # unstated gate designation is said out loud.

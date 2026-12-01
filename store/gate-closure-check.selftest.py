@@ -848,6 +848,34 @@ case("a 'base <sha>' marker beside the real sha is not a cited sha",
                    "b655e95a732179f6be345946c8c175058a8d9e32)"),
       c("qa", V % "1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42")],
      "AGREE", gates="qa")
+# CYBERSEC NO-GO 40774 F-2: the case above alone does not prove `base` is matched by the regex --
+# a gate verdict on the SAME first-cited sha would also agree if `base` were silently dropped from
+# the alternation (M1b: drop `base` only). This companion, like the 'tip' one above, verdicts on
+# the ASIDE's sha instead and requires DISAGREE, so dropping `base` from `_PARENT_MARKED_SHA` turns
+# this AGREE (the ancestor sha gets folded into the child's citation) and the mutant is caught.
+case("...and it is blanked only where it is MARKED as a base -- a gate that genuinely verdicted "
+     "on the ancestor commit still disagrees, it is not silently folded into the child's citation",
+     [c("cybersec", "CYBERSEC GO\nGate-SHA: 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42 (base "
+                    "b655e95a732179f6be345946c8c175058a8d9e32)"),
+      c("qa", V % "b655e95a732179f6be345946c8c175058a8d9e32")],
+     "DISAGREE", gates="qa,cybersec")
+# CYBERSEC NO-GO 40774 F-2: `relative to` had no case where it was the ONLY marker word on the
+# line -- the existing 'relative to ... tip' case above also contains the literal word `tip`, so
+# M1c (drop `relative\s+to` only from the alternation) left that case green too (`tip` alone still
+# blanks it). This pair uses `relative to` with NO `tip`/`base` word anywhere on the line.
+case("a 'relative to <sha>' marker (no 'tip'/'base' word on the same line) beside the real sha "
+     "is not a cited sha",
+     [c("backend", "REVIEW\nGate-SHA: 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42 (relative to "
+                   "b655e95a732179f6be345946c8c175058a8d9e32)"),
+      c("qa", V % "1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42")],
+     "AGREE", gates="qa")
+case("...and it is blanked only where it is MARKED as 'relative to' -- a gate that genuinely "
+     "verdicted on the ancestor commit still disagrees, it is not silently folded into the "
+     "child's citation",
+     [c("cybersec", "CYBERSEC GO\nGate-SHA: 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42 (relative to "
+                    "b655e95a732179f6be345946c8c175058a8d9e32)"),
+      c("qa", V % "b655e95a732179f6be345946c8c175058a8d9e32")],
+     "DISAGREE", gates="qa,cybersec")
 case("a short Gate-SHA with a 'tip <sha>' aside still resolves to the first-cited sha",
      [c("backend", "REVIEW\nGate-SHA: 1a0f656a (relative to card/f3dc1e58 tip b655e95a, NOT yet "
                    "on develop)"),
@@ -892,29 +920,37 @@ case("...and a verdict on the SECOND (unmarked, so it is NOT excluded) also agre
 # tip/base-blanking bug introduced ("Gate-SHA: tip X" lost its sole sha, and the card then read
 # AGREE against a STALE, superseded sha instead of UNRESOLVED). MUTATION-CHECKED: reverting
 # _latest_declaring_review()'s `if _GATE_SHA_LINE.search(content): found = []` branch back to a
-# bare `continue` turns this AGREE (the old REVIEW's aaaa1111 silently wins).
-case("a newer REVIEW with an unreadable Gate-SHA line (no hex token, not n/a) still reads AGREE "
-     "with a verdict that happens to match the OLDER REVIEW's sha (card e4f493c2) -- AGREE alone "
-     "does not prove the fix; the next check does",
+# bare `continue` turns this NOSHA (below) back into a plain sha-matched AGREE (the old REVIEW's
+# aaaa1111 silently wins).
+#
+# ROUND 3 (CYBERSEC NO-GO 40763 F-3 / CYBERSEC NO-GO 40774 F-1): round 2 reset the sha to [] but
+# `check()` still answered AGREE ("unchecked") for the reset, the same answer plain silence gets --
+# a card whose newest REVIEW botched its own Gate-SHA line still read closable. Pinned on the
+# VERDICT KIND now, not a message substring (cybersec2's own fix-direction point 3): a substring
+# check on an AGREE line cannot distinguish "proven" from "defaulted", kind alone can.
+case("a newer REVIEW with an unreadable Gate-SHA line (no hex token, not n/a) reads NOSHA, not "
+     "AGREE, even though a verdict happens to match the OLDER REVIEW's sha (card e4f493c2 round 3)",
      [c("backend", R % "aaaa1111"),
       c("backend", "REVIEW\nGate-SHA: see the branch, nothing to paste here"),
       c("qa", V % "aaaa1111")],
+     "NOSHA", gates="qa")
+case("...and the same with a too-short (6-hex) Gate-SHA on the newer REVIEW, the other shape named "
+     "in the NO-GO (CYBERSEC NO-GO 40763 F-3 fixture)",
+     [c("backend", R % "aaaa1111"),
+      c("backend", "REVIEW\nGate-SHA: abc123"),
+      c("qa", V % "aaaa1111")],
+     "NOSHA", gates="qa")
+# CONTROL: the base case this round-3 fix must NOT touch -- a newer REVIEW with NO Gate-SHA line at
+# all (true silence, not an unreadable one) still falls through to the pre-existing "unchecked, but
+# AGREE" default. MUTATION-CHECKED: widening `_latest_review_gate_sha_unreadable()` to fire on a
+# missing line too (dropping its `_GATE_SHA_LINE.search(content)` guard) turns this NOSHA, which
+# would be new-feature collateral damage, not a fix.
+case("CONTROL: a newer REVIEW with NO Gate-SHA line at all is true silence, not unreadable -- "
+     "still the pre-existing unchecked-but-AGREE default",
+     [c("backend", R % "aaaa1111"),
+      c("backend", "meg dolgozom rajta, nincs uj sha meg"),
+      c("qa", V % "aaaa1111")],
      "AGREE", gates="qa")
-n += 1
-_out = run(
-    [c("backend", R % "aaaa1111"),
-     c("backend", "REVIEW\nGate-SHA: see the branch, nothing to paste here"),
-     c("qa", V % "aaaa1111")],
-    None, None,
-)
-_ok = "unchecked" in _out
-print("%s %-9s <- %-9s %s" % ("OK  " if _ok else "FAIL", "unchecked", "unchecked" if _ok else "matched-aaaa1111",
-                              "...and the AGREE says UNCHECKED, not 'matched aaaa1111' -- it did NOT fall "
-                              "back to the older REVIEW's sha (mutation-checked: removing the "
-                              "_GATE_SHA_LINE.search()/found=[] reset in _latest_declaring_review() makes "
-                              "this read as a plain sha-matched AGREE instead)"))
-if not _ok:
-    failures.append(("unreadable Gate-SHA line must not fall back silently", "contains 'unchecked'", _out))
 
 # --- A NON-REVIEW COMMENT CAN DECLARE A NEWER, UNGATED COMMIT (card 3e4dc2c3, Cybered) -----------
 # Real shape: REVIEW declares X, both gates pass X (default would be AGREE). Then the BUILDER posts
