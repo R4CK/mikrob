@@ -38605,3 +38605,28 @@ Playwright-tesztekkel mérve (`tests/browser/gamemodeb0c42cb2.spec.ts`).
 **Ki döntött:** fron-ted, gate: QA.
 **Hivatkozás:** kártya b0c42cb2 (Pair-BE 77f70f8f); mikrob dispatch msg_id:26403; Peti Telegram
 14912/14914.
+
+## 2026-12-01 -- Kártya 5ab2e7ec: Kilo AI / OpenCode Zen freellm providerek -- már élnek, nincs engedélyezési kapu
+
+**Döntés:** nem írtam új provider-kódot a freellmapi-ba (store/freellm-call.sh, routing,
+skillek változatlanok, a kártya saját feltétele szerint). Vizsgálat helyett: a Kilo AI Gateway
+és az OpenCode Zen már regisztrált providerek a futó freellmapi pin-en (ae565be0,
+server/src/providers/index.ts 282-296. és 318-333. sor), a Kilo `keyless: true` (anonim
+hozzáférés). A catalog `models` tábla Kilo-sorai `enabled=1`, `api_keys`/`requests` táblában
+nulla sor erre a két platformra -- tehát élesben SENKI nem hívta még, de SEMMI nem állítja meg,
+ha egy kártya vagy routing egy Kilo/OpenCode modellt választana: nincs flag, nincs Peti-jóváhagyási
+kapu, csak az általános titok/PII-szűrő (kártya 81eb57b5), ami provider-független.
+**Miért:** a kártya saját elvárása ("Going live = Peti approval (outward data flow)") MÁR ma
+fennáll, csak még nem lett kihasználva -- ez nem az én munkám nyoma, az ae565be0 pin-nel jött be.
+A live-probe (döglött modell kiesése) és a 429/Retry-After kezelés sem hiányzik: generikusan
+megvan minden OpenAICompatProvider-alapú providerre (services/health.ts, cooldown-probe.ts,
+middleware/rateLimit.ts), Kilo és OpenCode Zen is ezt az ősosztályt használja.
+**Mit csináltam:** egy pinning-tesztet adtam a freellm-call.selftest.sh-hoz (Test 9d), amely
+bizonyítja, hogy a titok/PII-kapu FREELLM_MODEL=kilo-auto/free mellett is lefut, mielőtt bármilyen
+HTTP-hívás elindulna (63/63 zöld a 5c0ec45d9 sha-n). ToS-ellenőrzés: OpenCode saját ToS-a kimondja,
+hogy ingyenes fiókon a tartalom felhasználható a szolgáltatás fejlesztésére; Kilo-ra nem találtam
+hivatalos ToS-szöveget, csak a saját docsuk figyelmeztetését, hogy az Auto Free upstream naplózhat.
+**Ki döntött:** nincs döntés -- eszkalálva MikroB-nak (inter-agent), mert a megosztott freellmapi
+szerviz catalog-sorainak ki/bekapcsolása a teljes flottát érinti, nem csak ezt a worktree-t.
+**Hivatkozás:** kártya 5ab2e7ec; REVIEW komment 40822 (Gate-SHA 5c0ec45d957508bfe5fedb9f51e8cd16a1a37e97);
+kártya 81eb57b5 (secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
