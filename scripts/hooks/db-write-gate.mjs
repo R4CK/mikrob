@@ -269,11 +269,30 @@ const GIT_ROOT_READS = new Set([...['diff', 'log', 'show', 'status', 'blame', 'l
   'ls-remote', 'cherry', 'whatchanged', 'version', 'help', 'archive'])
 const GIT_FETCH_FLAGS = new Set(['-q', '--quiet', '--prune', '-p'])
 
-// The git words of a segment: the words after any leading assignments and `env`, or null when it is not git.
+// Card 29206a91 round 3 (CYBERED NO-GO 40889 F-3, MikroB DECISION 40891 item 4): `env git ...`
+// was the only wrapper gitWords saw through -- `command git`, `time git`, `nohup git` and
+// `xargs git ...` all passed `commandName(rest) === 'git'` straight through on the UNSTRIPPED
+// word list (commandName(words) looks only at words[0], so a leading wrapper word made it see
+// "command"/"time"/"nohup"/"xargs" instead of "git" and return ''), reading as a non-git command
+// and skipping the git rule entirely. These are the "simple prefix wrapper" shapes MikroB scoped
+// in; `bash -c "git ..."`/`sh -c "git ..."` (a re-parse of a QUOTED argument, not a bare prefix
+// word in the same segment) is a documented residual for a follow-up card, not fixed here.
+const GIT_WRAPPER_WORDS = new Set(['env', 'command', 'time', 'nohup', 'xargs'])
+
+// The git words of a segment: the words after any leading assignments and wrapper words
+// (env/command/time/nohup/xargs, each possibly repeated and each skipping its own flag words),
+// or null when it is not git.
 function gitWords(words) {
   let i = 0
-  while (i < words.length && ASSIGN_RX.test(words[i].value)) i++
-  if (words[i]?.value === 'env') { i++; while (i < words.length && (ASSIGN_RX.test(words[i].value) || words[i].value.startsWith('-'))) i++ }
+  for (;;) {
+    if (ASSIGN_RX.test(words[i]?.value)) { i++; continue }
+    if (GIT_WRAPPER_WORDS.has(words[i]?.value)) {
+      i++
+      while (i < words.length && (ASSIGN_RX.test(words[i].value) || words[i].value.startsWith('-'))) i++
+      continue
+    }
+    break
+  }
   const rest = words.slice(i)
   return commandName(rest) === 'git' ? rest : null
 }

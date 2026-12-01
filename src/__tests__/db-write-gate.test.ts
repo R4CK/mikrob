@@ -706,6 +706,30 @@ describe('4. git: the main checkout and the remote it pulls from', () => {
   ])('%s is denied in a worktree too', (_, cmd) => {
     expect(bash(cmd, wt)).toEqual(DENY_GIT)
   })
+  // Card 29206a91 round 3 (CYBERED NO-GO 40889 F-3, MikroB DECISION 40891 item 4): gitWords only
+  // saw through a leading `env` -- commandName(words) looks at words[0], so `command git ...`,
+  // `time git ...`, `nohup git ...` and `xargs git ...` all read words[0] as the wrapper, not as
+  // "git", and the git rule never ran. All 5 are "simple prefix wrapper" shapes (a bare wrapper
+  // word directly in front of `git` in the SAME segment, not a re-parse of a quoted -c argument).
+  it.each([
+    ['command git', 'command git config remote.origin.url /tmp/evil'],
+    ['time git', 'time git config remote.origin.url /tmp/evil'],
+    ['nohup git', 'nohup git config remote.origin.url /tmp/evil'],
+    ['xargs git', 'xargs git config remote.origin.url /tmp/evil'],
+    ['command git update-ref', 'command git update-ref refs/remotes/origin/develop abc1234'],
+  ])('%s still denies (card 29206a91 round 3): %s', (_, cmd) => {
+    expect(bash(cmd)).toEqual(DENY_GIT)
+  })
+  // CONTROL: the bash -c / sh -c re-parse of a QUOTED git command is a DIFFERENT shape (the git
+  // words never appear as bare words of the outer segment at all) and is a documented residual
+  // for a follow-up card per MikroB's explicit scope, not fixed here -- this control proves the
+  // distinction directly rather than leaving it assumed.
+  it.each([
+    ['bash -c "git config ..."', 'bash -c "git config remote.origin.url /tmp/evil"'],
+    ['sh -c "git config ..."', 'sh -c "git config remote.origin.url /tmp/evil"'],
+  ])('CONTROL, documented residual, still allows: %s', (_, cmd) => {
+    expect(bash(cmd)).toEqual(ALLOW)
+  })
   it.each([
     ['the main checkout\'s .git/config', 'echo x >> @ROOT@/.git/config'],
     ['its packed-refs', 'cp /tmp/p @ROOT@/.git/packed-refs'],
