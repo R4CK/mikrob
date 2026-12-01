@@ -1122,8 +1122,12 @@ function readOnlyMentionAllowed(seg, mentions) {
   return true
 }
 
-export function protectedStoreBashSegmentAllowed(seg) {
-  return readOnlyMentionAllowed(seg, (text) => PROTECTED_MENTION_RX.test(text))
+// `ctx` (optional, card 5c44d8cf): protectedContext()'s assigns map, so a mention built via
+// `NAME=part1; NAME+=part2` resolves before the literal-substring test, the same way
+// allowlistBashSegmentAllowed already resolves one for the egress allowlist.
+export function protectedStoreBashSegmentAllowed(seg, ctx) {
+  const mentions = (text) => substituteAssignments(text, ctx?.assigns).some((t) => PROTECTED_MENTION_RX.test(t))
+  return readOnlyMentionAllowed(seg, mentions)
 }
 
 // Does a native file-tool call target one of the protected store files? By name anywhere
@@ -1157,12 +1161,21 @@ export function protectedContext(segs, allowlistPath = DEFAULT_ALLOWLIST_PATH, c
     const rest = DECLARE_WORDS.has(words[0].value) ? words.slice(1).filter((w) => !/^-\w+$/.test(w.value)) : words
     for (const w of rest) {
       const m = ASSIGN_RX.exec(w.value)
-      if (!m) break // only the leading NAME=value words of a segment assign
-      const v = w.value.slice(m[0].length)
+      const am = m ? null : APPEND_ASSIGN_RX.exec(w.value)
+      if (!m && !am) break // only the leading NAME=value / NAME+=value words of a segment assign
+      const name = (m ?? am)[1]
+      const v = w.value.slice((m ?? am)[0].length)
       if (w.dollar || /[$`\u0000]/.test(v)) continue // not a literal: stays an unresolved expansion
-      const list = assigns.get(m[1]) ?? []
-      if (!list.includes(v)) list.push(v)
-      assigns.set(m[1], list)
+      // Card 5c44d8cf: `NAME+=literal` folds onto every value NAME already holds, so a name
+      // split across two statements (`f=store/x; f+=.json`) reconstructs `store/x.json` for the
+      // mention check below instead of the full name never appearing as one contiguous literal
+      // anywhere in the command text. Unset/never-literal NAME behaves like a plain assignment
+      // (bash treats a fresh `+=` the same as `=`).
+      const prior = assigns.get(name)
+      const values = am && prior?.length ? prior.map((b) => b + v) : [v]
+      const list = assigns.get(name) ?? []
+      for (const val of values) if (!list.includes(val)) list.push(val)
+      assigns.set(name, list)
     }
   }
   const store = dirname(allowlistPath)
@@ -4250,6 +4263,8 @@ function dbSegmentWrites(words, name, text) {
 const CONTROL_PREFIX_RX = /^(?:(?:do|then|else|elif|if|while|until|!|\{)\s+)+/
 const CONTROL_ALONE_RX = /^(?:done|fi|esac|\}|else|then|do)$/
 const ASSIGN_RX = /^([A-Za-z_]\w*)=/
+// `NAME+=value`: bash's append-assignment operator (card 5c44d8cf).
+const APPEND_ASSIGN_RX = /^([A-Za-z_]\w*)\+=/
 const DECLARE_WORDS = new Set(['export', 'local', 'declare', 'readonly', 'typeset'])
 
 // The names an assignment-only segment (`D=~/.claude/scheduled-tasks/x`,
@@ -5820,7 +5835,7 @@ function decide(toolName, toolInput, opts = {}) {
       // The other store files that gate the sub-agent (c556a35a) first: they are matched by
       // name only, so a segment that names one of them gets that file's message even when
       // the allowlist check below would also deny it on an unresolved word (`> $TARGET`).
-      if (!protectedStoreBashSegmentAllowed(seg) && !inertHeredocProse) {
+      if (!protectedStoreBashSegmentAllowed(seg, protectedCtx) && !inertHeredocProse) {
         return { deny: true, reason: 'protected-store-file' }
       }
       // the egress allowlist and the extra hooks: a plain read only (EGRESSSELFEDIT824).
