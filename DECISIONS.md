@@ -38605,3 +38605,45 @@ Playwright-tesztekkel mérve (`tests/browser/gamemodeb0c42cb2.spec.ts`).
 **Ki döntött:** fron-ted, gate: QA.
 **Hivatkozás:** kártya b0c42cb2 (Pair-BE 77f70f8f); mikrob dispatch msg_id:26403; Peti Telegram
 14912/14914.
+
+## 2026-11-30 -- Kártya 553a2f05: korrekció a f3dc1e58 LOW-1 bejegyzéséhez (exportált shell-függvény TOCTOU)
+
+**Mit döntöttünk:** a f3dc1e58 LOW-1 bejegyzése (CYBERED GO 40028, lásd fentebb, "`cd -P` ...
+hatástalan") erősebb állítást tett, mint amit mértünk. Az ottani állítás csak egy PATH-ra tett
+KÜLSŐ BINÁRIS (realpath/cd/pwd néven) ellen igaz -- egy EXPORTÁLT BASH FÜGGVÉNY, ugyanazzal a
+névvel, ugyanaz a user/environment, VISSZANYITJA a TOCTOU-t: egy exportált `pwd` függvény, ami a
+fel-nem-oldott útvonalat írja ki, CYBERED GO 40339 mérésében 30/60 wrong-tree volt (kontroll,
+piszkálás nélkül: 0/60) -- mert bash a FÜGGVÉNYEKET a builtin-ok ELŐTT nézi, a `cd -P`/`pwd -P`
+alak önmagában ezt nem zárja ki.
+
+**Javítás:** a `builtin` kulcsszó (`builtin cd -P -- "$wt" && builtin pwd -P`) kényszeríti a
+shell-t egyenesen a builtin-ra, a saját nevű függvényt átlépve -- CYBERED mérése ezzel a formával
+0/60 wrong-tree (exportált `pwd` függvény alak). A helyes, mért állítás: "egy PATH bináris VAGY
+egy exportált shell függvény ugyanazzal a névvel egyaránt hatástalan" -- de egy exportált
+függvény, amit MAGÁT a `builtin` névre neveznek el, ezt is megkerülheti (cybered saját jelzése),
+ami a threat model-ön kívül esik (same-user, same-environment, nem egy privilégium-határ, amit ez
+a script véd).
+
+**Miért a fájl végére, nem a f3dc1e58 bejegyzés mellé:** a Döntésnapló szabály (root CLAUDE.md)
+KIZÁRÓLAG a fájl VÉGÉRE engedi új bejegyzést; egy korábbi bejegyzés közepébe szúrt korrekció
+mid-file splice-t ad, ami pontosan az a hibaosztály, amit a `decisions-tail-append-guard.sh`
+(és az 5 egy-reggeli mopsion-landolási incidens, amire a szkript saját fejsora hivatkozik) véd.
+Ezt a bejegyzést QA (40744) találta meg -- a korrekció szövege korábban a f3dc1e58 LOW-1
+paragrafusa KÖZEPÉBE volt szúrva (36514. sor körül, 32 sorral a base saját vége előtt), ide lett
+áthelyezve.
+
+**Ki döntött:** cybered (mérés, GO 40339), QA (40744, a mid-file splice lelete), fullstack
+(áthelyezés a fájl végére).
+**Hivatkozás:** kártya 553a2f05; CYBERED GO 40339; QA FAIL 40744; a korrigált bejegyzés: kártya
+f3dc1e58, "LOW-1" (lásd fentebb).
+
+## 2026-11-30 -- Kártya 553a2f05: merge origin/develop-ra, Gate-SHA rögzítve
+
+**Mit döntöttünk:** a fenti korrekció a merge-commit ELSŐ szülőjén (a saját ág csúcsán,
+`b953586b8`) már benn volt, mielőtt a `3f136098e` (origin/develop csúcs) beolvasztása megtörtént
+(`8785adc12`). A kanban decisions-guard a Gate-SHA-t a SAJÁT ELSŐ szülőjéhez (`^1`) diffeli, ezért
+egy korábbi, nem a merge-commit-ban hozzáadott bejegyzésre önmagában nem lát rá -- ez a sor a
+merge UTÁNI commitban adja hozzá ugyanazt a hivatkozást, hogy a Gate-SHA diffje is lássa.
+
+**Ki döntött:** fullstack (kártya 553a2f05 landolás-előkészítése).
+**Hivatkozás:** kártya 553a2f05.
