@@ -38968,3 +38968,41 @@ az agent-mode branch-ek kivezetése (F8 requirement 3) -- ezek saját kritérium
 **Ki döntött:** fullstack (kártya da11fbb3, MikroB üz. 27012 sorrendi utasítása szerint, F8
 4465c76c komment 1796064145 saját korábbi tervezete alapján).
 **Hivatkozás:** kártya da11fbb3; kártya 4465c76c (F8, szülő).
+
+## 2026-12-01 -- Kártya e41f45ee: a LOCAL/ONLINE kártya-router és a kártyánkénti helyi-LLM
+draft-kör kivezetése (Peti jóváhagyás, Telegram 15014)
+
+Önaudit 1e1ba781 3. kör mérése (store/self-audit/1e1ba781-round3-2026-12-01.md): a
+`card-build-route.sh` router 65 verdiktből 0-szor adott LOCAL-t szabad GPU mellett is (a
+router teljes naplójában 1 LOCAL / 1456 ONLINE), a kártyánkénti draft-kör 70 draftból 1-et
+fogadott el változatlanul, 57-et vetett el. Peti jóváhagyása szó szerint: "Az 1-2-3 javítás
+mehet azonnal, a 4-5 kivezetés is."
+
+Kivezetve: a `card-build-route.sh`/`offload-dispatch.sh` kártyánkénti hívása a
+`store/self-advance-pickup.sh`-ban (a korábbi 0-4. lépés: INSTALLED-kapu, LOCAL_FIRST_DRAFT
+flag, Ollama health check, a router hívása, az offload-dispatch.sh hívása) TELJESEN eltávolítva,
+nem csak kapcsolóval kikapcsolva -- Peti jóváhagyása a tényleges megszüntetésre vonatkozott, nem
+csak egy flag átállítására. A fájl 4b. lépése (kártya cd3e577b, per-kártya worktree) ÉRINTETLEN,
+az egy független funkció. A heartbeat-consolidated ütemezett feladat A szekciójának
+(offload-sweep) és C szekció 4b lépésének (dispatch-idejű klasszifikáció + draft) szöveges
+frissítése a schedules API-n át MikroB saját hatásköre (a self-pace-gate strukturálisan tiltja,
+hogy egy szerep-ügynök írjon az /api/schedules-ra) -- ezt backend2 inter-agent üzenettel kérte
+MikroB-tól a pontos, idézett szövegcserével.
+
+Érintetlen marad: a `local-llm.sh` maga, és a reggeli napindító/`tg-draft`/`daily-log`/
+`board-reconcile` közvetlen használata (`docs/rules/reggeli-napindito.md`) -- azok sosem mentek a
+routeren vagy az offload-dispatch.sh-n keresztül, közvetlenül hívják a `local-llm.sh`-t.
+
+Dokumentáció: a munkavégzési szabályok 16. pontja (`docs/rules/munkavegzesi-szabalyok.md`)
+KIVEZETVE jelöléssel kiegészítve (a szabály eredeti szövege megmaradt, történeti kontextusként),
+a root CLAUDE.md 16. szabály index-sora ugyanígy frissítve.
+
+Mért számok: `self-advance-pickup.selftest.sh` 34/34 zöld (a régi A/B/B2/C/G szekciók helyén egy
+"RETIRED" szekció bizonyítja, hogy a card-build-route.sh/offload-dispatch.sh többé nem hívódik
+meg, még a régi override env-változók megléte esetén sem; a H szekció, a 4b per-kártya worktree
+tesztjei, változatlanok és zöldek).
+
+**Ki döntött:** backend2 (kártya e41f45ee, MikroB dispatch üz. 27176, Peti jóváhagyás Telegram
+15014 alapján).
+**Hivatkozás:** kártya e41f45ee; önaudit 1e1ba781 (3. kör); kártya 79f62fd7 (a router eredeti
+bevezetése, most ettől a körtől kivezetve).
