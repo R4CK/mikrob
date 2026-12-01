@@ -439,6 +439,20 @@ const CODE_PROVIDER_HOST = /api\.resend\.com/i
 // position-blind (see HEREDOC_SENDER_ARGV above), which is fine for a -c/-e inline code string
 // (short, actual code) but wrong for a heredoc BODY (can be long prose). CODE_SEND and
 // CODE_SEND_MODULE stay as-is: both are specific call/import shapes, not prose-prone.
+//
+// Card a9417631 F-2 tried masking this with maskProseLiterals, same as heredocBodySends below, to
+// fix two new MAILGATEHEREDOCFP1027 cases (smtplib named only in a comment, or only inside a JSON
+// string literal). That broke email-send-gate.test.ts's own, OLDER anti-vacuity pins (card
+// 84e31b40, HOT10/SMTP10: `{"content":"a smtplib helyett..."}` alone in a heredoc, no action
+// taken on it, must still deny) -- measured directly: with masking, deny flips to false there.
+// Those two shapes are indistinguishable by this function alone (both are "smtplib" inside a bare
+// quoted string, one deliberately denied, one deliberately not), and per MikroB 27091 fork pins
+// win over the upstream port. Reverted to develop's unmasked form; the two conflicting new cases
+// (JSON has no comment syntax to annotate this at, so it is recorded here instead) are removed
+// from send-invocation-cases.json rather than patched around a standing pin. Deferred, not
+// silently dropped: a follow-up card owns reconciling the two requirements (e.g. requiring action
+// evidence alongside the literal, as codeStringSends already does for -c/-e), see the REVIEW on
+// a9417631.
 const heredocScriptSends = (body) =>
   CODE_SEND.test(body) || CODE_SEND_MODULE.test(body) ||
   (CODE_EXECISH.test(body) && HEREDOC_SENDER_ARGV.test(body)) ||

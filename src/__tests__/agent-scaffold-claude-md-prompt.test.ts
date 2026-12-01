@@ -93,12 +93,22 @@ describe('generateClaudeMd: skill-location claim is not the false fleet-wide one
   expect(promptStart, 'generateClaudeMd entry not found').toBeGreaterThan(0)
   const promptEnd = src.indexOf('export async function generateSoulMd')
   const promptBody = src.slice(promptStart, promptEnd)
+  // The skill-location text now lives in buildSkillSection(), a shared helper
+  // generateClaudeMd calls via `${buildSkillSection(...)}` rather than inlining it --
+  // that function is DEFINED earlier in the file, so it falls outside the promptStart..
+  // promptEnd slice above even though its output IS part of the generated prompt. Pin
+  // the operation (what text actually reaches the model), not which slice of source
+  // happens to hold it: fold its definition in for these two checks.
+  const skillSectionStart = src.indexOf('export function buildSkillSection')
+  expect(skillSectionStart, 'buildSkillSection entry not found').toBeGreaterThan(0)
+  const skillSectionEnd = src.indexOf('\n}', skillSectionStart)
+  const promptAndSkillSection = promptBody + src.slice(skillSectionStart, skillSectionEnd)
 
   it('does not claim the global skills dir is available to every agent', () => {
-    expect(promptBody).not.toMatch(/Glob[aá]lis:\s*~\/\.claude\/skills\/\s*\(minden [aá]g[eé]ns sz[aá]m[aá]ra el[eé]rhet[oő]\)/)
+    expect(promptAndSkillSection).not.toMatch(/Glob[aá]lis:\s*~\/\.claude\/skills\/\s*\(minden [aá]g[eé]ns sz[aá]m[aá]ra el[eé]rhet[oő]\)/)
   })
 
   it('states the agent-local skills folder as the actual location', () => {
-    expect(promptBody).toContain('agents/AGENT_NAME/.claude/skills')
+    expect(promptAndSkillSection).toContain('agents/AGENT_NAME/.claude/skills')
   })
 })

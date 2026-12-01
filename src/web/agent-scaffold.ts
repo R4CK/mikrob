@@ -5031,10 +5031,6 @@ function buildSkillsPathTrapBody(name: string): string {
     'symlink nélkül. A flotta-ügynököknél a `.claude-config/skills` út tipikusan',
     'nem is létezik, tehát rád nézve a közvetlen írás a valódi óvintézkedés',
     'tárgya. Bármelyik úton írsz oda, a TELJES flotta megkapja.',
-    '',
-    'Ezért a globális skills mappába SOHA ne írj közvetlenül: egy új vagy javított globális',
-    'skill csak javaslatként megy (`POST /api/skills/propose`), és a gazda jóváhagyásáig',
-    'karanténban vár.',
   ]
   const perAgent = isMain
     ? [
@@ -5043,7 +5039,6 @@ function buildSkillsPathTrapBody(name: string): string {
         '   (`agents/<név>`) ezen BELÜL van, tehát ez a mappa az ŐSÜK: amit ide',
         '   írsz, az megjelenik a listájukban. Láthatóságban úgy viselkedik,',
         '   mint a globális.',
-        '   Ide se írj közvetlenül: ugyanúgy javaslatként megy.',
         '3. `agents/<név>/.claude/skills` -- egy SUB-ÁGENS saját mappája. Csak övé.',
         '   NEKED NINCS ilyen: az `agents/<sajat-neved>` mappa nem létezik, és egy',
         '   ott létrehozott mappa a te munkakönyvtárad GYEREKE lenne, nem az őse,',
@@ -5052,7 +5047,6 @@ function buildSkillsPathTrapBody(name: string): string {
         'KÖVETKEZMÉNY: ezen a telepítésen NINCS olyan hely, ahova a fő ágens',
         'csak-magának írhat skillt. Ne feltételezd, hogy privát -- 2026-09-23-án',
         'ez a feltételezés dőlt meg, és nem magától: egy sub-ágens mérte meg.',
-        'Ezért nálad MINDEN új vagy javított skill javaslatként megy (`POST /api/skills/propose`).',
       ]
     : [
         '2. A PROJEKT-GYÖKÉR `.claude/skills` mappája. A munkakönyvtárad EZEN BELÜL',
@@ -6203,8 +6197,8 @@ export function buildSkillSection(strictAgent?: string, tokenFile: string = main
 Te egy önfejlesztő ágens vagy. A munkád során tanulsz, és újrafelhasználható skill-eket hozol létre.
 
 ### Skill-ek helye
-- Egyéni: a te munkakönyvtárad .claude/skills/ mappája. Csak te látod; ide közvetlenül írsz.
-- Globális: ~/.claude/skills/ (minden ágens látja). Ide közvetlenül NE írj: új globális skill vagy egy meglévő javítása csak javaslatként megy (lásd lent), és a gazda jóváhagyásáig karanténban vár.
+- A te skilljeid: agents/AGENT_NAME/.claude/skills/ mappa. Csak te látod; ide közvetlenül írsz.
+- A globális ~/.claude/skills/ NEM látható neked közvetlenül (csak MikroB-nak) -- onnan csak az kerül hozzád, amit a skill-map provisioner a saját mappádba szimlinkelt induláskor (e060a794 E2/E3 mérés, kártya 340585f6). Ide közvetlenül NE írj: új globális skill vagy egy meglévő javítása csak javaslatként megy (lásd lent), és a gazda jóváhagyásáig karanténban vár.
 - CSAPDA: a .claude-config/skills NEM a tiéd -- az a globális mappa symlinken át; saját skill a .claude/skills alá menjen
 
 ### Automatikus skill generálás
