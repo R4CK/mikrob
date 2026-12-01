@@ -39024,3 +39024,91 @@ mért, nem feltételezett módon megosztott-fa torlódási flake: izoláltan lef
 
 **Hivatkozás:** kártya 29206a91; inter-agent üzenet 27066; `self-pace-gate.mjs`,
 `self-pace-nested-command-context.test.ts`, `self-pace-wrapper-and-keyword-positions.test.ts`.
+
+## 2026-12-01 -- Kártya 29206a91 (round 3): sebesség-elfogadás + 4 regresszió + 2 flotta-szintű
+téves-megtagadási osztály lezárva (MikroB döntés 40887/40891/40894, QA FAIL 40888, CYBERED
+NO-GO 40889, CYBERSEC NO-GO 40892)
+
+**Döntés (sebesség):** a self-pace-gate.mjs upstream port kb. 0,12 ms/hívás abszolút
+többletköltséggel jár normál parancson (0,175-0,181 ms/hívás ezen az ágon, szemben a develop
+0,061-0,063 ms/hívás értékével, 2,8-3,1x relatív), és 2,1-2,9x-et az oversize-failclosed
+ellenséges filler-alakon (lineáris marad, a 10 s hook-határidő alatt). MikroB elfogadta ezt az
+abszolút költséget (egy Bash tool-hívás önmagában százas ms-nagyságrendű, a 0,12 ms nem
+felhasználó- vagy flotta-szinten érzékelhető), és a relatív 1,2x-es plafont (korábbi döntés,
+komment 40883) felülírta egy abszolút, 0,5 ms/hívás plafonra. Az `self-pace-gate-oversize-
+failclosed.test.ts` "scales roughly LINEARLY" tesztjének 5 s/15-körös wall-clock budget-je
+(valójában a vitest 5000 ms alapértelmezett teszt-timeout-ja, nem szándékos biztonsági határ)
+explicit, bőséges timeout-ra váltott; az egyetlen-hívásos határidő-ellenőrzés mostantól a VALÓS
+hook-határidőt (10 s) nézi, nem egy tetszőlegesen szűkebb számot. Új fájl,
+`self-pace-gate-normal-path-cost.test.ts`: abszolút 0,5 ms/hívás plafon a 10 mindennapi
+parancs-alakon (kb. 3x ráhagyás a mai 0,175-0,181 ms fölött), hogy egy jövőbeli ~3x-os vagy
+rosszabb regresszió is elkapható legyen anélkül, hogy egy második develop-checkout kellene a
+összehasonlításhoz. Önálló, LOW prioritású kártya nyílt a többletköltség felbontására
+(`b7ee677c`, assignee backend, Gate: QA), nem blokkolja ezt a kártyát.
+
+**Döntés (4 determinisztikus regresszió, F-1(a)-(d), MikroB 40891 item 1):** négy teszt-fájl
+(shebang-files-executable, hook-registration-completeness, hook-guards-are-code-wired,
+outgoing-copy-gate-role-wiring) zöld a develop-on, de determinisztikusan piros ezen az ágon
+(nem megosztott-fa torlódási flake, amit a 40878/40880 REVIEW téves állított -- CYBERED és
+CYBERSEC egymástól függetlenül megmérte, 4/4 fájl pirosan, izoláltan is). (a)
+`scripts/hooks/db-write-gate.mjs` 100644 módban volt trackelve shebang mellett (`git
+update-index --chmod=+x`). (b) `hook_switches.py` (kártya 29206a91, c10421df7) egy önálló
+segédkönyvtár, amit semmi nem importál -- EXEMPT bejegyzés. (c) `injectDbWriteGate` illeszkedik
+a `hook-guards-are-code-wired.test.ts` forrás-levezetett injektor-mintájára, ami egy önálló
+`ensureDbWriteGate(name)` függvényt és egy `web.ts` boot-backfill hívást követel -- a valós
+visszapótlás csak az `ensureGovernanceGateCommands` `needDbGate` ágában élt; hozzáadva önálló
+`ensureDbWriteGate` (ugyanaz a minta, mint `ensureOutgoingCopyGate`/`ensureDestructiveGate`).
+(d) az `outgoing-copy-gate-role-wiring.test.ts` "otherwise-current agent" fixture-je nem
+seedelte a db-write-gate-et, így a switch-OFF eset mellékhatásként vezette be.
+
+**Döntés (F-2, cwd=telepítési-gyökér téves megtagadás, MikroB 40891 item 2):**
+`protectedPatternWord`-nek a cwdProtected ága (ÚJ ebben a kártyában, 3426b1e40) bármely
+feloldatlan `$VAR` kifejezést relatívnak olvasott, ha a cwd maga a projekt-gyökér vagy a
+store-dir -- így egy puszta, horgony nélküli wildcard (a teljes szó `*`-ra egyszerűsödik) a
+"szülő == védett könyvtár" ágon megtagadást okozott FELTÉTEL NÉLKÜL, mert a globMatchesName és
+a szülő-egyezés semmilyen literál horgonyt nem igényelt. Egy for-ciklus, egy case-állítás vagy
+egy változóba tett útszakasz a fő ágens saját cwd-jéből (a telepítési gyökér) megtagadást
+kapott. Javítás: a per-target glob-illesztő ciklus kihagyja a tisztán wildcard szegmenseket
+(literal.length === 0) -- egy valódi támadásnak horgony kell (már pinnelve) vagy a pontos név
+(máshol elkapva).
+
+**Döntés (B-1, HERESTRING/-c co-match pin, MikroB 40891 item 3):** a `bash -c 'bash -s' <<< P`
+alakú 5-elemű korpusz (cybered 40697 B-1) már DENY volt a kódban (STDIN_READING_C_PROGRAM_RX),
+de egyetlen teszt sem fedte -- egy "bármely -c program kihagyja" mutáns 4/5 alakot visszanyitott
+volna csendben. Pinnelve, mutáció-ellenőrzve.
+
+**Döntés (F-3, db-write-gate git-szabály wrapper-bypass, MikroB 40891 item 4):** a `gitWords()`
+csak az `env`-et szűrte le a git-szó-lista elől; `command git`, `time git`, `nohup git` és
+`xargs git ...` mind átment a git-írás-szabály mellett (pl. `git config remote.origin.url`).
+Javítás: `gitWords()` általánosítva, bármennyi env/command/time/nohup/xargs wrapper-szót és
+saját flag-jeiket leszűri. A `bash -c "git ..."`/`sh -c "git ..."` (egy idézett argumentum
+újraelemzése, nem egy puszta wrapper-szó ugyanabban a szegmensben) NÉVEN NEVEZETT ISMERT RÉS
+marad, külön kártyára utalva, mert az új fék maga nem regresszió, hanem új kontroll.
+
+**Döntés (CYBERSEC NO-GO 40892 F-2, 2 flotta-szintű téves-megtagadási osztály, MikroB 40894 item
+6, az UTOLSÓ kör ezen a sha-családon): CYBERSEC 110 341 valós flotta-parancs lejátszásán mérte,
+hogy 2092 (1,93%) korábban engedélyezett parancs újonnan megtagadott lett.** (a)
+[dynamic-command], 1631 sor: az `executableStrings` "idézett literál egy shellnek adva"
+heurisztikája (HAS_PIPE_RX + egy puszta shell-név BÁRHOL a parancsban -- szándékosan tág, lásd a
+függvény saját megjegyzését) egy dupla-idézett helyettesítést a `$(...)` burkolattal
+EGYÜTT kivon és önálló parancsként dönt rá -- ez a kártya új `substitutionInCommandPosition`
+szabálya ekkor téves kategóriahibával megtagadja, mert a literál valójában egy idézett
+ARGUMENTUM volt a parancs egy másik, kapcsolat nélküli helyén. Javítás: `isSoleSubstitution()`
+-- egy literál, ami KIZÁRÓLAG egy helyettesítésből áll, nem kerül be az `executableStrings`
+kimenetébe, mert a tartalmát a `substitutionInCommandPosition` saját `bodies` tömbje már
+függetlenül, helyesen megítélte az EREDETI parancson. (b) [egress-allowlist], 103 sor: egy
+visszafelé tartomány (`[:-1]`, Python slice-szintaxis) érvénytelen JS regex-et ad, a
+`globMatchesName` `catch { return true }`-ja ezt "minden célponttal egyezik"-ként olvassa.
+Javítás: `sanitizeBracketContent()` -- egy nem-növekvő tartományt literál kötőjellé alakít új
+RegExp()-hívás előtt, egy növekvő tartományt (`[a-z]`) érintetlenül hagyva.
+
+**Ellenőrzés:** minden fenti javítás saját mutáció-teszttel pinnelve (a javítás visszavétele
+pontosan az új pin(eke)t buktatja, a kontrollok és a teljes self-pace/governance/db-write-
+gate/egress család zölden marad, 1604/1604 a legszélesebb célzott futásban). Teljes
+fleet-test.sh futás a develop-fal összefésült fán (sha-tagelt szám a REVIEW-ban).
+
+**Ki döntött:** MikroB (kommentek 40887, 40891, 40894). Backend implementálta.
+
+**Hivatkozás:** kártya 29206a91; QA FAIL 40888; CYBERED NO-GO 40889; CYBERSEC NO-GO 40892;
+MikroB döntések 40887/40891/40894; follow-up kártya b7ee677c (sebesség-felbontás, LOW,
+assignee backend, Gate: QA).
