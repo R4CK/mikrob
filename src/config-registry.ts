@@ -1186,6 +1186,24 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
   },
+  // Card a8e6362e rescope (CYBERSEC NO-GO 41231, MikroB decision comment 41232, F-4): the
+  // freellm-first attempt in local-llm.sh (fleet-technical --task templates only -- morning-brief
+  // and daily-log were REMOVED from this route entirely, they carry the owner's personal data by
+  // nature) is an outbound-data path to third-party free providers and must default OFF behind a
+  // registered platform setting, not a bare file flag the running install alone could toggle
+  // invisibly. `loosens` marks turning it ON (0 -> 1) as a security-loosening change, so the
+  // shared fleet token cannot flip it for itself (same posture as KANBAN_CLAIM_LOCK's sibling
+  // settings) -- only an owner session or a full-scope device key may enable it.
+  {
+    key: 'FREELLM_FIRST_SUMMARIES_ENABLED',
+    type: 'boolean',
+    default: '0',
+    description: 'A freellm-első próbálkozás a lokális modell előtt, KIZÁRÓLAG a flotta-technikai --task sablonokra (kártya/REVIEW/verdikt szöveg, build/teszt log -- local-llm.sh LOCAL_LLM_FREELLM_FIRST_TASKS listája). A morning-brief/daily-log NINCS ezen a listán (tulajdonos személyes adata). Alapból KI: a szöveg egy harmadik fél ingyenes szolgáltatójához megy ki, a saját owner-PII kapu (store/owner-pii-gate.py) és a freellm-call.sh titok/PII szűrője mellett is.',
+    module: 'local-llm',
+    secret: false,
+    requiresRestart: false,
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() === '0' && newValue.trim() === '1',
+  },
 ]
 
 export function getSettingDefinition(key: string): SettingDefinition | undefined {
