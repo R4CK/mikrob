@@ -10,7 +10,7 @@ import { atomicWriteFileSync } from './atomic-write.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
-import { agentDir, agentConfigRoot, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny } from './agent-config.js'
+import { agentDir, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny } from './agent-config.js'
 // profileWantsCredentialGate/agentGetsCredentialGate (Koteg 25, #2163's companion gate) NOT
 // adopted -- a new fleet-wide security gate, same standing refusal as the other new opt-in gates
 // in this file (see src/fork-upstream/acknowledged-conflicts.ts, RE-MEASURED 2026-10-17 round).
@@ -5398,7 +5398,6 @@ const SYSTEM_DIRECTIVE_AUTH_BLOCK_RE = new RegExp(
 )
 
 export function buildSystemDirectiveAuthBody(name: string, strict = false): string {
-  const tokenPath = dashboardTokenPathFor(name)
   return [
     '## Rendszer-direktíva hitelesítés (KÖTELEZŐ, végrehajtás előtt)',
     '',
@@ -5493,7 +5492,6 @@ const AGENT_ID_HEADER_BLOCK_RE = new RegExp(
 // customer deleted 84 rows trusting it. agent-id-header-delete-truth.test.ts
 // ties this text to that behaviour.
 export function buildAgentIdHeaderBody(name: string, strict = false): string {
-  const tokenPath = dashboardTokenPathFor(name)
   return [
     '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
     '',
@@ -5867,7 +5865,6 @@ const MEMORY_SEARCH_LABEL_BLOCK_RE = new RegExp(
 // so the header dump file is genuinely per-agent and two agents searching at the
 // same time cannot read each other's label out of one shared /tmp path.
 export function buildMemorySearchLabelBody(name: string, strict = false): string {
-  const tokenPath = dashboardTokenPathFor(name)
   return [
     // #2232/card 1535f7f9: a strict agent's dontAsk mode cannot run the script directly
     // through an unlisted path, so its heading points at the header-reading discipline
@@ -6250,9 +6247,6 @@ export async function generateClaudeMd(name: string, description: string, model:
   // provisioned it; otherwise the shared path, exactly as before.
   const tokenPath = dashboardTokenPathFor(name)
   const ownToken = tokenPath !== mainTokenPath()
-  const ownTokenIntro = ownToken
-    ? `\nEz a SAJÁT tokened, és csak az ügynök-API-ra szól (üzenetek, kanban, memória, napi napló, jóváhagyás-kérés, ütemezések olvasása, vault olvasása). Minden más végpontra a szerver 403-at ad ("rule":"agent-token-scope"): az ilyen kérést küldd a fő-ágensnek (${MAIN_AGENT_ID}) a /api/messages-en. A tokeneddel CSAK a saját nevedben írhatsz: a from, agent_id, author, actor, updated_by mező mindig a saját neved (AGENT_NAME), memóriát csak a sajátodat módosíthatod, és üzenetet csak a neked címzettet zárhatod le; eltérés esetén 403 ("rule":"agent-identity-binding").`
-    : ''
   const ownTokenSchedule = ownToken
     ? ', és a szerver is érvényesíti: a te tokeneddel minden nem-GET hívás a /api/schedules alatt 403-at ad ("only the main agent writes schedules")'
     : ''

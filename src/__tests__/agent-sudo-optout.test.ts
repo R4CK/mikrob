@@ -7,11 +7,8 @@ import { join } from 'node:path'
 // agentDir() resolves under <sandbox>/agents), and the sandbox borrows the
 // real templates/ and scripts/ read-only through symlinks.
 const sandbox = vi.hoisted(() => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const fs = require('node:fs') as typeof import('node:fs')
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const path = require('node:path') as typeof import('node:path')
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const os = require('node:os') as typeof import('node:os')
   const realRoot = path.resolve(__dirname, '..', '..')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sudo-optout-'))

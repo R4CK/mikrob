@@ -518,7 +518,6 @@ function resolveAccessPath(name: string, provider: ChannelProviderType): string 
 // allowlist that the route then wrote back, wiping allowFrom, policy and
 // groups. readJsonObjectForWrite logs the path and the error, never the
 // file's contents. Returns null once the error response has been sent.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function readChannelAccessForWrite(res: ServerResponse, accessPath: string): Record<string, any> | null {
   try {
     return readJsonObjectForWrite(accessPath)
@@ -2430,7 +2429,6 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // used to be renamed to .corrupt-* and replaced by a fresh one, which
     // dropped the live allowFrom/groups -- for a read error too, not only for
     // a corrupt file.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let access: any = { dmPolicy: 'allowlist', allowFrom: [], groups: {} }
     if (existsSync(accessPath)) {
       access = readChannelAccessForWrite(res, accessPath)
