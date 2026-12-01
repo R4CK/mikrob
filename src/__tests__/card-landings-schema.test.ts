@@ -1,6 +1,11 @@
 // Card 8e99d55d (Fazis ed332869): the card_landings table -- shape, the constraints that carry
 // weight, and the rollback path RUN rather than assumed. Runs against the PRODUCTION schema
 // through initDatabase(), the same shape as kanban-relations-schema.test.ts.
+//
+// Card da11fbb3 (F8 prep): card_mode column -- additive, NOT NULL DEFAULT 0, so an old DB created
+// before this migration gets it via the ALTER TABLE try/catch below, and old code that never
+// mentions card_mode (direct sqlite3 writes, the batch-path's own INSERT shape) keeps working
+// unchanged.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, existsSync } from 'node:fs'
@@ -112,6 +117,64 @@ describe('the constraints that carry weight', () => {
   it('card_id must reference an existing kanban card', () => {
     expect(() => record('does-not-exist', 'f'.repeat(40))).toThrow(/FOREIGN KEY constraint failed/)
     expect(countLandings()).toBe(0)
+  })
+})
+
+describe('card_mode column (card da11fbb3, F8 prep)', () => {
+  it('a row written by the old INSERT shape (no card_mode column named) defaults to 0', () => {
+    record('c1', 'f'.repeat(40))
+    const row = getDb().prepare('SELECT card_mode FROM card_landings WHERE card_id = ?').get('c1') as {
+      card_mode: number
+    }
+    expect(row.card_mode).toBe(0)
+  })
+
+  it('a row can be written with card_mode = 1 (card-mode landing)', () => {
+    getDb()
+      .prepare(
+        `INSERT INTO card_landings (card_id, work_sha, merge_sha, repo, landed_at, landed_by, card_mode)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run('c1', 'a'.repeat(40), 'f'.repeat(40), 'marveen', NOW, 'backend3', 1)
+    const row = getDb().prepare('SELECT card_mode FROM card_landings WHERE card_id = ?').get('c1') as {
+      card_mode: number
+    }
+    expect(row.card_mode).toBe(1)
+  })
+
+  it('an old DB (table created without card_mode) gets the column via the ALTER TABLE migration, existing rows default to 0', () => {
+    // Simulate an install from before this migration: a FILE db (not :memory:, so it survives a
+    // close+reopen) whose table exists without the column. This is the "old-schema compatibility"
+    // case kodminosegi elv 11 asks a migration to prove, not just the fresh-install CREATE TABLE
+    // path above.
+    const dir = mkdtempSync(join(tmpdir(), 'card-landings-oldschema-'))
+    const dbPath = join(dir, 'old.db')
+    try {
+      execFileSync('sqlite3', [
+        dbPath,
+        `CREATE TABLE card_landings (
+           id        INTEGER PRIMARY KEY AUTOINCREMENT,
+           card_id   TEXT NOT NULL,
+           work_sha  TEXT NOT NULL,
+           merge_sha TEXT NOT NULL,
+           repo      TEXT NOT NULL,
+           landed_at INTEGER NOT NULL CHECK (typeof(landed_at) = 'integer'),
+           landed_by TEXT NOT NULL
+         );
+         INSERT INTO card_landings (card_id, work_sha, merge_sha, repo, landed_at, landed_by)
+         VALUES ('c1', '${'a'.repeat(40)}', '${'f'.repeat(40)}', 'marveen', ${NOW}, 'backend3');`,
+      ])
+      // Re-run the real migration path (same function every service boot calls) against this
+      // pre-existing, column-less file.
+      initDatabase(dbPath)
+      const row = getDb().prepare('SELECT card_mode FROM card_landings WHERE card_id = ?').get('c1') as {
+        card_mode: number
+      }
+      expect(row.card_mode).toBe(0)
+    } finally {
+      initDatabase(':memory:')
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
