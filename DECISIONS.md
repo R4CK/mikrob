@@ -39062,3 +39062,49 @@ bash-sandbox.ts és email-approval-gate.py ellen, nem ez a script.
 **Hivatkozás:** kártya dd7c7488; komment 41004 (eredeti REVIEW), 41007/41008/41009/41010/41011
 (NO-GO/FAIL kör), 41013 (MikroB döntés); kártya 4d923262 (eredeti OS-lock minta és
 EGRESS_LOCK_SWITCH_PATH); kártya c556a35a (PROTECTED_STORE_FILES hatos felvétele).
+
+## 2026-12-01 -- F-6 javítás a dd7c7488 preflight-regressziójára (CYBERSEC NO-GO 41043/41046,
+CYBERED NO-GO 41050, MikroB döntés 41049, Gate-SHA 1614400b0d6953ca67191d726143d5d000f834e7)
+
+Az előző körben hozzáadott `preflight()` (F-4, lásd fent) a tulajdonos-ellenőrzésben szigorúbb
+volt, mint a mögötte álló helper (egress-allowlist-os-lock-fd.py): minden LÉTEZŐ célon megkövetelte,
+hogy `lock` előtt a tulajdonos pontosan az agent uid-je legyen, `unlock` előtt pedig pontosan 0 --
+miközben a helper egy már a kért végállapotban lévő célt csendben no-op-ol (lásd a helper
+104-122. sorát). Ez pontosan a script saját RUNBOOK-jának két folyamatát törte el: egy második
+`apply`-t, amint BÁRMELYIK cél már zárva van (a dokumentált, folyamatos állapot, amint az öt fájl
+egyenként megjelenik), és egy `rollback`-ot, amint BÁRMELYIK létező cél még nincs zárva (pl. egy
+később létrehozott titok). Mindkét gate (cybersec2 komment 41043, cybersec komment 41046) és a
+RedHat-gate (cybered komment 41050) egymástól függetlenül, saját stat-shim-mel mérve ugyanazt a
+regressziót találta meg (B: idempotens re-apply elutasítva; C: kevert-állapotú rollback elutasítva)
+-- a hiba fail-safe (semmi nem mutálódik), de operatívan Peti-t elakasztja.
+
+**MikroB döntés (komment 41049):** cybersec2 Fix-Direction-je elfogadva -- `preflight` mindkét
+akciónál (`lock` ÉS `unlock`) fogadja el a tulajdonost, ha az `{AGENT_UID, 0}` halmazban van, és
+továbbra is elutasít MINDEN más uid-et, szimlinket, rossz típust vagy extra hard linket. A cybered
+41050 N-2 (install-sor a git blob-ból) és N-3 (lock gid/expected-owner pin) tételei NEM részei
+ennek a körnek -- a 41049 csak az F-6 owner-predikátumot és a hozzá tartozó teszt-seamet rendeli,
+ezeket a cybered saját maga írja le "nem blokkoló, Peti apply-jára hagyott residual"-ként, ha a kör
+ki nem terjed rájuk.
+
+**Javítás:**
+1. `preflight()` tulajdonos-ellenőrzése: `owner != AGENT_UID && owner != 0` -- szélesítve a korábbi
+   egyetlen elvárt értékről kettőre, a harmadik (idegen) uid, szimlink, rossz típus és extra
+   hard-link elutasítása változatlan marad (a helper `status` próbája és az owner-check együtt).
+2. Új, gyökér nélküli `preflight lock|unlock` parancsmód a scriptben -- maga a `preflight()`
+   olvasás-csak (helper `status` + egy `stat(2)`), de korábban csak egy VALÓS (nem --dry-run)
+   apply/rollback belsejéből volt elérhető, amit `require_root()` minden nem-root sandboxban
+   elutasít, mielőtt `preflight` futna. Az új mód Peti-nek is hasznos előnézet (root nélkül
+   megnézheti, mit mondana a preflight), és ez a teszt-seam, amit a 41049 kér.
+3. Selftest (store/self-pace-protected-files-os-lock.selftest.sh), root nélkül, a fenti új módon
+   át: Case B (két célon `stat`-shim-mel hamisított uid-0 tulajdonos + egy valódi agent-owned cél,
+   `preflight lock`) és Case C (ugyanaz a kevert tár, `preflight unlock`) -- mindkettő PIROS volt a
+   javítás előtti (szigorú) `preflight()`-tal (ellenőrizve: a javítást egy scratch-másolaton vissza
+   is állítottam a szigorú verzióra, a teszt PASS=32 FAIL=2 lett pontosan B-n és C-n, majd a
+   javítást visszaállítva PASS=34 FAIL=0), ZÖLD a javítás után. Egy kontroll-eset (idegen, 65534
+   uid egy `.approval-bot-token`-en) mindkét akciónál elutasítást vár -- ez is zöld.
+4. A script fejkommentje és a RUNBOOK (7-8. lépés) frissítve: az owner-check szándéka (miért
+   kettő, nem egy elvárt érték) és az új `preflight` parancsmód leírása.
+
+**Ki döntött:** MikroB (döntés 41049, cybersec2 Fix-Direction elfogadva); a végrehajtás fullstack.
+**Hivatkozás:** kártya dd7c7488; komment 41038 (előző REVIEW), 41043/41046 (CYBERSEC NO-GO, F-6),
+41044 (gate-bounce), 41047 (QA PASS), 41049 (MikroB döntés), 41050 (CYBERED NO-GO, N-1).

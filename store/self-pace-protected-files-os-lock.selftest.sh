@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 # Selftest for self-pace-protected-files-os-lock.sh (card dd7c7488, fix round after CYBERSEC
-# NO-GO 41007/41010, QA FAIL 41008, CYBERED NO-GO 41011, MikroB decision 41013). No root needed --
-# same approach as egress-allowlist-os-lock.selftest.sh (card 4d923262): covers the control-flow
-# properties that do not require actually setting the immutable attribute or chowning to uid 0.
-# The real root-only syscalls are exercised by the SHARED fd-helper's own selftest
-# (egress-allowlist-os-lock-fd.selftest.py) -- not re-tested here, reused as-is. The new
-# `preflight` function's owner/status checks call that SAME helper's read-only `status` mode,
-# which needs no root either, but `preflight` is only reached from a REAL (non-dry-run) apply/
+# NO-GO 41007/41010, QA FAIL 41008, CYBERED NO-GO 41011, MikroB decision 41013; preflight owner
+# check widened per F-6 -- CYBERSEC NO-GO 41043/41046, CYBERED NO-GO 41050, MikroB decision 41049).
+# No root needed -- same approach as egress-allowlist-os-lock.selftest.sh (card 4d923262): covers
+# the control-flow properties that do not require actually setting the immutable attribute or
+# chowning to uid 0. The real root-only syscalls are exercised by the SHARED fd-helper's own
+# selftest (egress-allowlist-os-lock-fd.selftest.py) -- not re-tested here, reused as-is.
+#
+# `preflight`'s owner/status checks call the helper's read-only `status` mode (no root needed) and
+# a plain stat(2) (also no root needed) -- the only reason it was unreachable from THIS selftest
+# before now is that the production script only called it from inside a REAL (non-dry-run) apply/
 # rollback, which require_root()/require_installed_self() refuse before `preflight` runs in any
-# sandbox that lacks actual root -- so, like the real lock/unlock path itself (see the script's
-# own header, F-6 in the NO-GO reviews), `preflight`'s mutation-blocking effect is NOT exercised
-# end to end here. What IS exercised below: the per-target TARGETS list (five, not six) and the
-# per-target unlock mode (F-2).
+# sandbox that lacks actual root. Section 7 below uses the script's own rootless `preflight
+# lock|unlock` mode (the F-6 test seam) to reach the real function directly -- no shim, no stand-in,
+# the exact code path a real apply/rollback would hit, run against files this selftest chowns to
+# uid 0 is impossible without root, but files already AT the agent's own uid are enough to exercise
+# both branches of the widened check (agent-owned passes for both actions now; a third owner, 65534
+# here, still refuses). What IS exercised below: the per-target TARGETS list (five, not six), the
+# per-target unlock mode (F-2), and now preflight's owner predicate (F-6).
 #
 # Usage: bash store/self-pace-protected-files-os-lock.selftest.sh
 set -euo pipefail
@@ -181,6 +187,71 @@ if [[ "$rc" != 0 ]] && echo "$out" | grep -q "or .*is not root-owned"; then
 else
   fail "fake-root apply, directory matches but not root-owned: rc=$rc out=$out"
 fi
+
+# --- 7. preflight owner check (F-6): rootless, via the script's own `preflight lock|unlock` mode ---
+# A `stat` shim on PATH fakes the ownership reading for specific basenames ONLY -- the python3
+# helper's own status probe (symlink/type/hard-link safety) is untouched: it reads the real file
+# directly via Python's os.stat, never shells out to the `stat` binary, so it still exercises the
+# genuine code path against a genuine regular file. Only the shell's own `stat -c '%u' "$path"` call
+# inside `preflight` sees the faked uid. $STORE itself is never matched by the shim, so AGENT_UID
+# (computed once, early, via `stat -c '%u' "$STORE"`) is still the real test-runner uid.
+PF_STUBDIR="$WORK/pf-stubs"
+mkdir -p "$PF_STUBDIR"
+REAL_STAT="$(command -v stat)"
+cat > "$PF_STUBDIR/stat" <<STATEOF
+#!/usr/bin/env bash
+if [[ "\$1" == "-c" && "\$2" == "%u" ]]; then
+  case "\$3" in
+    */egress-vendor-hosts.json|*/bash-sandbox-write-paths.json) echo 0; exit 0 ;;
+    */.approval-bot-token) echo 65534; exit 0 ;;
+  esac
+fi
+exec "$REAL_STAT" "\$@"
+STATEOF
+chmod +x "$PF_STUBDIR/stat"
+
+# Case B (idempotent re-apply) / Case C (mixed-state rollback), MikroB decision 41049: two targets
+# already locked (shimmed to uid 0 -- stand-in for a real prior `apply`) and one never-locked
+# target (genuinely agent-owned, e.g. just created by its own feature). This is exactly the ongoing
+# state the runbook describes (step 6: targets appear one by one, re-run apply) and exactly what
+# CYBERSEC NO-GO 41043/41046 and CYBERED NO-GO 41050 reproduced against 1614400b0.
+PF_STORE="$WORK/pf-store"
+mkdir -p "$PF_STORE"
+echo '{}' > "$PF_STORE/egress-vendor-hosts.json"       # fake-locked (shim: owner 0)
+echo '{}' > "$PF_STORE/bash-sandbox-write-paths.json"  # fake-locked (shim: owner 0)
+echo '{}' > "$PF_STORE/email-standing-recipients.json" # real, agent-owned -- never locked
+set +e
+out="$(PATH="$PF_STUBDIR:$PATH" MARVEEN_STORE="$PF_STORE" "$SBX_SCRIPT" preflight lock 2>&1)"; rc=$?
+set -e
+if [[ "$rc" == 0 ]]; then
+  pass "case B: preflight lock passes with two already-locked (uid 0) targets plus one agent-owned target (idempotent re-apply)"
+else
+  fail "case B: preflight lock refused a mixed root/agent-owned store that a real re-apply must proceed past -- rc=$rc out=$out"
+fi
+set +e
+out="$(PATH="$PF_STUBDIR:$PATH" MARVEEN_STORE="$PF_STORE" "$SBX_SCRIPT" preflight unlock 2>&1)"; rc=$?
+set -e
+if [[ "$rc" == 0 ]]; then
+  pass "case C: preflight unlock passes with the same mixed root(uid 0)/agent-owned store (mixed-state rollback)"
+else
+  fail "case C: preflight unlock refused a mixed root/agent-owned store that a real rollback must proceed past -- rc=$rc out=$out"
+fi
+
+# Control: a THIRD, foreign uid (neither the agent nor root) must still refuse, for both actions,
+# with nothing mutated -- the widened check accepts exactly two values, not "anything".
+PF_FOREIGN_STORE="$WORK/pf-foreign-store"
+mkdir -p "$PF_FOREIGN_STORE"
+echo -n 'tok' > "$PF_FOREIGN_STORE/.approval-bot-token"  # shim: owner 65534 (foreign)
+for action in lock unlock; do
+  set +e
+  out="$(PATH="$PF_STUBDIR:$PATH" MARVEEN_STORE="$PF_FOREIGN_STORE" "$SBX_SCRIPT" preflight "$action" 2>&1)"; rc=$?
+  set -e
+  if [[ "$rc" != 0 ]] && echo "$out" | grep -q "is owned by uid 65534.*aborting before any mutation"; then
+    pass "control: preflight $action still refuses a foreign (uid 65534) target"
+  else
+    fail "control: preflight $action did not refuse the foreign-owned target -- rc=$rc out=$out"
+  fi
+done
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"

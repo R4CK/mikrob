@@ -94,14 +94,22 @@
 #   7. Before any REAL mutation (not --dry-run, which never mutates and has nothing to protect
 #      against), apply/rollback now run a READ-ONLY preflight pass (card dd7c7488 F-4) over every
 #      EXISTING target: each one is probed with the helper's own status mode (refuses a symlink, a
-#      wrong type, or more than one hard link the same way lock/unlock would) and its owner is
-#      checked against what that action expects. If ANY existing target would fail, NOTHING is
-#      mutated this run -- not even the targets earlier in the list -- instead of the old mid-loop
-#      abort that left a partial lock/unlock behind.
+#      wrong type, or more than one hard link the same way lock/unlock would), and its owner must be
+#      EITHER the agent uid OR 0 (card dd7c7488 F-6) -- a third uid still refuses. If ANY existing
+#      target would fail, NOTHING is mutated this run -- not even the targets earlier in the list --
+#      instead of the old mid-loop abort that left a partial lock/unlock behind. Accepting both uids
+#      (not just the one this action's pre-state implies) is what lets a second apply and the
+#      idempotent re-apply flow in step 6, and a mixed-state rollback, both proceed to the helper --
+#      the helper itself (unchanged) is what actually no-ops a target already at the requested end
+#      state.
+#   8. Preview the preflight verdict on its own, no root needed, no mutation ever:
+#        MARVEEN_STORE=/home/neon/marveen/store self-pace-protected-files-os-lock.sh preflight lock
+#        MARVEEN_STORE=/home/neon/marveen/store self-pace-protected-files-os-lock.sh preflight unlock
 set -euo pipefail
 
 usage() {
   echo "Usage: self-pace-protected-files-os-lock.sh status" >&2
+  echo "       MARVEEN_STORE=<store-dir> self-pace-protected-files-os-lock.sh preflight (lock|unlock)" >&2
   echo "       MARVEEN_STORE=<store-dir> sudo self-pace-protected-files-os-lock.sh apply [--dry-run]" >&2
   echo "       MARVEEN_STORE=<store-dir> sudo self-pace-protected-files-os-lock.sh rollback [--dry-run]" >&2
   exit 2
@@ -118,6 +126,14 @@ case "$MODE" in
     ;;
   status)
     [[ $# -eq 1 ]] || usage
+    ;;
+  preflight)
+    # Rootless test/preview seam for the read-only preflight check (card dd7c7488 F-6, CYBERSEC
+    # NO-GO 41043/41046, CYBERED NO-GO 41050): preflight itself never mutates (status-probe + a
+    # stat(2) read), so it needs no root and no --dry-run distinction -- this mode just runs it
+    # directly and reports the verdict, instead of only being reachable from inside a real
+    # (non-dry-run) apply/rollback that require_root() would refuse in any non-root sandbox.
+    [[ $# -eq 2 && ( "$FLAG" == "lock" || "$FLAG" == "unlock" ) ]] || usage
     ;;
   *) usage ;;
 esac
@@ -254,17 +270,26 @@ do_status() {
   df -T "$STORE" | tail -1
 }
 
-# Read-only preflight (card dd7c7488 F-4): before the FIRST mutation of a run, probe every EXISTING
-# target the same way `status` does (the helper's open_no_follow refuses a symlink, a wrong type, or
-# more than one hard link on its own) and check its CURRENT owner against what this action expects
-# BEFORE touching anything. Without this, `set -e` + the per-target loop meant a refusal on target 3
-# of 5 left targets 1-2 already mutated and 4-5 untouched -- a partial, confusing state. With this,
-# a run either mutates nothing (one target would fail) or proceeds knowing every target will pass
-# the helper's own opening checks and ownership precondition.
+# Read-only preflight (card dd7c7488 F-4, owner check widened per F-6: CYBERSEC NO-GO 41043/41046,
+# CYBERED NO-GO 41050, MikroB decision 41049): before the FIRST mutation of a run, probe every
+# EXISTING target the same way `status` does (the helper's open_no_follow refuses a symlink, a wrong
+# type, or more than one hard link on its own) and check its CURRENT owner BEFORE touching anything.
+# Without this, `set -e` + the per-target loop meant a refusal on target 3 of 5 left targets 1-2
+# already mutated and 4-5 untouched -- a partial, confusing state.
+#
+# The owner check accepts EITHER end of the action, not just the pre-state: a target can legitimately
+# already be at AGENT_UID (never locked, or already rolled back) OR at 0 (already locked, or not yet
+# rolled back) before either action runs, because the fd-helper (egress-allowlist-os-lock-fd.py,
+# lines 104-122) itself no-ops a target that is already in the requested end state -- that is how a
+# second `apply` picks up a newly-created target without re-touching ones already locked, and how
+# the runbook's step 6 (re-run apply as each of the five appears) and step 4 (rollback, edit, apply)
+# are meant to work. The first cut of this function demanded owner == AGENT_UID before lock and
+# owner == 0 before unlock for EVERY existing target -- that refused exactly those two flows (an
+# already-locked target blocks the next apply; an already-unlocked target blocks the next rollback)
+# even though the helper would have no-op'd them cleanly. Any uid OTHER than AGENT_UID or 0 still
+# refuses, same as before -- this widens the accepted set from one value to two, it does not drop the
+# check.
 preflight() {
-  local action="$1"  # lock or unlock -- same vocabulary run_helper uses
-  local expected_owner
-  [[ "$action" == "lock" ]] && expected_owner="$AGENT_UID" || expected_owner="0"
   local name path owner
   for name in "${TARGETS[@]}"; do
     path="$STORE/$name"
@@ -274,8 +299,8 @@ preflight() {
       exit 1
     fi
     owner="$(stat -c '%u' "$path")"
-    if [[ "$owner" != "$expected_owner" ]]; then
-      echo "preflight refuse: $path is owned by uid $owner, expected $expected_owner before $action -- aborting before any mutation" >&2
+    if [[ "$owner" != "$AGENT_UID" && "$owner" != "0" ]]; then
+      echo "preflight refuse: $path is owned by uid $owner, expected $AGENT_UID (agent) or 0 (root/locked) -- aborting before any mutation" >&2
       exit 1
     fi
   done
@@ -313,4 +338,9 @@ case "$MODE" in
   apply) apply ;;
   rollback) rollback ;;
   status) do_status ;;
+  preflight)
+    if preflight "$FLAG"; then
+      echo "preflight ($FLAG): PASS -- a real run would proceed to mutate"
+    fi
+    ;;
 esac
