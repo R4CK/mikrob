@@ -38968,3 +38968,32 @@ az agent-mode branch-ek kivezetése (F8 requirement 3) -- ezek saját kritérium
 **Ki döntött:** fullstack (kártya da11fbb3, MikroB üz. 27012 sorrendi utasítása szerint, F8
 4465c76c komment 1796064145 saját korábbi tervezete alapján).
 **Hivatkozás:** kártya da11fbb3; kártya 4465c76c (F8, szülő).
+
+## 2026-12-01 -- Kártya 789bd586: outgoing-copy-gate Telegram fail-closed + cross-call @$VAR
+
+**Mit döntöttünk:** `scripts/hooks/outgoing-copy-gate.py` `channel_gate()`-je a Telegram ágon
+MINDEN belső hibát (nem-dict `tool_input`, bármilyen kivétel) eddig fail-OPEN-nel (exit 0)
+nyelt el -- mérve: 30 nap hook-logján 5194 darab nem-dict `tool_input` eset jutott át a
+Telegramra ellenőrzés nélkül, az egyetlen felügyeleti csatornán. A Discord-ág változatlanul
+fail-OPEN marad (saját, külön indokkal, ezt a kártya nem érinti). A Telegram-ágat fail-CLOSED-ra
+állítottuk (exit 2, `sys.stderr`-re írt magyarázattal), ugyanúgy mint az email/Bash útvonal.
+
+Második rész: `inter_agent_homoglyph_gate` csak az AKTUÁLIS Bash-hívás saját parancs-szövegét
+látta, ezért egy korábbi, KÜLÖN hívásban deklarált shell-változóra (`$VAR`) hivatkozó
+`curl -d @$VAR/fajl` payload nem oldódott fel, és a homoglyph-audit csendben kimaradt. Új,
+session-kulcsolt cache (`/tmp/outgoing-copy-gate-vars-<uid>/<sha256(session_id)>.json`, 24h TTL)
+rögzíti a literál `VAR=ertek` hozzárendeléseket minden Bash-hívásnál, és egy KÉSŐBBI hívás ugyanazt
+a session_id-t felhasználva fel tudja oldani a hivatkozást.
+
+**Mért számok:** a kártyán 2 fleet-test kör futott. Első commit (8236a9fa2): 1518/1523 fájl zöld,
+2 hiba -- (1) a kapu saját 28-eses selftestje (`outgoing-copy-gate.selftest.py`) két esete még a
+RÉGI fail-open viselkedést pinnelte a Telegram ágon; (2) az új python teszt-fájl shebanggel
+készült, de 100644 módban maradt a git indexben (card 2bfbf805 osztálya). Második commit
+(14933c07f) mindkettőt javította: 1520/1523 fájl zöld, 0 hiba, 54504/54665 teszt zöld.
+
+Mutáció-tesztelve: a két javított selftest-elvárást visszaállítva ALLOW-ra, pontosan ugyanazok a
+2 eset pirosodott (semmi más), majd a visszaállítás után a diff üres.
+
+**Ki döntött:** backend (kártya 789bd586, MikroB üz. 27173 sorrendi utasítása, Peti 15014
+"azonnal" jóváhagyása alapján).
+**Hivatkozás:** kártya 789bd586; Gate-SHA 14933c07f1370c0ed4a08298edf4bd377ee5c39e.
