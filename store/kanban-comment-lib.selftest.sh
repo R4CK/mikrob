@@ -25,15 +25,18 @@ printf '%s' "$FAKE_TOKEN" > "$WORKDIR/.dashboard-token"
 
 CAPTURE_LOG="$WORKDIR/capture.log"
 : > "$CAPTURE_LOG"
+BODY_LOG="$WORKDIR/bodies.log"
+: > "$BODY_LOG"
 PORT=$(( (RANDOM % 5000) + 22000 ))
 
-python3 - "$PORT" "$CAPTURE_LOG" > "$WORKDIR/server.log" 2>&1 <<'PYEOF' &
+python3 - "$PORT" "$CAPTURE_LOG" "$BODY_LOG" > "$WORKDIR/server.log" 2>&1 <<'PYEOF' &
 import http.server
 import json
 import sys
 
 port = int(sys.argv[1])
 log_path = sys.argv[2]
+body_log_path = sys.argv[3]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -53,7 +56,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self._log_auth()
         length = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(length)
+        body = self.rfile.read(length)
+        with open(body_log_path, "a") as f:
+            f.write(self.path + " " + body.decode("utf-8", "replace") + "\n")
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -140,6 +145,29 @@ check "$?" "sanity: at least one authenticated request reached the server ($post
   [ "$tf" = "$MAIN_REPO/store/.dashboard-token" ]
 )
 check "$?" "_kc_token_file resolves to its own repo's token file from a real (non-worktree) checkout, called from an unrelated repo's cwd"
+
+# --- record_card_landing: card_mode passthrough (card da11fbb3, F8 prep) ----------------------
+: > "$BODY_LOG"
+(
+  export KANBAN_COMMENT_API="http://127.0.0.1:$PORT"
+  export KANBAN_COMMENT_TOKEN_FILE="$WORKDIR/.dashboard-token"
+  . "$SCRIPT_DIR/kanban-comment-lib.sh"
+  record_card_landing "c1111111" "$(printf 'a%.0s' $(seq 40))" "$(printf 'f%.0s' $(seq 40))" "marveen" "backend3" "1"
+  record_card_landing "c2222222" "$(printf 'a%.0s' $(seq 40))" "$(printf 'f%.0s' $(seq 40))" "marveen" "backend3" "0"
+  record_card_landing "c3333333" "$(printf 'a%.0s' $(seq 40))" "$(printf 'f%.0s' $(seq 40))" "marveen" "backend3"
+) >/dev/null 2>"$WORKDIR/run2.err"
+
+line1="$(grep 'c1111111' "$BODY_LOG" || true)"
+echo "$line1" | grep -q '"card_mode": true'
+check "$?" "record_card_landing with card_mode arg \"1\" posts card_mode: true"
+
+line2="$(grep 'c2222222' "$BODY_LOG" || true)"
+echo "$line2" | grep -q '"card_mode": false'
+check "$?" "record_card_landing with card_mode arg \"0\" posts card_mode: false"
+
+line3="$(grep 'c3333333' "$BODY_LOG" || true)"
+echo "$line3" | grep -q '"card_mode": false'
+check "$?" "record_card_landing with card_mode omitted defaults to card_mode: false (backward compat)"
 
 if [ "$FAILS" -gt 0 ]; then
   echo "$FAILS check(s) failed"

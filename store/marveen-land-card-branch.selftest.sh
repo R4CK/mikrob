@@ -267,6 +267,19 @@ else
   fail=1
 fi
 
+# Card da11fbb3 (F8 prep): a --card landing is a card-mode landing by construction (CARD_BRANCH_MODE=1
+# is set before land_one runs) -- the recorded row must carry card_mode: true, not the pre-fix
+# omission (which the server-side column/recordCardLanding() would then default to false,
+# indistinguishable from an agent-mode landing).
+n=$((n + 1))
+if grep -q '"card_mode": true' "$CAPTURE_DIR/landing-aaa111.ndjson"; then
+  echo "  ok   a real --card landing recorded card_mode: true (F8 prep, card da11fbb3)"
+else
+  echo "  FAIL --card landing should have posted card_mode: true:"
+  cat "$CAPTURE_DIR/landing-aaa111.ndjson" 2>/dev/null | sed 's/^/       /'
+  fail=1
+fi
+
 n=$((n + 1))
 git -C "$MAIN" fetch -q origin develop
 if git -C "$MAIN" cat-file -e "origin/develop:aaa111.txt" 2>/dev/null \
