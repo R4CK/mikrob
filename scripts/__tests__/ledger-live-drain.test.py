@@ -124,20 +124,21 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Message A: old, still unanswered, past the grace window.
     ledger_lib.log_inbound("tester", "100", "1", "message A, old, unanswered", "ts-A")
-    set_created_at(env["LEDGER_DB_PATH"], "1", now - 300)
+    set_created_at(env["LEDGER_DB_PATH"], "1", now - 500)
 
     before = run_precheck(env)[0]
     check("CONTROL: with only A pending, precheck says run it", before == "")
 
-    # Message B arrives later and gets answered through some OTHER path (not
+    # Message B arrives later (outside BURST_GAP_SECONDS of A, so each keeps
+    # its own bounded window) and gets answered through some OTHER path (not
     # this drain) -- e.g. mikrob replies live to the newest message while A,
-    # sent earlier in the same busy window, is still unanswered.
+    # sent long before in the same busy window, is still unanswered.
     ledger_lib.log_inbound("tester", "100", "2", "message B, newer", "ts-B")
-    set_created_at(env["LEDGER_DB_PATH"], "2", now - 70)
+    set_created_at(env["LEDGER_DB_PATH"], "2", now - 150)
     ledger_lib.log_outbound("tester", "100", "reply to B only")
     import sqlite3
     con = sqlite3.connect(env["LEDGER_DB_PATH"])
-    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out'", (now - 65,))
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out'", (now - 100,))
     con.commit()
     con.close()
 
@@ -162,7 +163,7 @@ def _mid(out):
     return None
 
 
-print("ledger-live-drain: S2 (cluster answered by one reply, then a new unanswered C) -- C must surface")
+print("ledger-live-drain: S2 (burst closed by one reply, then a new unanswered C) -- C must surface")
 
 with tempfile.TemporaryDirectory() as tmp:
     env = env_for(tmp)
@@ -173,26 +174,32 @@ with tempfile.TemporaryDirectory() as tmp:
     db = env["LEDGER_DB_PATH"]
     now = int(time.time())
 
+    # A and B are inside BURST_GAP_SECONDS of each other (card fbeea522
+    # Cybersec GO 40961 C-2): a single reply after the whole burst now
+    # correctly closes BOTH, not just the latest -- so tick1 surfaces
+    # NOTHING (0 stale), the behavior cybersec2's burst-gap fix exists for.
     ledger_lib.log_inbound("tester", "100", "1", "A", "ts-A")
-    set_created_at(db, "1", now - 400)
+    set_created_at(db, "1", now - 1000)
     ledger_lib.log_inbound("tester", "100", "2", "B", "ts-B")
-    set_created_at(db, "2", now - 300)
+    set_created_at(db, "2", now - 950)
     ledger_lib.log_outbound("tester", "100", "one reply after both landed")
     import sqlite3
     con = sqlite3.connect(db)
     con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
-                (now - 250, "one reply after both landed"))
+                (now - 900, "one reply after both landed"))
     con.commit()
     con.close()
 
     r1 = _mid(run_real(env)[0])
-    check("S2 tick1: surfaces A (the stuck row, accepted trade-off, see F-2)", r1 == "1")
+    check("S2 tick1: the A+B burst is closed by the one reply, 0 stale", r1 is None)
 
+    # C arrives much later, outside the burst gap from B -- an independent,
+    # genuinely new and unanswered question.
     ledger_lib.log_inbound("tester", "100", "3", "C, new and unanswered", "ts-C")
-    set_created_at(db, "3", now - 200)
+    set_created_at(db, "3", now - 500)
 
     r2 = _mid(run_real(env)[0])
-    check("S2 tick2: surfaces C, not stuck on A forever", r2 == "3")
+    check("S2 tick2: surfaces C, a real new question outside the burst", r2 == "3")
 
 print("ledger-live-drain: S3 (unanswered ack, then unanswered real question) -- both surface, none twice")
 
@@ -310,6 +317,67 @@ with tempfile.TemporaryDirectory() as tmp:
     stale = [s for s in surfaced if s is not None]
     check("K=5 old cluster closed by one reply: 0 stale rows surfaced", stale == [])
 
+print("ledger-live-drain: a FRESH K=5 burst (well under the age cap) closed by one reply surfaces 0 stale rows")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    base = now - 600  # 10 min ago: well past GRACE, nowhere near the 6h age cap
+
+    # 5 messages fired 30s apart (all inside BURST_GAP_SECONDS=300 of each
+    # other), one reply right after the last one -- the ordinary way an
+    # owner's quick burst of texts gets answered.
+    for i in range(5):
+        ledger_lib.log_inbound("tester", "100", str(i + 1), f"burst {i + 1}", f"ts-{i + 1}")
+        set_created_at(db, str(i + 1), base + i * 30)
+    ledger_lib.log_outbound("tester", "100", "one reply right after the burst")
+    import sqlite3
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out'", (base + 150,))
+    con.commit()
+    con.close()
+
+    surfaced = [_mid(run_real(env)[0]) for _ in range(6)]
+    stale = [s for s in surfaced if s is not None]
+    check("fresh K=5 burst closed by one reply: 0 stale rows surfaced", stale == [])
+
+print("ledger-live-drain: a lone old NEVER-answered message stays capped even WITH a pre-existing (legacy) statefile -- pins the cap at the call site")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    AGE_CAP = 6 * 3600
+
+    # A pre-existing statefile (as a live agent that has run before this fix
+    # would already have) means the first-run seed never fires -- the age
+    # cap at the oldest_open_question_with_age() call site is the ONLY thing
+    # that can still protect this agent (card fbeea522 Cybersec GO 40961 L-3:
+    # without passing max_age_seconds through, this case stays stale). NO
+    # outbound exists at all, so (unlike the burst tests above) nothing but
+    # the cap itself can keep this from surfacing -- burst-merging has
+    # nothing to answer it WITH.
+    statefile = os.path.join(tmp, ".ledger-drain-tester")
+    with open(statefile, "w") as f:
+        f.write("999\n")  # an unrelated, already-surfaced id from a prior run
+
+    ledger_lib.log_inbound("tester", "100", "1", "old, never answered", "ts-1")
+    set_created_at(db, "1", now - AGE_CAP - 3600)
+
+    surfaced = [_mid(run_real(env)[0]) for _ in range(3)]
+    stale = [s for s in surfaced if s is not None]
+    check("lone old unanswered message with a pre-existing statefile: still capped (never surfaces)",
+          stale == [])
+
 print("ledger-live-drain: first run (no statefile yet) with pre-existing old open rows replays 0 messages")
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -347,6 +415,25 @@ with tempfile.TemporaryDirectory() as tmp:
     set_created_at(db, "4", now - 200)
     out3 = _mid(run_real(env)[0])
     check("a genuinely new message after the seed still surfaces", out3 == "4")
+
+print("ledger-live-drain: an unreadable ledger on a first run (no statefile) exits 0 silently, not a traceback")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    # A corrupt (non-sqlite) file at the DB path, and no statefile yet --
+    # the exact combination that drives _seed_first_run() to touch the
+    # ledger before the existing try around oldest_open_question_with_age()
+    # (card fbeea522 Cybersec GO 40961 L-4).
+    with open(env["LEDGER_DB_PATH"], "w") as f:
+        f.write("not a sqlite database")
+
+    out, rc = run_real(env)
+    check("exits 0", rc == 0)
+    check("prints nothing (silent, no traceback on stdout)", out == "")
+
+    out_pc, rc_pc = run_precheck(env)
+    check("precheck also exits 0 on the same corrupt ledger", rc_pc == 0)
+    check("precheck prints SKIP, not a traceback", out_pc == "SKIP")
 
 if failed:
     print(f"FAIL: {len(failed)} check(s): {failed}", file=sys.stderr)

@@ -461,6 +461,28 @@ def open_question_with_age(agent_id):
 # cheap while covering any realistic cluster of inbound messages.
 OPEN_QUESTION_SCAN_LIMIT = 50
 
+# Consecutive inbound messages at most this far apart are one BURST: a single
+# later reply that answers the LAST member of a burst answers every member,
+# not just the latest (card fbeea522 Cybersec GO 40961 C-2). An owner who
+# fires off several messages seconds or minutes apart and gets ONE reply back
+# does not expect the drain to keep re-surfacing the earlier ones as if they
+# were each a separate unanswered question. Two inbound rows further apart
+# than this are independent questions and each keeps its own bounded window,
+# exactly as before BURST_GAP_SECONDS existed.
+BURST_GAP_SECONDS = 300
+
+
+def _burst_end_index(ordered, idx):
+    """The last index, starting at idx, of the contiguous run of inbound rows
+    where every consecutive pair is at most BURST_GAP_SECONDS apart. A row
+    with no close neighbour returns idx itself (a burst of one), so the
+    window this produces is identical to the pre-burst-gap "next row" bound
+    whenever nothing is actually bursty."""
+    j = idx
+    while j + 1 < len(ordered) and (ordered[j + 1][4] - ordered[j][4]) <= BURST_GAP_SECONDS:
+        j += 1
+    return j
+
 
 def open_question_rows(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
     """Every inbound row among the most recent `limit` for this agent that has
@@ -473,6 +495,11 @@ def open_question_rows(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
     never-addressed question as answered). The most recent inbound keeps the
     unbounded check open_question_with_age() uses -- there is no next message
     to bound it by.
+
+    A row that is part of a BURST (see BURST_GAP_SECONDS) is bounded by
+    whatever comes after the burst's LAST member, not by its own immediate
+    next neighbour -- so a reply sent any time after the whole burst answers
+    every message in it, not just the latest.
 
     Shared by oldest_open_question_with_age() (adds `exclude`/`max_age_seconds`
     filtering on top) and ledger-live-drain.py's first-run seed (card fbeea522
@@ -494,7 +521,8 @@ def open_question_rows(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
         for idx, row in enumerate(ordered):
             chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
             arrived = _arrival_epoch(ts, created_at)
-            next_row = ordered[idx + 1] if idx + 1 < len(ordered) else None
+            burst_end = _burst_end_index(ordered, idx)
+            next_row = ordered[burst_end + 1] if burst_end + 1 < len(ordered) else None
             if next_row is not None:
                 upper_created_at, upper_rid = next_row[4], next_row[5]
                 later_out = con.execute(

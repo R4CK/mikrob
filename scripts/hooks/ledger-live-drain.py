@@ -147,11 +147,14 @@ def main():
     # FIRST-RUN SEED, real invocations only (precheck stays a pure read, same
     # contract as before): nothing printed here either way, so it costs
     # nothing to skip on a precheck tick -- the age cap below already filters
-    # the same old rows out of precheck's own answer.
-    if not precheck:
-        _seed_first_run(path, agent_id, now)
-
+    # the same old rows out of precheck's own answer. Inside the SAME try as
+    # the lookup below (card fbeea522 Cybersec GO 40961 L-4): an unreadable
+    # ledger must exit 0 silently here too, not crash with a traceback --
+    # the module docstring's "ANY error -> exit 0, silent" contract covers
+    # this call exactly like every other ledger access in this file.
     try:
+        if not precheck:
+            _seed_first_run(path, agent_id, now)
         oq = ledger_lib.oldest_open_question_with_age(
             agent_id, exclude=_surfaced_ids(path),
             max_age_seconds=AGE_CAP_SECONDS, now=now,
