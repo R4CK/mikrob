@@ -4993,6 +4993,19 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
     const f = { atCmd: true, wrapped: null, wraps: 0, assigned: false, redirected: false, timeKw: false, valueNext: false, operandNext: false, afterFunction: false, dbl: false, afterFor: false, eval: false, shell: null, hereString: false, hereSubst: false, cmdHeredocs: [], target: false, paren: 0, word: null, reader: false, heredocs: [] }
     let ended = false
     const word = () => (f.word ??= newWord())
+    // Card 29206a91 (CONTROL regression, card 84e31b40 F-8's own CONTROL "...and when the
+    // substitution is one branch of an alternation"): this engine had no case/in/esac tracking at
+    // all, so a case PATTERN's `|` (alternation) was read as an ordinary pipe. That called
+    // separate(), which resets atCmd to true -- so the word right after the `|`, here a
+    // substitution (`$(echo x)`), looked like the FIRST WORD of a brand-new command, and a
+    // substitution in that position is exactly what this function exists to deny ('dynamic-command').
+    // But a case pattern's own substitution is never invoked as a command name -- its output is only
+    // glob-matched against the case WORD -- so it must not trip this check. (The substitution's own
+    // CONTENT is still scanned: enterCode() pushes it into `bodies` for recursion regardless of word
+    // context, unaffected by anything here.) One frame per open `case`, innermost last; `state` is
+    // 'word' (reading `case WORD`), 'pattern' (reading a pattern, including a `|`-joined alternation)
+    // or 'body' (an arm body -- an ordinary command context again).
+    const caseStack = []
 
     // a word is complete: decide what it was
     const finish = () => {
@@ -5087,6 +5100,12 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       // || or && ends it
       f.dbl = base === '[[' && w.raw === '[[' && !f.assigned && !f.redirected && (wraps === 0 || (wraps === 1 && f.timeKw))
       f.afterFor = base === 'for' // `for ((` opens an arithmetic loop head
+      // Card 29206a91 (F-8 parity): `case` opens a frame (the `WORD` part comes first, before `in`);
+      // `esac` closes the innermost one. Gated the same way every other keyword here is -- only
+      // when this word is actually read as a command NAME (f.atCmd was true coming in), so `case`
+      // used as a plain argument (`: case in x`, card 84e31b40 K13's own point) never pushes.
+      if (base === 'case') caseStack.push({ state: 'word' })
+      else if (base === 'esac' && caseStack.length) caseStack.pop()
       f.eval = base === 'eval' || base === 'trap' // eval parses ALL its words again; so does the action word of trap, when the signal fires
       f.shell = SHELL_NAMES.has(base) ? { c: false, opts: true, optValue: 0, code: false, skip: 0, modelled: DYN_MODELLED_SHELLS.has(base) } : null
     }
@@ -5095,6 +5114,15 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
     // words from the -c bundle up to and including the code word (the first one that is no option) denies; the
     // positional arguments after it are not parsed again.
     const argumentWord = (w) => {
+      // Card 29206a91 (F-8 parity): the word right after `case WORD` is `in`, which starts the
+      // pattern; every word from there to the pattern's own terminating `)` (handled below, at the
+      // `)` branch) is glob-match DATA -- including one built from a substitution -- never a command
+      // to run and never re-parsed by eval/a shell's -c, so it must not reach either check below.
+      const ct = caseStack[caseStack.length - 1]
+      if (ct) {
+        if (ct.state === 'word' && w.plain === 'in') { ct.state = 'pattern'; return }
+        if (ct.state === 'pattern') return
+      }
       if (f.eval && w.subst) found = true
       const sh = f.shell
       if (!sh) return
@@ -5262,6 +5290,21 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
         f.target = !dup
         continue
       }
+      // Card 29206a91 (F-8 parity): a case PATTERN's `|` joins alternatives -- it is not a pipe, and
+      // must not call separate() (that resets atCmd, making the NEXT alternative look like a brand
+      // new command). Treat it as ordinary word text instead; the word it is part of is pattern data
+      // either way (argumentWord returns early for it above), so appending is simplicity, not a
+      // narrowing.
+      {
+        const ct = caseStack[caseStack.length - 1]
+        if (c === '|' && ct && ct.state === 'pattern') {
+          const w = word()
+          w.raw += c
+          w.plain += c
+          i++
+          continue
+        }
+      }
       if (f.dbl && (c === '&' || c === '|')) {
         finish() // a glued `]]&&` ends the conditional here: then it is a separator, handled below
         if (f.dbl) {
@@ -5270,8 +5313,13 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
         }
       }
       if (c === ';' || c === '&' || c === '|') {
+        const sepChar = c
         separate()
         while (i < s.length && ';&|'.includes(s[i])) i++
+        // `;;`/`;&`/`;;&` end a case ARM, so what follows is a pattern again (card 84e31b40's own
+        // heredoc-owner walker does the same at its own `;` handling).
+        const ct = caseStack[caseStack.length - 1]
+        if (sepChar === ';' && ct && ct.state === 'body') ct.state = 'pattern'
         continue
       }
       if (f.dbl && c === '(') { finish(); f.paren++; i++; continue }
@@ -5293,7 +5341,18 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
         continue
       }
       if (c === '(') { separate(); f.paren++; i++; continue }
-      if (c === ')') { separate(); if (f.paren > 0) f.paren--; i++; continue }
+      if (c === ')') {
+        separate()
+        if (f.paren > 0) f.paren--
+        // Card 29206a91 (F-8 parity): the `)` that ENDS a pattern separates the pattern from the arm
+        // body, which is a fresh command context (the generic separate() above already resets atCmd
+        // for it) -- so the state must move on, or a real pipe inside the arm body would be read as
+        // more pattern data and silently skip the dynamic-command check above.
+        const ct = caseStack[caseStack.length - 1]
+        if (ct && ct.state === 'pattern') ct.state = 'body'
+        i++
+        continue
+      }
       const w = word()
       w.raw += c
       w.plain += c
