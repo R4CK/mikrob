@@ -38648,3 +38648,36 @@ implementálta.
 
 **Hivatkozás:** kártya 29206a91; kártya 4f32f1f9 (a "harmadik út" eredeti leírása,
 `src/__tests__/governance-gates.test.ts` utolsó blokkja); inter-agent üzenetek 27037/27038.
+
+## 2026-12-01 -- Kártya 29206a91: case-pattern alternation fix + syntax-error KNOWN GAP, a 2 port
+regresszió lezárva (MikroB üzenet 27066)
+
+**Döntés:** a `substitutionInCommandPosition()` (self-pace-gate.mjs) belső `scanCode(i, close)`
+függvénye nem ismerte a `case`/`in`/`esac` mintaállapotot, ezért egy `case x in a|b) ...` alakban a
+minta-alternáló `|` karaktert pipe-ként olvasta -- ez a 84e31b40 F-8 CONTROL regressziója volt. A
+javítás: `case`/`in`/`esac` mintaállapot-követés + egy `|`-elnyomó blokk, hogy a minta-szavakban álló
+`|` adat maradjon, amíg a `)` le nem zárja a mintát. Pinnelve a meglévő CONTROL plusz egy új MUTANT
+PIN teszttel (`self-pace-nested-command-context.test.ts`): `case x in a|b) echo hi | $(echo
+crontab -r) ;; esac` az arm body-n belüli VALÓDI pipe+dinamikus-parancs miatt továbbra is DENY.
+Mutáció-ellenőrzött: a javítás visszavétele kizárólag ezt az egy tesztet buktatja.
+
+A másik port-regresszió (ec20dd23 r3 CONTROL, 3 nem-futtatható `bash -c` szintaxis-hiba alak) NEM
+javítás, hanem NÉVEN NEVEZETT ISMERT RÉS, MikroB explicit iránya szerint (üzenet 27066): egy olyan
+programot megtagadni, amit a bash maga sem tudna elemezni, semmit nem ér (semmi nem futna le
+amúgy), és egy szintaxis-ellenőrzés a gate-ben új parser-felületet nyitna. A
+`self-pace-wrapper-and-keyword-positions.test.ts` érintett tesztje átnevezve ("KNOWN GAP,
+fail-closed on a syntax error, accepted, 29206a91: the lookahead claim holds, the gate denies
+anyway"), 3 állítás `.toBe(false)`-ról `.toBe(true)`-ra fordítva.
+
+**Ellenőrzés:** teljes szemafor-futás (fleet-test.sh, card 29206a91 branch), 5 failed | 1516
+passed | 3 skipped (1524) teszt-fájl, 5 failed | 54727 passed | 161 skipped (54893) teszt. Mindkét
+upstream új teszt-fájl zöld. A fennmaradó 5 bukásból 1 (self-pace-gate-oversize-failclosed.test.ts)
+ISMERT RESIDUAL (MikroB-nak jelezve, nem ezen a kártyán javítva), 4 (hook-guards-are-code-wired,
+hook-registration-completeness, outgoing-copy-gate-role-wiring, shebang-files-executable) pedig
+mért, nem feltételezett módon megosztott-fa torlódási flake: izoláltan lefuttatva mind a develop-on
+(1433054f7), mind ezen a kártya-ágon (saját sha-n) 4/4 fájl, 65/65 teszt PASS.
+
+**Ki döntött:** MikroB (inter-agent üzenet 27066). Backend implementálta.
+
+**Hivatkozás:** kártya 29206a91; inter-agent üzenet 27066; `self-pace-gate.mjs`,
+`self-pace-nested-command-context.test.ts`, `self-pace-wrapper-and-keyword-positions.test.ts`.
