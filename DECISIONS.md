@@ -39800,6 +39800,102 @@ ki nem terjed rájuk.
 **Hivatkozás:** kártya dd7c7488; komment 41038 (előző REVIEW), 41043/41046 (CYBERSEC NO-GO, F-6),
 41044 (gate-bounce), 41047 (QA PASS), 41049 (MikroB döntés), 41050 (CYBERED NO-GO, N-1).
 
+## 2026-12-01 -- Kártya e19fd078: GPU-driver setup selftest -- 21 Cybersec-mutáns pinelve (eb12a5dd 3. feltétel)
+
+Cybersec GO-ja (b08446198, komment 31382) a `gpu-driver-install-setup.ps1`/`-launcher.ps1`
+kódot élesnek ítélte, de saját 22 mutánsából 21 zölden maradt a selftesten, mert a régi
+`check()` segédfüggvény csak needle-count > 0-t nézett (pl. "exit 1" 20+ helyen előfordul a
+fájlban, tehát egy KONKRÉT guard saját exit-ágának kivétele nem buktatta meg a számlálós
+ellenőrzést). A 3. álló feltétel: pinelni MINDEN guardot a saját hívási helyén, hogy mind a 22
+mutáns pirosra váltson -- aktiválás előtt kötelező, nem blokkolja magát a kódot.
+
+Végrehajtás: 21 új, horgonyzott (`grep -A2/-A3` a guard saját feltétel-sorára + a saját
+`exit 1`-je, vagy egyedi, teljes-soros string -- SOHA puszta szó-előfordulás) ellenőrzés a
+selftestbe, a meglévő B3/N2/R2b minta szerint. A LAUNCHER fájl (`gpu-driver-install-launcher.ps1`)
+idáig NULLA lefedettséget kapott ebben a selftestben -- most bekerült (M20/M21).
+
+**Mutáció-teszt (futtatva, nem levezetve), mind visszaállítva byte-azonosra utána:**
+21/21 ÚJ mutáns PIROSRA vált (M1-M21, a 22-ből a 22. -- az owner-SID divergencia-ellenőrzés --
+már Cybersec saját mérésén is PIROS volt, azt nem kellett újra pinelni). Minden mutáns a VALÓDI
+.ps1 szövegen futott (textuális mutáció, mert ezen a hoston nincs pwsh/powershell -- ugyanaz a
+korlát, amit Cybersec és RedHat is dokumentált), a bash selftesten át, egyenként visszaállítva.
+
+A kártya saját "no needle-count > 0 assertion remains for a guard" kritériumát úgy teljesítettük,
+hogy minden ÚJ ellenőrzés vagy horgonyzott blokk (`grep -A2/A3` + saját `exit 1`), vagy egy
+ELŐRE ellenőrzötten EGYEDI (grep count=1), teljes sornyi string -- nem egy újrahasznosítható
+token, amit egy másik guard is tartalmazhatna. Ezt a tényleges mutáció-futás igazolja, nem csak
+a szöveg egyedisége önmagában. A kártya előtti, történeti X1/X2/X3/F1/N2/F4 ellenőrzéseket NEM
+bántottuk (nincs benne a kártya hatókörében, és a mutáció-teszt nem talált rajtuk regressziót).
+
+**Mért számok:** `store/gpu-driver-install-setup.selftest.sh`: PASS, 88 ok/PASS sor (67 a kártya
+előtt + 21 új). Production kód (`gpu-driver-install-setup.ps1`, `-launcher.ps1`) NEM módosult --
+Cybersec GO-ja a kódra vonatkozott, csak a TESZT fedettsége volt hiányos.
+
+**Ki döntött:** cybersec (lelet + GO, komment 31382, standing condition 3); MikroB (dispatch
+e19fd078); a végrehajtás fullstack.
+**Hivatkozás:** kártya e19fd078; kártya eb12a5dd (Gate-SHA b08446198, CYBERSEC GO 31382).
+
+## 2026-12-01 -- Kártya 325c7c53: local-llm-host-guard.selftest.sh valódi modellt töltött be a nem létező --status flag miatt
+
+`store/local-llm-host-guard.selftest.sh` a `bash "$LLM" --status`-t hívta minden esetben. A
+`local-llm.sh` SOHA nem ismerte fel a `--status` kapcsolót (csak `--health`/`--list`/`--help`/
+`--model`/`--task`/...-t), így az a catch-all `*) ARGS+=("$1")` ágon landolt, és a szöveg szó
+szerint PROMPT lett egy rendes generate híváshoz. A szelftest minden ALLOW esete szándékosan
+valódi loopback OLLAMA_HOST-ot használ -- azon a gépen, ahol a valódi Ollama éppen ezen a cmen
+figyel (ez a flotta sajátgépe, az alapértelmezett eset), minden ALLOW eset valódi modell-betöltést
+és generálást indított el, nem csak egy olvasás-jellegű ellenőrzést, ahogy a fájl saját
+(mára javított) kommentje állította. Élesben mérve (Peti/MikroB üzenet 27495/27498): a GPU
+pörgésnek a Qwen3.5-9b betöltése volt az oka, egy a teszt lefutása után is futó `llama-server`
+folyamaton keresztül.
+
+**Javítás:** mind a négy `--status` hívási pont `--health`-re váltva (ezt a módot a `local-llm.sh`
+valóban ismeri). Ugyanaz az OLLAMA_HOST-kapu, ugyanazon a helyen fut (a
+`require_loopback_ollama_host` MODE-elágazás ELŐTT, feltétel nélkül fut mindkét esetben), de az
+engedélyezett ágon csak egy olcsó `GET /api/tags` fut, SOHA egy `POST /api/generate`.
+
+**Mért bizonyíték, a valódi GPU újbóli megérintése NÉLKÜL:** a javított fájlt visszaállítva
+`--status`-ra, majd mindkét variánst `bash -x`-szel egy hermetikus stub Ollama (127.0.0.1:29901,
+nincs valódi modell) ellen futtatva: a `--status` valódi `POST .../api/generate`-ig jut (a
+`"--status"` szó szerint bekerül a prompt JSON-ba), a `--health` sosem lép túl a `GET
+.../api/tags`-en. 23/23 teszteset továbbra is PASS; `ps`/`pgrep -fa llama-server` a futás előtt és
+után ugyanazt az egyetlen, a javítástól független, már korábban is futó embedding-szervert
+mutatja (PID azonos, nincs új folyamat).
+
+**Ki döntött:** Peti (észlelés, Telegram 15063), MikroB (döntés/kártya-leválasztás, üzenet
+27495/27498), backend2 (gyökér-ok + javítás).
+**Hivatkozás:** kártya 325c7c53 (leválasztva a8e6362e-ből); kártya a8e6362e.
+
+## Egress/protected-files OS-lock self-check: octal/decimal permission-math bug (kártya 55c40908)
+
+**Probléma (mérve):** Peti futtatta az egress-lock apply-t 2026-12-01 21:09-kor (install 1707447e3-ból,
+`sudo ... apply`); elutasította `refuse: /usr/local/sbin is group- or world-writable`-lel, miközben
+`/usr/local/sbin` mérve `drwxr-xr-x root:root` (0755). Gyökér-ok: `store/egress-allowlist-os-lock.sh`
+és `store/self-pace-protected-files-os-lock.sh` `require_installed_self()`-je a `stat -c '%a'` OKTÁLIS
+STRING-jét (`dir_mode`) `8#$dir_mode`-dal DECIMÁLIS egésszé konvertálta, majd ezen a decimális értéken
+futtatott `/10 % 10` decimális-számjegy-kivonást -- ami csak a decimális ALAKRA igaz, nem az eredeti
+oktális számjegyekre. Mode 755 -> `8#755` = 493 (decimális) -> `(493/10)%10=9`, `493%10=3` -> mindkettő
+nemnulla -> MINDEN 0755 root-owned könyvtár elutasítva, az apply sosem futhatott le.
+
+**Javítás:** a bitek kinyerése a decimális értéken bit-operátorokkal (`>>`/`&`), nem decimális
+osztással/maradékkal: `gw=$(( (8#$dir_mode >> 3) & 2 ))`, `ow=$(( 8#$dir_mode & 2 ))`. A két
+számítás egy új, névvel ellátott `_dir_write_bits()` függvénybe lett kiemelve mindkét scriptben
+(`egress-allowlist-os-lock.sh`, `self-pace-protected-files-os-lock.sh`), amit a `require_installed_self()`
+hív -- ez tette lehetővé, hogy a selftest a VALÓDI függvényt hajtsa, ne egy újraírt másolatát.
+
+**Seprés (a kártya kéri):** a fd-helper (`egress-allowlist-os-lock-fd.py`) Python-oldalon `int(mode_s, 8)`
++ `stat.S_IMODE`-ot használ -- nincs decimális/oktális keverés, nem érintett (`command grep -rn
+"8#\$.*mode"` csak a két bash-scriptben adott találatot).
+
+**Ellenőrzés:** mindkét selftest-fájlban (`egress-allowlist-os-lock.selftest.sh`,
+`self-pace-protected-files-os-lock.selftest.sh`) új táblázat-teszt hívja a kimentett
+`_dir_write_bits`-et 755/750/700 (elvárt: nem jelzett írható) és 775/757/777 (elvárt: jelzett írható)
+módokra. Mutáció: a régi aritmetikát (`/10 % 10`) visszaállítva mindkét selftest PIROS lett pontosan
+ezen az új 6 esetből 4-en (755 hamisan írhatónak jelezve, 775/757/777 nem konzisztensen jelezve
+írhatónak) -- a javítást visszaállítva mindkét selftest ZÖLD (egress: PASS=39 FAIL=0, protected-files:
+PASS=40 FAIL=0).
+
+**Ki döntött:** MikroB (kártya 55c40908, URGENT); a végrehajtás backend3.
+**Hivatkozás:** kártya 55c40908 (root cause + fix-irány Peti/MikroB-től).
 ## 2026-12-01 -- Kártya 3758d895: OS-lock preflight -- owner+mode/immutable end-state predikátum + symlink/dir/hard-link + wiring pinek (dd7c7488 R-1/R-2/F-8/F-9)
 
 Alacsony prioritású follow-up a dd7c7488 F-6 köréből (cybered CYBERED GO 41111, cybersec2

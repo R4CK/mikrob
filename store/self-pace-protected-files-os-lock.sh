@@ -154,6 +154,16 @@ if [[ -f "$HELPER" ]]; then
   echo "helper sha256: $(sha256sum "$HELPER" | awk '{print $1}')"
 fi
 
+# Group/other write bits of an octal mode STRING (e.g. "755"), as printed by `stat -c '%a'`.
+# `8#$mode` converts the string to decimal first, so digit extraction must operate on that
+# decimal value with bit operators (>>/&), never with decimal /10 % 10 (that was the bug: for
+# mode 755, 8#755=493 decimal, and (493/10)%10=9 / 493%10=3 -- both nonzero, so every root-owned
+# 0755 dir was refused as "group- or world-writable"). Echoes "<gw> <ow>", each 0 or 2.
+_dir_write_bits() {
+  local dir_mode="$1"
+  echo "$(( (8#$dir_mode >> 3) & 2 )) $(( 8#$dir_mode & 2 ))"
+}
+
 require_installed_self() {
   if [[ "$SELF_DIR" != "$PROTECTED_LOCK_INSTALL_DIR" ]]; then
     echo "refuse: must run from $PROTECTED_LOCK_INSTALL_DIR (agent-unwritable), not $SELF_DIR -- see the runbook in this script's own header" >&2
@@ -167,8 +177,7 @@ require_installed_self() {
     exit 1
   fi
   dir_mode="$(stat -c '%a' "$SELF_DIR")"
-  gw=$(( (8#$dir_mode / 10) % 10 ))
-  ow=$(( 8#$dir_mode % 10 ))
+  read -r gw ow <<< "$(_dir_write_bits "$dir_mode")"
   if (( gw & 2 || ow & 2 )); then
     echo "refuse: $SELF_DIR is group- or world-writable" >&2
     exit 1
