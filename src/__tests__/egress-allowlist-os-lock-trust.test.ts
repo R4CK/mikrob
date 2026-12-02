@@ -15,13 +15,38 @@
 // closes; this file adds direct symlink/ownership pins for every caller that reads CONTENT
 // (loadRuntimeAllowlist, ownerAllowedDomains/quarantineReaderDomains, readLastHistoryEntry,
 // readHistoryEntryBytes), not just the ones that only checked trust before.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+
+// F-R3-1 / N-1 (cybersec2 GO 40765, cybered GO 40752): a real race needs a root-owned (uid 0)
+// target, which no test on this host can create, so the trusted:true branch of openTrustedFd
+// can never be driven through a real race here. The achievable pin both gates agreed on is a
+// CALL-SHAPE one: wrap node:fs's syscall-level functions so the trusted branch actually runs
+// (we control what fstatSync reports), then assert the fd openSync returns is the SAME value
+// passed to fstatSync/readFileSync, never the path string a second time. Every other test in
+// this file uses the real filesystem as before -- only these 5 functions are wrapped, and they
+// forward to the real implementation by default (vi.fn(actual.fn)), so an un-mocked call behaves
+// exactly as it always did.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    openSync: vi.fn(actual.openSync),
+    fstatSync: vi.fn(actual.fstatSync),
+    readFileSync: vi.fn(actual.readFileSync),
+    closeSync: vi.fn(actual.closeSync),
+    lstatSync: vi.fn(actual.lstatSync),
+  }
+})
+
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, appendFileSync } from 'node:fs'
+import * as fsNode from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { checkAllowlistTrust, readTrustedAllowlistFile } from '../web/egress-allowlist-trust.js'
+import { checkAllowlistTrust, readTrustedAllowlistFile, DEFAULT_EGRESS_LOCK_SWITCH_PATH } from '../web/egress-allowlist-trust.js'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { loadRuntimeAllowlist } from '../../scripts/hooks/egress-gate.mjs'
+// @ts-expect-error -- plain .mjs state module, no types
+import { __setDefaultEgressLockSwitchPathForTests } from '../../scripts/hooks/egress-lock-switch-seam-state.mjs'
 import { ownerAllowedDomains, quarantineReaderDomains } from '../web/agent-scaffold.js'
 import {
   checkEgressAllowlistBaseline,
@@ -45,11 +70,26 @@ beforeEach(() => {
   // block below) that production readers ignore it -- every OTHER test in this file passes
   // switchPath explicitly and never relies on the environment.
   restoreEnv = process.env.EGRESS_LOCK_SWITCH_PATH
+  // CYBERSEC NO-GO 40858 F-1: the global setupFile (setup/egress-lock-switch-seam.ts) points
+  // every reader's DEFAULT switchPath at a scratch seam path. This file's whole job is pinning
+  // the REAL production default's behavior (DEFAULT_EGRESS_LOCK_SWITCH_PATH /
+  // EGRESS_LOCK_SWITCH_PATH, see the two "no switchPath arg" describe blocks below) -- undo the
+  // seam for the duration of this file so "no switchPath arg" still means what it says.
+  __setDefaultEgressLockSwitchPathForTests(undefined)
 })
-afterEach(() => {
+afterEach(async () => {
   rmSync(root, { recursive: true, force: true })
   if (restoreEnv === undefined) delete process.env.EGRESS_LOCK_SWITCH_PATH
   else process.env.EGRESS_LOCK_SWITCH_PATH = restoreEnv
+  // Restore the 5 wrapped node:fs functions to forward to the REAL implementation after every
+  // test, not just the call-shape-pin describe block below -- a mock override left in place by
+  // one test must never leak into an unrelated later test in this file.
+  const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs')
+  vi.mocked(fsNode.openSync).mockImplementation(actualFs.openSync)
+  vi.mocked(fsNode.fstatSync).mockImplementation(actualFs.fstatSync)
+  vi.mocked(fsNode.readFileSync).mockImplementation(actualFs.readFileSync)
+  vi.mocked(fsNode.closeSync).mockImplementation(actualFs.closeSync)
+  vi.mocked(fsNode.lstatSync).mockImplementation(actualFs.lstatSync)
 })
 
 describe('checkAllowlistTrust (src/web/egress-allowlist-trust.ts)', () => {
@@ -111,6 +151,95 @@ describe('readTrustedAllowlistFile (round 3 item 1: open once, fstat the fd, rea
     writeFileSync(switchPath, '')
     const r = readTrustedAllowlistFile(join(store, 'egress-allowlist.json'), switchPath)
     expect(r.trusted).toBe(false)
+  })
+})
+
+// F-R3-1 / N-1 (cybersec2 GO 40765, cybered GO 40752): MikroB Fix-Direction item 1 asked for the
+// B-1 fix (open once, fstat the fd, read the same fd) to be pinned with a race test; a real race
+// needs a root-owned (uid 0) target, which no test on this host can create, so the actual
+// trusted:true branch of openTrustedFd can never be exercised here (cybersec2's own observation).
+// Both gates agreed the achievable alternative is a CALL-SHAPE pin: mock node:fs at the syscall
+// boundary (the trust module's own seam) so the trusted branch DOES run, then assert the fd
+// returned by openSync is the SAME value passed to fstatSync and to readFileSync -- never the
+// path string a second time. A reader that reverts to lstat(path)-then-readFileSync(path) (the
+// round-2 shape CYBERED's live race measured accepting an agent-swapped copy ~41% of the time)
+// fails this pin even though it can never be driven through a real race on this host.
+describe('F-R3-1 / N-1: call-shape pin -- open once, fstat and read the SAME fd, never re-read content by path', () => {
+  it('readTrustedAllowlistFile (switch present): fstatSync and readFileSync both receive the fd openSync returned, never the path', () => {
+    writeFileSync(switchPath, '')
+    const target = join(store, 'egress-allowlist.json')
+    const FAKE_FD = 999
+
+    const openSpy = vi.mocked(fsNode.openSync).mockReturnValue(FAKE_FD as unknown as number)
+    const fstatSpy = vi
+      .mocked(fsNode.fstatSync)
+      .mockReturnValue({ isFile: () => true, isDirectory: () => false, uid: 0 } as unknown as ReturnType<typeof fsNode.fstatSync>)
+    const closeSpy = vi.mocked(fsNode.closeSync).mockImplementation(() => {})
+    const readSpy = vi.mocked(fsNode.readFileSync).mockReturnValue('{"domains":["a.example"]}')
+    const lstatSpy = vi.mocked(fsNode.lstatSync)
+
+    const r = readTrustedAllowlistFile(target, switchPath)
+
+    expect(r).toEqual({ trusted: true, content: '{"domains":["a.example"]}' })
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy.mock.calls[0]![0]).toBe(target)
+    expect(fstatSpy).toHaveBeenCalledWith(FAKE_FD)
+    expect(readSpy).toHaveBeenCalledWith(FAKE_FD, 'utf-8')
+    // The old (round-2) shape read the CONTENT via the path string -- assert that call never
+    // happens, not merely that a fd-shaped call also happened.
+    expect(readSpy).not.toHaveBeenCalledWith(target, expect.anything())
+    expect(closeSpy).toHaveBeenCalledWith(FAKE_FD)
+    // lstatSync is only ever used by switchPresent() on the SWITCH path -- the content target
+    // itself must never be lstat'd (that was the round-2 check-then-reread-by-path shape).
+    for (const call of lstatSpy.mock.calls) expect(call[0]).not.toBe(target)
+  })
+
+  it('checkAllowlistTrust (switch present): fstatSync receives the fd openSync returned, and the fd is closed, never re-opened by path for a second check', () => {
+    writeFileSync(switchPath, '')
+    const target = join(store, 'egress-allowlist.json')
+    const FAKE_FD = 777
+
+    const openSpy = vi.mocked(fsNode.openSync).mockReturnValue(FAKE_FD as unknown as number)
+    const fstatSpy = vi
+      .mocked(fsNode.fstatSync)
+      .mockReturnValue({ isFile: () => true, isDirectory: () => false, uid: 0 } as unknown as ReturnType<typeof fsNode.fstatSync>)
+    const closeSpy = vi.mocked(fsNode.closeSync).mockImplementation(() => {})
+
+    const r = checkAllowlistTrust(target, 'file', switchPath)
+
+    expect(r).toEqual({ trusted: true })
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(fstatSpy).toHaveBeenCalledWith(FAKE_FD)
+    expect(closeSpy).toHaveBeenCalledWith(FAKE_FD)
+  })
+
+  // CYBERED NO-GO 40845 N-1 (third reader): the F-R3-1/N-1 call-shape pins above cover trust.ts's
+  // own two functions, but egress-gate.mjs's loadRuntimeAllowlist duplicates the SAME open-once/
+  // fstat-the-fd/read-the-fd discipline independently (it is a self-contained .mjs, not an
+  // importer of trust.ts -- see the header comment on openTrustedAllowlistFd there). A read-by-
+  // path regression in THAT copy was unpinned: this mirrors the same assertions against the
+  // hook's own exported entry point.
+  it('egress-gate.mjs loadRuntimeAllowlist (switch present): fstatSync and readFileSync both receive the fd openSync returned, never the path', () => {
+    writeFileSync(switchPath, '')
+    const target = join(store, 'egress-allowlist.json')
+    const FAKE_FD = 555
+
+    const openSpy = vi.mocked(fsNode.openSync).mockReturnValue(FAKE_FD as unknown as number)
+    const fstatSpy = vi
+      .mocked(fsNode.fstatSync)
+      .mockReturnValue({ isFile: () => true, isDirectory: () => false, uid: 0 } as unknown as ReturnType<typeof fsNode.fstatSync>)
+    const closeSpy = vi.mocked(fsNode.closeSync).mockImplementation(() => {})
+    const readSpy = vi.mocked(fsNode.readFileSync).mockReturnValue('{"domains":["a.example"]}')
+
+    const r = loadRuntimeAllowlist(target, switchPath)
+
+    expect(r).toEqual(expect.objectContaining({ domains: ['a.example'] }))
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy.mock.calls[0]![0]).toBe(target)
+    expect(fstatSpy).toHaveBeenCalledWith(FAKE_FD)
+    expect(readSpy).toHaveBeenCalledWith(FAKE_FD, 'utf-8')
+    expect(readSpy).not.toHaveBeenCalledWith(target, expect.anything())
+    expect(closeSpy).toHaveBeenCalledWith(FAKE_FD)
   })
 })
 
@@ -265,21 +394,37 @@ describe('readHistoryEntryBytes fails closed under the switch (CYBERED NO-GO 407
 // with their DEFAULT switchPath, exactly as the real CLI/hook/server call sites do), closing the
 // exact bypass CYBERED measured: pointing the env var at a path that does not exist used to make
 // every reader believe the lock was never applied.
+//
+// F-R3-2 (cybersec2 GO 40765): the three tests below used to ASSUME the real default switch
+// (/etc/marveen/egress-lock-enabled) is absent on this host and hardcode the switch-absent
+// expectation. Once Peti's real apply creates that file, every worktree's run of these tests
+// would go red for a reason that has nothing to do with a regression -- the env var would still
+// be correctly ignored, only the ASSUMED expected value would be wrong. Each test below now
+// checks the REAL default switch's actual presence at run time and asserts the shape that
+// matches it (DEFAULT_EGRESS_LOCK_SWITCH_PATH is the fixed module's own exported constant, so
+// this can never drift from what production actually reads), so the test is decoupled from the
+// host switch rather than merely masking it.
 describe('EGRESS_LOCK_SWITCH_PATH environment variable has NO EFFECT on production call paths (CYBERED NO-GO 40728 B-2)', () => {
+  const realDefaultSwitchPresent = fsNode.existsSync(DEFAULT_EGRESS_LOCK_SWITCH_PATH)
+
   it('loadRuntimeAllowlist(path) with no switchPath arg ignores the env var entirely', () => {
     process.env.EGRESS_LOCK_SWITCH_PATH = switchPath // a path that does not exist
     const path = join(store, 'egress-allowlist.json')
     // With the env var pointing at a non-existent path, the OLD (round-2) code would have
-    // concluded "switch absent -> lock not applied" and returned the real domains even though
-    // this test's intent is "the lock IS conceptually active". The fixed version never consults
-    // the env var at all, so this call behaves EXACTLY as if the var were unset: it reads the
-    // DEFAULT (real, non-existent-in-this-sandbox) switch path, finds it absent, and returns the
-    // real content -- proving the env var played no role in that outcome, only the hardcoded
-    // default did.
+    // concluded "switch absent -> lock not applied" and returned the real domains regardless of
+    // the real default's actual state. The fixed version never consults the env var at all, so
+    // this call behaves EXACTLY as if the var were unset either way.
     const withEnv = loadRuntimeAllowlist(path)
     delete process.env.EGRESS_LOCK_SWITCH_PATH
     const withoutEnv = loadRuntimeAllowlist(path)
     expect(withEnv).toEqual(withoutEnv)
+    // This fixture's store is agent-owned, never root -- once the real default switch exists,
+    // the production call path fails closed on it; while absent, it reads the real content.
+    if (realDefaultSwitchPresent) {
+      expect(withEnv).toEqual({ domains: [], prefixes: [], quarantineDomains: [], quarantinePosture: 'allowlist' })
+    } else {
+      expect(withEnv).toEqual(expect.objectContaining({ domains: ['a.example'] }))
+    }
   })
 
   it('ownerAllowedDomains(storeDir) with no switchPath arg ignores the env var entirely', () => {
@@ -288,7 +433,7 @@ describe('EGRESS_LOCK_SWITCH_PATH environment variable has NO EFFECT on producti
     delete process.env.EGRESS_LOCK_SWITCH_PATH
     const withoutEnv = ownerAllowedDomains(store)
     expect(withEnv).toEqual(withoutEnv)
-    expect(withEnv).toEqual(['a.example']) // the real content, proving env had zero effect
+    expect(withEnv).toEqual(realDefaultSwitchPresent ? [] : ['a.example'])
   })
 
   it('checkEgressAllowlistBaseline(storeDir, notify) with no switchPath arg ignores the env var entirely', () => {
@@ -296,12 +441,61 @@ describe('EGRESS_LOCK_SWITCH_PATH environment variable has NO EFFECT on producti
     const reportsWithEnv: string[] = []
     const withEnv = checkEgressAllowlistBaseline(store, (r) => reportsWithEnv.push(r))
     delete process.env.EGRESS_LOCK_SWITCH_PATH
-    expect(withEnv.recorded).toBe(true)
-    // With the env var pointing at this test's own non-existent switch path, the OLD (round-2)
-    // code would have concluded the lock is active and -- finding the fresh history dir empty --
-    // reported a BOOT-TIME corruption. The fixed version never looks at the env var, consults
-    // only the real (absent, in this sandbox) default switch path, and takes the ordinary
-    // switch-absent path instead: never a "FAILED THE OS-LOCK TRUST CHECK" report.
-    for (const r of reportsWithEnv) expect(r).not.toMatch(/FAILED THE OS-LOCK TRUST CHECK/)
+    if (realDefaultSwitchPresent) {
+      // Fail-closed is the CORRECT behaviour once the real lock is active -- asserting it here
+      // (rather than assuming absence) is what keeps this test from going red for the wrong
+      // reason after Peti's apply.
+      expect(withEnv.recorded).toBe(false)
+      expect(reportsWithEnv.some((r) => /FAILED THE OS-LOCK TRUST CHECK/.test(r))).toBe(true)
+    } else {
+      expect(withEnv.recorded).toBe(true)
+      for (const r of reportsWithEnv) expect(r).not.toMatch(/FAILED THE OS-LOCK TRUST CHECK/)
+    }
+  })
+})
+
+// CYBERED NO-GO 40845 N-2: the three tests above only set the env var to a path that DOES NOT
+// EXIST -- a mutant that reads the env var first (instead of the hardcoded constant) still
+// passes them whenever the env value happens to resolve to "absent", which is exactly the
+// opposite-direction case that was never probed. This block sets the env var to a path that IS
+// present and readable (a fixture file of this test's own making, never the real default switch)
+// and proves the result is IDENTICAL to the env var being unset -- a mutant like
+// `switchPath = process.env.EGRESS_LOCK_SWITCH_PATH ?? DEFAULT_EGRESS_LOCK_SWITCH_PATH` would see
+// this present file as "switch present" and fail closed, diverging from the unset-env result
+// whenever the real default switch is itself absent (true on every host this suite has run on so
+// far -- checked directly: /etc/marveen/egress-lock-enabled does not exist).
+describe('EGRESS_LOCK_SWITCH_PATH environment variable has NO EFFECT even when it points at a PRESENT, READABLE file (CYBERED NO-GO 40845 N-2)', () => {
+  let envPresentFile: string
+
+  beforeEach(() => {
+    envPresentFile = join(root, 'env-present-switch-decoy')
+    writeFileSync(envPresentFile, '')
+  })
+
+  it('egress-gate.mjs loadRuntimeAllowlist(path) with no switchPath arg: env pointing at a real file changes nothing', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = envPresentFile
+    const path = join(store, 'egress-allowlist.json')
+    const withEnv = loadRuntimeAllowlist(path)
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    const withoutEnv = loadRuntimeAllowlist(path)
+    expect(withEnv).toEqual(withoutEnv)
+  })
+
+  it('checkAllowlistTrust(path, kind) with no switchPath arg: env pointing at a real file changes nothing', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = envPresentFile
+    const path = join(store, 'egress-allowlist.json')
+    const withEnv = checkAllowlistTrust(path, 'file')
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    const withoutEnv = checkAllowlistTrust(path, 'file')
+    expect(withEnv).toEqual(withoutEnv)
+  })
+
+  it('readTrustedAllowlistFile(path) with no switchPath arg: env pointing at a real file changes nothing', () => {
+    process.env.EGRESS_LOCK_SWITCH_PATH = envPresentFile
+    const path = join(store, 'egress-allowlist.json')
+    const withEnv = readTrustedAllowlistFile(path)
+    delete process.env.EGRESS_LOCK_SWITCH_PATH
+    const withoutEnv = readTrustedAllowlistFile(path)
+    expect(withEnv).toEqual(withoutEnv)
   })
 })
