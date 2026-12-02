@@ -39800,6 +39800,71 @@ ki nem terjed rájuk.
 **Hivatkozás:** kártya dd7c7488; komment 41038 (előző REVIEW), 41043/41046 (CYBERSEC NO-GO, F-6),
 41044 (gate-bounce), 41047 (QA PASS), 41049 (MikroB döntés), 41050 (CYBERED NO-GO, N-1).
 
+## 2026-12-01 -- Kártya e19fd078: GPU-driver setup selftest -- 21 Cybersec-mutáns pinelve (eb12a5dd 3. feltétel)
+
+Cybersec GO-ja (b08446198, komment 31382) a `gpu-driver-install-setup.ps1`/`-launcher.ps1`
+kódot élesnek ítélte, de saját 22 mutánsából 21 zölden maradt a selftesten, mert a régi
+`check()` segédfüggvény csak needle-count > 0-t nézett (pl. "exit 1" 20+ helyen előfordul a
+fájlban, tehát egy KONKRÉT guard saját exit-ágának kivétele nem buktatta meg a számlálós
+ellenőrzést). A 3. álló feltétel: pinelni MINDEN guardot a saját hívási helyén, hogy mind a 22
+mutáns pirosra váltson -- aktiválás előtt kötelező, nem blokkolja magát a kódot.
+
+Végrehajtás: 21 új, horgonyzott (`grep -A2/-A3` a guard saját feltétel-sorára + a saját
+`exit 1`-je, vagy egyedi, teljes-soros string -- SOHA puszta szó-előfordulás) ellenőrzés a
+selftestbe, a meglévő B3/N2/R2b minta szerint. A LAUNCHER fájl (`gpu-driver-install-launcher.ps1`)
+idáig NULLA lefedettséget kapott ebben a selftestben -- most bekerült (M20/M21).
+
+**Mutáció-teszt (futtatva, nem levezetve), mind visszaállítva byte-azonosra utána:**
+21/21 ÚJ mutáns PIROSRA vált (M1-M21, a 22-ből a 22. -- az owner-SID divergencia-ellenőrzés --
+már Cybersec saját mérésén is PIROS volt, azt nem kellett újra pinelni). Minden mutáns a VALÓDI
+.ps1 szövegen futott (textuális mutáció, mert ezen a hoston nincs pwsh/powershell -- ugyanaz a
+korlát, amit Cybersec és RedHat is dokumentált), a bash selftesten át, egyenként visszaállítva.
+
+A kártya saját "no needle-count > 0 assertion remains for a guard" kritériumát úgy teljesítettük,
+hogy minden ÚJ ellenőrzés vagy horgonyzott blokk (`grep -A2/A3` + saját `exit 1`), vagy egy
+ELŐRE ellenőrzötten EGYEDI (grep count=1), teljes sornyi string -- nem egy újrahasznosítható
+token, amit egy másik guard is tartalmazhatna. Ezt a tényleges mutáció-futás igazolja, nem csak
+a szöveg egyedisége önmagában. A kártya előtti, történeti X1/X2/X3/F1/N2/F4 ellenőrzéseket NEM
+bántottuk (nincs benne a kártya hatókörében, és a mutáció-teszt nem talált rajtuk regressziót).
+
+**Mért számok:** `store/gpu-driver-install-setup.selftest.sh`: PASS, 88 ok/PASS sor (67 a kártya
+előtt + 21 új). Production kód (`gpu-driver-install-setup.ps1`, `-launcher.ps1`) NEM módosult --
+Cybersec GO-ja a kódra vonatkozott, csak a TESZT fedettsége volt hiányos.
+
+**Ki döntött:** cybersec (lelet + GO, komment 31382, standing condition 3); MikroB (dispatch
+e19fd078); a végrehajtás fullstack.
+**Hivatkozás:** kártya e19fd078; kártya eb12a5dd (Gate-SHA b08446198, CYBERSEC GO 31382).
+
+## 2026-12-01 -- Kártya 325c7c53: local-llm-host-guard.selftest.sh valódi modellt töltött be a nem létező --status flag miatt
+
+`store/local-llm-host-guard.selftest.sh` a `bash "$LLM" --status`-t hívta minden esetben. A
+`local-llm.sh` SOHA nem ismerte fel a `--status` kapcsolót (csak `--health`/`--list`/`--help`/
+`--model`/`--task`/...-t), így az a catch-all `*) ARGS+=("$1")` ágon landolt, és a szöveg szó
+szerint PROMPT lett egy rendes generate híváshoz. A szelftest minden ALLOW esete szándékosan
+valódi loopback OLLAMA_HOST-ot használ -- azon a gépen, ahol a valódi Ollama éppen ezen a cmen
+figyel (ez a flotta sajátgépe, az alapértelmezett eset), minden ALLOW eset valódi modell-betöltést
+és generálást indított el, nem csak egy olvasás-jellegű ellenőrzést, ahogy a fájl saját
+(mára javított) kommentje állította. Élesben mérve (Peti/MikroB üzenet 27495/27498): a GPU
+pörgésnek a Qwen3.5-9b betöltése volt az oka, egy a teszt lefutása után is futó `llama-server`
+folyamaton keresztül.
+
+**Javítás:** mind a négy `--status` hívási pont `--health`-re váltva (ezt a módot a `local-llm.sh`
+valóban ismeri). Ugyanaz az OLLAMA_HOST-kapu, ugyanazon a helyen fut (a
+`require_loopback_ollama_host` MODE-elágazás ELŐTT, feltétel nélkül fut mindkét esetben), de az
+engedélyezett ágon csak egy olcsó `GET /api/tags` fut, SOHA egy `POST /api/generate`.
+
+**Mért bizonyíték, a valódi GPU újbóli megérintése NÉLKÜL:** a javított fájlt visszaállítva
+`--status`-ra, majd mindkét variánst `bash -x`-szel egy hermetikus stub Ollama (127.0.0.1:29901,
+nincs valódi modell) ellen futtatva: a `--status` valódi `POST .../api/generate`-ig jut (a
+`"--status"` szó szerint bekerül a prompt JSON-ba), a `--health` sosem lép túl a `GET
+.../api/tags`-en. 23/23 teszteset továbbra is PASS; `ps`/`pgrep -fa llama-server` a futás előtt és
+után ugyanazt az egyetlen, a javítástól független, már korábban is futó embedding-szervert
+mutatja (PID azonos, nincs új folyamat).
+
+**Ki döntött:** Peti (észlelés, Telegram 15063), MikroB (döntés/kártya-leválasztás, üzenet
+27495/27498), backend2 (gyökér-ok + javítás).
+**Hivatkozás:** kártya 325c7c53 (leválasztva a8e6362e-ből); kártya a8e6362e.
+
 ## 2026-12-01 -- Kártya 0c9727f0: a tudásgráf (KG) automatikus injektálásának kivezetése
 (Peti jóváhagyás, Telegram 15014)
 
