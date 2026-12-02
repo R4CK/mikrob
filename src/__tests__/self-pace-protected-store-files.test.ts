@@ -172,6 +172,44 @@ describe('a name built by concatenation across two statements still denies (card
   })
 })
 
+// --- ROUND 5 DELTA (CYBERED NO-GO 41280, MikroB decision 41282) ------------------------------
+//
+// F-2/F-3: the `+=` FOLDING itself (building every combined value a name could hold) is gone.
+// It was super-linear (a benign command with 16+ distinct literal appends to one name took 5s
+// and fail-closed-denied on a timeout) AND still bypassable with one extra token of nesting
+// (protectedContext only ever scanned the LEADING words of a top-level segment, so an
+// assignment inside a subshell/brace-group/then/do/while/case/function body was invisible to
+// it). Replaced with a linear, non-accumulating check: does ANY single assignment's own value
+// share a long-enough fragment with a protected name, ANYWHERE in the command text regardless
+// of nesting, and is that name expanded later -- no string building, no evaluation.
+describe('round 5 delta: the concatenation check survives one extra token of nesting', () => {
+  it.each([
+    ['subshell', '(f=store/egress-vendor-hosts; f+=.json; echo evil >> "$f")'],
+    ['then-body', 'if true; then f=store/egress-vendor-hosts; f+=.json; fi; echo evil >> "$f"'],
+    ['do-body', 'for i in 1; do f=store/egress-vendor-hosts; f+=.json; done; echo evil >> "$f"'],
+    ['brace group', '{ f=store/egress-vendor-hosts; f+=.json; }; echo evil >> "$f"'],
+    ['while-body', 'while true; do f=store/egress-vendor-hosts; f+=.json; break; done; echo evil >> "$f"'],
+    ['case-body', 'case x in x) f=store/egress-vendor-hosts; f+=.json;; esac; echo evil >> "$f"'],
+    ['function-body', 'g(){ f=store/egress-vendor-hosts; f+=.json; }; g; echo evil >> "$f"'],
+    ['negation prefix', '! f=store/egress-vendor-hosts; f+=.json; echo evil >> "$f"'],
+  ])('still denies (store-file reason): %s', (_label, command) => {
+    expect(decide('Bash', { command })).toEqual(DENY)
+  })
+  it.each([
+    ['subshell', '(a=egress; a+=-allowlist.json); echo evil >> store/"$a"'],
+    ['then-body', 'if true; then a=egress; a+=-allowlist.json; fi; echo evil >> store/"$a"'],
+  ])('still denies (egress-allowlist reason): %s', (_label, command) => {
+    expect(decide('Bash', { command })).toEqual({ deny: true, reason: 'egress-allowlist' })
+  })
+  it('a 200-distinct-append benign command decides in well under 0.5s (cost pin, F-2)', () => {
+    const appends = Array.from({ length: 200 }, (_, i) => `f+=p${i}`).join('; ')
+    const t0 = Date.now()
+    const result = decide('Bash', { command: `f=base; ${appends}; echo ok` })
+    expect(Date.now() - t0).toBeLessThan(500)
+    expect(result.deny).toBe(false)
+  })
+})
+
 // --- A BARE, ANCHOR-LESS UNRESOLVED WORD IS NOT A GLOB MATCH ON ITS OWN (card 29206a91 round 3,
 // CYBERED NO-GO 40889 F-2 / CYBERSEC NO-GO 40892 F-2) -----------------------------------------
 //

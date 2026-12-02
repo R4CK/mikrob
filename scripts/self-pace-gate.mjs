@@ -1126,7 +1126,7 @@ function readOnlyMentionAllowed(seg, mentions) {
 // `NAME=part1; NAME+=part2` resolves before the literal-substring test, the same way
 // allowlistBashSegmentAllowed already resolves one for the egress allowlist.
 export function protectedStoreBashSegmentAllowed(seg, ctx) {
-  const mentions = (text) => substituteAssignments(text, ctx?.assigns).some((t) => PROTECTED_MENTION_RX.test(t))
+  const mentions = (text) => PROTECTED_MENTION_RX.test(text) || usesSuspectName(text, ctx?.storeSuspects)
   return readOnlyMentionAllowed(seg, mentions)
 }
 
@@ -1147,42 +1147,90 @@ const PROTECTED_FILE_SUFFIX_RX = /\.(?:json|history)$/i
 // An expansion this check does not resolve: it stands for any text (`*`).
 const UNRESOLVED_EXPANSION_RX = /\$\{[^}]*\}|\$\([^()]*\)|`[^`]*`|\$[A-Za-z_]\w*|\$[0-9@*#?$!-]/g
 const UNRESOLVED = '\u0003'
-const MAX_ASSIGNMENT_VARIANTS = 8
 
-// The context of one Bash command for protectedMention: the variables it assigns a
-// literal to (NAME -> every literal value it gets), the real project root and store dir
-// (from the allowlist path, so tests can pass a temp root), and the working directory
-// the hook reports (payload cwd), which literal cd segments then move.
-export function protectedContext(segs, allowlistPath = DEFAULT_ALLOWLIST_PATH, cwd = null) {
-  const assigns = new Map()
-  for (const seg of segs) {
-    const words = shellWords(seg)
-    if (!words || !words.length) continue
-    const rest = DECLARE_WORDS.has(words[0].value) ? words.slice(1).filter((w) => !/^-\w+$/.test(w.value)) : words
-    for (const w of rest) {
-      const m = ASSIGN_RX.exec(w.value)
-      const am = m ? null : APPEND_ASSIGN_RX.exec(w.value)
-      if (!m && !am) break // only the leading NAME=value / NAME+=value words of a segment assign
-      const name = (m ?? am)[1]
-      const v = w.value.slice((m ?? am)[0].length)
-      if (w.dollar || /[$`\u0000]/.test(v)) continue // not a literal: stays an unresolved expansion
-      // Card 5c44d8cf: `NAME+=literal` folds onto every value NAME already holds, so a name
-      // split across two statements (`f=store/x; f+=.json`) reconstructs `store/x.json` for the
-      // mention check below instead of the full name never appearing as one contiguous literal
-      // anywhere in the command text. Unset/never-literal NAME behaves like a plain assignment
-      // (bash treats a fresh `+=` the same as `=`).
-      const prior = assigns.get(name)
-      const values = am && prior?.length ? prior.map((b) => b + v) : [v]
-      const list = assigns.get(name) ?? []
-      for (const val of values) if (!list.includes(val)) list.push(val)
-      assigns.set(name, list)
+// Round 5 (CYBERED NO-GO 41280 F-2/F-3, MikroB decision 41282): the names of the protected
+// store objects, as plain lower-cased strings -- not a regex -- for the cheap substring-overlap
+// check below. Kept as TWO separate lists, not one combined one: a fragment match against the
+// store-file names must only make protectedStoreBashSegmentAllowed suspicious, and a match
+// against the allowlist names must only make allowlistBashSegmentAllowed suspicious -- sharing
+// one list made every suspect name deny under BOTH checks and report the wrong reason.
+const STORE_NAME_FRAGMENTS = [...PROTECTED_STORE_FILES].map((n) => n.toLowerCase())
+const ALLOWLIST_NAME_FRAGMENTS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'local-hooks']
+// Long enough that the common ".json"/".history" extension alone (shared by nearly every
+// protected name, and by countless unrelated files) never triggers a match on its own --
+// measured false positive, card 5c44d8cf round 5: "f=some; f+=-other-file.json" denied at
+// MIN_FRAGMENT_LEN=4 purely on the shared ".json" tail. Short enough that the real repros'
+// actual distinguishing fragments ("egress-vendor-hosts", "-allowlist.json", "-overrides.json",
+// ...) still match, since those are all well over this length.
+const MIN_FRAGMENT_LEN = 8
+
+// True when `value` and some name in `fragments` share a contiguous run of at least
+// MIN_FRAGMENT_LEN characters, OR one literally contains the other -- catches
+// "store/egress-vendor-hosts" (contains the whole name minus its extension) and
+// "-allowlist.json" (is itself a literal suffix of "egress-allowlist.json"), the two pieces
+// the card's own repros split a protected name across. O(len(value) * len(name)) per name, both
+// short strings, so this is a small constant per assignment -- NEVER combined with another
+// assignment's value, which is what made round 4's `+=` folding super-linear in the first
+// place. Accepted residual (documented, not fixed here): a name split into pieces each shorter
+// than MIN_FRAGMENT_LEN across many `+=` statements would not be caught by this per-assignment,
+// non-accumulating check -- the explicit cost of dropping the folding MikroB's decision asked
+// for, in exchange for O(command length) and no nesting blind spot.
+function sharesFragmentWith(value, fragments) {
+  const v = String(value).toLowerCase()
+  if (v.length < MIN_FRAGMENT_LEN) return false
+  return fragments.some((name) => {
+    if (name.includes(v) || v.includes(name)) return true
+    for (let i = 0; i + MIN_FRAGMENT_LEN <= v.length; i++) {
+      if (name.includes(v.slice(i, i + MIN_FRAGMENT_LEN))) return true
     }
+    return false
+  })
+}
+
+// Round 5: matches `NAME=value` / `NAME+=value` ANYWHERE in the command text -- not just a
+// segment's leading words -- so a nested body (a subshell, a brace group, a then/do/while/case
+// body, a function body, a negation prefix) can no longer hide its own assignment from this
+// scan the way cybered demonstrated (F-3: round 4's protectedContext only ever read the
+// leading words of each top-level segment). The value is either a simple unquoted run, or a
+// single/double-quoted literal; an expansion inside the value ($, `) is excluded from the
+// match entirely, same as before -- an unresolved RHS is not something this check can read.
+const ANY_DEPTH_ASSIGN_RX = /(?:^|[\s;&|(){}!])([A-Za-z_]\w*)\+?=(?:'([^']*)'|"([^"$`]*)"|([^\s;&|(){}'"$`]+))/g
+
+// The names this command assigns at least one literal value that shares a fragment of one of
+// `fragments` -- a plain Set, no values kept, because the only question the mention check needs
+// answered is "was this name ever handed something that LOOKS like a piece of a protected
+// name", not "what does it currently equal" (round 4's `+=` folding tried to answer that
+// question and paid for it in both false opens -- F-1/F-2b of b13ff4f8's own round 3/4 -- and
+// in cost -- this card's own F-2).
+function suspectAssignedNames(text, fragments) {
+  const suspects = new Set()
+  for (const m of text.matchAll(ANY_DEPTH_ASSIGN_RX)) {
+    const value = m[2] ?? m[3] ?? m[4]
+    if (sharesFragmentWith(value, fragments)) suspects.add(m[1])
   }
+  return suspects
+}
+
+// True when `text` expands one of `suspects` (`$NAME` or `${NAME}`).
+function usesSuspectName(text, suspects) {
+  return !!suspects?.size && [...suspects].some((n) => new RegExp(`\\$\\{?${n}\\}?(?!\\w)`).test(text))
+}
+
+// The context of one Bash command for protectedMention: which names were ever assigned a
+// literal value sharing a protected-name fragment ANYWHERE in the command -- kept as TWO
+// separate Sets, one per target family (round 5: Sets, not a resolved-value Map -- see
+// suspectAssignedNames above) -- the real project root and store dir (from the allowlist path,
+// so tests can pass a temp root), and the working directory the hook reports (payload cwd),
+// which literal cd segments then move.
+export function protectedContext(segs, allowlistPath = DEFAULT_ALLOWLIST_PATH, cwd = null) {
+  const text = segs.join('\n')
+  const storeSuspects = suspectAssignedNames(text, STORE_NAME_FRAGMENTS)
+  const allowlistSuspects = suspectAssignedNames(text, ALLOWLIST_NAME_FRAGMENTS)
   const store = dirname(allowlistPath)
   // root/store are compared as pathKey()s (real, on-disk case, every nameForms() form):
   // see realDeep and sameKey.
   const start = cwd ? resolve(String(cwd)) : null
-  return { assigns, root: pathKey(resolve(store, '..')), store: pathKey(store), cwd: start, cwds: [start] }
+  return { storeSuspects, allowlistSuspects, root: pathKey(resolve(store, '..')), store: pathKey(store), cwd: start, cwds: [start] }
 }
 
 // The working directory after one segment: a literal `cd DIR` / `pushd DIR` moves it,
@@ -1199,35 +1247,21 @@ export function cwdAfterSegment(seg, ctx) {
   ctx.cwd = target.startsWith('/') ? resolve(target) : (ctx.cwd ? resolve(ctx.cwd, target) : null)
 }
 
-function substituteAssignments(text, assigns) {
-  const used = [...(assigns?.keys() ?? [])].filter((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(text))
-  if (!used.length) return [text]
-  const most = Math.min(MAX_ASSIGNMENT_VARIANTS, Math.max(...used.map((n) => assigns.get(n).length)))
-  // the text as written stays in: a name that is ALSO assigned a non-literal keeps its
-  // unresolved reading (`*`)
-  const out = [text]
-  for (let k = 0; k < most; k++) {
-    out.push(text.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, a, b) => {
-      const list = assigns.get(a ?? b)
-      return list ? list[Math.min(k, list.length - 1)] : m
-    }))
-  }
-  return out
-}
-
 // Does this text spell a protected name? See "WHAT MENTIONS MEANS" above.
 export function protectedMention(text, ctx) {
   // $'...' and $"..." are quotes too; $HOME is the one variable the hook can resolve
   const src = String(text ?? '').replace(/\$(?=['"])/g, '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir())
-  for (const t of substituteAssignments(src, ctx?.assigns)) {
-    if (scheduleSurfaceVariants(t).some(mentionsProtectedName)) return true
-    // implicit or `+` concatenation glued, every other quote kept as a word break:
-    // ['root', 'local-hoo' 'ks'] -> root , local-hooks (scheduleSurfaceVariants'
-    // joined form also glues across the comma, and loses the boundary before the name)
-    const glued = decodeEscapes(t).replace(/(['"`])\s*(?:\+\s*)?(['"`])/g, '').replace(/[\\'"`]/g, ' ')
-    if (mentionsProtectedName(glued)) return true
-    if (protectedPatternWord(t, ctx)) return true
-  }
+  // Round 5 (card 5c44d8cf, MikroB decision 41282): a name this command ever assigned a
+  // protected-name-fragment-sharing literal to, used anywhere -- no resolution, no guessing
+  // at the value, just "this looks suspect and it's expanded here" = deny.
+  if (usesSuspectName(src, ctx?.allowlistSuspects)) return true
+  if (scheduleSurfaceVariants(src).some(mentionsProtectedName)) return true
+  // implicit or `+` concatenation glued, every other quote kept as a word break:
+  // ['root', 'local-hoo' 'ks'] -> root , local-hooks (scheduleSurfaceVariants'
+  // joined form also glues across the comma, and loses the boundary before the name)
+  const glued = decodeEscapes(src).replace(/(['"`])\s*(?:\+\s*)?(['"`])/g, '').replace(/[\\'"`]/g, ' ')
+  if (mentionsProtectedName(glued)) return true
+  if (protectedPatternWord(src, ctx)) return true
   return false
 }
 
