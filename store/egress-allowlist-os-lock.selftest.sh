@@ -275,6 +275,29 @@ fi
 
 rm -f "$WORK/hardlink-side.json"
 
+# --- N. _dir_write_bits permission-math (card 55c40908): drives the REAL function body from the
+# sandboxed script copy, not a reimplementation -- restoring the old decimal /10 % 10 arithmetic
+# turns this red. 755/750/700 must be accepted (both bits 0); 775/757/777 and any non-root/group
+# writable mode must be flagged (at least one bit nonzero). ---
+func_src="$(sed -n '/^_dir_write_bits()/,/^}/p' "$SBX_SCRIPT")"
+eval "$func_src"
+for mode in 755 750 700; do
+  read -r gw ow <<< "$(_dir_write_bits "$mode")"
+  if (( (gw & 2) == 0 && (ow & 2) == 0 )); then
+    pass "_dir_write_bits $mode: not flagged writable (gw=$gw ow=$ow)"
+  else
+    fail "_dir_write_bits $mode: expected not-writable, got gw=$gw ow=$ow"
+  fi
+done
+for mode in 775 757 777; do
+  read -r gw ow <<< "$(_dir_write_bits "$mode")"
+  if (( (gw & 2) != 0 || (ow & 2) != 0 )); then
+    pass "_dir_write_bits $mode: flagged writable (gw=$gw ow=$ow)"
+  else
+    fail "_dir_write_bits $mode: expected writable, got gw=$gw ow=$ow"
+  fi
+done
+
 echo
 echo "PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]
