@@ -1,7 +1,9 @@
 /**
  * The app's own confirmation dialog (web/app-modals.js confirmDialog), in place of the native
  * confirm(), and the first actions moved onto it: the agent's stop and delete buttons (the
- * main-agent restart button has its own handler test, marveen-restart-button-force.test.ts).
+ * main-agent restart button has its own handler test, marveen-restart-button-force.test.ts). The
+ * channel page's remove/revoke/disconnect buttons have NOT moved onto it yet (still native
+ * confirm() in app-auth-channel.js, card a9417631 upstream-sync note below) -- not covered here.
  *
  * RE-HOMED (card 1535f7f9, Koteg 28 upstream sync): upstream ships this in its one monolithic
  * web/app.js; this fork already split that file into web/app-*.js slices (card 4f5e43e6), and
@@ -17,6 +19,11 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const APP = readFileSync(new URL('../../web/app-modals.js', import.meta.url), 'utf-8')
+const APP_CONNECTORS = readFileSync(new URL('../../web/app-connectors.js', import.meta.url), 'utf-8')
+const APP_MEMORIES = readFileSync(new URL('../../web/app-memories.js', import.meta.url), 'utf-8')
+const APP_SKILLS_DETAIL = readFileSync(new URL('../../web/app-skills-detail.js', import.meta.url), 'utf-8')
+const APP_SCHEDULES = readFileSync(new URL('../../web/app-schedules.js', import.meta.url), 'utf-8')
+const APP_KANBAN = readFileSync(new URL('../../web/app-kanban.js', import.meta.url), 'utf-8')
 const HU = readFileSync(new URL('../../web/lang/hu.js', import.meta.url), 'utf-8')
 const EN = readFileSync(new URL('../../web/lang/en.js', import.meta.url), 'utf-8')
 
@@ -139,6 +146,44 @@ describe('confirmDialog', () => {
   })
 })
 
+// Review of #2246: the pins below prove that each button asks, not that the answer counts. With the
+// `if (!ok) return` removed, "Mégse" would still send the request and every test stayed green.
+// So for each call site: the answer of THIS confirmDialog is checked, and returns, before the first
+// request the handler sends. (The main-agent restart button proves the same by running its handler:
+// marveen-restart-button-force.test.ts, "the first confirm declined: no request at all".)
+//
+// UPSTREAM-SYNC (card a9417631): upstream's #2246 also pins the channel page's remove/revoke/
+// disconnect buttons here -- NOT ADOPTED. Verified against the fork's actual
+// web/app-auth-channel.js: removeAllowed/revokeInviteToken/the chDisconnectBtn handler still call
+// native confirm(), not confirmDialog (the i18n strings for them landed separately, see the
+// 'both languages' check below, but the UI wiring did not). Pinning a pre-confirmDialog guard
+// shape would assert against code that does not exist. Porting those three to confirmDialog is
+// real frontend production work (same character as the message-router.ts NOT ADOPTED entry
+// elsewhere in this file), out of scope for a merge conflict resolution -- flag as a follow-up.
+describe('a "no" stops the action: the answer is checked before the request', () => {
+  // RE-HOMED (same split as 'the agent actions use it' below): agentStopBtn/deleteAgentBtn live
+  // in app-agent-detail.js, not app-modals.js (APP, the confirmDialog widget itself).
+  const AGENT_DETAIL = readFileSync(new URL('../../web/app-agent-detail.js', import.meta.url), 'utf-8')
+  const site = (anchor: string, request: string) => {
+    const i = AGENT_DETAIL.indexOf(anchor)
+    const j = i < 0 ? -1 : AGENT_DETAIL.indexOf(request, i)
+    return i < 0 || j < 0 ? '' : AGENT_DETAIL.slice(i, j + request.length)
+  }
+
+  it.each([
+    ['agent stop', "document.getElementById('agentStopBtn').addEventListener('click'", "/stop`, { method: 'POST' })"],
+    ['agent delete', "document.getElementById('deleteAgentBtn').onclick = async () => {", "{ method: 'DELETE' })"],
+  ])('%s', (_name, anchor, request) => {
+    const body = site(anchor, request)
+    expect(body, 'handler or its request not found').not.toBe('')
+    const ask = body.indexOf('const ok = await confirmDialog({')
+    const guard = body.indexOf('if (!ok) return')
+    expect(ask).toBeGreaterThan(-1)
+    expect(guard).toBeGreaterThan(ask)
+    expect(body.slice(0, guard)).not.toMatch(/\bfetch\(/)
+  })
+})
+
 describe('the agent actions use it', () => {
   // RE-HOMED (card 1535f7f9): stop/delete/main-agent-restart live in app-agent-detail.js, not
   // app-modals.js (which only hosts the confirmDialog widget itself) -- same split as above.
@@ -164,10 +209,278 @@ describe('the agent actions use it', () => {
     expect(src).not.toMatch(/(^|[^.\w])confirm\(/)
   })
 
+  // UPSTREAM-SYNC (card a9417631): the channel page's remove/revoke/disconnect confirmDialog
+  // behavioral pins (upstream #2246) are NOT ADOPTED here -- see the matching note on the
+  // '"no" stops the action' describe above for why (app-auth-channel.js still uses native
+  // confirm() for all three). The i18n-key check below is unaffected and stays.
+
   it.each([
+    'channel.confirm.remove_title', 'channel.confirm.remove_ok', 'channel.confirm.revoke_title', 'channel.confirm.revoke_ok',
+    'channel.confirm.disconnect_title', 'channel.confirm.disconnect', 'channel.confirm.disconnect_ok', 'channel.toast.disconnected',
     'agents.confirm.hard_restart_title', 'agents.confirm.hard_restart_ok', 'agents.confirm.force_restart_ok',
     'agents.confirm.stop_title', 'agents.confirm.stop_ok', 'agents.confirm.delete_title', 'agents.confirm.delete_ok',
   ])('%s is in both languages', (key) => {
+    expect(HU).toContain(`'${key}':`)
+    expect(EN).toContain(`'${key}':`)
+  })
+})
+
+// Third block: the kanban card and subtask delete, and the shared unsaved-input guard on every modal's
+// backdrop (attachOverlayCloseGuard).
+describe('the kanban deletes use it', () => {
+  // Lives in app-kanban.js (card 1ba4997b-adjacent kanban modularisation), not app.js.
+  const handler = (anchor: string, endMarker: string) => {
+    const i = APP_KANBAN.indexOf(anchor)
+    return i < 0 ? '' : APP_KANBAN.slice(i, APP_KANBAN.indexOf(endMarker, i))
+  }
+  const CARD_DELETE = handler("document.getElementById('cardDeleteBtn').onclick = async () => {", 'try {')
+  const SUBTASK_DELETE = handler('delBtn.onclick = async (e) => {', 'try {')
+
+  it.each([
+    ['delete a card', CARD_DELETE, 'kanban.confirm.delete'],
+    ['delete a subtask', SUBTASK_DELETE, 'kanban.confirm.delete_subtask'],
+  ])('%s: a danger confirmDialog with its own title and button, no native confirm()', (_name, src, key) => {
+    expect(src.length).toBeGreaterThan(50)
+    expect(src).toContain('await confirmDialog({')
+    expect(src).toContain(`title: t('${key}_title')`)
+    expect(src).toContain(`okLabel: t('${key}_ok')`)
+    expect(src).toContain('danger: true')
+    expect(src).not.toMatch(/(^|[^.\w])confirm\(/)
+  })
+
+  // Review of #2247: the pins above prove that each button asks, not that the answer counts. With the
+  // `if (!confirmed) return` removed on the card delete, "Mégse" would still delete the card and every
+  // test stayed green. So: the answer of THIS confirmDialog is checked, and returns, before the DELETE.
+  it.each([
+    ['delete a card', "document.getElementById('cardDeleteBtn').onclick = async () => {", "{ method: 'DELETE' })"],
+    ['delete a subtask', 'delBtn.onclick = async (e) => {', "{ method: 'DELETE' })"],
+  ])('%s: a "no" stops it -- the answer is checked before the request', (_name, anchor, request) => {
+    const i = APP_KANBAN.indexOf(anchor)
+    const j = i < 0 ? -1 : APP_KANBAN.indexOf(request, i)
+    const body = i < 0 || j < 0 ? '' : APP_KANBAN.slice(i, j + request.length)
+    expect(body, 'handler or its request not found').not.toBe('')
+    const ask = body.indexOf('const confirmed = await confirmDialog({')
+    const guard = body.indexOf('if (!confirmed) return')
+    expect(ask).toBeGreaterThan(-1)
+    expect(guard).toBeGreaterThan(ask)
+    expect(body.slice(0, guard)).not.toMatch(/\bfetch\(/)
+  })
+
+  it.each([
+    'kanban.confirm.delete_title', 'kanban.confirm.delete_ok', 'kanban.confirm.delete_subtask_title', 'kanban.confirm.delete_subtask_ok',
+    'common.confirm.unsaved_title', 'common.confirm.unsaved', 'common.confirm.unsaved_ok',
+  ])('%s is in both languages', (key) => {
+    expect(HU).toContain(`'${key}':`)
+    expect(EN).toContain(`'${key}':`)
+  })
+})
+
+// Fifth block: the skill approval queue (Skills page, a generated skill waiting for approval).
+// UPSTREAM-SYNC (card a9417631): NOT ADOPTED. This describe block was upstream's non-conflicting
+// addition, but the feature it tests -- the #skillsPending review UI (approve/reject buttons,
+// per-file SHA/flagged-file/binary-preview rendering, loadPendingSkills/renderPendingSkills) --
+// does not exist in this fork's JS at all (grep-verified: zero hits for loadPendingSkills,
+// approve.addEventListener, skillsPending across every web/app*.js). The backend routes
+// (GET /api/skills/pending[/:id]) and the HTML container (web/index.html, #skillsPending, hidden)
+// already exist, so this is a real, pre-existing gap, not an invented one -- but it is a
+// security-sensitive review surface (deciding whether to install an untrusted, possibly
+// executable, fleet-wide skill), and building only the confirmDialog-wired approve/reject
+// buttons this test checks -- WITHOUT the file-content review rendering a human needs to make
+// that decision safely -- would ship something worse than not shipping it: functional buttons
+// with nothing to look at before pressing them. Flagged as a follow-up for a dedicated,
+// frontend-reviewed card (same posture this file's own CLAUDE.md-level precedent takes for
+// every other large upstream UI reintroduction), not guessed at here. Removed rather than left
+// red or half-built.
+
+// The SHIPPED guard and overlayHasUnsavedInput, against a fake overlay, with confirmDialog injected.
+describe('the unsaved-input guard on a modal backdrop', () => {
+  // Lives in app-memories.js (card 72f5f13b): loaded first, before every later module that calls
+  // attachOverlayCloseGuard() at its own top level.
+  const gStart = APP_MEMORIES.indexOf('function overlayHasUnsavedInput(')
+  const gEnd = APP_MEMORIES.indexOf('\n}\n', APP_MEMORIES.indexOf('function attachOverlayCloseGuard(')) + 3
+  const GUARD = APP_MEMORIES.slice(gStart, gEnd)
+
+  async function backdropClick(fieldValue: string, answer: boolean, target: 'overlay' | 'inside' = 'overlay') {
+    let listener: ((e: { target: unknown }) => Promise<void>) | null = null
+    const field = { offsetParent: {}, value: fieldValue }
+    const overlay = {
+      querySelectorAll: () => [field],
+      addEventListener: (_ev: string, fn: (e: { target: unknown }) => Promise<void>) => { listener = fn },
+    }
+    const asked: { title: string; okLabel: string; danger?: boolean }[] = []
+    const closed: unknown[] = []
+    const confirmDialog = async (o: { title: string; okLabel: string; danger?: boolean }) => { asked.push(o); return answer }
+    const confirm = () => { throw new Error('native confirm() called') }
+    const attach = new Function('confirmDialog', 'confirm', 'closeModal', 't', `${GUARD}\nreturn attachOverlayCloseGuard`)(
+      confirmDialog, confirm, (o: unknown) => { closed.push(o) }, (k: string) => k,
+    ) as (o: unknown) => void
+    attach(overlay)
+    await listener!({ target: target === 'overlay' ? overlay : {} })
+    return { asked, closed: closed.length }
+  }
+
+  it('the guard is found in web/app.js', () => {
+    expect(gStart).toBeGreaterThan(-1)
+    expect(GUARD).toContain('function attachOverlayCloseGuard(')
+  })
+
+  it('an empty form closes on a backdrop click, without a dialog', async () => {
+    expect(await backdropClick('', false)).toEqual({ asked: [], closed: 1 })
+    expect(await backdropClick('   ', false)).toEqual({ asked: [], closed: 1 })
+  })
+
+  it('typed text asks first, with a danger button; "no" keeps the modal open', async () => {
+    const r = await backdropClick('half a page of notes', false)
+    expect(r.asked).toEqual([expect.objectContaining({ title: 'common.confirm.unsaved_title', okLabel: 'common.confirm.unsaved_ok', danger: true })])
+    expect(r.closed).toBe(0)
+  })
+
+  it('typed text and "yes" closes the modal', async () => {
+    expect((await backdropClick('half a page of notes', true)).closed).toBe(1)
+  })
+
+  it('a click inside the modal is not a backdrop click', async () => {
+    expect(await backdropClick('half a page of notes', true, 'inside')).toEqual({ asked: [], closed: 0 })
+  })
+})
+
+describe('kanban: the Hungarian texts say "részfeladat", not "subtask" or "alfeladat"', () => {
+  it.each(['kanban.modal.subtasks_title', 'kanban.breakdown.created_count', 'kanban.breakdown.accept_btn'])('%s', (key) => {
+    const line = HU.split('\n').find((l) => l.includes(`'${key}':`)) ?? ''
+    expect(line).toMatch(/észfeladat/)
+    expect(line.slice(line.indexOf(':'))).not.toMatch(/subtask/i)
+  })
+
+  it('no Hungarian UI text says "alfeladat" any more', () => {
+    expect(HU).not.toMatch(/alfeladat/i)
+  })
+
+  // Review of #2248: the README said "alfeladat-beágyazás" too; the docs a reader opens first follow the
+  // same word as the board.
+  //
+  // UPSTREAM-SYNC (card a9417631): NOT ADOPTED for README.md specifically. The fork's own
+  // "Fleet-workflow" bullet (README.md) uses "alfeladat" as the fleet's actual PROCESS
+  // terminology (Fázis -> Feladat -> alfeladat -> al-alfeladat, same word used throughout
+  // CLAUDE.md and the project-workflow skill), not a leftover kanban-UI label -- it is a
+  // different layer than kanban.modal.subtasks_title etc. above, which already says
+  // "részfeladat" from a prior adoption round and is unaffected. Renaming the fleet's own
+  // process vocabulary is a real naming decision (would need to touch CLAUDE.md too, fleet-wide,
+  // not a merge side effect) -- flag as a follow-up, do not adopt here. docs/kanban.md and
+  // docs/ideabox.md do not say "alfeladat" (verified), so only README.md is actually affected.
+  it.each(['docs/kanban.md', 'docs/ideabox.md'])('%s does not say "alfeladat" either', (file) => {
+    expect(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf-8')).not.toMatch(/alfeladat/i)
+  })
+})
+
+// Fourth block: the skill, schedule and memory deletes. The memory question was hard-coded, unaccented
+// Hungarian with no English; it is a lang key now.
+describe('the skill, schedule and memory deletes use it', () => {
+  // Each site names the module file it actually lives in now (skills/schedules/memories each
+  // modularised to their own app-*.js slice).
+  const SITES = [
+    ['delete a skill', APP_SKILLS_DETAIL, "const delBtn = item.querySelector('.btn-icon-danger')", 'skills.confirm.delete'],
+    ['delete a schedule', APP_SCHEDULES, `row.querySelector('[data-action="delete"]').addEventListener('click'`, 'tasks.confirm.task_delete'],
+    ['delete a memory', APP_MEMORIES, "const delBtn = item.querySelector('.btn-danger')", 'memories.confirm.delete'],
+  ] as const
+
+  it.each(SITES)('%s: a danger confirmDialog with its own title and button, no native confirm()', (_name, file, anchor, key) => {
+    const i = file.indexOf(anchor)
+    const src = i < 0 ? '' : file.slice(i, file.indexOf('try {', i))
+    expect(src.length).toBeGreaterThan(50)
+    expect(src).toContain('await confirmDialog({')
+    expect(src).toContain(`title: t('${key}_title')`)
+    expect(src).toContain(`message: t('${key}'`)
+    expect(src).toContain(`okLabel: t('${key}_ok')`)
+    expect(src).toContain('danger: true')
+    expect(src).not.toMatch(/(^|[^.\w])confirm\(/)
+  })
+
+  it.each(SITES)('%s: a "no" stops it -- the answer is checked before the request', (_name, file, anchor) => {
+    const request = "{ method: 'DELETE' })"
+    const i = file.indexOf(anchor)
+    const j = i < 0 ? -1 : file.indexOf(request, i)
+    const body = i < 0 || j < 0 ? '' : file.slice(i, j + request.length)
+    expect(body, 'handler or its request not found').not.toBe('')
+    const ask = body.indexOf('const confirmed = await confirmDialog({')
+    const guard = body.indexOf('if (!confirmed) return')
+    expect(ask).toBeGreaterThan(-1)
+    expect(guard).toBeGreaterThan(ask)
+    expect(body.slice(0, guard)).not.toMatch(/\bfetch\(/)
+  })
+
+  it('the memory question is no longer hard-coded', () => {
+    expect(APP_MEMORIES).not.toContain('Biztosan torlod ezt az emleket')
+  })
+
+  it.each(SITES.flatMap(([, , , key]) => [key, `${key}_title`, `${key}_ok`]))('%s is in both languages', (key) => {
+    expect(HU).toContain(`'${key}':`)
+    expect(EN).toContain(`'${key}':`)
+  })
+})
+
+describe('the connector removes and deletes use it', () => {
+  const SITES = [
+    ['uninstall from the MCP catalog', 'async function catalogUninstall(item) {', 'connectors.confirm.remove', '/uninstall`, { method: \'DELETE\' })'],
+    ['delete a GitHub repo', "item.querySelector('.github-repo-delete').addEventListener('click'", 'connectors.confirm.repo_delete', "{ method: 'DELETE' })"],
+    ['delete a connector', "document.getElementById('connectorDeleteBtn').onclick", 'connectors.confirm.delete', "{ method: 'DELETE' })"],
+  ] as const
+
+  // Lives in app-connectors.js (card 1ba4997b-adjacent connectors modularisation), not app-modals.js.
+  const handler = (anchor: string, request: string) => {
+    const i = APP_CONNECTORS.indexOf(anchor)
+    const j = i < 0 ? -1 : APP_CONNECTORS.indexOf(request, i)
+    return i < 0 || j < 0 ? '' : APP_CONNECTORS.slice(i, j + request.length)
+  }
+
+  it.each(SITES)('%s: a danger confirmDialog with its own title and button, no native confirm()', (_name, anchor, key, request) => {
+    const src = handler(anchor, request)
+    expect(src, 'handler or its request not found').not.toBe('')
+    expect(src).toContain('await confirmDialog({')
+    expect(src).toContain(`title: t('${key}_title')`)
+    expect(src).toContain(`message: t('${key}'`)
+    expect(src).toContain(`okLabel: t('${key}_ok')`)
+    expect(src).toContain('danger: true')
+    expect(src).not.toMatch(/(^|[^.\w])confirm\(/)
+  })
+
+  it.each(SITES)('%s: a "no" stops it -- the answer is checked before the request', (_name, anchor, _key, request) => {
+    const body = handler(anchor, request)
+    expect(body, 'handler or its request not found').not.toBe('')
+    const ask = body.indexOf('const confirmed = await confirmDialog({')
+    const guard = body.indexOf('if (!confirmed) return')
+    expect(ask).toBeGreaterThan(-1)
+    expect(guard).toBeGreaterThan(ask)
+    expect(body.slice(0, guard)).not.toMatch(/\bfetch\(/)
+  })
+
+  it('the two hard-coded, unaccented questions are gone', () => {
+    expect(APP).not.toContain('`Torlod: ${r.name')
+    expect(APP).not.toContain('Biztosan torlod: ${connector.name}')
+  })
+
+  it('the GitHub repo install questions have their titles and buttons in both languages', () => {
+    for (const key of ['install_confirm_title', 'install_confirm_ok', 'scripts_skipped_confirm_title', 'scripts_skipped_confirm_ok', 'github_repos']) {
+      expect(HU).toContain(`'connectors.${key}':`)
+      expect(EN).toContain(`'connectors.${key}':`)
+    }
+  })
+
+  it('a multi-paragraph question keeps its line breaks', () => {
+    const CSS = readFileSync(new URL('../../web/style.css', import.meta.url), 'utf-8')
+    const rule = CSS.slice(CSS.indexOf('.confirm-dialog p {'), CSS.indexOf('}', CSS.indexOf('.confirm-dialog p {')))
+    expect(rule).toContain('white-space: pre-line')
+  })
+
+  it('the GitHub repo section has no unaccented labels left', () => {
+    const HTML = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf-8')
+    for (const src of [APP, HTML]) {
+      expect(src).not.toContain('Telepites')
+      expect(src).not.toContain('GitHub repok')
+      expect(src).not.toContain('title="Frissites"')
+    }
+  })
+
+  it.each(SITES.flatMap(([, , key]) => [key, `${key}_title`, `${key}_ok`]))('%s is in both languages', (key) => {
     expect(HU).toContain(`'${key}':`)
     expect(EN).toContain(`'${key}':`)
   })

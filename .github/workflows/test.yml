@@ -101,6 +101,30 @@ jobs:
       # a trace (StopFailure hook, scripts/hooks/ledger-turn-failure.py); hermetic, isolated
       # ledger DB.
       - run: python3 scripts/__tests__/ledger-turn-failure.test.py
+      # UPSTREAM-SYNC (card a9417631, Hullam 29-31 part 1): mio-orszem-precheck.test.py and
+      # memory-link-audit.test.py are NOT wired here, even though both files already sit in the
+      # tree -- they are two of the six items the standing b992e9aa decision (see the comment
+      # above this job, ~line 62) names as the NOT-ADOPTED community-sentinel/memory-link-audit
+      # cluster. Wiring them into CI would be the adoption decision by accident.
+      # ENDASHGATE1030 follow-up: the outgoing copy gate (em dash, spaced en dash,
+      # double hyphen, accents, homoglyphs, names) decides what may go out to a
+      # customer, yet none of its tests ran here, so a green CI said nothing about
+      # it. Every outgoing-copy-gate*.test.py runs, a new one included without
+      # touching this file; the first failure stops the step, and an empty glob
+      # fails too (the literal pattern is not a file). Hermetic: each test drives
+      # the hook as a subprocess with its own rules file or temp dir.
+      - name: Outgoing copy gate tests
+        run: |
+          set -e
+          for t in scripts/__tests__/outgoing-copy-gate*.test.py; do
+            echo "== $t"
+            python3 "$t"
+          done
+      # HOOKDRIFT926: the hook sidecar validator (drift / reorder / missing
+      # script / forbidden key) and the gate lock list of hook_switches.py,
+      # then the validator itself on the repo's own settings.
+      - run: python3 scripts/__tests__/hook-metadata.test.py
+      - run: python3 scripts/hook-metadata.py
       # The host resource heartbeat's exit code IS its alert (1 = resource
       # warning, 2 = nothing measured): a crash or a bad threshold that exits 1
       # would page someone for nothing. Hermetic: fake /proc files and disk.
@@ -113,6 +137,25 @@ jobs:
       # DECISIONS.md corrections below card fd10c70b/18008). Not wiring them stays
       # consistent with that standing decision; scripts/__tests__/morning-stamp-gate.test.sh
       # itself was already removed from this fork in 0e40f1ea and is NOT restored here.
+      # UPSTREAM-SYNC (card a9417631): keepalive-probe-install.test.sh, morning-stamp-gate.test.sh,
+      # morning-timer-park.test.sh and userbot-arming-gate.test.sh are plainly absent from this
+      # fork's tree (confirmed by direct file check) -- can't be wired either way. The other two
+      # named in the standing refusal, morning-briefing-api-key-only.test.sh and
+      # supabase-q-token-hiding.test.sh, DO sit unwired in the tree (exactly the "merge into the
+      # tree anyway via non-conflicting file adds -- left in place, unwired" shape the b992e9aa
+      # decision already anticipated) and stay unwired here, same reason.
+      #
+      # The open-source inventory generator: what it lists, counts or withholds
+      # (credentials in remotes, absolute paths, own clones) is only asserted
+      # here. Hermetic: throwaway fixture trees, no network. (Separate feature from the refused
+      # cluster above -- its own scripts/opensource-inventory.py is adopted elsewhere this round.)
+      - run: python3 scripts/__tests__/opensource-inventory.test.py
+      # NATIVEAUTOUPD1642 (#1642): the channels.sh install/update block on native
+      # hosts -- never npm, and the guarded daily `claude update` with rollback.
+      # The older native-guard suite had no CI wiring either. Both hermetic: the
+      # block runs against a throwaway HOME with npm and claude stubbed on PATH.
+      - run: bash scripts/__tests__/channels-native-install-no-npm.test.sh
+      - run: bash scripts/__tests__/channels-native-autoupdate.test.sh
       # FLEETIMPORTFOLLOW1021: migrate-main-agent-id.sh reads .env as data and
       # never sources it. Hermetic: throwaway install dirs, uname/tmux stubs on
       # PATH, every case answers "n" before anything is migrated.
@@ -132,3 +175,15 @@ jobs:
       # #2202: the second-reviewer hook decides whether a high-risk call goes through, so its
       # contract is a gate instrument. Hermetic: a local HTTP stand-in for the review route.
       - run: python3 scripts/__tests__/second-reviewer-gate.test.py
+      # The read-only Meta Graph helper: GET-only by construction, token never printed, shared
+      # rate-limit pause. Hermetic: a fake opener, temp token and pause files, a faked clock.
+      - run: python3 scripts/__tests__/graph-read.test.py
+      # The one-consent Google helper writes refresh tokens into other programs' files: its
+      # 0600 / never-print / write-nothing-on-a-short-grant contract is a gate instrument.
+      # Hermetic: temp HOME, a local fake token endpoint, any other URL fails the test.
+      - run: python3 scripts/__tests__/google-consent.test.py
+      # The heavy-job gate decides whether a heavy job may start, so its fail-closed exit
+      # codes (73/74/75/77) are gate instruments. Hermetic: fake /proc/meminfo, temp lock,
+      # queue and log, stand-in systemd-run/systemctl on PATH; the LIVE scope section prints
+      # SKIP where the runner has no systemd user manager or its MemoryMax is not in effect.
+      - run: python3 scripts/__tests__/heavy-job-gate.test.py

@@ -222,7 +222,7 @@
       const backBtn = document.getElementById('archivedBackToKanban')
       if (backBtn) backBtn.addEventListener('click', () => switchPage('kanban'))
       const adOverlay = document.getElementById('archivedDetailOverlay')
-      document.getElementById('archivedDetailClose').addEventListener('click', () => closeModal(adOverlay))
+      document.getElementById('archivedDetailClose').addEventListener('click', () => requestOverlayClose(adOverlay))
       attachOverlayCloseGuard(adOverlay)
     }
     populateArchivedProjects()

@@ -1002,4 +1002,13 @@ Object.assign(window._i18n.en, {
   'llmLedger.budget.input_label': 'Daily budget for {agent}',
   'llmLedger.budget.source.platform': '(platform default)',
   'llmLedger.budget.source.override': '(override)',
+
+  // Fork's terser confirm-dialog wording, not upstream's more verbose re-write (card ee132dfc
+  // zero-drift pin; upstream re-wrote the base en.js value non-conflictingly this round; restored
+  // here).
+  'tasks.confirm.task_delete': 'Delete this task?',
+  'skills.confirm.delete': 'Delete skill: {name}?',
+  'skills.pending.confirm_approve': 'Install the {name} skill? Where it goes: {where}.',
+  'skills.pending.confirm_reject': 'Reject the {name} skill? Its files are deleted.',
+  'connectors.confirm.remove': 'Remove: {name}?',
 })
