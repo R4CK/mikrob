@@ -26,11 +26,22 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 GATE = os.path.join(os.path.dirname(HERE), "hooks", "outgoing-copy-gate.py")
 
+# F-3 (CYBERSEC NO-GO 41286 / cybered 41025 N-3): this file used to run the gate with
+# no OUTGOING_COPY_GATE_RULES override, so every exercised case wrote its FAIL-OPEN/
+# FAIL-CLOSED log line into the LIVE store log -- the "5194 unaudited sends" figure in
+# the original card measurement was itself mostly this kind of test pollution. A
+# session-scoped scratch rules file keeps every run of this suite hermetic.
+_RULES_DIR = tempfile.TemporaryDirectory()
+_RULES_PATH = os.path.join(_RULES_DIR.name, "rules.json")
+with open(_RULES_PATH, "w", encoding="utf-8") as _fh:
+    json.dump({"bad_name_patterns": []}, _fh)
+_GATE_ENV = dict(os.environ, OUTGOING_COPY_GATE_RULES=_RULES_PATH)
+
 
 def run_gate(payload) -> int:
     data = payload if isinstance(payload, str) else json.dumps(payload)
     proc = subprocess.run(
-        [sys.executable, GATE], input=data.encode(), capture_output=True,
+        [sys.executable, GATE], input=data.encode(), capture_output=True, env=_GATE_ENV,
     )
     return proc.returncode
 
@@ -88,7 +99,7 @@ with tempfile.TemporaryDirectory() as td:
             [sys.executable, GATE],
             input=json.dumps({"tool_name": "Bash", "tool_input": {
                 "command": f"sendmail a@b.hu < {fifo_path}"}}).encode(),
-            capture_output=True, timeout=3,
+            capture_output=True, timeout=3, env=_GATE_ENV,
         )
         got, elapsed = proc.returncode, time.monotonic() - t0
     except subprocess.TimeoutExpired:
@@ -97,6 +108,28 @@ with tempfile.TemporaryDirectory() as td:
     if not ok:
         failed.append(name)
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}: exit={got} elapsed={elapsed:.2f}s")
+
+# F-3 (CYBERSEC NO-GO 41286/41021, cybered 41025 N-3): the log line for a BLOCKED
+# Telegram send still said "FAIL-OPEN atengedes" even though the branch now exits 2
+# -- a reader of the log would conclude the opposite of what happened. Discord stays
+# worded as fail-open since it genuinely still is one.
+_log_path = os.path.join(_RULES_DIR.name, "outgoing-copy-gate.log")
+proc = subprocess.run(
+    [sys.executable, GATE],
+    input=json.dumps({"tool_name": "mcp__plugin_telegram_telegram__reply",
+                       "tool_input": 42}).encode(),
+    capture_output=True, env=_GATE_ENV,
+)
+log_text = ""
+if os.path.exists(_log_path):
+    with open(_log_path, encoding="utf-8") as fh:
+        log_text = fh.read()
+combined = proc.stderr.decode() + log_text
+name = "F-3: a blocked Telegram send is logged as FAIL-CLOSED, not FAIL-OPEN"
+ok = "FAIL-CLOSED" in combined and "TELEGRAM-ag belso hiba, FAIL-OPEN" not in combined
+if not ok:
+    failed.append(name)
+print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {combined!r}")
 
 print()
 if failed:

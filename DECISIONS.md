@@ -40015,3 +40015,41 @@ ez a sor egy sima, egy-szülős utó-commit, ami a kártya azonosítóját egyé
 tényleges Gate-SHA-hoz (`b301440a3`) tartozó, már lefuttatott mérés mellett.
 **Ki döntött:** backend (gate-diff egyértelműsítés, dokumentáció-only, kódváltozás nélkül).
 **Hivatkozás:** kártya 789bd586; Gate-SHA b301440a3b305cd44544d9d9635c708dbe5ad246.
+
+## 2026-12-02 -- Kártya 789bd586: LAST fix round (MikroB döntés 41288), merge origin/develop-ra
+
+**Döntés:** a CYBERSEC NO-GO 41286 és a QA FAIL 41290 (Gate-SHA `d734b9c10`) nyomán MikroB
+döntése (komment 41288) öt tételt írt elő, mind elkészült:
+1. F-2: a régi engedélyezési-lista alapú visszaellenőrzés (`_cmd_reassigns_name`) helyett
+   invertált szabály (`_name_cache_disqualified`): a cache CSAK akkor válaszol NAME-re, ha a
+   parancs egyetlen említése NAME-nek egy sima `NAME=literál` hozzárendelés, és nincs `eval`/
+   `source`/pont-builtin a parancsban. Ez zárja a CYBERSEC által talált 8 korábban nyitott
+   formát (`printf -v`, `mapfile`/`readarray`, `+=`, `NAME[i]=`, `getopts`, `select`, `eval`,
+   `source`) EGYETLEN mechanizmussal, lista bővítése nélkül.
+2. F-1: a nem-dict cache-fájl crash csak az OLVASÓ oldalon volt javítva (N-1, előző kör); a QA
+   FAIL 41290 megtalálta, hogy az ÍRÓ oldal (`_record_session_vars`) ugyanúgy crashelt egy sima
+   `NAME=/path` hozzárendelést tartalmazó híváson. Most mindkét oldalon `isinstance(dict)` védi.
+3. F-4: hitelesítő adat értékalapú szűrése (`_VALUE_HAS_CREDENTIAL_RX`, URL-userinfo alak) +
+   a névalapú szűrő kiterjesztve (`CRED` hozzáadva a `KEY|TOKEN|SECRET|PASS|AUTH` mellé).
+4. F-4: a 0700/0600 módok és a TTL-ellenőrzés mutáció-tesztje most EXPLICIT umaszk alatt fut
+   (`preexec_fn=lambda: os.umask(...)`), nem a hívó shell tényleges umaszkjától függ.
+5. F-5: a kártya-ág (`card/789bd586`, korábbi tipp `d734b9c10`) 44 commitra volt lemaradva az
+   origin/develop-tól; merge-elve (`DECISIONS.md` ütközés az append-only minta szerint oldva:
+   develop csúcsa + a kártya saját bejegyzései a végén), a tail-append guard rc=0.
+
+Új pinek: `scripts/__tests__/outgoing-copy-gate-var-cache-last-round.test.py` (31 eset, az
+összes korábban nyitva talált forma + a két konkrét F-4-hitelesítő-adat eset + a mód/TTL
+mutáció-próbák mindkét umaszkon), TS wrapper
+`src/__tests__/outgoing-copy-gate-var-cache-last-round.test.ts`. A Telegram naplósor is javítva
+("FAIL-OPEN" -> "FAIL-CLOSED" a blokkolt ágon, F-3), a `failclosed` teszt mostantól hermetikus
+(`OUTGOING_COPY_GATE_RULES` scratch fájlra állítva, nem írja tovább az éles naplót).
+
+Mutáció-tesztelve (önállóan, minden javításra): az unsafe-construct ág eltávolítása (source/
+dot-builtin esetek bukásra váltak), a record-oldali isinstance-védelem eltávolítása (a pontosan
+5 szándékolt eset bukott), a hitelesítő-adat-érték szűrő eltávolítása, a `CRED` név-szűrő
+eltávolítása, a dir/file mód-beállítás eltávolítása (M6/M7), az olvasó-oldali TTL-ellenőrzés
+eltávolítása (M9) -- mindegyik pontosan a hozzá tartozó esetet buktatta, semmi mást.
+
+**Ki döntött:** backend (a javítási kör, MikroB 41288 döntése alapján).
+**Hivatkozás:** kártya 789bd586; MikroB döntés 41288; CYBERSEC NO-GO 41286; QA FAIL 41290;
+cybered NO-GO 41025 (N-1/N-2, korábbi kör).

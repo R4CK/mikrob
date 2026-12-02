@@ -2390,11 +2390,75 @@ _VAR_CACHE_MAX_AGE_S = 24 * 3600
 # 789bd586 fix round (MikroB decision 41024, CYBERSEC NO-GO 41020/41021 F-2): the cache
 # exists only to resolve @$VAR/file PATHS. Anything secret-looking, or that is not itself
 # a path, must never be persisted to /tmp.
-_SECRET_NAME_RX = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH", re.IGNORECASE)
+# 789bd586 LAST round (MikroB decision 41288 item 4, CYBERSEC NO-GO 41286 F-4): the plain
+# name regex missed "CREDS" (not KEY/TOKEN/SECRET/PASS/AUTH), and a credential embedded as
+# userinfo inside a path-shaped VALUE (e.g. "//user:hunter2@db/x") slipped through under an
+# innocent-looking name ("DBU"). Both are checked now: the name filter below, and
+# _VALUE_HAS_CREDENTIAL_RX against the value itself, regardless of its name.
+_SECRET_NAME_RX = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CRED", re.IGNORECASE)
+_VALUE_HAS_CREDENTIAL_RX = re.compile(r"//[^/\s@]+:[^/\s@]+@")
 
 
 def _is_path_like_value(value: str) -> bool:
     return value.startswith("/") or value.startswith("~") or value.startswith("$")
+
+
+# 789bd586 LAST round (MikroB decision 41288 item 1, CYBERSEC NO-GO 41286 F-2 / cybered
+# 41025 N-2): the previous guard (_cmd_reassigns_name) was an ALLOW-LIST of the reassignment
+# shapes someone had thought of (D=$(...), read D, declare/typeset/local D, for D in,
+# ${D:=}) -- CYBERSEC then found 8 more unlisted shapes (printf -v D, mapfile/readarray D,
+# D+=, D[0]=, getopts ... D, select D in, eval, source/the dot builtin) that still answered
+# SILENTLY from the stale cache, the exact "next spelling beats the list" trap already named
+# in decisions on b13ff4f8 and 5c44d8cf. INVERTED here instead (guards-that-pin-behaviour
+# principle 4): a cached value for NAME may answer only when the command's SOLE mention of
+# the bare word NAME is exactly one plain `NAME=literal` assignment (what _IA_ASSIGN parses)
+# and the command contains no construct that can rewrite ANY variable without naming it
+# (eval, source, the dot builtin). Every other shape -- known or not yet invented -- falls
+# through to the existing loud "not inspectable" warning, never a silent answer.
+_UNSAFE_REASSIGN_CONSTRUCT_RX = re.compile(r"\beval\b|\bsource\b|(?:^|[;&|\n(]\s*)\.\s+\S")
+
+
+def _non_read_name_positions(cmd: str, name: str) -> list:
+    """Every occurrence of the bare word NAME in `cmd` that is not a $NAME / ${NAME...}
+    READ. A default-assign form (${NAME:=...} or ${NAME=...}) still counts as an
+    occurrence -- it is itself an assignment-capable position, not a read."""
+    n = re.escape(name)
+    positions = []
+    for m in re.finditer(rf"\b{n}\b", cmd):
+        start, end = m.start(), m.end()
+        before = cmd[max(0, start - 2):start]
+        after = cmd[end:end + 2]
+        if before.endswith("${"):
+            if re.match(r"^:?=", after):
+                positions.append(start)  # ${NAME:= / ${NAME= -- an assignment, not a read
+            continue
+        if before.endswith("$"):
+            continue  # plain $NAME -- a read
+        positions.append(start)
+    return positions
+
+
+def _name_cache_disqualified(cmd: str, name: str, *, require_assignment: bool) -> bool:
+    """True when `cmd` must NOT be answered (for NAME) from the earlier-recorded cache --
+    either because it carries a construct that could rewrite any variable without textually
+    naming it (eval/source/the dot builtin), or because the bare word NAME shows up anywhere
+    that isn't a plain $NAME/${NAME} read.
+
+    `require_assignment=True` is the RECORD-time use: a NAME=value candidate is only persisted
+    when `cmd`'s SOLE mention of NAME is exactly that one literal assignment (decision 41288
+    item 1's "exactly one plain NAME=literal assignment"). `require_assignment=False` is the
+    RESOLVE-time use: the common case is that the later command never mentions NAME in an
+    assignment-capable way at all (zero occurrences, cache used as-is); a same-command literal
+    reassignment is also left un-disqualified here because `_ia_resolve_local_vars` always
+    applies it as an override afterwards regardless of this check."""
+    if _UNSAFE_REASSIGN_CONSTRUCT_RX.search(cmd):
+        return True
+    literal_positions = [m.start(1) for m in _IA_ASSIGN.finditer(cmd) if m.group(1) == name]
+    if require_assignment and len(literal_positions) != 1:
+        return True
+    if not require_assignment and len(literal_positions) > 1:
+        return True  # ambiguous: this command assigns NAME more than once
+    return _non_read_name_positions(cmd, name) != literal_positions
 
 
 def _var_cache_ttl_s() -> float:
@@ -2438,6 +2502,10 @@ def _record_session_vars(session_id: str, cmd: str) -> None:
         value = next(g for g in m.groups()[1:] if g is not None)
         if _SECRET_NAME_RX.search(name) or not _is_path_like_value(value):
             continue  # F-2: never cache a secret-looking name or a non-path value
+        if _VALUE_HAS_CREDENTIAL_RX.search(value):
+            continue  # F-4: never cache a credential embedded as URL userinfo either
+        if _name_cache_disqualified(cmd, name, require_assignment=True):
+            continue  # last round F-2: the assignment itself must be unambiguous
         found[name] = value
     if not found:
         return
@@ -2453,6 +2521,12 @@ def _record_session_vars(session_id: str, cmd: str) -> None:
                     existing = json.load(fh)
             except (OSError, ValueError):
                 existing = {}
+        # F-1 (QA FAIL 41290, same bug class as the read-side fix for cybered N-1): a
+        # non-dict cache file crashed HERE too (existing.update on a list/str/int raises
+        # AttributeError/TypeError), fail-closing any command with a plain NAME=/path
+        # literal in it. The read side already had this guard; now so does this one.
+        if not isinstance(existing, dict):
+            existing = {}
         existing.update(found)
         existing["_ts"] = time.time()
         tmp = path + f".{os.getpid()}.tmp"
@@ -2486,30 +2560,11 @@ def _cached_session_vars(session_id: str) -> dict:
     return {k: v for k, v in data.items() if isinstance(v, str)}
 
 
-def _cmd_reassigns_name(cmd: str, name: str) -> bool:
-    """F-1 (decision 41024 item 1, CYBERSEC NO-GO 41020 F-1 / 41021 F-1): a cached
-    value for NAME must never answer for a command whose own text reassigns NAME in
-    ANY shape, not only the literal form _IA_ASSIGN can parse (a command-substitution
-    RHS, `read`, `declare`/`typeset`/`local`, a `for ... in` loop variable, or a
-    `${NAME:=...}` default-assign all count). Over-excluding is the safe side: it
-    only means the cache is skipped and the old loud 'unresolvable' warning returns,
-    never a silent false-clean."""
-    n = re.escape(name)
-    return re.search(
-        rf"\b{n}\s*="
-        rf"|\bread\b[^;&|\n]*\b{n}\b"
-        rf"|\b(?:declare|typeset|local)\b[^;&|\n]*\b{n}\b"
-        rf"|\bfor\s+{n}\s+in\b"
-        rf"|\$\{{{n}:=",
-        cmd,
-    ) is not None
-
-
 def _ia_resolve_local_vars(cmd: str, ref: str, extra_vars: dict = None) -> str:
     local = {}
     for name, value in (extra_vars or {}).items():
-        if _cmd_reassigns_name(cmd, name):
-            continue  # F-1: this command reassigns NAME itself -- the cache must not answer for it
+        if _name_cache_disqualified(cmd, name, require_assignment=False):
+            continue  # this command reassigns/mentions NAME in a way the cache can't trust
         local[name] = value
     for m in _IA_ASSIGN.finditer(cmd):
         local[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
@@ -2923,8 +2978,15 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool,
         # a session-id HASH (never the raw id) let the origin be read from the log alone.
         session_hash = (hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12]
                          if session_id else "none")
+        # F-3 (CYBERSEC NO-GO 41286/41021, cybered 41025 N-3): this line used to say
+        # "FAIL-OPEN atengedes" unconditionally, even on the Telegram branch below which
+        # now exits 2 (blocks) -- a reader of the log would conclude the opposite of what
+        # actually happened. Discord really does fail open here; Telegram does not.
+        status_word, action_word = (
+            ("FAIL-CLOSED", "tiltas") if label == "Telegram" else ("FAIL-OPEN", "atengedes")
+        )
         warn = (_log_stamp() +
-                f"outgoing-copy-gate: {label.upper()}-ag belso hiba, FAIL-OPEN atengedes: {exc} "
+                f"outgoing-copy-gate: {label.upper()}-ag belso hiba, {status_word} {action_word}: {exc} "
                 f"(tool={tool_name or '?'} hook_event={hook_event_name or '?'} session={session_hash})\n")
         sys.stderr.write(warn)
         try:
@@ -3601,11 +3663,13 @@ if __name__ == "__main__":
     # never a hook path, and answering a status question with a "TILTVA" send-refusal would be a
     # lie about what failed.
     #
-    # The telegram path never reaches this net: channel_gate() catches its own errors and exits 0
-    # (fail-open BY DESIGN -- Telegram is the owner's only supervision channel, so silence there
-    # costs more than a slipped accent). Verified in this fork, not assumed from upstream's
-    # comment. So this only ever catches the email/Bash send paths, where blocking is the safe
-    # failure mode.
+    # The telegram path never reaches this net: channel_gate() catches its own errors itself.
+    # Discord still exits 0 there (fail-open BY DESIGN -- not the owner's supervision channel,
+    # so silence there costs more than a slipped accent). Telegram instead exits 2 (fail-CLOSED,
+    # card 789bd586 req 1, 2026-12-01): it IS the owner's only supervision channel, so a silent
+    # internal error there is worse than an occasionally-blocked send. Verified in this fork,
+    # not assumed from upstream's comment. So this net only ever catches the email/Bash send
+    # paths, where blocking is the safe failure mode.
     try:
         main()
     except SystemExit:
