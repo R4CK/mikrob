@@ -44,6 +44,9 @@ beforeAll(() => {
 
 function fakeReq(body: unknown): http.IncomingMessage {
   const req = new EventEmitter() as unknown as http.IncomingMessage
+  // A real http.IncomingMessage always carries a (possibly empty) headers object; jsonMaybeGzip
+  // (http-helpers.ts, gzip-on-request) reads req.headers['accept-encoding'] unconditionally.
+  ;(req as unknown as { headers: Record<string, string> }).headers = {}
   queueMicrotask(() => {
     ;(req as unknown as EventEmitter).emit('data', Buffer.from(JSON.stringify(body)))
     ;(req as unknown as EventEmitter).emit('end')
@@ -187,7 +190,10 @@ function makeGetCtx(searchParams: Record<string, string>): { ctx: RouteContext; 
     end: (b?: string) => { responseBody = b || '' },
   } as unknown as http.ServerResponse
   return {
-    ctx: { req: {} as http.IncomingMessage, res, path: '/api/memories', method: 'GET', url },
+    // A real http.IncomingMessage always carries a (possibly empty) headers object;
+    // jsonMaybeGzip (http-helpers.ts, gzip-on-request) reads req.headers['accept-encoding']
+    // unconditionally.
+    ctx: { req: { headers: {} } as http.IncomingMessage, res, path: '/api/memories', method: 'GET', url },
     body: () => (responseBody ? JSON.parse(responseBody) : null),
   }
 }

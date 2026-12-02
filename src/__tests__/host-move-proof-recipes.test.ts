@@ -24,6 +24,7 @@ const SCAFFOLD = readFileSync(join(__dirname, '..', 'web', 'agent-scaffold.ts'),
 const WEB = readFileSync(join(__dirname, '..', 'web.ts'), 'utf-8')
 const AGENT_PROCESS = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
 const TEMPLATES = join(__dirname, '..', '..', 'templates')
+const TOKENS = readFileSync(join(__dirname, '..', 'web', 'agent-tokens.ts'), 'utf-8')
 
 const OLD = '/Users/peterszollos/klaudia'
 const NEW = '/Users/pcha0s/klaudia'
@@ -191,7 +192,12 @@ describe('HOSTMOVE923 wiring (source-level)', () => {
   })
 
   it('keeps the absolute token path (the relative form is the measured 401)', () => {
-    expect(SCAFFOLD).toContain("const tokenPath = join(PROJECT_ROOT, 'store', '.dashboard-token')")
+    // The recipes read a PER-AGENT token path (AGENT_TOKENS), resolved
+    // absolutely in agent-tokens.ts (agents/<name>/.dashboard-token, else the
+    // shared store token) -- still absolute, never the relative form.
+    expect(SCAFFOLD).toContain('const tokenPath = dashboardTokenPathFor(name)')
+    expect(TOKENS).toContain("export function mainTokenPath(): string { return join(PROJECT_ROOT, 'store', '.dashboard-token') }")
+    expect(TOKENS).toContain("function agentsBaseDir(): string { return join(PROJECT_ROOT, 'agents') }")
     expect(INSTALL_ANCHORED_SUFFIXES).toContain('/store/.dashboard-token')
   })
 })
@@ -211,12 +217,23 @@ describe('every install path written into a CLAUDE.md or a hook prompt is re-anc
   const viaConst = [...SCAFFOLD.matchAll(/^(?:export )?const (\w+) = join\(PROJECT_ROOT,([^)]*)\)/gm)]
     .filter((m) => SCAFFOLD.includes('${' + m[1] + '}'))
     .map((m) => joinSuffix(m[2]))
+  // `export function name(): string { return join(PROJECT_ROOT, …) }` in agent-tokens.ts -- card
+  // e4149fac9 (AGENT_TOKENS, #2325) moved '/store/.dashboard-token' behind this file's
+  // mainTokenPath(), itself reached through a default parameter value
+  // (`tokenFile: string = mainTokenPath()`) then a `${tokenFile}` interpolation two steps later in
+  // agent-scaffold.ts -- too indirect for the viaConst pattern (a direct `const x = join(...)` +
+  // `${x}`) to prove. Scoped to TOKENS only, not SCAFFOLD: agent-tokens.ts is small and every
+  // exported PROJECT_ROOT-based path function in it is recipe material (the dedicated assertion
+  // above already pins mainTokenPath's own source text); agent-scaffold.ts has many unrelated
+  // join(PROJECT_ROOT, …) calls for internal bookkeeping that were never meant to be scanned here.
+  const viaFunction = [...TOKENS.matchAll(/^export function (\w+)\([^)]*\):\s*string\s*\{\s*return join\(PROJECT_ROOT,([^)]*)\)\s*\}/gm)]
+    .map((m) => joinSuffix(m[2]))
   const placeholder = /\{\{(?:PROJECT_ROOT|INSTALL_DIR)\}\}(\/[\w.\/-]+)/g
   const fromClaudeTemplate = [...readFileSync(join(TEMPLATES, 'CLAUDE.md.template'), 'utf-8').matchAll(placeholder)].map((m) => m[1])
   const settingsTpl = JSON.parse(readFileSync(join(TEMPLATES, 'settings.json.template'), 'utf-8')) as { hooks?: Record<string, Array<{ hooks?: Array<{ prompt?: string }> }>> }
   const fromPrompts = Object.values(settingsTpl.hooks ?? {}).flat().flatMap((e) => e.hooks ?? [])
     .flatMap((h) => (typeof h.prompt === 'string' ? [...h.prompt.matchAll(placeholder)].map((m) => m[1]) : []))
-  const all = [...new Set([...direct, ...viaConst, ...fromClaudeTemplate, ...fromPrompts])].sort()
+  const all = [...new Set([...direct, ...viaConst, ...viaFunction, ...fromClaudeTemplate, ...fromPrompts])].sort()
 
   // Written, but deliberately NOT re-anchored -- with the reason.
   const NOT_ANCHORED: Record<string, string> = {
