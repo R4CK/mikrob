@@ -40231,3 +40231,60 @@ CYBERSEC GO 41109 -- nem blokkolta annak landolását).
 **Ki döntött:** cybered (lelet R-1/R-2, komment 41111), cybersec2 (lelet F-8/F-9, komment 41109),
 MikroB (dispatch 3758d895); a végrehajtás fullstack.
 **Hivatkozás:** kártya 3758d895; kártya dd7c7488 (F-6 kör, az előző bejegyzés); komment 41109/41111.
+## 2026-12-01 -- Kártya 0c9727f0: a tudásgráf (KG) automatikus injektálásának kivezetése
+(Peti jóváhagyás, Telegram 15014)
+
+**Döntés:** a self-audit 1e1ba781 3. köre (store/self-audit/1e1ba781-round3-2026-12-01.md,
+(c) pont) mérte: 51 keresésből 43 üres (84%), az injektálás csak 2026-11-26 óta él (kb. 3 nap),
+20 ajánlat alatt 0 "used"/"not_relevant"/"harmful" esemény (a hármas szabály szerint a
+tényleges hasznosítási arány akár 15%-ig is lehetne, de a mérés ezt NEM igazolja), és a
+backfill 422 futásból 91 hibás. Peti szó szerint (Telegram 15014): "Az 1-2-3 javítás mehet
+azonnal, a 4-5 kivezetés is." -- a self-audit (c) pontja a "4-5" az "(c) Knowledge graph /
+solution store... RETIRE" sor. Ez a döntés FELÜLÍRJA a kártya 70973ca7 (2026-11-07, Telegram
+13239) "a tudásgráf legyen BE alapértelmezésként" döntését, de KIZÁRÓLAG a `KG_INJECT_ENABLED`
+kulcsra -- a `KG_ENABLED` (fő kapcsoló) és a `KG_CAPTURE_ENABLED` (új megoldás-csomópontok
+rögzítése) bekapcsolva marad, az adatbázis NEM törlődik.
+
+**Végrehajtás:**
+1. `src/config-registry.ts`: `KG_INJECT_ENABLED` alapértéke `'1'` -> `'0'` (kód-szintű
+   kill-switch -- a jelenlegi effektív érték `source: default`, tehát a kódban álló
+   alapértelmezés módosítása landolás+redeploy után azonnal érvényes, nincs szükség
+   dashboard-session-hez kötött éles beállítás-íráshoz, amihez ennek az ügynöknek nincs joga).
+   Ez letiltja a `store/kg-for-card-block.sh`-n át menő dispatch/pickup-injektálást --
+   `self-advance-pickup.sh` KIZÁRÓLAG ezt a mechanizmust hívja (ugyanaz a kapcsoló fedi a
+   kártya leírásában külön nevezett "kg-solution-lookup in dispatch" sort is, nincs két
+   különálló mechanizmus).
+2. Nyelvi string frissítve (`web/lang/fork-hu.js`, `web/lang/fork-en.js` +
+   a megfelelő snapshot-fixture-ök), hogy a Settings-oldal leírása a valós alapértéket mutassa.
+3. `src/__tests__/config-registry.test.ts`: a `KG_INJECT_ENABLED='1' alapértelmezett`
+   pin (kártya 70973ca7) szétválasztva -- `KG_ENABLED`/`KG_CAPTURE_ENABLED` marad '1'-en
+   pinnelve, `KG_INJECT_ENABLED` új, saját pin `'0'`-ra (kártya 0c9727f0), hogy egy jövőbeli
+   visszaállítás ÚJ, kimondott döntés nélkül elbukjon a teszten.
+4. A `store/kg-backfill-heartbeat` ütemezett feladat letiltása (`enabled: false`) NEM ebben a
+   commitban van -- ez `~/.claude/scheduled-tasks/` írás, amit a self-pace governance-kapu
+   minden sub-agentre (így rám is) tilt, FÜGGETLENÜL attól, hogy a feladat kinek a neve alatt
+   fut (jelen esetben "mikrob"). MikroB-tól kérve inter-agent üzenetben; amíg nem történik meg,
+   a heartbeat 30 percenként tovább ír a KG adatbázisba (ami önmagában nem árt -- az adat
+   megmarad, csak a card leírásának "disable the backfill task" pontja nem teljes a kódbeli
+   résszel egyszerre).
+5. A KG adatbázis (`store/knowledge-graph.db`) NEM törölve, ahogy a kártya "Nincs benne" sora
+   kéri -- csak az automatikus injektálás állt le, a kézi lekérdezés (`store/kg-search.sh`,
+   `GET /api/kg/search`) és a `KG_ENABLED` fő kapcsoló változatlan.
+
+**Visszaállítás, ha később mégis kellene:** `KG_INJECT_ENABLED` alapértékét vissza `'1'`-re
+(vagy egy Settings-oldali override), a `config-registry.test.ts` megfelelő pinjének
+visszaállításával együtt, egy új, kimondott Peti-döntéssel.
+
+**Kártya 2377f770 lezárva, ezzel a kártyával helyettesítve** -- az a kártya egy jövőbeli,
+mért keep-or-kill felülvizsgálatot írt elő (Peti 14760, döntési szabály: megtartás, ha a
+held-out precision >= 30% ÉS legalább 1/5 injektált blokk demonstrálhatóan hasznosult),
+határidő 2026-12-07. A self-audit 1e1ba781 (c) pontja ugyanerre a kérdésre korábban, más úton
+jutott mérhető válaszhoz (84% üres keresés, 0 használt esemény egy rövid, de nem nulla ablakon),
+és Peti a mérés alapján, a 2377f770 saját szabálya szerinti vizsgálat lefolytatása ELŐTT
+jóváhagyta a kivezetést -- a 2377f770 kártya tárgya ezzel tárgytalanná vált.
+
+**Ki döntött:** Peti (jóváhagyás, Telegram 15014, 2026-12-01), backend (self-audit alapján a
+kivezetés kódbeli végrehajtása).
+**Hivatkozás:** kártya 0c9727f0; kártya 2377f770 (lezárva, erre a kártyára mutat); kártya
+70973ca7 (a felülírt korábbi döntés, csak `KG_INJECT_ENABLED`-re); self-audit
+1e1ba781-round3-2026-12-01.md (c) pont.
