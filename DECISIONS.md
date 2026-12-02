@@ -39864,3 +39864,35 @@ mutatja (PID azonos, nincs új folyamat).
 **Ki döntött:** Peti (észlelés, Telegram 15063), MikroB (döntés/kártya-leválasztás, üzenet
 27495/27498), backend2 (gyökér-ok + javítás).
 **Hivatkozás:** kártya 325c7c53 (leválasztva a8e6362e-ből); kártya a8e6362e.
+
+## Egress/protected-files OS-lock self-check: octal/decimal permission-math bug (kártya 55c40908)
+
+**Probléma (mérve):** Peti futtatta az egress-lock apply-t 2026-12-01 21:09-kor (install 1707447e3-ból,
+`sudo ... apply`); elutasította `refuse: /usr/local/sbin is group- or world-writable`-lel, miközben
+`/usr/local/sbin` mérve `drwxr-xr-x root:root` (0755). Gyökér-ok: `store/egress-allowlist-os-lock.sh`
+és `store/self-pace-protected-files-os-lock.sh` `require_installed_self()`-je a `stat -c '%a'` OKTÁLIS
+STRING-jét (`dir_mode`) `8#$dir_mode`-dal DECIMÁLIS egésszé konvertálta, majd ezen a decimális értéken
+futtatott `/10 % 10` decimális-számjegy-kivonást -- ami csak a decimális ALAKRA igaz, nem az eredeti
+oktális számjegyekre. Mode 755 -> `8#755` = 493 (decimális) -> `(493/10)%10=9`, `493%10=3` -> mindkettő
+nemnulla -> MINDEN 0755 root-owned könyvtár elutasítva, az apply sosem futhatott le.
+
+**Javítás:** a bitek kinyerése a decimális értéken bit-operátorokkal (`>>`/`&`), nem decimális
+osztással/maradékkal: `gw=$(( (8#$dir_mode >> 3) & 2 ))`, `ow=$(( 8#$dir_mode & 2 ))`. A két
+számítás egy új, névvel ellátott `_dir_write_bits()` függvénybe lett kiemelve mindkét scriptben
+(`egress-allowlist-os-lock.sh`, `self-pace-protected-files-os-lock.sh`), amit a `require_installed_self()`
+hív -- ez tette lehetővé, hogy a selftest a VALÓDI függvényt hajtsa, ne egy újraírt másolatát.
+
+**Seprés (a kártya kéri):** a fd-helper (`egress-allowlist-os-lock-fd.py`) Python-oldalon `int(mode_s, 8)`
++ `stat.S_IMODE`-ot használ -- nincs decimális/oktális keverés, nem érintett (`command grep -rn
+"8#\$.*mode"` csak a két bash-scriptben adott találatot).
+
+**Ellenőrzés:** mindkét selftest-fájlban (`egress-allowlist-os-lock.selftest.sh`,
+`self-pace-protected-files-os-lock.selftest.sh`) új táblázat-teszt hívja a kimentett
+`_dir_write_bits`-et 755/750/700 (elvárt: nem jelzett írható) és 775/757/777 (elvárt: jelzett írható)
+módokra. Mutáció: a régi aritmetikát (`/10 % 10`) visszaállítva mindkét selftest PIROS lett pontosan
+ezen az új 6 esetből 4-en (755 hamisan írhatónak jelezve, 775/757/777 nem konzisztensen jelezve
+írhatónak) -- a javítást visszaállítva mindkét selftest ZÖLD (egress: PASS=39 FAIL=0, protected-files:
+PASS=40 FAIL=0).
+
+**Ki döntött:** MikroB (kártya 55c40908, URGENT); a végrehajtás backend3.
+**Hivatkozás:** kártya 55c40908 (root cause + fix-irány Peti/MikroB-től).
