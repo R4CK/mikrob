@@ -39799,3 +39799,38 @@ ki nem terjed rájuk.
 **Ki döntött:** MikroB (döntés 41049, cybersec2 Fix-Direction elfogadva); a végrehajtás fullstack.
 **Hivatkozás:** kártya dd7c7488; komment 41038 (előző REVIEW), 41043/41046 (CYBERSEC NO-GO, F-6),
 41044 (gate-bounce), 41047 (QA PASS), 41049 (MikroB döntés), 41050 (CYBERED NO-GO, N-1).
+
+## 2026-12-01 -- Kártya e19fd078: GPU-driver setup selftest -- 21 Cybersec-mutáns pinelve (eb12a5dd 3. feltétel)
+
+Cybersec GO-ja (b08446198, komment 31382) a `gpu-driver-install-setup.ps1`/`-launcher.ps1`
+kódot élesnek ítélte, de saját 22 mutánsából 21 zölden maradt a selftesten, mert a régi
+`check()` segédfüggvény csak needle-count > 0-t nézett (pl. "exit 1" 20+ helyen előfordul a
+fájlban, tehát egy KONKRÉT guard saját exit-ágának kivétele nem buktatta meg a számlálós
+ellenőrzést). A 3. álló feltétel: pinelni MINDEN guardot a saját hívási helyén, hogy mind a 22
+mutáns pirosra váltson -- aktiválás előtt kötelező, nem blokkolja magát a kódot.
+
+Végrehajtás: 21 új, horgonyzott (`grep -A2/-A3` a guard saját feltétel-sorára + a saját
+`exit 1`-je, vagy egyedi, teljes-soros string -- SOHA puszta szó-előfordulás) ellenőrzés a
+selftestbe, a meglévő B3/N2/R2b minta szerint. A LAUNCHER fájl (`gpu-driver-install-launcher.ps1`)
+idáig NULLA lefedettséget kapott ebben a selftestben -- most bekerült (M20/M21).
+
+**Mutáció-teszt (futtatva, nem levezetve), mind visszaállítva byte-azonosra utána:**
+21/21 ÚJ mutáns PIROSRA vált (M1-M21, a 22-ből a 22. -- az owner-SID divergencia-ellenőrzés --
+már Cybersec saját mérésén is PIROS volt, azt nem kellett újra pinelni). Minden mutáns a VALÓDI
+.ps1 szövegen futott (textuális mutáció, mert ezen a hoston nincs pwsh/powershell -- ugyanaz a
+korlát, amit Cybersec és RedHat is dokumentált), a bash selftesten át, egyenként visszaállítva.
+
+A kártya saját "no needle-count > 0 assertion remains for a guard" kritériumát úgy teljesítettük,
+hogy minden ÚJ ellenőrzés vagy horgonyzott blokk (`grep -A2/A3` + saját `exit 1`), vagy egy
+ELŐRE ellenőrzötten EGYEDI (grep count=1), teljes sornyi string -- nem egy újrahasznosítható
+token, amit egy másik guard is tartalmazhatna. Ezt a tényleges mutáció-futás igazolja, nem csak
+a szöveg egyedisége önmagában. A kártya előtti, történeti X1/X2/X3/F1/N2/F4 ellenőrzéseket NEM
+bántottuk (nincs benne a kártya hatókörében, és a mutáció-teszt nem talált rajtuk regressziót).
+
+**Mért számok:** `store/gpu-driver-install-setup.selftest.sh`: PASS, 88 ok/PASS sor (67 a kártya
+előtt + 21 új). Production kód (`gpu-driver-install-setup.ps1`, `-launcher.ps1`) NEM módosult --
+Cybersec GO-ja a kódra vonatkozott, csak a TESZT fedettsége volt hiányos.
+
+**Ki döntött:** cybersec (lelet + GO, komment 31382, standing condition 3); MikroB (dispatch
+e19fd078); a végrehajtás fullstack.
+**Hivatkozás:** kártya e19fd078; kártya eb12a5dd (Gate-SHA b08446198, CYBERSEC GO 31382).
