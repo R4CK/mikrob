@@ -39659,3 +39659,143 @@ egész suite -- egy valódi landolás ezen elhasalt volna.
 komment 40875, dispatch üz. 27130), fullstack (javítás).
 **Hivatkozás:** kártya c793fc28; CYBERED NO-GO 40872; CYBERSEC NO-GO 40873; a 3. köri bejegyzés
 (fent) F-1 lezárása, amit ez a kör csak a landolási regresszióval korrigál.
+
+## 2026-12-01 -- Kártya dd7c7488: self-pace-gate.mjs PROTECTED_STORE_FILES hatos, OS-szintű zárolás (4d923262 kiterjesztése)
+
+**Mit döntöttünk:** a 4d923262-ben épült OS-szintű (chown root + chattr +i) zárolás eddig csak az
+egress-allowlist pár-ra (store/egress-allowlist.json + store/egress-allowlist.history/) terjedt
+ki. A self-pace-gate.mjs later (kártya c556a35a) további hat fájlt vett fel UGYANAZON fenyegetés-
+modell alá (ügynök-privilegizált felülírás) szoftver-gate-ként: egress-vendor-hosts.json,
+config-overrides.json, bash-sandbox-write-paths.json, email-standing-recipients.json,
+.approval-bot-token, .approval-bot-key -- de OS-szintű réteg nélkül. Ez a kártya azt adja hozzá.
+
+Osztályozás (mért, `git ls-files store/` közvetlen kimenetére nézve): mind a hat fájl
+git-NEM-KÖVETETT -- egyikre sem áll a bash-egress-allowlist.json-nál dokumentált kizárási ok
+(tracked fájl OS-immutable zárolása megakasztaná update.sh `git pull --ff-only`-ját), tehát nincs
+szükség írásos tracked-kizárási döntésre, mind a hat zárolható.
+
+MEGLEPŐ mérés a grilling alatt: a hatból csak a `config-overrides.json` létezik most a lemezen.
+A másik öt (egress-vendor-hosts.json, bash-sandbox-write-paths.json,
+email-standing-recipients.json, .approval-bot-token, .approval-bot-key) még nem jött létre, és
+sem a src/, sem a scripts/ alatt nincs rájuk OLVASÓ (grep a literál fájlnevekre és
+"approval.bot"/"ApprovalBot"-ra is nulla eredmény) -- a self-pace-gate.mjs saját kommentje által
+hivatkozott `src/approval-bot.ts` (#2160) maga sem létezik még. Az approval-bot funkció tehát még
+nincs megépítve, csak a védett-lista és ez a szkript tartja fenn a helyét előre.
+
+Ezért az új `store/self-pace-protected-files-os-lock.sh` (testvér-szkript, az
+`egress-allowlist-os-lock.sh`-val AZONOS fd-biztos helper-t -- `egress-allowlist-os-lock-fd.py` --
+újrahasznosítva, nem duplikálva) a hat célt EGYMÁSTÓL FÜGGETLENÜL kezeli: egy hiányzó célt
+"skip (missing, not locked yet)" jelzéssel átugrik `apply`/`status`-nál, nem utasítja vissza az
+egész futást (szemben az egress-allowlist-os-lock.sh egyetlen pár-céljával, ahol a hiány
+hard-refuse). Így a script ÖT évben megépülő funkcióra is felkészült: ahogy az öt hiányzó fájl
+sorban létrejön, egy újabb `apply` futás automatikusan felveszi, kódváltás nélkül.
+
+Nincs "switch" fájl (szemben az egress-allowlist-os-lock.sh EGRESS_LOCK_SWITCH_PATH-ával): az a
+mechanizmus OLVASÓK fail-closed bizalmát szolgálja, ezekre a hat fájlra viszont (mérve) nincs
+olvasó -- az OS-zár itt tisztán védelem-mélységben van a meglévő szoftver-gate (self-pace-gate.mjs)
+mögött, nem egy olvasó által megkérdezett állapot.
+
+Nincs benne: az apply/rollback valódi (sudo) futtatása -- egy agent soha nem futtat sudo-t, Peti
+futtatja a runbook szerint, a gate-ek után.
+
+**Mért számok:** store/self-pace-protected-files-os-lock.selftest.sh 24/24 zöld (root nélkül,
+dry-run + argumentum-parsing + hiányzó-cél-skip + install-dir/tulajdon-visszautasítás lefedve).
+
+**Ki döntött:** fullstack (kártya dd7c7488, grilling a saját megfigyeléseim alapján: mind a hat
+untracked, öt az hat még nem létezik, nincs rájuk olvasó).
+**Hivatkozás:** kártya dd7c7488; kártya 4d923262 (eredeti OS-lock minta); kártya c556a35a
+(PROTECTED_STORE_FILES hatos felvétele).
+
+## 2026-12-01 -- OS-lock javítási kör a dd7c7488 kártyán (CYBERSEC NO-GO 41007/41010, QA FAIL 41008, QA2 41009, CYBERED NO-GO 41011, MikroB döntés 41013, Gate-SHA 155649b9b81c04f2d08bea7f4f55d2be0eb4c90c)
+
+**Mi történt:** a self-pace-protected-files-os-lock.sh (store/, dd7c7488) első köre NO-GO/FAIL-t
+kapott mindhárom gate-től. Blokkoló lelet (F-1, HIGH): a hat PROTECTED_STORE_FILES közül ma csak
+config-overrides.json létezik a store/-ban, és ennek van valódi, élő futásidejű ÍRÓJA --
+src/settings-store.ts setOverride()/clearOverride(), elérve a Settings-oldal mentés/reset
+route-jairól (src/web/routes/settings.ts) és egy fleet-import identitás-átvételről
+(src/web/fleet-transfer.ts) -- az atomicWriteFileSync() (src/web/atomic-write.ts) tmp-fájlt ír,
+majd renameSync()-el a cél fölé. rename(2) egy immutable inode fölé EPERM-mel bukik minden uid-nek,
+root-nak is, tehát Peti `apply`-ja minden Settings-mentést/resetet eltört volna, és tmp-fájlt
+hagyott volna a store/-ban minden próbálkozáson. A korábbi bejegyzés (lásd fent, 2026-12-01,
+"nincs rájuk olvasó") ez a fájlra TÉVES volt.
+
+**Javítás (a MikroB-döntés 41013 pontosan négy tétele, cybersec2 Fix-Direction-je alapján):**
+1. **F-1:** config-overrides.json KIVÉVE az OS-lockból (TARGETS most öt elem, nem hat). A szoftver-
+   gate (self-pace-gate.mjs PROTECTED_STORE_FILES) VÁLTOZATLANUL fedi -- csak az OS-immutability
+   réteg kivétel. Az ok (dashboard-process mint jogos futásidejű író) a script fejkommentjébe és
+   ide is le van írva, írott kivételként, a 4d923262-es bash-egress-allowlist.json minta szerint
+   (ott más ok miatt: tracked fájl + update.sh ff-only pull ütközés; itt más ok: élő író).
+2. **F-2:** per-fájl rollback (unlock) mód. A két titok (.approval-bot-token, .approval-bot-key)
+   visszaállítása most 0600 (a repo saját vault-írójával egyező, atomic-write.ts mode opció), NEM
+   a hármas JSON-csoport 0664-e, ami csoport- és world-readable-é tette volna egy bot-tokent/
+   aláíró kulcsot. A lock (apply) mód egységesen 0640 marad mind az öt célon.
+3. **F-3:** drift-teszt (src/__tests__/self-pace-protected-files-os-lock-drift.test.ts), ami a
+   script TARGETS tömbjét regexszel kiolvassa és összeveti self-pace-gate.mjs PROTECTED_STORE_FILES
+   mínusz a dokumentált kivétellel -- egy hetedik vagy átnevezett bejegyzés most piros lesz, nem
+   csendben lemarad.
+4. **F-4:** olvasás-csak preflight minden VALÓS (nem --dry-run) apply/rollback előtt: minden LÉTEZŐ
+   célt a helper saját `status` módjával (szimlink/típus/hard-link-szám elutasítás) és
+   tulajdonos-elvárással ellenőriz, MIELŐTT bármit mutál -- ha egy cél elbukna, SEMMI nem mutálódik
+   ebben a futásban, nem csak a hátralévők (a régi `set -e` fél-ciklusos elakadás helyett).
+
+**Szándékosan NEM javítva ebben a körben (kiterjesztés, nem hiba, lásd a script fejkommentjét):**
+CYBERSEC NO-GO 41010 F-7 és CYBERED NO-GO 41011 N-2 azt javasolja, hogy a maradék öt közül
+HÁROM (egress-vendor-hosts.json, bash-sandbox-write-paths.json, email-standing-recipients.json)
+kapjon az egress-allowlist-pároshoz hasonló switch-fájl mechanizmust, mert ezeknek VAN valódi
+olvasójuk (src/web/bash-sandbox.ts, scripts/hooks/email-approval-gate.py) -- csak a funkciójuk ma
+alapból KI van kapcsolva (üres agent-lista / nincs még fájl). A korábbi vak "nincs olvasó" állítás
+ezekre is TÉVES volt, ez a bejegyzés korrigálja: csak .approval-bot-token és .approval-bot-key
+olvasó nélküli valóban (az approval-bot funkció, #2160, nincs megépítve). A switch-fájl bevezetése
+viszont NEM szerepel a MikroB-döntés 41013 négy tétele között -- ha kell, önálló kártya legyen
+bash-sandbox.ts és email-approval-gate.py ellen, nem ez a script.
+
+**Ki döntött:** MikroB (döntés 41013, cybersec2 Fix-Direction elfogadva); a végrehajtás fullstack.
+**Hivatkozás:** kártya dd7c7488; komment 41004 (eredeti REVIEW), 41007/41008/41009/41010/41011
+(NO-GO/FAIL kör), 41013 (MikroB döntés); kártya 4d923262 (eredeti OS-lock minta és
+EGRESS_LOCK_SWITCH_PATH); kártya c556a35a (PROTECTED_STORE_FILES hatos felvétele).
+
+## 2026-12-01 -- F-6 javítás a dd7c7488 preflight-regressziójára (CYBERSEC NO-GO 41043/41046,
+CYBERED NO-GO 41050, MikroB döntés 41049, Gate-SHA 1614400b0d6953ca67191d726143d5d000f834e7)
+
+Az előző körben hozzáadott `preflight()` (F-4, lásd fent) a tulajdonos-ellenőrzésben szigorúbb
+volt, mint a mögötte álló helper (egress-allowlist-os-lock-fd.py): minden LÉTEZŐ célon megkövetelte,
+hogy `lock` előtt a tulajdonos pontosan az agent uid-je legyen, `unlock` előtt pedig pontosan 0 --
+miközben a helper egy már a kért végállapotban lévő célt csendben no-op-ol (lásd a helper
+104-122. sorát). Ez pontosan a script saját RUNBOOK-jának két folyamatát törte el: egy második
+`apply`-t, amint BÁRMELYIK cél már zárva van (a dokumentált, folyamatos állapot, amint az öt fájl
+egyenként megjelenik), és egy `rollback`-ot, amint BÁRMELYIK létező cél még nincs zárva (pl. egy
+később létrehozott titok). Mindkét gate (cybersec2 komment 41043, cybersec komment 41046) és a
+RedHat-gate (cybered komment 41050) egymástól függetlenül, saját stat-shim-mel mérve ugyanazt a
+regressziót találta meg (B: idempotens re-apply elutasítva; C: kevert-állapotú rollback elutasítva)
+-- a hiba fail-safe (semmi nem mutálódik), de operatívan Peti-t elakasztja.
+
+**MikroB döntés (komment 41049):** cybersec2 Fix-Direction-je elfogadva -- `preflight` mindkét
+akciónál (`lock` ÉS `unlock`) fogadja el a tulajdonost, ha az `{AGENT_UID, 0}` halmazban van, és
+továbbra is elutasít MINDEN más uid-et, szimlinket, rossz típust vagy extra hard linket. A cybered
+41050 N-2 (install-sor a git blob-ból) és N-3 (lock gid/expected-owner pin) tételei NEM részei
+ennek a körnek -- a 41049 csak az F-6 owner-predikátumot és a hozzá tartozó teszt-seamet rendeli,
+ezeket a cybered saját maga írja le "nem blokkoló, Peti apply-jára hagyott residual"-ként, ha a kör
+ki nem terjed rájuk.
+
+**Javítás:**
+1. `preflight()` tulajdonos-ellenőrzése: `owner != AGENT_UID && owner != 0` -- szélesítve a korábbi
+   egyetlen elvárt értékről kettőre, a harmadik (idegen) uid, szimlink, rossz típus és extra
+   hard-link elutasítása változatlan marad (a helper `status` próbája és az owner-check együtt).
+2. Új, gyökér nélküli `preflight lock|unlock` parancsmód a scriptben -- maga a `preflight()`
+   olvasás-csak (helper `status` + egy `stat(2)`), de korábban csak egy VALÓS (nem --dry-run)
+   apply/rollback belsejéből volt elérhető, amit `require_root()` minden nem-root sandboxban
+   elutasít, mielőtt `preflight` futna. Az új mód Peti-nek is hasznos előnézet (root nélkül
+   megnézheti, mit mondana a preflight), és ez a teszt-seam, amit a 41049 kér.
+3. Selftest (store/self-pace-protected-files-os-lock.selftest.sh), root nélkül, a fenti új módon
+   át: Case B (két célon `stat`-shim-mel hamisított uid-0 tulajdonos + egy valódi agent-owned cél,
+   `preflight lock`) és Case C (ugyanaz a kevert tár, `preflight unlock`) -- mindkettő PIROS volt a
+   javítás előtti (szigorú) `preflight()`-tal (ellenőrizve: a javítást egy scratch-másolaton vissza
+   is állítottam a szigorú verzióra, a teszt PASS=32 FAIL=2 lett pontosan B-n és C-n, majd a
+   javítást visszaállítva PASS=34 FAIL=0), ZÖLD a javítás után. Egy kontroll-eset (idegen, 65534
+   uid egy `.approval-bot-token`-en) mindkét akciónál elutasítást vár -- ez is zöld.
+4. A script fejkommentje és a RUNBOOK (7-8. lépés) frissítve: az owner-check szándéka (miért
+   kettő, nem egy elvárt érték) és az új `preflight` parancsmód leírása.
+
+**Ki döntött:** MikroB (döntés 41049, cybersec2 Fix-Direction elfogadva); a végrehajtás fullstack.
+**Hivatkozás:** kártya dd7c7488; komment 41038 (előző REVIEW), 41043/41046 (CYBERSEC NO-GO, F-6),
+41044 (gate-bounce), 41047 (QA PASS), 41049 (MikroB döntés), 41050 (CYBERED NO-GO, N-1).
