@@ -84,6 +84,21 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(JSON.parse(s.body)).toEqual({ agent_id: 'dani', content: 'tartalom `backtick` és $(nem fut)\n', category: 'warm', keywords: 'k1, k2' })
   })
 
+  it('skill-propose: POST with the SKILL.md and the reason from files, the reason optional', async () => {
+    const md = '---\nname: my-skill\n---\ntartalom `backtick` és $(nem fut)\n'
+    const mdFile = file('s.md', md)
+    const r = await run(['skill-propose', 'my-skill', mdFile, '--reason-file', file('why.txt', 'miért kell\n')])
+    expect(r.code).toBe(0)
+    expect(seen).toHaveLength(1)
+    const [s] = seen
+    expect(s.method).toBe('POST')
+    expect(s.url).toBe('/api/skills/propose')
+    expect(s.headers.authorization).toBe(`Bearer ${TOKEN}`)
+    expect(JSON.parse(s.body)).toEqual({ name: 'my-skill', skill_md: md, reason: 'miért kell\n' })
+    expect((await run(['skill-propose', 'my-skill', mdFile])).code).toBe(0)
+    expect(JSON.parse(seen[1].body)).toEqual({ name: 'my-skill', skill_md: md })
+  })
+
   it('memory-search: the accented query is encoded, and the label header is printed first', async () => {
     reply = { status: 200, body: '[]', headers: { 'X-Memory-Search': 'strict=true; relaxed=false; hits=0' } }
     const r = await run(['memory-search', 'dani', 'funkcionális', '--category', 'warm', '--strict', '--since', '2026-10-01'])
@@ -148,6 +163,27 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(JSON.parse(seen[4].body)).toEqual({ category: 'memory_maintenance', consumer: 'dani' })
   })
 
+  it('taskstate-save: POST to the agent\'s own record with X-Agent-Id, the JSON object from the file (#2338)', async () => {
+    const rec = { summary: 'mit csinálok `x` $(nem fut)', doneSteps: ['kész'], alreadyDelegated: [], nextAction: 'következő', pendingDecision: '' }
+    const r = await run(['taskstate-save', 'dani', file('t.json', JSON.stringify(rec))])
+    expect(r.code).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].method).toBe('POST')
+    expect(seen[0].url).toBe('/api/agent-taskstate/dani')
+    expect(seen[0].headers['x-agent-id']).toBe('dani')
+    expect(seen[0].headers.authorization).toBe(`Bearer ${TOKEN}`)
+    expect(JSON.parse(seen[0].body)).toEqual(rec)
+  })
+
+  it('taskstate-save: a broken, empty or non-object JSON file exits 2 and sends nothing', async () => {
+    for (const bad of ['{"summary": ', '{}', '[1,2]', '"szöveg"']) {
+      const r = await run(['taskstate-save', 'dani', file('bad.json', bad)])
+      expect(r.code).toBe(2)
+    }
+    expect((await run(['taskstate-save', '../x', file('ok.json', '{"summary":"a"}')])).code).toBe(2)
+    expect(seen).toHaveLength(0)
+  })
+
   it('message: goes through agent-msg.sh with the text from the file', async () => {
     reply = { status: 200, body: '{"id":99}' }
     const r = await run(['message', 'dani', 'samu', file('msg.txt', 'Szia, "idézet" és `kód`')])
@@ -171,6 +207,10 @@ describe('marveen-api.sh: failures are loud, and nothing is sent on a bad call',
     expect((await run(['memory-save', 'dani', 'lukewarm', 'k', file('x.txt', 'x')])).code).toBe(2)
     expect((await run(['memory-save', 'dani', 'warm', 'k', file('e.txt', '  \n')])).code).toBe(2)
     expect((await run(['message', 'dani', 'samu'])).code).toBe(2)
+    expect((await run(['skill-propose', 'my-skill', file('e.md', '  \n')])).code).toBe(2)
+    expect((await run(['skill-propose', '../x', file('s.md', 'x')])).code).toBe(2)
+    expect((await run(['skill-propose', 'my-skill', file('s.md', 'x'), '--force'])).code).toBe(2)
+    expect((await run(['skill-propose', 'my-skill'])).code).toBe(2)
     expect(seen).toHaveLength(0)
   })
 

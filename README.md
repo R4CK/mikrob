@@ -347,6 +347,8 @@ Az `install.sh` egy OS-detect wrapper: nyelvet kérdez (Magyar/English, `MARVEEN
 
 Ha az OS-detektálást ki akarod kerülni, az OS-specifikus szkript közvetlenül is hívható (`./install-linux.sh` / `./install-macos.sh`) — funkcionálisan ugyanoda vezet, csak a nyelv-prompt és a wrapper-kényelem marad ki. **macOS-en NE hívd az `install-linux.sh`-t közvetlenül**: a két szkript ténylegesen eltérő (launchd vs. systemd guard-timerek), az `install.sh` ezért route-olja külön.
 
+A telepítő a Claude Code bejelentkezést a SAJÁT CLI-folyamatában intézi, nem a dashboard webes onboarding-varázslóján keresztül. A dashboard onboarding varázsló "Claude token" lépése (`POST /api/onboarding/claude-auth`) csak dashboard-bejelentkezés (owner session) után használható -- egy friss installon, mielőtt bármelyik dashboard-felhasználó létezne, 403-at ad `first_run_cli_required` kóddal, és a hibaüzenet megmondja a parancsot: `npm run dashboard-user -- add <felhasznalonev>`. Ez szándékos, nem hiba (kártya `a9417631`, lásd DECISIONS.md): a megosztott flotta-token sosem minthet önmagának bejelentkezést (kártya `49960046`).
+
 Alapértelmezés szerint a dashboard a 3420-as porton indul (`http://localhost:3420`). Egyedi port beállításához:
 
 ```bash

@@ -75,4 +75,8 @@ export const AGENT_MESSAGES_ALTER_COLUMNS: readonly string[] = [
   // Koteg 27 (upstream #2194), F9: when the recipient was seen to have the message
   // (message-seen-sweep.ts). NULL until seen, so an old row reads as unseen rather than guessing.
   `ALTER TABLE agent_messages ADD COLUMN seen_at INTEGER`,
+  // Federated inbound rows: the sending peer's message id (the inbox `ref`), stored so the
+  // completion receipt sent back over the bridge names the message the PEER knows -- our local
+  // id means nothing on the other system. Null for local rows and for federated rows from before.
+  `ALTER TABLE agent_messages ADD COLUMN remote_ref TEXT`,
 ]

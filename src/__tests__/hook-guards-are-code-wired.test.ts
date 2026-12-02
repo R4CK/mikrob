@@ -114,7 +114,12 @@ describe('every hook guard is registered by code, on both paths (card 2a07f29e)'
   // HBGATEWIRE826 found the heartbeat agent running with zero dashboard-side hooks because the
   // loop used the dashboard-visibility list.
   it('the backfill loop covers the main agent and ALL agents, hidden ones included', () => {
-    expect(WEB).toContain('for (const agentName of [MAIN_AGENT_ID, ...listAllAgentNames()])')
+    // ROSTERALIAS1026: the loop body moved into forEachAgentIsolated (src/web/agent-seed-loop.ts)
+    // so one agent's seeding failure no longer blocks every agent after it in the list -- a real
+    // for (const name of names) still runs underneath, so the coverage this test pins is unchanged.
+    // Pin the operation (the exact array handed to whatever drives the loop), not a specific
+    // imperative spelling of the loop itself.
+    expect(WEB).toContain('forEachAgentIsolated([MAIN_AGENT_ID, ...listAllAgentNames()]')
   })
 })
 
