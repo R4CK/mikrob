@@ -40157,3 +40157,39 @@ hogy a develop-oldali tartalom byte-pontos PREFIXE az új fájlnak.
 backend (az A/B minta szigorítása, a tail-rendezés és a mérés).
 **Hivatkozás:** kártya b13ff4f8; CYBERSEC NO-GO 41272; cybersec2 NO-GO 41267; a fenti 4. köri
 bejegyzés (a gépezet, amit ez a kör szigorít, nem cserél ki).
+
+## 2026-12-02 -- Kártya b13ff4f8: round 6 -- shape A törölve (MikroB döntés 41361, decision 41270 binding fallback)
+
+**Döntés:** CYBERSEC NO-GO 41362 és cybersec2 NO-GO 41353 (Gate-SHA `592668269`) megtalálta, hogy
+a shape-A engedélyezési lista (`gitArgsAreSafeReadOnly`/`segmentIsSafeGitReadOnly`) csak a `-`-sal
+KEZDŐDŐ szavakat vizsgálta -- egy tainted változó, ami futásidőben flag-gé bővül (pl.
+`F=--output=<védett fájl>; git log $F`), láthatatlan maradt neki, és a `git log --output` a
+commit-szöveget (támadó-választotta) a névre adott fájlba írja. MikroB döntése (41270) ezt
+binding fallback-ként kezelte: PATCH helyett TELJES TÖRLÉS. Elvégezve:
+1. A hívási pont (`installFileDeny`, a `!words` ág) és a négy segédelem
+   (`segmentIsSafeGitReadOnly`, `gitArgsAreSafeReadOnly`, `SAFE_READ_GIT_SUBS`,
+   `SAFE_GIT_ARG_RX`) teljesen eltávolítva -- egy nem-elemezhető szegmens most a meglévő
+   konzervatív szabályokra esik vissza (DENY), pontosan úgy, mint a round-4 ELŐTTI developon.
+2. Shape B (a `NAME=<literál>; <interpreter> $NAME/<literál>` minta) VÁLTOZATLAN -- ezt
+   cybersec2/cybersec tiszta-nak mérte, nincs hozzá kapcsolódó lelet.
+3. DECISIONS.md: a 7 duplikált blokk (e41f45ee, 047cc758, fron-teddy, c793fc28 x4) eltávolítva,
+   origin/develop merge-elve (19 commit), a tail-append guard rc=0 az új merge-base ellen.
+4. A cybersec2 41353 probe 1-2-jéből named 16 OLD-deny -> N-allow alak helyett 12 reprezentatív
+   regressziós sor (`3f2` leíró blokk), mind DENY -- a törlés egységes (nem újabb lista-foltozás),
+   tehát minden alak ugyanazon az úton (nem-elemezhető szegmens -> DENY) záródik.
+
+Teszt-fordítás: a `3c`/`3d` round-2 élő-repro és a `3f`/`3h` "shape A still allows" tesztek
+ALLOW->DENY-ra fordítva (elfogadott reziduális false-deny, ugyanaz a kategória mint a már
+elfogadott shape-B reziduál); a bare-vs-variable parity teszt a shape-A párokat elvetve csak a
+shape-B párra szűkítve (cybersec Fix-Direction 2. pontja szerint).
+
+Mutáció-tesztelve: a round-5 (shape-A-s) fájlra visszaállítva pontosan 17 teszt bukott (a 12 új
+regressziós sor + a 3 flipelt teszt-eset + a round-2 repro két flipelt assert-je), semmi más --
+visszaállítva a javított fájlra, mind a 538 teszt zöld.
+
+tsc --noEmit: tiszta mindkét merge+fix után.
+
+**Ki döntött:** MikroB (döntés 41361, a 41270 binding fallback-ja alapján), backend (a törlés, a
+teszt-fordítás és a 12 regressziós sor megvalósítása + mérés).
+**Hivatkozás:** kártya b13ff4f8; MikroB döntés 41361; CYBERSEC NO-GO 41362; cybersec2 NO-GO
+41353; MikroB döntés 41270 (a binding fallback eredeti kimondása).

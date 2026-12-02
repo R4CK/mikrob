@@ -216,18 +216,6 @@ const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep',
   'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf', 'test', '[',
   'readlink', 'realpath', 'basename', 'dirname', 'du', 'pwd', 'cd', 'pushd', 'popd'])
 const GIT_READ = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'ls-tree', 'cat-file'])
-// Round 5 delta (MikroB decision 41270 + CYBERSEC NO-GO 41272/cybersec2 NO-GO 41267 on round 4):
-// fetch and ls-remote DROPPED from this set -- fetch writes refs/objects and ls-remote's
-// --upload-pack runs an arbitrary command line, neither is actually read-only. The remaining
-// subcommands only print to stdout; the only way any of them writes a file is an explicit
-// output-shaped FLAG (--output, --ext-diff, ...), which gitArgsAreSafeReadOnly below rejects --
-// this set alone is no longer sufficient, every caller must also pass the argument check.
-const SAFE_READ_GIT_SUBS = new Set(['rev-list', 'rev-parse', 'log', 'show', 'for-each-ref', 'merge-base', 'cat-file', 'diff', 'status'])
-// A small, explicit allow-list of flags these subcommands may carry. Anything else starting
-// with "-" (including --output/--ext-diff/--textconv/--upload-pack/--receive-pack/-c/
-// --config-env/--exec-path/--git-dir/--work-tree, or simply an unrecognized flag) is rejected --
-// an allow-list, not a deny-list, so an unenumerated future git flag fails closed, not open.
-const SAFE_GIT_ARG_RX = /^(?:-n|-p|-t|--count|--oneline|--name-only|--stat|--short|--verify|--abbrev-ref|--format=[^$`]*)$/
 const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // Commands that change what a DIRECTORY holds: pointed at a directory that
 // contains a protected path, they reach it without naming it.
@@ -442,46 +430,13 @@ function gitIsRead(words) {
   return GIT_READ.has(words[i]?.value) && !words.some((w) => /^--(?:ext-diff|output)(?:=|$)/.test(w.value))
 }
 
-// Round 5 delta (CYBERSEC NO-GO 41272 F-1 "A-2", cybersec2 NO-GO 41267 F-4a): is this whole
-// word list EXACTLY `git [-C <dir>] <safe-subcommand> [safe-flag|plain-token]*`? Deliberately
-// stricter than gitWords()/gitDecision() elsewhere in this file: no assignment prefix, no
-// wrapper word (env/command/time/nohup/xargs), no -c/--config-env/--exec-path/--git-dir/
-// --work-tree at all -- this is a narrow carve-out, not a general git classifier, so every
-// flag not explicitly named is rejected rather than guessed about.
-function gitArgsAreSafeReadOnly(words) {
-  if (!words.length || words[0].value !== 'git') return false
-  let i = 1
-  if (words[i]?.value === '-C') {
-    const dir = words[i + 1]?.value
-    if (dir === undefined || UNRESOLVED_RX.test(dir)) return false
-    i += 2
-  }
-  if (!SAFE_READ_GIT_SUBS.has(words[i]?.value)) return false
-  return words.slice(i + 1).every((w) => !w.value.startsWith('-') || SAFE_GIT_ARG_RX.test(w.value))
-}
-
-// Round 4 (MikroB decision 41209, shape A, the NAME=$(...) case), hardened in round 5 delta
-// (CYBERSEC NO-GO 41272 F-1 "A-1", cybersec2 NO-GO 41267 F-4a): true when `own` is NOTHING but
-// one or more command substitutions, each wrapping exactly one gitArgsAreSafeReadOnly()
-// invocation with no real output redirect, assigned to a name -- and nothing else. Round 4's
-// own version only checked that no bare ">" remained OUTSIDE the substitutions; it never
-// checked that outer text was EMPTY, so "n=$(git -C <root> rev-parse HEAD) cp /tmp/e
-// <root>/.claude/settings.json" (bash's env-var-prefixed-command syntax: `n=$(...)` prefixing
-// a REAL command, `cp`, on the same segment) passed the substitution check and then the `cp`
-// after it was never looked at again. Now the ENTIRE segment, with every substitution's span
-// blanked out, must be nothing but assignment-name prefixes (`NAME=` with nothing after).
-function segmentIsSafeGitReadOnly(own) {
-  const subs = liveSubstitutions(own)
-  if (!subs.length) return false
-  let outer = own
-  for (const s of subs) outer = outer.split('$(' + s + ')').join(' ').split('`' + s + '`').join(' ')
-  if (!/^(?:[A-Za-z_]\w*=\s*)+$/.test(outer.trim())) return false
-  return subs.every((inner) => {
-    const iw = shellWords(inner)
-    if (!iw || !iw.length || iw.redirects.some((r) => r.value !== '/dev/null')) return false
-    return gitArgsAreSafeReadOnly(iw)
-  })
-}
+// Round 4 (MikroB decision 41209) added a shape-A carve-out here (gitArgsAreSafeReadOnly /
+// segmentIsSafeGitReadOnly): a NAME=$(<safe-looking read-only git call>) segment was treated
+// as a safe taint rather than a write. REMOVED (round 6, MikroB decision 41361, binding
+// fallback of decision 41270) -- see the comment at the removed call site in
+// installFileDeny() for why: the allow-list only inspected words that already started with
+// "-", so a tainted variable that expanded to a flag at run time (e.g. --output=<path>) was
+// invisible to it, and `git log --output=<path>` writes attacker-chosen text into that file.
 
 // Running a protected script is not writing it: `node <path>`, `python3 <path>`,
 // `bash <path>`, or the path as the command word, with the hit as the script.
@@ -794,15 +749,17 @@ export function installFileDeny(command, opts = {}) {
         const g = gitWords(rough)
         if (g && gitDecision(g, ctx) === 'deny') return 'git'
       }
-      // Round 4 (MikroB decision 41209, shape A): `own` fails to parse here precisely because
-      // a kept-raw substitution mentions a protected/ancestor path (shellSegments' keepSubst) --
-      // the exact shape of the round-2 `NAME=$(git -C <root> rev-list ...)` live repro. A
-      // substitution that is nothing but a safe read-only git call is never a protected write.
-      if (segmentIsSafeGitReadOnly(own)) {
-        const am = ASSIGN_RX.exec(own)
-        if (am) tainted.add(am[1])
-        continue
-      }
+      // Round 4 (MikroB decision 41209) added a shape-A carve-out here: `own` fails to parse
+      // because a kept-raw substitution mentions a protected/ancestor path, and if the whole
+      // segment was nothing but `NAME=$(<safe read-only git call>)` it was treated as a safe
+      // taint, not a write. REMOVED (round 6, MikroB decision 41361, binding fallback of
+      // decision 41270): CYBERSEC NO-GO 41362 / cybersec2 NO-GO 41353 both proved the allow-list
+      // gitArgsAreSafeReadOnly() used only inspects words that already START with "-" -- a
+      // tainted variable that EXPANDS to a flag (e.g. F=--output=<protected path>; git log $F)
+      // passes untouched, and git log --output writes attacker-chosen commit text into the
+      // named file. The fix is this deletion, not another allow-list patch: an unparseable
+      // segment now falls through to the existing conservative rules below (deny), exactly as
+      // on develop before round 4.
     }
     const name = words ? commandName(words) : ''
     const git = words && gitWords(words)

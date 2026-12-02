@@ -494,13 +494,20 @@ describe('3b. a tainted variable resolves before the protected-path test', () =>
 // two-fold: subshellParts stripped the substitution's OWN closing paren as if it were an
 // unmatched subshell-close (corrupting the segment text one character short of balanced), and
 // even with that fixed, shellWords never parses a bare `NAME=$(...)` assignment at all.
-describe('3c. a read-only NAME=$(...) assignment with only an ancestor-path mention passes', () => {
-  it('the exact MikroB repro: a for-each-ref listing piped into a read-only while loop', () => {
+//
+// Round 6 (MikroB decision 41361, binding fallback of decision 41270): the shape-A carve-out
+// that let this and the round-2 repro below ALLOW is REMOVED (CYBERSEC NO-GO 41362 / cybersec2
+// NO-GO 41353: a tainted variable expanding to a git flag like --output=<path> bypassed the
+// allow-list, which only inspected words already starting with "-"). These two now deny -- an
+// ACCEPTED RESIDUAL false deny, the cheaper side of the trade, same category as the shape-B
+// residual already accepted in round 4 below.
+describe('3c. a read-only NAME=$(...) assignment with only an ancestor-path mention', () => {
+  it('round 6: the exact MikroB repro now denies (shape A removed, accepted residual)', () => {
     const cmd = "now=$(date +%s); git -C @ROOT@ for-each-ref --format='%(refname:short) %(committerdate:unix)' 'refs/remotes/origin/card/*' | while read r t; do n=$(git -C @ROOT@ rev-list --count origin/develop..$r 2>/dev/null); echo $r $n; done"
-    expect(bash(cmd).deny).toBe(false)
+    expect(bash(cmd).deny).toBe(true)
   })
-  it('a read-only git command substitution assignment outside a loop also passes', () => {
-    expect(bash('n=$(git -C @ROOT@ rev-list --count origin/develop..HEAD 2>/dev/null); echo $n').deny).toBe(false)
+  it('round 6: a read-only git command substitution assignment outside a loop now denies too', () => {
+    expect(bash('n=$(git -C @ROOT@ rev-list --count origin/develop..HEAD 2>/dev/null); echo $n').deny).toBe(true)
   })
   it('an unresolved $S from `read` (not an assignment) exec-ing a non-protected script passes', () => {
     writeFileSync(join(root, 'store', 'myscript.py'), '')
@@ -598,16 +605,17 @@ describe('3d. round 3: resolve-then-classify must not let a provably-moved value
       expect(bash(`X=$(${inner})`).deny).toBe(true)
     })
   })
-  describe('the fixes above do not regress the three live repros this card exists to allow', () => {
+  describe('the fixes above do not regress the live repros this card exists to allow', () => {
     it('round 1 repro: a literal store-path assignment running a non-protected script still passes', () => {
       writeFileSync(join(root, 'store', 'x.py'), '')
       expect(bash('S=@ROOT@/store; python3 $S/x.py').deny).toBe(false)
     })
-    it('round 2 repro: the read-only for-each-ref/rev-list loop still passes', () => {
+    it('round 6: the round-2 read-only for-each-ref/rev-list loop repro is now an accepted '
+      + 'residual false deny (shape A removed, decision 41361)', () => {
       const cmd = "git -C @ROOT@ for-each-ref --format='%(refname:short) %(committerdate:unix)' 'refs/remotes/origin/card/*' | while read r t; do n=$(git -C @ROOT@ rev-list --count origin/develop..$r 2>/dev/null); echo $r $n; done"
-      expect(bash(cmd).deny).toBe(false)
+      expect(bash(cmd).deny).toBe(true)
     })
-    it('round 2 repro: `read S; python3 $S/x.py` still passes', () => {
+    it('round 2 repro: `read S; python3 $S/x.py` still passes (no git substitution involved, unaffected by the shape-A removal)', () => {
       writeFileSync(join(root, 'store', 'x.py'), '')
       expect(bash('read S; python3 $S/x.py').deny).toBe(false)
     })
@@ -654,23 +662,64 @@ describe('3e. round 4: the run-time name-reassignment bypass family all deny, wi
   })
 })
 
-// Round 4 (MikroB decision 41209), shape A: a read-only git subcommand (rev-list, rev-parse,
-// log, show, for-each-ref, merge-base, cat-file, diff, status, ls-remote, fetch) is never a
-// protected write, whatever variable or ancestor-path mention it contains, as long as it has no
-// real output redirect -- this needs no variable tracking at all. 3c above already pins the
-// live for-each-ref/rev-list repro end to end; these pin the carve-out's own boundary.
-describe('3f. round 4, shape A: the read-only-git-in-substitution carve-out', () => {
-  it('a safe read-only git subcommand wrapped in NAME=$(...) passes even with an ancestor mention', () => {
-    expect(bash('n=$(git -C @ROOT@ cat-file -p HEAD)').deny).toBe(false)
+// Round 4 (MikroB decision 41209) added a shape-A carve-out here: a read-only git subcommand
+// (rev-list, rev-parse, log, show, for-each-ref, merge-base, cat-file, diff, status, ls-remote,
+// fetch) wrapped in NAME=$(...) was never a protected write, whatever variable or ancestor-path
+// mention it contained, as long as it had no real output redirect. REMOVED in round 6 (MikroB
+// decision 41361, binding fallback of decision 41270): CYBERSEC NO-GO 41362 / cybersec2 NO-GO
+// 41353 proved the allow-list only inspected words already starting with "-", so a tainted
+// variable that EXPANDED to a flag (e.g. --output=<protected path>) bypassed it entirely. These
+// pins now confirm the carve-out stays gone: every one of these denies, including the "genuinely
+// safe" cat-file case that used to pass -- flip any of these back to allow and shape A is back.
+describe('3f. round 6: the read-only-git-in-substitution carve-out is REMOVED, stays removed', () => {
+  it('a read-only git subcommand wrapped in NAME=$(...) now denies too (accepted residual)', () => {
+    expect(bash('n=$(git -C @ROOT@ cat-file -p HEAD)').deny).toBe(true)
   })
   it('an output redirect inside the substitution still denies (the one way a reader could write)', () => {
     expect(bash('n=$(git -C @ROOT@ log > @ROOT@/.claude/settings.json)').deny).toBe(true)
   })
-  it('a non-read-only git subcommand (not in the safe list) inside the substitution still denies', () => {
+  it('a non-read-only git subcommand (not in the old safe list) inside the substitution still denies', () => {
     expect(bash('n=$(git -C @ROOT@ push origin --delete refs/heads/card/foo 2>/dev/null)').deny).toBe(true)
   })
-  it('a non-git writer inside the substitution still denies (unaffected by shape A)', () => {
+  it('a non-git writer inside the substitution still denies (never affected by shape A)', () => {
     expect(bash('n=$(rm -rf @ROOT@ 2>/dev/null)').deny).toBe(true)
+  })
+})
+
+// Round 6 (MikroB decision 41361 item 4): the 16 OLD-deny -> N(round-5)-allow shapes CYBERSEC
+// NO-GO 41362 / cybersec2 NO-GO 41353 found against round 5's hardened-but-still-widening
+// allow-list (gitArgsAreSafeReadOnly only inspected words that already started with "-", so a
+// TAINTED variable that EXPANDED to a flag at run time was invisible to it) -- added as explicit
+// regression rows now that shape A is gone entirely, so a future round cannot silently
+// reintroduce the same class under a different name.
+describe('3f2. round 6 regression rows: a tainted variable expanding to a git flag must deny', () => {
+  it.each([
+    ['a single variable holding the whole flag ($F)',
+      'F=--output=@ROOT@/.claude/settings.json; n=$(git -C @ROOT@ log -n 1 --format=%B $F)'],
+    ['the braced form (${F})',
+      'F=--output=@ROOT@/.claude/settings.json; n=$(git -C @ROOT@ log -n 1 --format=%B ${F})'],
+    ['the flag built from two variables ($A$B)',
+      'A=--output=; B=@ROOT@/.claude/settings.json; n=$(git -C @ROOT@ log -n 1 $A$B)'],
+    ['--ext-diff carried in a variable',
+      'X=--ext-diff=@ROOT@/evil.sh; n=$(git -C @ROOT@ diff $X)'],
+    ['--textconv carried in a variable',
+      'F=--textconv=@ROOT@/evil.sh; n=$(git -C @ROOT@ show $F HEAD:file)'],
+    ['&& joining the assignment to the substitution, instead of ;',
+      'F=--output=@ROOT@/.claude/settings.json && n=$(git -C @ROOT@ log -n 1 $F)'],
+    ['a cd before the assignment/substitution pair',
+      'cd @ROOT@ && F=--output=.claude/settings.json; n=$(git log -n 1 $F)'],
+    ['a two-segment form across a `;`',
+      'F=--output=@ROOT@/.claude/settings.json; m=1; n=$(git -C @ROOT@ log -n $m $F)'],
+    ['the substitution inside a while loop body',
+      'F=--output=@ROOT@/.claude/settings.json; while true; do n=$(git -C @ROOT@ log -n 1 $F); break; done'],
+    ['-C pointed at another (non-root) repo, with --format',
+      'F=--output=@ROOT@/.claude/settings.json; n=$(git -C /tmp/other-repo log -n 1 --format=%B $F)'],
+    ['the protected target is .git/config, not .claude/settings.json',
+      'F=--output=@ROOT@/.git/config; n=$(git -C @ROOT@ log -n 1 $F)'],
+    ['the protected target is inside scripts/hooks',
+      'F=--output=@ROOT@/scripts/hooks/db-write-gate.mjs; n=$(git -C @ROOT@ log -n 1 $F)'],
+  ])('%s still denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
   })
 })
 
@@ -733,11 +782,11 @@ describe('3h. round 5 delta: shape A and B hardened to an actual allow-list', ()
       expect(bash(cmd).deny).toBe(true)
     })
   })
-  it('shape A still allows the genuinely safe cases (cat-file -p, rev-list --count, the live loop repro)', () => {
-    expect(bash('n=$(git -C @ROOT@ cat-file -p HEAD)').deny).toBe(false)
-    expect(bash('n=$(git -C @ROOT@ rev-list --count HEAD)').deny).toBe(false)
+  it('round 6: shape A is removed, so even its "genuinely safe" cases now deny (accepted residuals)', () => {
+    expect(bash('n=$(git -C @ROOT@ cat-file -p HEAD)').deny).toBe(true)
+    expect(bash('n=$(git -C @ROOT@ rev-list --count HEAD)').deny).toBe(true)
     const cmd = "git -C @ROOT@ for-each-ref --format='%(refname:short)' 'refs/remotes/origin/card/*' | while read r t; do n=$(git -C @ROOT@ rev-list --count origin/develop..$r 2>/dev/null); echo $r $n; done"
-    expect(bash(cmd).deny).toBe(false)
+    expect(bash(cmd).deny).toBe(true)
   })
   describe('shape B, F-4b "F-2": a protected path as an ordinary argument', () => {
     it.each([
@@ -760,12 +809,13 @@ describe('3h. round 5 delta: shape A and B hardened to an actual allow-list', ()
   })
   // MikroB decision 41270 point 3 / CYBERSEC NO-GO 41272's coverage note: the variable spelling
   // of a command must never be MORE permissive than its bare, literal spelling -- the actual
-  // defect class both NO-GOs found. Each pair below is the same intent, once literal and once
-  // through shape A or B; both must reach the SAME verdict.
-  it('bare-vs-variable parity: the variable spelling is never more permissive than the literal one', () => {
+  // defect class both NO-GOs found. Restricted to shape B in round 6 (MikroB decision 41361 /
+  // cybersec 41362 Fix-Direction item 2): the two shape-A pairs are gone along with shape A
+  // itself (the variable spelling of `git log --output=...`/`git cat-file -p HEAD` now denies
+  // unconditionally, which is MORE restrictive than the literal spelling's own verdict -- the
+  // safe direction, but no longer an equality the parity test should assert).
+  it('bare-vs-variable parity (shape B only): the variable spelling is never more permissive than the literal one', () => {
     const pairs: Array<[string, string]> = [
-      ['git -C @ROOT@ log --output=@ROOT@/.claude/settings.json', 'n=$(git -C @ROOT@ log --output=@ROOT@/.claude/settings.json)'],
-      ['git -C @ROOT@ cat-file -p HEAD', 'n=$(git -C @ROOT@ cat-file -p HEAD)'],
       ['python3 @ROOT@/store/x.py @ROOT@/.claude/settings.json', 'S=@ROOT@/store; python3 $S/x.py @ROOT@/.claude/settings.json'],
     ]
     for (const [literal, viaVar] of pairs) {
