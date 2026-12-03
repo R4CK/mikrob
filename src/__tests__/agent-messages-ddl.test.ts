@@ -49,6 +49,10 @@ describe('agent_messages DDL parity (card 26ad5302)', () => {
         // Koteg 27, F9: seen_at. Same reasoning -- set once a message is first read, and the
         // coordinator winning the boot race must create the column too.
         'seen_at',
+        // Upstream #1969 (federated completion receipt): remote_ref, the peer's own message id
+        // for a federated inbound row. Same reasoning -- the coordinator winning the boot race
+        // must create the column too.
+        'remote_ref',
       ].sort(),
     )
     const indexes = handle

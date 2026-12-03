@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { logger } from '../logger.js'
 import type { ScheduledTask } from './scheduled-tasks-io.js'
-import { resolvePreCheckPath, preCheckInvocation, PRECHECK_TIMEOUT_MS, type PreCheckResult } from './schedule-runner.js'
+import { resolvePreCheckPath, preCheckInvocation, preCheckCwd, PRECHECK_TIMEOUT_MS, type PreCheckResult } from './schedule-runner.js'
 
 // The synchronous reference form. The runner itself calls nowhere but
 // runPreCheckAsync (schedule-runner.ts) -- kept so schedule-source-registry.test.ts can assert
@@ -40,7 +40,7 @@ export function runPreCheck(task: ScheduledTask): PreCheckResult {
   const inv = preCheckInvocation(task, scriptPath)
   if ('result' in inv) return inv.result
   try {
-    const r = spawnSync('bash', inv.args, { timeout: PRECHECK_TIMEOUT_MS, encoding: 'utf-8' })
+    const r = spawnSync('bash', inv.args, { timeout: PRECHECK_TIMEOUT_MS, encoding: 'utf-8', cwd: preCheckCwd(task) })
     if (r.error) {
       logger.warn({ task: task.name, error: r.error.message }, 'pre-check script spawn error, running LLM anyway')
       return { skip: false }

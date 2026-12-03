@@ -682,9 +682,25 @@ describe('every recorded refusal is watched by an anchor (card 66ad1f95)', () =>
     'scripts/recipient-ledger.mjs',
     'scripts/hooks/telegram_progress_watchdog.py',
     'scripts/__tests__/morning-stamp-gate.test.sh',
-    'docs/config-reference.md',
     'scripts/channel-outage-alarm.sh',
     'scripts/hooks/send-invocation-cases.json',
+    // The following 3 (card a9417631, upstream wave 29-31/1 fix round) are each NOT-ADOPTED for a
+    // feature that does not exist in this fork at all -- same "no production fact to anchor" shape
+    // as the batch above, verified against the entry text, not merely a passing test:
+    //   - src/__tests__/bash-egress-measure.test.ts: imports measureOnly/loadMeasureHosts/classify
+    //     from scripts/hooks/bash-egress-parser.mjs, itself already un-adopted; the fork's
+    //     bash-egress-guard.py has no equivalent measure-only host class to point an anchor at.
+    //   - src/__tests__/connector-install-scripts.test.ts: tests tryHandleConnectors()'s
+    //     npm-install-scripts-skip behavior for a code path that does not exist here (connectors.ts
+    //     has no npm install call); card 3f576e55 closed the underlying vulnerability a different
+    //     way (detect/report only, never auto-install).
+    //   - src/__tests__/confirm-dialog.test.ts: a MERGE with two NOT-ADOPTED sub-decisions (the
+    //     channel-confirm REMOVE/REVOKE/DISCONNECT pins -- app-auth-channel.js still uses native
+    //     confirm(); the README.md "alfeladat" pin, which collides with this fleet's own process
+    //     vocabulary). The ADOPTED majority of this entry already has its own anchors elsewhere.
+    'src/__tests__/bash-egress-measure.test.ts',
+    'src/__tests__/connector-install-scripts.test.ts',
+    'src/__tests__/confirm-dialog.test.ts',
     //   - src/__tests__/credential-issuance-owner-session.test.ts (card 5dd0842a, Koteg 25): the
     //     entry under this key documents WHY the file was deleted (it tested the rejected
     //     mayIssueCredentials/DEVKEYMINT1022 bootstrap exception), not an independent refusal with

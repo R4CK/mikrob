@@ -44,13 +44,15 @@ function extractCommittedBlock(content: string): string {
 }
 
 /** Identity + config this live install's committed block was rendered with, derived from the
- *  committed text itself (not from env-dependent constants -- see file header). */
+ *  committed text itself (not from env-dependent constants -- see file header).
+ *  PR #2080 (wave 41667aac8) routed the federation example through scripts/marveen-api.sh
+ *  instead of a literal curl URL, so the port is no longer rendered into the block text --
+ *  and renderFederationBlock never reads OnboardingIdentity.webPort either. mainAgentId is
+ *  still embedded (as the example's sender argument) and still read by the renderer. */
 function identityFromCommittedBlock(block: string): OnboardingIdentity {
-  const mainAgentId = /"from":"([^"]+)"/.exec(block)?.[1]
-  const webPort = /localhost:(\d+)\/api\/messages/.exec(block)?.[1]
-  expect(mainAgentId, 'could not find the embedded from-id in the committed block').toBeDefined()
-  expect(webPort, 'could not find the embedded port in the committed block').toBeDefined()
-  return { botName: 'irrelevant-for-render', mainAgentId: mainAgentId!, webPort: Number(webPort), lang: 'hu' }
+  const mainAgentId = /marveen-api\.sh message (\S+) /.exec(block)?.[1]
+  expect(mainAgentId, 'could not find the embedded main-agent id in the committed block').toBeDefined()
+  return { botName: 'irrelevant-for-render', mainAgentId: mainAgentId!, webPort: 3420, lang: 'hu' }
 }
 
 describe('b34f791c: the committed root CLAUDE.md carries the MARVEEN-FEDERATION block byte-exact', () => {

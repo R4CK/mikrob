@@ -39865,6 +39865,430 @@ mutatja (PID azonos, nincs új folyamat).
 27495/27498), backend2 (gyökér-ok + javítás).
 **Hivatkozás:** kártya 325c7c53 (leválasztva a8e6362e-ből); kártya a8e6362e.
 
+## Egress/protected-files OS-lock self-check: octal/decimal permission-math bug (kártya 55c40908)
+
+**Probléma (mérve):** Peti futtatta az egress-lock apply-t 2026-12-01 21:09-kor (install 1707447e3-ból,
+`sudo ... apply`); elutasította `refuse: /usr/local/sbin is group- or world-writable`-lel, miközben
+`/usr/local/sbin` mérve `drwxr-xr-x root:root` (0755). Gyökér-ok: `store/egress-allowlist-os-lock.sh`
+és `store/self-pace-protected-files-os-lock.sh` `require_installed_self()`-je a `stat -c '%a'` OKTÁLIS
+STRING-jét (`dir_mode`) `8#$dir_mode`-dal DECIMÁLIS egésszé konvertálta, majd ezen a decimális értéken
+futtatott `/10 % 10` decimális-számjegy-kivonást -- ami csak a decimális ALAKRA igaz, nem az eredeti
+oktális számjegyekre. Mode 755 -> `8#755` = 493 (decimális) -> `(493/10)%10=9`, `493%10=3` -> mindkettő
+nemnulla -> MINDEN 0755 root-owned könyvtár elutasítva, az apply sosem futhatott le.
+
+**Javítás:** a bitek kinyerése a decimális értéken bit-operátorokkal (`>>`/`&`), nem decimális
+osztással/maradékkal: `gw=$(( (8#$dir_mode >> 3) & 2 ))`, `ow=$(( 8#$dir_mode & 2 ))`. A két
+számítás egy új, névvel ellátott `_dir_write_bits()` függvénybe lett kiemelve mindkét scriptben
+(`egress-allowlist-os-lock.sh`, `self-pace-protected-files-os-lock.sh`), amit a `require_installed_self()`
+hív -- ez tette lehetővé, hogy a selftest a VALÓDI függvényt hajtsa, ne egy újraírt másolatát.
+
+**Seprés (a kártya kéri):** a fd-helper (`egress-allowlist-os-lock-fd.py`) Python-oldalon `int(mode_s, 8)`
++ `stat.S_IMODE`-ot használ -- nincs decimális/oktális keverés, nem érintett (`command grep -rn
+"8#\$.*mode"` csak a két bash-scriptben adott találatot).
+
+**Ellenőrzés:** mindkét selftest-fájlban (`egress-allowlist-os-lock.selftest.sh`,
+`self-pace-protected-files-os-lock.selftest.sh`) új táblázat-teszt hívja a kimentett
+`_dir_write_bits`-et 755/750/700 (elvárt: nem jelzett írható) és 775/757/777 (elvárt: jelzett írható)
+módokra. Mutáció: a régi aritmetikát (`/10 % 10`) visszaállítva mindkét selftest PIROS lett pontosan
+ezen az új 6 esetből 4-en (755 hamisan írhatónak jelezve, 775/757/777 nem konzisztensen jelezve
+írhatónak) -- a javítást visszaállítva mindkét selftest ZÖLD (egress: PASS=39 FAIL=0, protected-files:
+PASS=40 FAIL=0).
+
+**Ki döntött:** MikroB (kártya 55c40908, URGENT); a végrehajtás backend3.
+**Hivatkozás:** kártya 55c40908 (root cause + fix-irány Peti/MikroB-től).
+## 2026-11-29 -- Upstream-szinkron hullám 29-31/1: 100 commit (f98b44b00..2b33c4107) mergelve
+
+A kártya a9417631 (MikroB dispatch 26370, Peti-jóváhagyás 14906, szülő FÁZIS ef5c55b9) az
+upstream fork 100 commitját (f98b44b00..2b33c4107) hozta be a `card/a9417631` ágra, develop-ról
+ágazva. 51 fájl ütközött a klasszikus git-merge szerint; ezeket a `src/fork-upstream/
+acknowledged-conflicts.ts` precedens-rendszer szerint oldottuk fel. További 7 fájl NEM jelzett
+szöveges ütközést, de a sima auto-merge után típushibás vagy elavult teszt-elvárást tartalmazott
+-- ezeket is javítottuk, mielőtt a teljes `tsc --noEmit -p tsconfig.json` tisztán futott (0 hiba).
+
+**Miért:** a kódminőségi 7. elv (eltűnő/gyengülő teszt = FAIL) miatt a merge során KIFEJEZETTEN
+tilos volt fork-saját tesztet elveszteni (lásd a kártya 1535f7f9 fenti bejegyzését ugyanerről a
+hibaosztályról -- "Koteg 28 lost 93 cases this way" a standing lecke). Egy fájlonkénti átvizsgálás
+(nem csak a `git merge` zöld kimenete) erősítette meg, hogy minden fork-saját eset megmaradt.
+
+Három, a sima konfliktus-feloldáson túli javítás:
+- `routes/agents.ts`: a 9a2fd3f7 kártya async `Promise.all` fan-out megoldása
+  (`listAgentSummaries`/`getAgentSummary`) nem fér bele a `withTmuxBatch` szinkron-only
+  szerződésébe -- az async verziót tartottuk meg (nem `withTmuxBatch`-be csomagolva), a
+  `agents-route-tmux-spawns.test.ts` frissítve a megváltozott (több tmux-hívás, nem-blokkoló
+  event-loop) viselkedésre.
+- `context-guard-runner.ts`: visszavontuk az upstream `startResumeDelivery` azonnali-kézbesítés
+  push-ciklusát, amit ez a fork szándékosan sosem vett át.
+- `agent-scaffold.ts`: töröltük egy duplikált üzenet-lezáró blokk elavult, nyers-curl-receptes
+  másolatát, megtartva a script-receptes (`(name, strict)` szignatúrájú, MAIN_AGENT_ID-re no-op)
+  másolatot.
+
+**Ellenőrzés:** teljes `fleet-test.sh` futás (nem scopeolt, a 7c79badc kártya lecke szerint --
+"Upstream sync needs full fleet-test before gate") a Gate-SHA `41667aac8ff8bb7c370b5111119516b1c73120e8`-en: 1515/1518 teszt-fájl zöld (3 skip), 54141/54302 teszt zöld (161 skip), EXIT=0.
+lint-ratchet: 2 szabály javult, egy sem romlott, alapvonal tartja. Két korábbi futási kísérlet a
+megosztott lock-on timeoutolt (EXIT=3, más futás foglalta) -- nem kerülgettük, újra sorba álltunk.
+
+BINDING trust-boundary újraszámolás (teljes sweep, komment 40260): 50/100 commit jelölve, szemben
+a manifeszt 18/100-ával -- a gate-kör (QA + Cybersec/WhiteHat + Cybered) ezt a 50-es listát
+fedje, ne csak a manifeszt 18-át.
+
+**Ki döntött:** backend2 (merge + konfliktusfeloldás + fleet-test), gate: folyamatban (QA +
+Cybersec/WhiteHat + Cybered, a 50-commit trust-boundary listára szűkítve). Landolás NEM
+backend2-től -- a dispatch (26370) kifejezetten kizárja.
+
+**Hivatkozás:** kártya a9417631 (FÁZIS ef5c55b9), REVIEW komment 40543, trust-boundary komment
+40260, Gate-SHA 41667aac8ff8bb7c370b5111119516b1c73120e8.
+
+## 2026-11-30 -- Kártya a9417631 fix round: a 7391f09a REJECT visszavonása (db-write-gate.mjs,
+fleet-freeze-gate.sh) + F-7 deploy-megjegyzés (db-write-gate.mjs GIT_ROOT_READS bővítve)
+
+**Döntés:**
+- `scripts/hooks/db-write-gate.mjs` (upstream PreToolUse, APPROVALDBGATE1030): a 2026-11-06-i
+  REJECT (kártya 7391f09a) oka az volt, hogy a fájl upstream saját, általánosított
+  surface-deny motorját importálta (`scheduleSurfaceDeny`/`scheduleSurfaceVariants`), amit a
+  fork akkori `scripts/self-pace-gate.mjs`-e nem ismert (csak önálló self-pace-tiltást
+  tartalmazott). EZ A GÁT MOST MEGSZŰNT: a jelen (29-31/1) upstream-hullám ugyanabban a 100
+  commitban hozta a portolást is -- `a328d3b419151f95476a4760c925fd0704255201`
+  ("fix(self-pace-gate): deny schedule API/store writes from any client, not just curl #1999")
+  adta hozzá a `scheduleSurfaceVariants`/`scheduleSurfaceDeny` exportokat a fork saját
+  `scripts/self-pace-gate.mjs`-éhez. Ellenőrzés: `grep -n "export function scheduleSurface"
+  scripts/self-pace-gate.mjs` -- mindkettő valódi, nem stub. `db-write-gate.mjs` így a mergelt
+  fán fordul és fut: `npx vitest run src/__tests__/db-write-gate.test.ts` -- 435/435 zöld.
+  A `.claude/settings.json` + `.claude/hooks.metadata.json` be van drótozva (Bash|Write|Edit|
+  MultiEdit|NotebookEdit), 45/45 pár pinnelve (`project-settings-hook-anchor.test.ts`).
+- `scripts/hooks/fleet-freeze-gate.sh` (upstream PreToolUse `*`, KILLSWITCH1022): a 7391f09a
+  REJECT oka az volt, hogy a saját 11-soros killswitch-nek nem volt meg a másik fele
+  (`POST /api/fleet/freeze`/`/api/fleet/unfreeze` dashboard-végpont + UI gomb). EZ IS MEGVAN
+  MOST: `src/web/routes/fleet-freeze.ts` ugyanebben a hullámban landolt, mindkét végponttal
+  (ellenőrzés: `grep -n "fleet/freeze\|fleet/unfreeze" src/web/routes/fleet-freeze.ts`).
+- F-7 (CYBERSEC NO-GO 40559 Fix-Direction, MikroB fix-lista 40564): `db-write-gate.mjs`
+  `GIT_ROOT_READS` szabálya a telepítés gyökerén futó git-parancsokra szűkített olvasó-lista --
+  mérve `store/marveen-land.sh` ellen: a landoló szkript MINDEN git-hívása worktree-ben fut
+  (`-C <worktree>`), nem a gyökéren, tehát a landolás NEM ütközik ezzel a szabállyal. Valódi
+  ütközést találtam máshol: `store/agent-skill-drift-sync.sh`-nak VAN egy gyökér-cwd-s hívása
+  (`git -C "$ROOT" archive HEAD -- "$rel" | tar -x ...`, a skill tartalmát a committolt
+  HEAD-ből olvassa, nem a munkafából), amit az `archive` ige hiánya a listából letiltott volna.
+  Javítás: `archive` felvéve a `GIT_ROOT_READS` halmazba (tisztán olvasó -- sosem ír refet,
+  indexet vagy munkafát, ugyanaz a garancia, mint a halmaz többi tagjáé). A `hash-object`/
+  `commit-tree`/`read-tree`/`write-tree`/`update-index`/`diff-tree` igéket SZÁNDÉKOSAN NEM
+  vettem fel: a `store/` és `scripts/` teljes átnézésével (gyökér-cwd-s `git -C` hívásokra)
+  egyikükre sem találtam valódi hívót, és ezek egy része (write-tree/update-index/commit-tree)
+  objektum-/index-írást is tud végezni, amit egy vak "olvasás" bővítés könnyen elrejthetne --
+  ha egy jövőbeli kártya valódi hívót talál rájuk, azt saját mérés + saját indoklás alapján
+  vegye fel, ne ezt a bejegyzést terjessze ki. Ellenőrzés a bővítés után: `npx vitest run
+  src/__tests__/db-write-gate.test.ts` -- 435/435 zöld (nincs regresszió).
+
+**Ki döntött:** backend2 (merge-folytatás, fix round kártya a9417631, CYBERSEC/CYBERED NO-GO
+40557/40559/40562 utáni kör).
+
+**Hivatkozás:** kártya 7391f09a (eredeti REJECT), kártya a9417631, CYBERSEC NO-GO 40559 (F-7),
+MikroB döntés-komment 40564, upstream commit a328d3b419151f95476a4760c925fd0704255201.
+
+## 2026-11-30 -- Kártya a9417631 fix round: onboarding claude-auth friss-install rés -- MikroB döntés (b), nincs új first-run auth-ajtó
+
+**Döntés:**
+- Upstream commit (#2317, ugyanaz az upstream-hullám) `POST /api/onboarding/claude-auth`-ra
+  rátette a `mayIssueCredentials` kaput, a kódban azzal a feltevéssel, hogy "the first-run
+  wizard runs before [a dashboard login], and is unaffected". Ez a feltevés HAMIS ezen a
+  forkon: a `mayIssueCredentials` (`src/web/routes/auth.ts`) a kártya `49960046` óta
+  session-only, NINCS first-run kivétel (az akkor visszavont mechanizmus pont az volt, hogy a
+  megosztott flotta-token önmagának mintson bejelentkezést egy friss, üres installon). A kettő
+  együtt azt jelentette, hogy egy friss install onboarding-varázslója a Claude token mentésekor
+  mindig 403-at kapott, mert dashboard-felhasználó még nem létezhet, akinek session-je lenne.
+- Két valódi opció volt: (a) adjunk az onboarding-nak saját, first-run-safe auth-utat (pl. "még
+  nincs dashboard-felhasználó" alapú kapu, nem `mayIssueCredentials`), vagy (b) a friss install
+  a dashboard-felhasználót a LOKÁLIS CLI-n keresztül hozza létre ELŐSZÖR, a varázsló csak utána
+  menti a Claude tokent. MikroB döntése (üzenet 26761): **(b)**, nincs új first-run auth-ajtó.
+  Indoklás: a `49960046` szándékosan zárta le a bare-token önfelminősítést; az (a) opció egy
+  szűkebb másolatát nyitná vissza ugyanannak az ajtónak, egy hitelesítés nélküli telepítési
+  ablakban -- és a "még nincs felhasználó" állapot pont az, amin egy támadó versenyezhet egy
+  friss gépen. Egy runbook-lépés egy parancs; egy újranyitott ajtó saját, örök fenyegetés-modellt
+  igényelne.
+- Megerősítve: a lokális CLI break-glass út LÉTEZIK és működik egy friss installon --
+  `npm run dashboard-user -- add <felhasznalonev> [--password-stdin]` (`scripts/dashboard-user.ts:120`,
+  `package.json`-ban bedrótozva), a `src/db.ts` SQLite-ját közvetlenül írja, HTTP-kör nélkül.
+- Végrehajtva: a 403 válasz az onboarding claude-auth végponton KÜLÖN hibakódot kap, ha még
+  nincs dashboard-felhasználó (`first_run_cli_required`, a parancsot névvel megnevezve), nem a
+  generikus `owner_session_required`-ot, ami azt sugallná, hogy "csak jelentkezz be" -- amikor
+  nincs mibe. `src/web/routes/onboarding.ts`: `countDashboardUsers() === 0` esetén
+  `FIRST_RUN_CLI_REQUIRED`, egyébként a meglévő `OWNER_SESSION_REQUIRED`. A hibás, upstreamből
+  átvett kommentet (onboarding.ts:392-399, "the first-run wizard runs before that, and is
+  unaffected") a valós viselkedésre javítottam.
+- `src/__tests__/onboarding-env-single-line.test.ts`: a korábbi kör által "REGRESSION, NOT
+  silently accepted" néven pinnelt két teszt most a SZÁNDÉKOLT viselkedést nevezi meg és
+  ellenőrzi (`first_run_cli_required` kód + a parancsot tartalmazó hibaszöveg), nem egy nyitott
+  hibát ír körül. 11/11 zöld (`npx vitest run src/__tests__/onboarding-env-single-line.test.ts`).
+- README.md telepítési szakasza (a `./install.sh`/`./install-linux.sh` leírás mellett) egy
+  bekezdést kapott: a telepítő a Claude Code bejelentkezést saját CLI-folyamatban intézi, a
+  dashboard onboarding-varázsló Claude-token lépése csak owner session után használható, és egy
+  friss installon a hibaüzenet megnevezi a `npm run dashboard-user -- add` parancsot.
+  USER-MANUAL.md nem létezik ebben a repóban, abban nincs mit frissíteni.
+
+**Ki döntött:** MikroB (üzenet 26761, válasz backend2 26760-as eszkalációjára).
+**Végrehajtotta:** backend2.
+
+**Hivatkozás:** kártya a9417631, kártya 49960046 (eredeti bare-token self-escalation retirement),
+upstream #2317, inter-agent üzenet 26760/26761, `src/fork-upstream/acknowledged-conflicts.ts`.
+
+## 2026-11-30 -- Kártya a9417631 round 2 SPLIT: a self-pace-gate.mjs upstream port (+ db-write-gate.mjs)
+visszavonva, átkerül kártya 29206a91-re
+
+**Döntés:** a `scripts/self-pace-gate.mjs` teljes upstream portja (commitok 3d647258f, efb9be785,
+3cadcd0dc, 41b7cc4ad + a saját 67a2a33f1 fix-körös HERESTRING hunk) visszaállítva `origin/develop`
+pontos verziójára (`git diff origin/develop -- scripts/self-pace-gate.mjs` üres). Ezzel együtt
+kikerül a `scripts/hooks/db-write-gate.mjs` (APPROVALDBGATE1030, card f3013e239/89b550c1c -- ez a
+7391f09a REJECT visszavonásának tárgya volt, most a REJECT eredeti indoka igazolódott: a fájl a
+self-pace-gate.mjs multi-surface-deny motorjára épül, ami nélküle nem adható át biztonságosan).
+
+**Miért:** CYBERSEC NO-GO 40694 (cybersec2, F-A) és CYBERSEC NO-GO 40696 (cybersec, F-1), mindkettő
+Gate-SHA 67a2a33f1447ad70628f31596554c56cc7441f1c-n, mérve: a port új `HERESTRING_RX` + `SHELL_C_RX`
+co-match kihagyása feloldja a here-string-et, amikor a -c program maga olvassa a stdint kódként
+(`bash -c 'bash -s' <<< ...`, `source /dev/stdin <<< ...`), probe-bizonyítva valódi bash-sal.
+CYBERED NO-GO 40697 (B-2) mérte: 13 fork self-pace pin zöld `origin/develop`-on, piros ezen az ágon
+-- a "pre-existing" állítás az ágon belül volt mérve, nem develop ellen. MikroB döntés (üzenet
+26870, 26881, 26886): split, nem fix-kör; a port 29206a91-re kerül.
+
+**Mozgatott fájlok (card 29206a91 scope-ja onnan indul):**
+- `scripts/self-pace-gate.mjs` -- a teljes upstream-port diff (HERESTRING hunk + transient-unit
+  exemption + a 3 megelőző self-pace commit tartalma)
+- `scripts/hooks/db-write-gate.mjs` (teljes fájl, törölve ezen az ágon)
+- `src/__tests__/self-pace-dynamic-command-word.test.ts` (törölve)
+- `src/__tests__/self-pace-quoted-shell-code.test.ts` (törölve)
+- `src/__tests__/self-pace-transient-unit.test.ts` (törölve)
+- `src/__tests__/self-pace-dynamic-command-reparse.test.ts` (törölve)
+- `src/__tests__/db-write-gate.test.ts` (törölve)
+- `src/__tests__/extra-hook-entries.test.ts` (törölve)
+- `docs/db-write-gate.md` (törölve)
+- `.claude/settings.json`: a db-write-gate.mjs PreToolUse hook bejegyzés kivéve (a
+  repo-root-ban élesen vezetett setting -- ha ez a fájl nem létezik és a hook bent marad, MINDEN
+  agent MINDEN Bash/Write/Edit/MultiEdit/NotebookEdit hívása fail-closedben bukik flotta-szinten)
+- `src/web/agent-scaffold.ts`: `injectDbWriteGate` függvény + `DB_WRITE_GATE_MATCHER` export +
+  mindkét hívási hely (az agent-scaffoldolás és a stale-matcher-repair ág) kivéve
+- `src/web/hook-registration-guard.ts`: `db-write-gate.mjs` bejegyzés kivéve a
+  `KNOWN_HOOK_SCRIPTS` listából
+- `src/__tests__/project-settings-hook-anchor.test.ts`: a két db-write-gate.mjs pin-bejegyzés
+  kivéve (PreToolUse lista + EXPECTED_PRETOOLUSE_PAIRS)
+
+**Maradék hivatkozás, NEM wiring (szövegesen javítva, hogy ne állítson hamis védelmet):**
+- `src/web/sender-role-gate-store.ts` és `docs/sender-role-gate.md`: a komment korábban azt
+  állította, hogy az `agent-sender-role-gates.json` a db-write-gate.mjs védett listáján van --
+  ez a split után hamis állítás lenne, ezért a komment/doksi szövege javítva: jelzi, hogy ez a
+  fájlszintű védelem JELENLEG NINCS bekötve, és a 29206a91-es port adja vissza.
+- `src/web/agent-scaffold.ts`, `src/fork-upstream/acknowledged-conflicts.ts`: csak a már
+  `develop`-on is meglévő, változatlan történeti megjegyzés (7391f09a REJECT eredeti szövege) +
+  a saját új, a visszavonást magyarázó komment -- nem wiring.
+
+**F-7 nincs elveszve:** a `db-write-gate.mjs` GIT_ROOT_READS-javítás (CYBERSEC NO-GO 40559
+Fix-Direction) a lezárt-kör bizonyítékával együtt megy át 29206a91-re, ott nem nyitandó újra.
+
+**Ki döntött:** MikroB (üzenet 26870, 26881, 26886).
+**Végrehajtotta:** backend2.
+
+**Hivatkozás:** kártya a9417631, kártya 29206a91, CYBERSEC NO-GO 40694/40696, CYBERED NO-GO 40697,
+Gate-SHA 67a2a33f1447ad70628f31596554c56cc7441f1c, DECISIONS.md korábbi 7391f09a bejegyzés.
+
+## 2026-12-01 -- Kártya a9417631: round-3 merge+fleet-test REVIEW, split recommended
+
+**Mit döntöttünk:** a kártya round-3 köre (dispatch 27091/27086) a 9 névvel megnevezett
+fork-pin tesztet zöldre hozta, az origin/develop-et beolvasztotta (5 konfliktus, Gate-SHA
+77b8ba29f25688d8b9352d4eed32575182c18b5d), és lefuttatta a kötelező teljes fleet-testet.
+A fleet-test 13 piros fájlt/37 piros tesztet mutatott -- NEM a 9 névvel megnevezett pin,
+hanem egy új halmaz. Mérve (nem feltételezve): ugyanezen 13 fájl origin/develop csúcsán
+(4e1eba88c8aaad7a1cde9439b511575aab342622) 12/13 zölden fut (381/381 teszt), a 13. fájl
+(skill-propose-instructions.test.ts) a develop-on egyáltalán nem létezik. Tehát mind a 13
+valós regresszió ezen a kártyán, nem előzetes develop-piros.
+
+**Ki döntött:** backend2 (mérés, REVIEW komment 40862).
+**Hivatkozás:** kártya a9417631; REVIEW 40862; CYBERED NO-GO 40823 (round-2, hasonló minta);
+MikroB döntés 40701 (round-2 stop-szabály precedens).
+
+## 2026-12-01 -- Kártya a9417631: CYBERED NO-GO 41022 fix-kör, MikroB döntés 41023 (8 pont)
+
+**Mit döntöttünk:** a CYBERED NO-GO 41022 (Gate-SHA dfa6612dc) HIGH-súlyú lelete -- a
+`script_run_sends` (upstream f11b66568, MAILGATESCRIPT1027) bekötése az `email-approval-gate.py`
+Bash-ágába a 6 542 valódi flotta-Bash-parancsból 976-ot (14,9%) tiltott le hamisan, szemben a
+develop 0 tiltásával -- és a hozzá tartozó MikroB döntés 41023 nyolc pontja mind lezárva:
+
+1. A Bash-ág visszaállítva a develop szintjére (a fájl bájt-pontosan egyezik develop-pal); a
+   `script_run_sends` funkció MARAD az `outgoing-copy-gate.py`-ban, de nincs bekötve -- a
+   bekötés a follow-up kártyára megy. A hozzá tartozó teszt-fájl (`email-approval-gate-script-
+   file.test.py`) csak a közvetlen `script_run_sends()`-ellenőrzéseket tartja meg, a kapu-
+   folyamaton-át futó két végpontot-végig tesztet (ami a bekötést gyakorolta) kivettük.
+2. `save-memory-embeds.test.ts` 11. sora: az UPDATE-ellenőrzés most a `scheduleEmbedding`
+   SAJÁT testére szűkül (nem a teljes `db.ts`-re), és azt is megköveteli, hogy a
+   `generateEmbedding` hívás is a testen belül legyen. Mindkét revert-mutáns (UPDATE törlése;
+   `generateEmbedding`-hívás törlése) pirosra vált.
+3. A 12 pin-sor mindegyikének idézett hunkja + revert-mutáns eredménye megvan -- a NO-GO 41022
+   saját mérésében (1, 4, 5, 6, 9, 10, 12. sor mutálva; 2, 3, 7, 8. sor hunk-alapon ellenőrizve;
+   a 11. sor ezen a körön szűkítve, ld. 2. pont) -- a REVIEW ezt idézi, nem ismétli meg a mérést.
+4. `store/lint-baseline.json` visszaállítva develop pontos értékeire
+   (`no-misused-promises: 15, no-unsafe-argument: 177, no-unused-vars: 84`, nincs
+   `no-floating-promises` kulcs). A 24 új találat (2+2+20) mind a 9 bevezető teszt-fájlban
+   javítva (két async `http.createServer` kézi void-IIFE-be csomagolva, két fire-and-forget
+   Promise `.catch`/`void`-olva, 20 `any`-típusú `JSON.parse`/`.id` érték a hívás helyén típusozva)
+   -- nem a baseline emelésével. A teljes eslint-szám develop-dal egyezik (274).
+5. DECISIONS.md: a branch SAJÁT két 2026-11-29/11-30-i bejegyzése (189 sor) a fájl KÖZEPÉRE volt
+   fűzve a korábbi kör(ök)ben, nem a végére -- `decisions-tail-append-guard.sh --check-branch`
+   ezt most már rc 0-val igazolja. origin/develop (57 commit) mergelve; 3 ütközés (DECISIONS.md,
+   `web.ts`, `agent-scaffold.ts`) feloldva -- a `db-write-gate.mjs`/`self-pace-gate.mjs` kártya
+   29206a91-es, javított újra-landolása (merge b56233562) lett elfogadva a branch korábbi,
+   akkor még jogos kivezetése helyett, mert a bypass már javítva van.
+6. A föderációs doksi (`src/web/federation/onboarding.ts`, 4 előfordulás, HU+EN) téves állítása
+   javítva: az `agent-msg.sh` NEM a tokent teszi a HTTP-kliens argv-jére, csak a szöveget -- a
+   token egy 0600-as fejlécfájlon megy át.
+7. `skill-propose-instructions.test.ts` (upstream-új, develop-on nem létező fájl, T5 piros)
+   kivéve ebből az ágból -- a fork nem adoptálta a tesztelt szöveget ("propose"), a follow-up
+   kártya feladata.
+8. `NOTIFY_ROUTINE_ALERTS` alapértelmezett ON elfogadva (viselkedés-megőrző, MikroB 41078).
+
+**Kiegészítés (MikroB 41078, CYBERED F-4 javítás 41110 nyomán):** a night-gate sorrend-pin
+(`night-gate.test.ts`, "runs after gateRequest...") `SRC.indexOf`-ra épült, ami az ELSŐ
+előfordulást találja -- egy korábbi decoy-szöveg (pl. egy komment) megtévesztené. Hozzáadva: a
+három hívás-minta mindegyike PONTOSAN EGYSZER szerepelhet `web.ts`-ben. Igazolva decoy-mutánssal
+(egy komment, amely megismétli a `nightGateDecision`-hívás szövegét): az új ellenőrzés pirosra
+vált, a régi nem. Teljes viselkedési (valódi HTTP-n át futó) teszt NEM készült: ebben a kb.
+1500 fájlos suite-ban semmi más nem indítja el a valódi `startWebServer`-t a saját
+útvonal-sorrendje ellenőrzésére, és ehhez nincs előzmény, ami arányban állna a decoy-rés
+bezárásával.
+
+**Ellenőrzés:** minden érintett teszt-fájl egyenként zöld (`npx vitest run`), `npx tsc --noEmit`
+tiszta, `lint-ratchet.sh` 0 romlás, `decisions-tail-append-guard.sh --check-branch` rc 0. Teljes
+`fleet-test.sh` a jelen Gate-SHA-n -- a szám a REVIEW-ban, a kártya a9417631 saját kommentjén.
+
+**Ki döntött:** backend2 (a fix-kör), MikroB (döntés 41023 + kiegészítés 41078, a Fix-Direction
+meghatározása).
+**Hivatkozás:** kártya a9417631; CYBERED NO-GO 41022; MikroB döntés 41023; CYBERSEC NO-GO 41077 +
+addendum 41110; MikroB 41078.
+
+## 2026-12-01 -- Kártya a9417631: fleet-test két saját regresszió a fix-körön, javítva
+
+**Mit döntöttünk:** a fenti 10-commitos fix-kör első teljes `fleet-test.sh` futása (Gate-SHA
+657cef3568d) 2 saját, a fix-kör MERGE-je (3dfcb61e8) okozta regressziót talált, nem a develop-on
+már meglévő pirosat -- mindkettő javítva, nem áthelyezve:
+
+1. `hook-metadata.test.py` piros (MISSING_METADATA PreToolUse[44]): a develop-merge
+   (3dfcb61e8) bekötötte a `db-write-gate.mjs` PreToolUse hívását a `.claude/settings.json`-ba,
+   de a sidecar `.claude/hooks.metadata.json`-t nem regenerálta. Javítás:
+   `python3 scripts/hook-metadata.py --update`, utána `hook-metadata.test.py` önállóan 74/74 zöld.
+2. `claude-md-federation-block-committed-idempotent.test.ts` piros (3/4): a fix-kör 6. pontja
+   (`src/web/federation/onboarding.ts`) megváltoztatta a RENDERELT föderációs blokk szövegét, de
+   a commitolt gyökér `CLAUDE.md` saját blokkja nem kapta meg ugyanazt a javítást, így az
+   idempotencia-teszt bájt-egyezése megbukott. Javítás: a CLAUDE.md saját blokkjába is bekerült
+   a token-argv-wording javítás; a teszt-fájl önállóan 4/4 zöld.
+
+**Ellenőrzés:** teljes `fleet-test.sh` második kör, Gate-SHA 9c8aed7f9bd7f51acde32a613b82fbff6b8013a4 -- Test Files 1584
+passed | 3 skipped (1587), Tests 56501 passed | 162 skipped (56663), Duration 991.31s,
+lint-ratchet IMPROVED no-unused-vars 84 -> 82, egyetlen szabály sem romlott (274 találat,
+baseline tart). 0 piros a második körön.
+
+**Ki döntött:** backend2 (saját fix-kör regresszió, saját javítás, nem MikroB-döntés).
+**Hivatkozás:** kártya a9417631; REVIEW komment 41149.
+## 2026-12-01 -- Kártya 3758d895: OS-lock preflight -- owner+mode/immutable end-state predikátum + symlink/dir/hard-link + wiring pinek (dd7c7488 R-1/R-2/F-8/F-9)
+
+Alacsony prioritású follow-up a dd7c7488 F-6 köréből (cybered CYBERED GO 41111, cybersec2
+CYBERSEC GO 41109 -- nem blokkolta annak landolását).
+
+1. **R-1/F-9 (owner-only predikátum vs a helper teljes végállapot-szabálya)**: `preflight()`
+   korábban csak a tulajdonost nézte ({AGENT_UID, 0}, UGYANAZ a két érték mindkét akcióra), a
+   fd-helper (`egress-allowlist-os-lock-fd.py` `_check_preconditions`) viszont csak akkor no-op-ol,
+   ha a tulajdonos+gid+mode+immutable MIND egyezik az akció végállapotával, egyébként a tulajdonos
+   == az akció SAJÁT elvárt kezdőállapota (0 unlock előtt, AGENT_UID lock előtt). Mérve (cybered
+   komment 41111): egy agent-owned, nem-kanonikus módú (0644/0600/0660) célpont mindkét akcióra
+   átment a régi preflighten, majd a helper magától visszadobta mid-run ("owned by uid 1000,
+   expected 0 before unlock"). Javítás: `preflight()` most a teljes négy-mezős predikátumot nézi
+   (uid/gid/mode a `stat`-ból, immutable az `lsattr`-ből), akciónként parametrizálva. A python
+   `check` segédparancs (F-R3-3) közvetlen hívása helyett -- amit egy ROOTLESS selftest nem tud
+   hitelesen meghamisítani uid-0/immutable esetére -- egy BASH-TÜKÖR a választott megoldás, mert
+   ez marad tesztelhető UGYANAZZAL a `stat`/`lsattr` shim-technikával, mint a F-6 kör saját pinjei
+   (Case B/C/foreign-uid control).
+   **Buktató a javítás során:** az első próbálkozás a `python3 "$HELPER" check <lock|unlock> ...`
+   közvetlen hívása volt -- ez logikailag helyes, de rootless selftestből nem reprodukálható
+   (a Python helper valódi os.fstat-ot olvas, nem shell-eli ki a `stat`-ot, tehát a meglévő
+   shim-technika nem éri el). Visszavonva, bash-tükörre váltva.
+2. **R-2/F-8 (symlink/dir/hard-link + apply/rollback wiring unpinned)**: a strukturális
+   elutasítások (szimlink, directory, extra hard link, mindkét akcióra) csak kézi méréssel álltak,
+   teszt nem pinelte -- a `status`-probe eltávolítását szimuláló mutánsok (cybersec2 M3: "if
+   false", cybered P3/P9: probe lecserélve/eldobva) zöldek maradtak a selftesten. Új esetek (8.
+   szakasz): szimlink, directory, hard-linkelt célpont, mindkét `preflight lock|unlock`-ra, a
+   `status`-probe-ágra illesztve (nem az owner-ágra). A `preflight` TÉNYLEGES meghívását
+   `apply`/`rollback`-ból (cybered P6/P7) egy root-hamisított valódi (nem --dry-run) futással
+   pineltük (9. szakasz): az `id` és `stat` shim + `PROTECTED_LOCK_INSTALL_DIR=$WORK` átjuttat a
+   `require_root`/`require_installed_self` kapukon, a célpont egy szimlink -- ha `preflight` fut,
+   a kimenet a SAJÁT ("failed the read-only status probe") szövegével áll meg, MIELŐTT a
+   `run_helper` a valódi python helperig érne; ha a `preflight`-hívást kivennénk, a kimenet a
+   helper SAJÁT ("FAIL open ... Too many levels of symbolic links") szövegével állna meg --
+   ez a két eset megkülönböztethető, nem csak "valami elhasalt".
+3. **Mutáció-teszt (futtatva, nem csak levezetve)**: M3/P9-egyenérték (status-probe `if false`-ra
+   cserélve) -> 8/44 piros (mind a 3 strukturális típus, mindkét akció, plusz mindkét wiring eset).
+   P6 (preflight lock kivéve apply-ból) -> 1/44 piros (pontosan az apply-wiring eset). P7 (preflight
+   unlock kivéve rollback-ból) -> 1/44 piros (pontosan a rollback-wiring eset). R-1 regresszió
+   (predikátum visszaállítva owner-only-ra) -> 1/44 piros (pontosan a R-1 unlock eset). Minden
+   mutáns visszaállítva, `diff` üres (byte-azonos az eredetivel).
+
+**Mért számok:** `store/self-pace-protected-files-os-lock.selftest.sh`: 44/44 PASS (a kártya előtt
+36, a 8 új eset a R-2 szakaszból); `src/__tests__/self-pace-protected-files-os-lock-drift.test.ts`:
+5/5 PASS. Teljes mandátumos suite-szám a REVIEW-ban, Gate-SHA-val jelölve.
+
+**Ki döntött:** cybered (lelet R-1/R-2, komment 41111), cybersec2 (lelet F-8/F-9, komment 41109),
+MikroB (dispatch 3758d895); a végrehajtás fullstack.
+**Hivatkozás:** kártya 3758d895; kártya dd7c7488 (F-6 kör, az előző bejegyzés); komment 41109/41111.
+## 2026-12-01 -- Kártya 0c9727f0: a tudásgráf (KG) automatikus injektálásának kivezetése
+(Peti jóváhagyás, Telegram 15014)
+
+**Döntés:** a self-audit 1e1ba781 3. köre (store/self-audit/1e1ba781-round3-2026-12-01.md,
+(c) pont) mérte: 51 keresésből 43 üres (84%), az injektálás csak 2026-11-26 óta él (kb. 3 nap),
+20 ajánlat alatt 0 "used"/"not_relevant"/"harmful" esemény (a hármas szabály szerint a
+tényleges hasznosítási arány akár 15%-ig is lehetne, de a mérés ezt NEM igazolja), és a
+backfill 422 futásból 91 hibás. Peti szó szerint (Telegram 15014): "Az 1-2-3 javítás mehet
+azonnal, a 4-5 kivezetés is." -- a self-audit (c) pontja a "4-5" az "(c) Knowledge graph /
+solution store... RETIRE" sor. Ez a döntés FELÜLÍRJA a kártya 70973ca7 (2026-11-07, Telegram
+13239) "a tudásgráf legyen BE alapértelmezésként" döntését, de KIZÁRÓLAG a `KG_INJECT_ENABLED`
+kulcsra -- a `KG_ENABLED` (fő kapcsoló) és a `KG_CAPTURE_ENABLED` (új megoldás-csomópontok
+rögzítése) bekapcsolva marad, az adatbázis NEM törlődik.
+
+**Végrehajtás:**
+1. `src/config-registry.ts`: `KG_INJECT_ENABLED` alapértéke `'1'` -> `'0'` (kód-szintű
+   kill-switch -- a jelenlegi effektív érték `source: default`, tehát a kódban álló
+   alapértelmezés módosítása landolás+redeploy után azonnal érvényes, nincs szükség
+   dashboard-session-hez kötött éles beállítás-íráshoz, amihez ennek az ügynöknek nincs joga).
+   Ez letiltja a `store/kg-for-card-block.sh`-n át menő dispatch/pickup-injektálást --
+   `self-advance-pickup.sh` KIZÁRÓLAG ezt a mechanizmust hívja (ugyanaz a kapcsoló fedi a
+   kártya leírásában külön nevezett "kg-solution-lookup in dispatch" sort is, nincs két
+   különálló mechanizmus).
+2. Nyelvi string frissítve (`web/lang/fork-hu.js`, `web/lang/fork-en.js` +
+   a megfelelő snapshot-fixture-ök), hogy a Settings-oldal leírása a valós alapértéket mutassa.
+3. `src/__tests__/config-registry.test.ts`: a `KG_INJECT_ENABLED='1' alapértelmezett`
+   pin (kártya 70973ca7) szétválasztva -- `KG_ENABLED`/`KG_CAPTURE_ENABLED` marad '1'-en
+   pinnelve, `KG_INJECT_ENABLED` új, saját pin `'0'`-ra (kártya 0c9727f0), hogy egy jövőbeli
+   visszaállítás ÚJ, kimondott döntés nélkül elbukjon a teszten.
+4. A `store/kg-backfill-heartbeat` ütemezett feladat letiltása (`enabled: false`) NEM ebben a
+   commitban van -- ez `~/.claude/scheduled-tasks/` írás, amit a self-pace governance-kapu
+   minden sub-agentre (így rám is) tilt, FÜGGETLENÜL attól, hogy a feladat kinek a neve alatt
+   fut (jelen esetben "mikrob"). MikroB-tól kérve inter-agent üzenetben; amíg nem történik meg,
+   a heartbeat 30 percenként tovább ír a KG adatbázisba (ami önmagában nem árt -- az adat
+   megmarad, csak a card leírásának "disable the backfill task" pontja nem teljes a kódbeli
+   résszel egyszerre).
+5. A KG adatbázis (`store/knowledge-graph.db`) NEM törölve, ahogy a kártya "Nincs benne" sora
+   kéri -- csak az automatikus injektálás állt le, a kézi lekérdezés (`store/kg-search.sh`,
+   `GET /api/kg/search`) és a `KG_ENABLED` fő kapcsoló változatlan.
+
+**Visszaállítás, ha később mégis kellene:** `KG_INJECT_ENABLED` alapértékét vissza `'1'`-re
+(vagy egy Settings-oldali override), a `config-registry.test.ts` megfelelő pinjének
+visszaállításával együtt, egy új, kimondott Peti-döntéssel.
+
+**Kártya 2377f770 lezárva, ezzel a kártyával helyettesítve** -- az a kártya egy jövőbeli,
+mért keep-or-kill felülvizsgálatot írt elő (Peti 14760, döntési szabály: megtartás, ha a
+held-out precision >= 30% ÉS legalább 1/5 injektált blokk demonstrálhatóan hasznosult),
+határidő 2026-12-07. A self-audit 1e1ba781 (c) pontja ugyanerre a kérdésre korábban, más úton
+jutott mérhető válaszhoz (84% üres keresés, 0 használt esemény egy rövid, de nem nulla ablakon),
+és Peti a mérés alapján, a 2377f770 saját szabálya szerinti vizsgálat lefolytatása ELŐTT
+jóváhagyta a kivezetést -- a 2377f770 kártya tárgya ezzel tárgytalanná vált.
+
+**Ki döntött:** Peti (jóváhagyás, Telegram 15014, 2026-12-01), backend (self-audit alapján a
+kivezetés kódbeli végrehajtása).
+**Hivatkozás:** kártya 0c9727f0; kártya 2377f770 (lezárva, erre a kártyára mutat); kártya
+70973ca7 (a felülírt korábbi döntés, csak `KG_INJECT_ENABLED`-re); self-audit
+1e1ba781-round3-2026-12-01.md (c) pont.
+
 ## 2026-12-01 -- Kártya b13ff4f8: db-write-gate tainted-változó feloldás a vedett-ut teszt elott
 
 **Döntés:** a `db-write-gate.mjs` korábban egy szegmensben ASSIGNOLT változó (`S=/abs/path`)
