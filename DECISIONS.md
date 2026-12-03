@@ -40653,3 +40653,65 @@ ledger-replay-reply-tool.test.py, ledger-agent-id.test.py, credential-gate.test.
 Cybersec GO 40984 R-1/L-5 nyitott leletei alapján).
 **Hivatkozás:** kártya d0b3f234; kártya fbeea522 (R-1/L-5 forrás, Cybersec GO 40984); Gate-SHA
 136ac71ad7ab7a333a814d72c23b12596ac18644 (a d0b3f234 branch ezen épül, még nem landolt alap).
+
+## 2026-12-03 -- Kártya 8ff3616e: code-review-graph 2.3.9 -> 2.4.0, graphifyy 0.9.31/0.9.67 -> 0.9.125 bump
+
+Peti 15144 (2026-12-03, Telegram): minden figyelt repo/pipx-adoptált eszköz a legfrissebb upstream
+verzióra kerül és be is épül, nem csak "reviewed" jelzést kap -- ez váltja ki a korábbi havi
+freellmapi-bump ciklust (Peti 12497). A due diligence (changelog/diff, release-kor, checksum, új
+függőségek) és a QA+CYBERSEC gate marad: azok a HOGYAN-t döntik el, nem a MEGY-E-t.
+
+**Első kérdés megválaszolva (a kártya saját feltétele):** a graphify NEM része a Peti 15014-gyel
+(kártya 0c9727f0) kivezetett tudásgráf/solution-store rendszernek -- az a kg-backfill/
+kg-solution-lookup dispatch-injection, teljesen más kód. A graphify-t HÁROM élő útvonal
+aktívan használja (grep + a hívási helyek elolvasva): marveen-land.sh és mopsion-land.sh minden
+landolás után a háttérben újraépíti a code-graph-ot; local-llm-rag.sh a helyi LLM RAG-kontextusát
+tölti belőle dispatch-kor (kártya 3646bde7); offload-dispatch.sh a graphify-resolve.py-n át olvassa
+a graph.json-t. Nem használatlan -- BUMPOLVA, nem eltávolítva.
+
+**code-review-graph 2.3.9 -> 2.4.0.** GitHub releases API-ról a teljes changelog + "Upgrade notes"
+szekció elolvasva: séma v13 -> v15 (2 migráció, mindkettő additív, nincs táblaújraírás), a tool
+saját védőhálója dokumentált (egy régi kliens egy már v15-re migrált grafot explicit hibával tagad
+vissza, nem silent-korrupció). Licenc változatlan MIT, 0 GitHub security advisory, 0 OSV találat
+2.4.0-ra. Csillag 31997->33033 (okt->dec), organikus ütem. TÉNYLEGESEN VÉGREHAJTVA:
+`pipx install --force code-review-graph==2.4.0` (`pipx list` megerősíti: 2.4.0). Wheel sha256 (PyPI
+JSON API): `9239d7312d7b50229b4fa85cbddd48d1f4a259ecf8e301ec1c8992b8e83fdacf`. MCP smoke test:
+`code-review-graph build --repo /home/neon/marveen` lefutott a séma-migrációval együtt (3502 fájl,
+57013 node, 621801 edge, "Migrations complete, now at schema version 15"), `status` zöld,
+`query callers_of` valódi eredményt adott egy ismert függvényre (land_one). Mopsion oldalon a
+migráció a meglévő (v9->v15) grafon hiba nélkül lefutott; a következő tényleges build a
+mopsion-land.sh saját canonical worktree-rootjával fog lefutni a már migrált db-n -- nem
+erőltettem ide egy más-roottal futó buildet, hogy ne jöjjön létre egy második, inkonzisztens
+graf-állapot.
+
+**graphifyy 0.9.31 (telepített) / 0.9.67 (pin) -> 0.9.125.** 57 release között a GitHub Security
+Advisories API-n (nem csak OSV-n) KÉT advisory: GHSA-pcc4-rvhr-2pr8 (Fortran #include bypass, már
+ismert, fixed 0.9.70) ÉS EGY ÚJ, KORÁBBAN NEM DOKUMENTÁLT -- GHSA-g6c9-j4vm-mwq4 (HIGH, UNC-path
+alapú kényszerített SMB-authentikáció-szivárgás Windows hoston egy indexelt repo bash `source`
+soraiból / .git gitdir-éből, érintett tartomány >=0.9.50,<0.9.115, fixed 0.9.115). Ez a MOST pinnelt
+0.9.67-et érintette volna (a telepített 0.9.31/0.9.35 ennél a konkrét advisorynál <0.9.50 miatt nem
+volt kitéve, de IGEN ki volt téve a Fortran-CVE-nek) -- mivel a flotta WSL2-n, Windows host alatt
+fut, ez a második advisory konkrétan releváns lett volna egy pin/telepítés-szinkronizáció esetén.
+A 0.9.125 cél mindkettőt lezárja (OSV + GHSA API, 2026-12-03: 0 nyitott találat). Licenc változatlan
+Apache-2.0, csillag 124868->156652 (okt->dec, továbbra is gyors, de a korábbi Cybersec-értékelés
+[a30105a6] szerint organikus jelekkel együtt járó, monitorozandó, nem újra-vizsgált ebben a körben).
+requires_dist: pillow/pypdf security floor továbbra is csak extra-kon (svg/pdf/all), a mi extra
+nélküli telepítésünket nem érinti. TÉNYLEGESEN VÉGREHAJTVA: `pipx install --force
+graphifyy==0.9.125` (`pipx list` + `store/graphify.sh doctor` megerősíti: egyetlen, konzisztens
+0.9.125 verzió, a korábbi hármas 0.9.31/0.9.35/0.9.67 inkonzisztencia megszűnt). MELLÉKHATÁS,
+AZONNAL JAVÍTVA: a pipx force-install újra létrehozta a `~/.local/bin/graphify`+`graphify-mcp` raw
+shim-eket, amiket a kártya 7fdb09b szándékosan eltávolított (bypass-refuse) -- `store/graphify.sh`
+maga is észrevette volna (exit 6, "raw graphify is on PATH again"), de töröltem újra
+telepítés után. Wheel sha256 (PyPI JSON API): `bad185a23e8ac954d9ae9e27f19ecde723781cc80bef568698c95475c35dc6ab`.
+Smoke test: `store/graphify.sh build` mind a marveen (49167 node, 95498 edge), mind a mopsion
+(25993 node, 72649 edge) fán zölden lefutott, `graphify-resolve.py` mindkét repón helyesen talált
+node-ot egy ismert függvényre (marveen: land_one, mopsion: runMigrations).
+
+`store/watched-repos.json` mindkét bejegyzésének `pinned_version` és `reviewed_at` mezője
+frissítve (2026-12-03), a `note` mezőben a fenti due diligence a sorhoz fűzve.
+
+**Ki döntött:** Peti (15144, bump-to-latest standing rule), fullstack (a tényleges due diligence,
+install, smoke test, pin-frissítés).
+**Hivatkozás:** kártya 8ff3616e; kártya 0c9727f0 (KG-kivezetés, Peti 15014, nem ez a rendszer);
+kártya 3646bde7 (local-llm-rag graphify-kontextus); kártya 7fdb09b (raw shim eltávolítás); kártya
+fa4a875d / b7540305 / 2d5ad4d2 (korábbi graphifyy CVE-nyom és verzió-inkonzisztencia).
