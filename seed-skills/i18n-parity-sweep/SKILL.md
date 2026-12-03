@@ -31,6 +31,26 @@ Ha csak ELLENŐRZŐL és nem írsz (pl. gate-ként nézed, mi landolt), a fő kl
 `${CLEANCORE_MAIN:-/mnt/h/LM_Studio_Workdir/mopsion}` -- de ott ne commitolj, és NE dolgozz más
 ügynök worktree-jében.
 
+### Ha nincs állandó worktree-d (gate-seat, pl. qa, qa2): eldobható worktree HEAD-en
+
+Az `agent-worktree.sh <név> --path` csak KISZÁMÍTJA és kiírja az útvonalat, majd 0-val kilép: akkor
+is ad utat, ha azt a könyvtárat soha senki nem hozta létre. Egy ügynöknek, amelynek nincs állandó
+worktree-je (a gate-seatek, pl. qa és qa2), a fenti `CC=...` sor ezért nem létező könyvtárra mutat,
+és az első `cd` vagy fájlírás elszáll (FileNotFoundError; valós QA FAIL, kártya c4f431e4). Előbb
+ellenőrizd: `[ -d "$CC" ]`. Ha nincs meg, és ez a workflow ÚJ tartalmat ír (nem egy már
+felülvizsgált SHA-t ellenőriz), nyiss egy eldobható worktree-t HEAD-en, dolgozz abban, és a végén
+dobd el:
+
+```bash
+CC_MAIN="${CLEANCORE_MAIN:-/mnt/h/LM_Studio_Workdir/mopsion}"
+export CC="$(mktemp -d)"   # export: a lenti python os.environ['CC']-ből is olvashatja
+git -C "$CC_MAIN" worktree add "$CC" HEAD
+# ... dolgozz a $CC alatt (a lenti lépések változatlanok) ...
+git -C "$CC_MAIN" worktree remove "$CC"   # a végén, eldobható
+```
+
+A lenti Python-blokkokban ilyenkor `CC = os.environ['CC']`, a shell-lépésekben `cd "$CC"`.
+
 ## Procedure
 
 ### 1. Parity check futtatása (mit kell fordítani)
@@ -326,6 +346,7 @@ Languages that commonly differ from EN:
 
 ## Buktatók
 
+- **`agent-worktree.sh <név> --path` önmagában NEM elég (valós QA FAIL, kártya c4f431e4)**: a `--path` ág minden létezés-ellenőrzés, mkdir és worktree-add ELŐTT kiírja az elméleti útvonalat és kilép, tehát sikeresen (exit 0) ad vissza olyan utat is, amely soha nem jött létre. Állandó worktree nélküli ügynök (qa, qa2) a "Ha nincs állandó worktree-d" szakasz eldobható worktree-jét használja.
 - **WSL2/NTFS caching**: soha ne használj több Python processzt ugyanarra a locale fájlra. Egy session = egy processz = load-all/apply-all/write-all.
 - **git add -A tilos**: shared checkout, más agent módosíthatott más fájlokat. Csak a saját i18n fájljaidat addd.
 - **LEGIT_SAME false positive**: FR, IT, ES sok kognátot tartalmaz ami pontosan ugyanúgy íródik mint EN (Date, Description, Module, Finance, Photos stb.). Ezek NEM hibák. Frissítsd a LEGIT_WORDS listát ha új kategória kerül elő.

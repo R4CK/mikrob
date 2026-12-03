@@ -157,6 +157,20 @@ minden atomja VERIFIED vagy UNTESTABLE (indokkal). -> `references/atomic-fact.md
 - [ ] `decideParkedModelUpdate` agentName paraméter: ha az `agentName` opcionális, az `undefined` eset megőrzi-e a régi viselkedést?
 - [ ] Teszt-fájl scope: csak a marveen (`src/`) kódon futtasd a teszteket (`npx vitest run src/`), nem CleanCore-on
 
+### Pipe exit-code csapda (Bash shell-tanulság)
+`cmd | head -N; echo "EXIT:$?"` az exit code-ot a `head` parancsé adja vissza, NEM a `cmd`-é -- még ha `cmd` hibával zárult is, `EXIT:0` jelenik meg.
+- ROSSZ: `npx tsc --noEmit 2>&1 | head -10; echo "EXIT:$?"` -> EXIT:0 (a head kilépési kódja)
+- JÓ: `npx tsc --noEmit 2>&1; echo "REAL_EXIT:$?"` -> EXIT:2 (a tsc valódi kilépési kódja)
+
+Tsc/lint/teszt exit-code ellenőrzésnél MINDIG pipe nélkül futtass, vagy PIPESTATUS-t használj: `${PIPESTATUS[0]}`.
+
+### Merge-base delta izoláció (git diff tanulság)
+Ha egy feature-branch deltáját akarod látni (mi változott a branch-en, NEM ami develop-ra jött azóta), a `git diff develop..<sha>` HIBÁS, ha a develop előrement.
+- HELYES: `git merge-base develop <sha>` -> majd `git diff <merge-base>..<sha>`
+- A `git diff develop..<sha>` a develop saját commitjait is belekeveri a deltába (pl. 76 fájl látszik 46 helyett)
+
+Ez a gate-elés során kritikus: mindig a valódi branch-deltát gate-eld, ne a develop-divergenciát.
+
 ## References index
 
 | Fájl | Tartalom |
