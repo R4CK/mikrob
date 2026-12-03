@@ -40617,3 +40617,37 @@ tsc --noEmit: tiszta mindkét merge+fix után.
 teszt-fordítás és a 12 regressziós sor megvalósítása + mérés).
 **Hivatkozás:** kártya b13ff4f8; MikroB döntés 41361; CYBERSEC NO-GO 41362; cybersec2 NO-GO
 41353; MikroB döntés 41270 (a binding fallback eredeti kimondása).
+
+## 2026-12-03 -- Kártya 481b6aed: agent-boot-reconcile.sh gate agenst is indít, nem csak role agentet
+
+**Mi:** agent-boot-reconcile.sh ("qualifying work" szelektor) KIZÁRÓLAG a kártya `assignee` mezejére
+nézett eddig, ezért gate-ügynököt (qa/qa2/cybersec/cybersec2/cybered) sosem indított el, mert az
+sosem a kártya assignee-je -- hiába várt tőle egy kártya verdiktet. Mérve: 2026-11-30, 2026-12-01,
+2026-12-02 reggelenként plusz 2026-12-03 20:31-kor 4 role-ügynök elindult, 0 gate-ügynök nem.
+
+Hozzáadva: `store/gate-agents-pending.py` (önálló modul, saját selftest + mutáció-kontroll), ami
+egy kártya kommentjei + Gate: sora/labeljei alapján visszaadja, melyik PRIMARY gate-ügynök
+(qa/cybersec/cybered -- sosem a *2 testvér) van kijelölve, de még nem adott verdiktet. Ez a
+`store/gate_designation.py`, `store/gate_verdict_tokens.py` és `store/gate_author_role.py` már
+meglévő, tesztelt primitíveit használja, nem egy harmadik másolatát a gate-név-parse logikának.
+
+`agent-boot-reconcile.sh` a meglévő per-kártya ciklusban (ugyanazt a comments_json-t, amit a
+role-szelektor AGREE-closure ellenőrzése is használ) meghívja az új scriptet, és egy MÁSODIK
+indítási kört futtat a role-kör UTÁN minden függő gate-ügynökre -- külön, megkülönböztethető
+visszatérő-üzenet szöveggel ("Fuggo gate-verdikt(ek)", nem "folytasd a kartyaidat" -- egy
+gate-ügynök nem TULAJDONOSA a kártyának). Ugyanazt a pause/hard-stop fail-closed védelmet és
+ugyanazt a Telegram-összefoglalót használja, mint a role-kör (nincs külön csatorna).
+
+Hatókör, tudatosan szűk (a kártya saját cím-szava: "narrowest fix"): NEM tartalmazza a drain_id/TTL
+mechanizmust, a heti kvóta-ellenőrzéshez kötött pause-feloldást, vagy a leállás-előtti
+biztonsági-pont üzenet jelölését -- ezek a szélesebb F1 Fázis (2658f4f8) többi kártyájára esnek
+(cbeccdfc, fa57aa48, 997b33fd).
+
+**Miért:** a grillezett F1 terv (komment 41735 a 2658f4f8 kártyán) R1/R2 pontja, a mért gyökér-ok
+(assignee-alapú szelektor szerkezetileg sosem indít gate-ügynököt) közvetlen javítása.
+
+**Ki döntött:** MikroB (restart-protokoll Fázis jóváhagyása, Peti 15138, Telegram); backend (a
+terv + a megvalósítás + a mérés).
+
+**Hivatkozás:** kártya 481b6aed; parent Fázis 2658f4f8; grillezett terv komment 41735; kártya
+26b0a814 (F1 terv-fázis); Gate-SHA adfbde252f35e4c9249e1eed52fa4cb18b0d870b.
