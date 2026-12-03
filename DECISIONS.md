@@ -40289,8 +40289,7 @@ kivezetés kódbeli végrehajtása).
 70973ca7 (a felülírt korábbi döntés, csak `KG_INJECT_ENABLED`-re); self-audit
 1e1ba781-round3-2026-12-01.md (c) pont.
 
-## 2026-12-03 -- Kártya f6a62b70: DECISIONS.md tail-append auto-union már létezik, a hiányzó
-## réteg az end-to-end teszt volt land_one-on, nem a logika
+## 2026-12-03 -- Kártya f6a62b70: DECISIONS.md tail-append auto-union már létezett, a hiányzó réteg az end-to-end teszt volt land_one-on, nem a logika
 
 Mérve (2026-12-03, kártya f6a62b70 kezdetekor): a kártya 5 valós incidenst nevezett meg
 (a9417631, 5c44d8cf, 55c40908, 595c8f7c, 0c9727f0), ahol egy DECISIONS.md farok-ütközés kézi
