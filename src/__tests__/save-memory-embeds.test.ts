@@ -27,11 +27,30 @@ function functionBody(name: string): string {
   return DB_TS.slice(start, next > start ? next : undefined)
 }
 
+/** Same as functionBody, but for a module-private (non-exported) top-level function. */
+function privateFunctionBody(name: string): string {
+  const start = DB_TS.indexOf(`function ${name}(`)
+  expect(start, `${name} not found in db.ts`).toBeGreaterThan(-1)
+  const next = DB_TS.indexOf('\n}', start)
+  expect(next, `${name} body never closes`).toBeGreaterThan(start)
+  return DB_TS.slice(start, next)
+}
+
 describe('both memory writers vectorise on write', () => {
+  // Upstream #2168 (embedding_model stamped per row) + #2124 (retract/supersede): saveAgentMemory
+  // now shares its embed-and-write step with backfillEmbeddings via scheduleEmbedding() instead of
+  // inlining it, and every embedding UPDATE also stamps embedding_model and guards against writing
+  // a stale vector over a row edited in between (AND content = ? AND keywords IS ?). saveMemory
+  // still inlines its own call. Either shape counts, as long as a real UPDATE lands somewhere in
+  // the call chain.
+  const EMBEDDING_UPDATE_RX = /UPDATE memories SET embedding = \?, embedding_model = \? WHERE id = \?/
   it.each(['saveMemory', 'saveAgentMemory'])('%s generates an embedding', (fn) => {
     const body = functionBody(fn)
-    expect(body).toContain('generateEmbedding(')
-    expect(body).toContain('UPDATE memories SET embedding = ? WHERE id = ?')
+    const delegates = /\bscheduleEmbedding\(/.test(body)
+    expect(body).toMatch(delegates ? /\bscheduleEmbedding\(/ : /\bgenerateEmbedding\(/)
+    const embedPath = delegates ? privateFunctionBody('scheduleEmbedding') : body
+    if (delegates) expect(embedPath).toMatch(/\bgenerateEmbedding\(/)
+    expect(embedPath).toMatch(EMBEDDING_UPDATE_RX)
   })
 
   it.each(['saveMemory', 'saveAgentMemory'])('%s captures lastInsertRowid to update the right row', (fn) => {
@@ -49,7 +68,9 @@ describe('both memory writers vectorise on write', () => {
   it('the startup backfill still exists -- this fix narrows the window, it does not replace it', () => {
     // Rows written before this change, and any write whose embedding call failed, still depend on
     // backfillEmbeddings(). Removing it while calling this "fixed" would strand exactly those.
+    // Upstream #2168: the backfill now also re-embeds a row whose embedding_model is stale (a
+    // model switch) and skips a retracted row (#2124) -- same WHERE clause, wider condition.
     expect(DB_TS).toContain('export async function backfillEmbeddings()')
-    expect(DB_TS).toContain("SELECT id, content, keywords FROM memories WHERE embedding IS NULL")
+    expect(DB_TS).toContain('SELECT id, content, keywords FROM memories WHERE (embedding IS NULL OR (embedding_model IS NOT NULL AND embedding_model != ?)) AND retracted_at IS NULL')
   })
 })

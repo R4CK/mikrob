@@ -53,7 +53,24 @@ adhatja a cél- és EK-alapot; a modulterv formája akkor is ez a sablon.
 - Minden user-facing funkcióhoz Pair-FE (8. munkavégzési szabály), contract-first (8b).
 - A kártyára bontás az F-azonosítók mentén történik (Fázis -> Feladat -> alfeladat).
 
+## Jogi átadás (2. üzemmódú spec kötelező lépése)
+
+Ha a spec versenytárs-elemzésből (clean-room, 2. üzemmód) készült, a spec befejezése UTÁN,
+de a kártya `waiting`-re tétele ELŐTT inter-agent üzenet megy a jogásznak:
+
+```
+Cél: clean-room spec jogi review (clean-room-legal-checklist skill szerint)
+Spec fájl: <útvonal>
+Elemzett platform: <platform neve>
+Spec-kártya ID: <id>
+```
+
+A jogász visszaad: **LEGAL REVIEW: GO / GO feltétellel / NO-GO** döntést a spec-kártyára.
+GO feltételnél elemzo javítja a specet, NO-GO-nál a kártya blokkolódik Peti döntéséig.
+Checklist és kimenet formátum: `clean-room-legal-checklist` skill (csak elemzo látja).
+
 ## Buktatók
 - A "kivonat" szintű adatmodell NEM elég: oszlop + típus + kényszer kell, különben a backend találgat.
 - Az EK legyen mérhető (konkrét szám, státuszkód, állapot), ne "működjön jól".
 - Ne másold a minta Laravel/MySQL részleteit: az adott projekt tényleges stackjére fordítsd (mopsionnál pl. TypeScript, Postgres, RLS).
+- 2. üzemmódú spec SOHA nem kerülhet a flotta fejlesztő ügynökeihez jogi review nélkül.

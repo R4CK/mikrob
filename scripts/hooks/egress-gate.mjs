@@ -162,6 +162,25 @@ const EGRESS_ALLOWLIST_READ_LOG = join(REPO_ROOT, 'store', 'egress-allowlist-rea
 // caller passes explicitly in source, never a value an external process can set.
 const EGRESS_LOCK_SWITCH_PATH = '/etc/marveen/egress-lock-enabled'
 
+// CYBERSEC NO-GO 40858 F-1: prompt-injection-defense.test.ts imports loadRuntimeAllowlist
+// directly and calls it with no switchPath arg, so once Peti's real apply creates the switch
+// file this hook's own trust check would fail closed on that test's non-root fixtures. This
+// mutable, IN-PROCESS-ONLY override is what the global setupFile
+// (src/__tests__/setup/egress-lock-switch-seam.ts) points at a scratch path, decoupling it
+// regardless of the real host state. NOT process.env (B-2) -- production code never calls the
+// setter, only test setup does.
+//
+// The override state lives in a separate, dependency-free module (not here, not in
+// egress-allowlist-trust.ts) -- see egress-lock-switch-seam-state.mjs's own header for the
+// module-caching bug that forced the split.
+import { getEgressLockSwitchPathOverrideForTests, __setDefaultEgressLockSwitchPathForTests } from './egress-lock-switch-seam-state.mjs'
+
+export function getDefaultEgressLockSwitchPath() {
+  return getEgressLockSwitchPathOverrideForTests() ?? EGRESS_LOCK_SWITCH_PATH
+}
+
+export { __setDefaultEgressLockSwitchPathForTests }
+
 function openTrustedAllowlistFd(path, switchPath) {
   let switchStat
   try {
@@ -568,7 +587,7 @@ export function firecrawlDisallowedParams(toolName, toolInput) {
 // Load the runtime allowlist from store/egress-allowlist.json.
 // FAIL-OPEN on the file: missing or malformed -> empty lists, NOT an error.
 // The caller must still apply the built-in ALLOWED_PREFIXES.
-export function loadRuntimeAllowlist(path = RUNTIME_ALLOWLIST_PATH, switchPath = EGRESS_LOCK_SWITCH_PATH) {
+export function loadRuntimeAllowlist(path = RUNTIME_ALLOWLIST_PATH, switchPath = getDefaultEgressLockSwitchPath()) {
   const opened = openTrustedAllowlistFd(path, switchPath)
   if (!opened.trusted) {
     logAllowlistRead(`untrusted:${opened.reason}`)

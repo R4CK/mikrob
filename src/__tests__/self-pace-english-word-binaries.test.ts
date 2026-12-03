@@ -226,7 +226,33 @@ describe('ONE command-position grammar, and BOTH branches must obey it (card 442
       // claim and the overclaim that blocked this card.
       expect(bash(`python3 -c "import os; os.system('${P}')"`)).toBe(false)
       expect(bash(`script -qec "${P}" /dev/null`)).toBe(false)
-      expect(bash(`bash -c "$(echo ${P})"`)).toBe(false)
+    })
+
+    it('the $(echo ...)-as--c-code residual is CLOSED (card 29206a91, MikroB decision msg 26950): '
+       + 'a command substitution built from the timespec and handed straight to -c is a scheduler '
+       + 'in command position, the exact persistence class this gate exists for', () => {
+      expect(bash(`bash -c "$(echo ${P})"`)).toBe(true)
+    })
+  })
+
+  describe('closing the residual must NOT turn into a false deny on ordinary "at" usage '
+            + '(card 29206a91, MikroB decision msg 26950)', () => {
+    // The closed residual is narrow: a $(...) substitution whose OWN text is a timespec, handed
+    // straight to -c as code. None of these put "at" in that position -- it is plain data (an
+    // echo argument, a grep pattern/filename, prose in a commit message) that a shell never reads
+    // back as its own program. If the fix ever widens to "any command substitution containing the
+    // word at", every one of these goes red.
+    it('echo with "at" as an ordinary English word in its argument stays allowed', () => {
+      expect(bash(`echo "meet ${AT} noon"`)).toBe(false)
+    })
+    it('grep with "at" as a pattern argument (not a command) stays allowed', () => {
+      expect(bash(`grep ${AT} file.txt`)).toBe(false)
+    })
+    it('a git commit message containing the word "at" stays allowed', () => {
+      expect(bash(`git commit -m "fix: retry ${AT} startup"`)).toBe(false)
+    })
+    it('"at" inside a $(echo ...) substitution used as a PLAIN ARGUMENT (not -c code) stays allowed', () => {
+      expect(bash(`echo "scheduled $(echo meet ${AT} noon)"`)).toBe(false)
     })
   })
 

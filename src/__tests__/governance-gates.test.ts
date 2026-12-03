@@ -2009,9 +2009,20 @@ describe('self-pace-gate: word expansion must not hide an invocation (card 4f32f
   })
 
   it('does NOT deny legitimate command substitution, in either position', () => {
-    for (const cmd of ['ls $(which node)', 'echo $(which python3)', 'PATH=$(dirname $(which git)):$PATH ls', '$(npm bin)/eslint .']) {
+    for (const cmd of ['ls $(which node)', 'echo $(which python3)', 'PATH=$(dirname $(which git)):$PATH ls']) {
       expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(false)
     }
+  })
+
+  // DECISION CHANGED (card 29206a91, MikroB decision msg 27038): `$(npm bin)/eslint .` used to be
+  // in the ALLOW list just above. A command-word substitution followed by a literal /path suffix
+  // is NOT a safe shape: the substitution still chooses the resolved executable
+  // (`$(printf /usr/bin)/at`, `$(cat f)/x`), so this was the exact gap card 4f32f1f9's own
+  // DECISIONS.md entry named as its "third way for later" -- now implemented by the upstream
+  // port's substitutionInCommandPosition. Fail-closed, and cheap to avoid: `npx eslint`, a literal
+  // path, or a variable assigned earlier.
+  it('DECISION CHANGED (29206a91): a command-word substitution with a literal path suffix now denies', () => {
+    expect(selfPaceDecision('Bash', { command: '$(npm bin)/eslint .' }).deny).toBe(true)
   })
 
   it('keeps a pure READ allowed once expansion is approximated', () => {

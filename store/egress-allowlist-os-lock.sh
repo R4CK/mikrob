@@ -46,14 +46,19 @@
 #   1. Compare the gated blob to what you are about to install:
 #        git -C /home/neon/marveen show <Gate-SHA>:store/egress-allowlist-os-lock.sh | sha256sum
 #        git -C /home/neon/marveen show <Gate-SHA>:store/egress-allowlist-os-lock-fd.py | sha256sum
-#   2. Install both as root, from that exact commit, into the root-owned install dir:
-#        sudo install -o root -g root -m 0755 -D \
-#          <(git -C /home/neon/marveen show <Gate-SHA>:store/egress-allowlist-os-lock.sh) \
-#          /usr/local/sbin/egress-allowlist-os-lock.sh
-#        sudo install -o root -g root -m 0755 -D \
-#          <(git -C /home/neon/marveen show <Gate-SHA>:store/egress-allowlist-os-lock-fd.py) \
-#          /usr/local/sbin/egress-allowlist-os-lock-fd.py
-#   3. Preview, then apply:
+#   2. Install both as root, from that exact commit, into the root-owned install dir. Piped
+#      through STDIN, not process substitution (N-6, cybered GO 40752 on card c793fc28): this
+#      host's sudoers closes file descriptors above 2 before the command runs, so `install
+#      <(git show ...) dest` would try to read an already-closed /dev/fd/N and fail; a pipe keeps
+#      the content on fd 0, which sudo always preserves.
+#        git -C /home/neon/marveen show <Gate-SHA>:store/egress-allowlist-os-lock.sh | \
+#          sudo install -o root -g root -m 0755 -D /dev/stdin /usr/local/sbin/egress-allowlist-os-lock.sh
+#        git -C /home/neon/marveen show <Gate-SHA>:store/egress-allowlist-os-lock-fd.py | \
+#          sudo install -o root -g root -m 0755 -D /dev/stdin /usr/local/sbin/egress-allowlist-os-lock-fd.py
+#   3. Preview, then apply (apply/rollback both run a read-only PREFLIGHT pass over every target
+#      before touching any of them -- F-R3-3, cybersec2 GO 40765 -- so a planted hard link or an
+#      unexpected owner on ANY target aborts the whole call with nothing mutated, instead of
+#      stopping mid-way through the list):
 #        sudo MARVEEN_STORE=/home/neon/marveen/store /usr/local/sbin/egress-allowlist-os-lock.sh apply --dry-run
 #        sudo MARVEEN_STORE=/home/neon/marveen/store /usr/local/sbin/egress-allowlist-os-lock.sh apply
 #   4. To edit the allowlist later (it is locked -- a direct edit fails EACCES by design):
@@ -62,6 +67,12 @@
 #        <wait a few seconds for the dashboard's baseline watcher to record the new history entry>
 #        sudo MARVEEN_STORE=/home/neon/marveen/store /usr/local/sbin/egress-allowlist-os-lock.sh apply
 #   5. Check state any time (no root needed): egress-allowlist-os-lock.sh status
+#   6. RECOVERING FROM A HALF-APPLIED LOCK (N-5, cybered GO 40752): the owner precondition (B-4)
+#      means a target that is already root-owned but NOT yet immutable (e.g. a prior run's
+#      immutable-flag ioctl failed) is REFUSED by a second `apply`, not silently completed -- it
+#      reports "owned by uid 0, expected <agent-uid> before lock". This is not corruption: run
+#      `rollback` first (it accepts root-owned targets and returns them to agent-owned/unlocked),
+#      then `apply` again from a clean, consistent state.
 #
 # RESIDUALS, named (not fixed by this card):
 #   - The history dir's own WRITE path (the dashboard's baseline watcher, src/web/
@@ -117,6 +128,16 @@ if [[ -f "$HELPER" ]]; then
   echo "helper sha256: $(sha256sum "$HELPER" | awk '{print $1}')"
 fi
 
+# Group/other write bits of an octal mode STRING (e.g. "755"), as printed by `stat -c '%a'`.
+# `8#$mode` converts the string to decimal first, so digit extraction must operate on that
+# decimal value with bit operators (>>/&), never with decimal /10 % 10 (that was the bug: for
+# mode 755, 8#755=493 decimal, and (493/10)%10=9 / 493%10=3 -- both nonzero, so every root-owned
+# 0755 dir was refused as "group- or world-writable"). Echoes "<gw> <ow>", each 0 or 2.
+_dir_write_bits() {
+  local dir_mode="$1"
+  echo "$(( (8#$dir_mode >> 3) & 2 )) $(( 8#$dir_mode & 2 ))"
+}
+
 require_installed_self() {
   if [[ "$SELF_DIR" != "$EGRESS_LOCK_INSTALL_DIR" ]]; then
     echo "refuse: must run from $EGRESS_LOCK_INSTALL_DIR (agent-unwritable), not $SELF_DIR -- see the runbook in this script's own header" >&2
@@ -130,8 +151,7 @@ require_installed_self() {
     exit 1
   fi
   dir_mode="$(stat -c '%a' "$SELF_DIR")"
-  gw=$(( (8#$dir_mode / 10) % 10 ))
-  ow=$(( 8#$dir_mode % 10 ))
+  read -r gw ow <<< "$(_dir_write_bits "$dir_mode")"
   if (( gw & 2 || ow & 2 )); then
     echo "refuse: $SELF_DIR is group- or world-writable" >&2
     exit 1
@@ -185,20 +205,61 @@ HISTORY_DIR="$STORE/egress-allowlist.history"
 AGENT_UID="$(stat -c '%u' "$STORE")"
 AGENT_GID="$(stat -c '%g' "$STORE")"
 
+# Round 3, B-4 (CYBERED NO-GO 40728): the expected OWNER of a target BEFORE a lock/unlock
+# mutation -- lock expects an agent-owned (not-yet-locked) target, unlock expects a root-owned
+# (already locked) one. Shared by run_helper (the real mutation) and preflight (F-R3-3, the
+# read-only pass over every target before any of them is touched) so the two can never disagree
+# about what "expected" means for a given action.
+owner_args_for() {
+  local action="$1"
+  if [[ "$action" == "lock" ]]; then printf '%s %s %s\n' 0 "$AGENT_GID" "$AGENT_UID"
+  else printf '%s %s %s\n' "$AGENT_UID" "$AGENT_GID" 0
+  fi
+}
+
 run_helper() {
   # $1=action(lock|unlock) $2=kind(file|dir) $3=path $4=mode-octal
   local action="$1" kind="$2" path="$3" mode="$4"
   local uid gid expected_uid
-  # Round 3, B-4 (CYBERED NO-GO 40728): the expected OWNER of the target BEFORE this mutation --
-  # lock expects an agent-owned (not-yet-locked) target, unlock expects a root-owned (already
-  # locked) one. The helper refuses to mutate anything else (a foreign uid, half-applied drift)
-  # instead of silently forcing it into the requested state.
-  if [[ "$action" == "lock" ]]; then uid=0; gid="$AGENT_GID"; expected_uid="$AGENT_UID"; else uid="$AGENT_UID"; gid="$AGENT_GID"; expected_uid=0; fi
+  read -r uid gid expected_uid < <(owner_args_for "$action")
   if [[ "$DRY_RUN" == 1 ]]; then
     echo "DRY-RUN: python3 $HELPER $action $kind $path $uid $gid $mode $expected_uid"
   else
     echo "+ python3 $HELPER $action $kind $path $uid $gid $mode $expected_uid"
     python3 "$HELPER" "$action" "$kind" "$path" "$uid" "$gid" "$mode" "$expected_uid"
+  fi
+}
+
+# F-R3-3 (cybersec2 GO 40765, card c793fc28): check EVERY target before mutating ANY of them. A
+# planted hard link or unexpected owner on a LATER target used to be discovered only when
+# run_helper reached it -- by then EARLIER targets in the same apply/rollback were already
+# mutated, leaving the store half-applied (fail-closed, but mid-way: Peti's only recovery was
+# removing the link and re-running rollback, which hits the same problem on retry). preflight
+# runs the helper's OWN precondition check (do_check: symlink via O_NOFOLLOW, hard-link via
+# st_nlink, owner via the same expected-uid rule run_helper uses) read-only, over the WHOLE list
+# of targets, and aborts the whole call before the first mutation if any one of them would fail.
+# Call shape: preflight <lock|unlock> <kind1> <path1> <mode1> [<kind2> <path2> <mode2> ...].
+preflight() {
+  local action="$1"; shift
+  local uid gid expected_uid
+  read -r uid gid expected_uid < <(owner_args_for "$action")
+  local kind path mode failed=0
+  while (($#)); do
+    kind="$1" path="$2" mode="$3"; shift 3
+    if [[ "$DRY_RUN" == 1 ]]; then
+      # DRY-RUN previews commands only -- it must stay safe to run on a store nothing has ever
+      # locked (every target agent-owned), where a REAL rollback preflight would correctly refuse
+      # every target as "not root-owned yet". Running the real check here would make --dry-run
+      # fail on exactly the state it exists to preview from.
+      echo "DRY-RUN: python3 $HELPER check $action $kind $path $uid $gid $mode $expected_uid"
+    else
+      echo "+ preflight: python3 $HELPER check $action $kind $path $uid $gid $mode $expected_uid"
+      python3 "$HELPER" check "$action" "$kind" "$path" "$uid" "$gid" "$mode" "$expected_uid" || failed=1
+    fi
+  done
+  if [[ "$failed" == 1 ]]; then
+    echo "preflight FAILED -- aborting before any mutation (nothing changed, see the error(s) above)" >&2
+    exit 1
   fi
 }
 
@@ -261,6 +322,13 @@ apply() {
   [[ -e "$ALLOWLIST" ]] || { echo "missing: $ALLOWLIST -- nothing to lock" >&2; exit 1; }
   [[ -d "$HISTORY_DIR" ]] || { echo "missing: $HISTORY_DIR -- nothing to lock" >&2; exit 1; }
 
+  local targets=(file "$ALLOWLIST" 0640)
+  while IFS= read -r -d '' f; do
+    targets+=(file "$f" 0640)
+  done < <(find "$HISTORY_DIR" -maxdepth 1 -type f -print0)
+  targets+=(dir "$HISTORY_DIR" 0750)
+  preflight lock "${targets[@]}"
+
   run_helper lock file "$ALLOWLIST" 0640
 
   while IFS= read -r -d '' f; do
@@ -278,6 +346,20 @@ apply() {
 
 rollback() {
   require_root
+  local targets=()
+  if [[ -d "$HISTORY_DIR" ]]; then
+    targets+=(dir "$HISTORY_DIR" 0700)
+    while IFS= read -r -d '' f; do
+      targets+=(file "$f" 0600)
+    done < <(find "$HISTORY_DIR" -maxdepth 1 -type f -print0)
+  fi
+  if [[ -e "$ALLOWLIST" ]]; then
+    targets+=(file "$ALLOWLIST" 0664)
+  fi
+  if [[ "${#targets[@]}" -gt 0 ]]; then
+    preflight unlock "${targets[@]}"
+  fi
+
   if [[ -d "$HISTORY_DIR" ]]; then
     run_helper unlock dir "$HISTORY_DIR" 0700
     while IFS= read -r -d '' f; do

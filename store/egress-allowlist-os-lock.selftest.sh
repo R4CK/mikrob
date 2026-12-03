@@ -68,6 +68,34 @@ if [[ -e "$SWITCH" ]]; then fail "apply --dry-run created the switch file"; else
 if echo "$out" | grep -q "lock file .*egress-allowlist.json 0 "; then pass "dry-run shows the lock-file command for the allowlist"; else fail "dry-run missing the allowlist lock line: $out"; fi
 if echo "$out" | grep -q "lock dir .*egress-allowlist.history 0 "; then pass "dry-run shows the lock-dir command for the history dir, owner 0"; else fail "dry-run missing the history-dir lock line: $out"; fi
 
+# --- 2b. F-R3-3 (cybersec2 GO 40765): preflight() is actually WIRED into apply/rollback, checks
+# EVERY target, and runs BEFORE the first real mutation line -- real root is needed to drive a
+# genuine abort end-to-end (require_installed_self already refuses fake-root in this sandbox
+# before preflight is ever reached, same root limit as every other mutation-path assertion
+# below), so this pins the structural property instead: every target apply() would lock gets a
+# "check lock" preview line, and the LAST such line comes before the FIRST real "lock" line.
+check_count="$(echo "$out" | grep -c '^DRY-RUN: python3 .* check lock ')"
+if [[ "$check_count" == 3 ]]; then
+  pass "apply --dry-run previews a preflight check for all 3 targets (allowlist, entry1.json, history dir)"
+else
+  fail "apply --dry-run preflight check count: expected 3, got $check_count -- $out"
+fi
+first_lock_line="$(echo "$out" | grep -n '^DRY-RUN: python3 [^ ]* lock ' | head -1 | cut -d: -f1)"
+last_check_line="$(echo "$out" | grep -n '^DRY-RUN: python3 [^ ]* check lock ' | tail -1 | cut -d: -f1)"
+if [[ -n "$first_lock_line" && -n "$last_check_line" && "$last_check_line" -lt "$first_lock_line" ]]; then
+  pass "apply --dry-run: every preflight check line precedes the first real lock line"
+else
+  fail "apply --dry-run preflight/lock ordering: last_check=$last_check_line first_lock=$first_lock_line"
+fi
+
+rb_out="$(run rollback --dry-run 2>&1)"
+rb_check_count="$(echo "$rb_out" | grep -c '^DRY-RUN: python3 .* check unlock ')"
+if [[ "$rb_check_count" == 3 ]]; then
+  pass "rollback --dry-run previews a preflight check for all 3 targets"
+else
+  fail "rollback --dry-run preflight check count: expected 3, got $rb_check_count -- $rb_out"
+fi
+
 out="$(run rollback --dry-run 2>&1)"
 if echo "$out" | grep -q "rm -f $SWITCH"; then pass "rollback dry-run shows the switch removal as the last step"; else fail "rollback dry-run missing switch removal: $out"; fi
 
@@ -178,6 +206,97 @@ if [[ -n "$last_unlock_line" && -n "$switch_remove_line" && "$switch_remove_line
 else
   fail "rollback: switch removal not provably last (unlock line $last_unlock_line, switch line $switch_remove_line): $rollback_out"
 fi
+
+# --- 10. F-R3-3 abort path, REAL control flow (CYBERED NO-GO 40845, mutants E/E2): sections 2b
+# and 9 above only count/order DRY-RUN preview LINES -- under --dry-run, preflight() never calls
+# the real do_check logic or the real failure branch (see preflight()'s own DRY_RUN guard), so a
+# mutant that drops the "failed=1" assignment or the "exit 1" after it stays green there. This
+# sources the real script in `status` mode (needs no root, defines every function/global in THIS
+# shell), then calls preflight() DIRECTLY with DRY_RUN=0 and a RECORDING stub standing in for the
+# mutating helper -- the stub delegates the read-only `check` action to the REAL fd-helper (no
+# root needed for a stat-based check) and logs every call, so "the real do_check ran, found the
+# hard link, and zero mutating calls happened" is MEASURED, not assumed.
+STUB_LOG="$WORK/stub-calls.log"
+STUB_HELPER="$WORK/stub-helper.py"
+cat > "$STUB_HELPER" <<PYEOF
+#!/usr/bin/env python3
+import sys, subprocess
+args = sys.argv[1:]
+with open(${STUB_LOG@Q}, "a") as f:
+    f.write(" ".join(args) + "\n")
+if args and args[0] == "check":
+    sys.exit(subprocess.call([sys.executable, ${SBX_HELPER@Q}] + args))
+sys.exit(0)
+PYEOF
+chmod +x "$STUB_HELPER"
+
+HARDLINK_TARGET="$STORE/egress-allowlist.history/entry1.json"
+ln "$HARDLINK_TARGET" "$WORK/hardlink-side.json"  # real hard link, nlink now 2
+
+: > "$STUB_LOG"
+set +e
+(
+  # Export BEFORE sourcing: `source` runs in this subshell's own scope, and the script's
+  # top-level `STORE="$(resolve_store)"` assignment would otherwise clobber this test's own
+  # $STORE variable with whatever MARVEEN_STORE happens to be (or the status-only convenience
+  # default) -- using the script's OWN resulting $ALLOWLIST/$HISTORY_DIR below, instead of
+  # rebuilding paths from this test's $STORE, is what keeps this robust either way.
+  export MARVEEN_STORE="$STORE"
+  export EGRESS_LOCK_SWITCH_PATH="$SWITCH"
+  source "$SBX_SCRIPT" status >/dev/null 2>&1
+  DRY_RUN=0
+  HELPER="$STUB_HELPER"
+  preflight lock file "$ALLOWLIST" 0640 \
+                 file "$HISTORY_DIR/entry1.json" 0640 \
+                 dir "$HISTORY_DIR" 0750
+)
+preflight_rc=$?
+set -e
+
+if [[ "$preflight_rc" == 1 ]]; then
+  pass "preflight() with a hard-linked target exits 1 (real control flow, not a dry-run preview)"
+else
+  fail "preflight() with a hard-linked target should exit 1, got rc=$preflight_rc"
+fi
+
+check_calls="$(grep -c '^check ' "$STUB_LOG" || true)"
+if [[ "$check_calls" == 3 ]]; then
+  pass "preflight() ran the real check for all 3 targets before aborting"
+else
+  fail "preflight() check-call count: expected 3, got $check_calls -- $(cat "$STUB_LOG")"
+fi
+
+mutating_calls="$(grep -cv '^check ' "$STUB_LOG" || true)"
+if [[ "$mutating_calls" == 0 ]]; then
+  pass "preflight() with a hard-linked target made ZERO mutating (lock/unlock) calls"
+else
+  fail "preflight() should have made zero mutating calls, got $mutating_calls -- $(cat "$STUB_LOG")"
+fi
+
+rm -f "$WORK/hardlink-side.json"
+
+# --- N. _dir_write_bits permission-math (card 55c40908): drives the REAL function body from the
+# sandboxed script copy, not a reimplementation -- restoring the old decimal /10 % 10 arithmetic
+# turns this red. 755/750/700 must be accepted (both bits 0); 775/757/777 and any non-root/group
+# writable mode must be flagged (at least one bit nonzero). ---
+func_src="$(sed -n '/^_dir_write_bits()/,/^}/p' "$SBX_SCRIPT")"
+eval "$func_src"
+for mode in 755 750 700; do
+  read -r gw ow <<< "$(_dir_write_bits "$mode")"
+  if (( (gw & 2) == 0 && (ow & 2) == 0 )); then
+    pass "_dir_write_bits $mode: not flagged writable (gw=$gw ow=$ow)"
+  else
+    fail "_dir_write_bits $mode: expected not-writable, got gw=$gw ow=$ow"
+  fi
+done
+for mode in 775 757 777; do
+  read -r gw ow <<< "$(_dir_write_bits "$mode")"
+  if (( (gw & 2) != 0 || (ow & 2) != 0 )); then
+    pass "_dir_write_bits $mode: flagged writable (gw=$gw ow=$ow)"
+  else
+    fail "_dir_write_bits $mode: expected writable, got gw=$gw ow=$ow"
+  fi
+done
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"

@@ -58,7 +58,7 @@ import { join, basename as pathBasename } from 'node:path'
 import { MAIN_AGENT_ID } from '../config.js'
 import { createAgentMessage } from '../db.js'
 import { logger } from '../logger.js'
-import { checkAllowlistTrust, readTrustedAllowlistFile, DEFAULT_EGRESS_LOCK_SWITCH_PATH } from './egress-allowlist-trust.js'
+import { checkAllowlistTrust, readTrustedAllowlistFile, getDefaultEgressLockSwitchPath } from './egress-allowlist-trust.js'
 
 export const HISTORY_DIRNAME = 'egress-allowlist.history'
 const MISSING = 'missing'
@@ -103,7 +103,7 @@ function sha256(buf: Buffer): string {
 // of either is caught here, not just by the harder-to-set-up boot-time integration path.
 export function readLastHistoryEntry(
   historyDir: string,
-  switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH,
+  switchPath: string = getDefaultEgressLockSwitchPath(),
 ): { sha: string; name: string } | 'corrupt' | null {
   if (!existsSync(historyDir)) return null
   // Card 4d923262 Fix-Direction item 3: once the OS-level lock is active, a history dir that
@@ -128,7 +128,7 @@ export function readLastHistoryEntry(
 export function readHistoryEntryBytes(
   historyDir: string,
   name: string,
-  switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH,
+  switchPath: string = getDefaultEgressLockSwitchPath(),
 ): string | null {
   const p = join(historyDir, name)
   const read = readTrustedAllowlistFile(p, switchPath)
@@ -188,7 +188,7 @@ export function checkEgressAllowlistBaseline(
   storeDir: string,
   notify: (report: string) => void,
   now: Date = new Date(),
-  switchPath: string = DEFAULT_EGRESS_LOCK_SWITCH_PATH,
+  switchPath: string = getDefaultEgressLockSwitchPath(),
 ): BaselineResult {
   const file = join(storeDir, ALLOWLIST_FILENAME)
   const historyDir = join(storeDir, HISTORY_DIRNAME)
