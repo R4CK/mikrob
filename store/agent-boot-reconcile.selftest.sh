@@ -709,6 +709,100 @@ else
   fail=1
 fi
 
+# --- F2 (card 481b6aed): waiting+REVIEW card, QA designated via Gate: line, no QA verdict yet --
+#     qa (not the card's assignee) gets started with the gate-specific resume wording -----------
+common_env gatepending
+python3 -c "
+import json
+cards = [{'id':'a0000010','status':'waiting','assignee':'backend','description':'Gate: QA'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': True},{'name':'qa','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+echo '[{"content":"REVIEW: done\nGate-SHA: abc1234"}]' > "$TMP/fixtures/comments-a0000010.json"
+OUT="$(bash "$BIN" 2>&1)"
+check "gate-pending: started marker" "started:" "$OUT"
+check "gate-pending: qa in output" "qa" "$OUT"
+check_absent "gate-pending: assignee backend not started (already running)" "backend(" "$(cat "$START_CALLS")"
+check "gate-pending: start call recorded for qa" "START: qa" "$(cat "$START_CALLS")"
+check "gate-pending: card id in qa's resume message" "a0000010" "$(cat "$MESSAGE_CALLS")"
+check "gate-pending: resume wording says pending gate verdict, not 'folytasd a kartyaidat'" "Fuggo gate-verdikt" "$(cat "$MESSAGE_CALLS")"
+
+# --- F2: same shape, but qa ALREADY posted a verdict on this card -> qa not started -------------
+common_env gatealreadyvoted
+python3 -c "
+import json
+cards = [{'id':'a0000011','status':'waiting','assignee':'backend','description':'Gate: QA'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': True},{'name':'qa','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+echo '[{"content":"REVIEW: done\nGate-SHA: abc1234"},{"author":"qa","content":"QA FAIL\nGate-SHA: abc1234"}]' > "$TMP/fixtures/comments-a0000011.json"
+OUT="$(bash "$BIN" 2>&1)"
+check_absent "gate-already-voted: qa not started" "START: qa" "$(cat "$START_CALLS")"
+
+# --- F2: qa is ALREADY running -> no duplicate start, no duplicate message ----------------------
+common_env gatealreadyrunning
+python3 -c "
+import json
+cards = [{'id':'a0000012','status':'waiting','assignee':'backend','description':'Gate: QA'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': True},{'name':'qa','running': True}], open('$TMP/fixtures/agents.json','w'))
+"
+echo '[{"content":"REVIEW: done\nGate-SHA: abc1234"}]' > "$TMP/fixtures/comments-a0000012.json"
+OUT="$(bash "$BIN" 2>&1)"
+check_absent "gate-already-running: qa not started" "START: qa" "$(cat "$START_CALLS")"
+
+# --- F2: manual-dispatch-pause active -> gate agent logged as would-start, never actually started
+common_env gatepauseactive
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-active.json"
+echo '{"active":true,"set_by":"test","set_at":"2026-01-01","reason":"test"}' > "$AGENT_BOOT_RECONCILE_PAUSE_FILE"
+python3 -c "
+import json
+cards = [{'id':'a0000013','status':'waiting','assignee':'backend','description':'Gate: QA'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': True},{'name':'qa','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+echo '[{"content":"REVIEW: done\nGate-SHA: abc1234"}]' > "$TMP/fixtures/comments-a0000013.json"
+OUT="$(bash "$BIN" 2>&1)"
+check "gate-pause-active: would-start names qa" "qa(a0000013)" "$OUT"
+check_absent "gate-pause-active: qa not actually started" "START: qa" "$(cat "$START_CALLS")"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$NO_PAUSE"
+
+# --- MUTATION CONTROL for the F2 addition: strip the role-subtraction out of gate-agents-pending.py
+#     (the same primitive's own selftest already mutation-tests this; this control proves the SHELL
+#     WIRING actually calls it, not just that the python file is correct in isolation) -------------
+MUTANT_GATEPENDING="$TMP/gate-agents-pending-mutant.py"
+python3 -c "
+import sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+content = open(src_path).read()
+old = 'missing_roles = designated_roles - voted_roles(comments)'
+new = 'missing_roles = designated_roles'
+assert old in content, 'F2 mutation marker not found -- did gate-agents-pending.py change shape?'
+open(dst_path, 'w').write(content.replace(old, new))
+" "$HERE/gate-agents-pending.py" "$MUTANT_GATEPENDING"
+common_env gatependingmutant
+export AGENT_BOOT_RECONCILE_GATEPENDING_BIN="$MUTANT_GATEPENDING"
+# The mutant copy lives outside store/, so its sibling imports (gate_designation etc.) need
+# PYTHONPATH pointed back at the real store dir -- the mutant's own sys.path.insert() resolves
+# relative to ITS OWN file location, which is $TMP here, not store/.
+export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+python3 -c "
+import json
+cards = [{'id':'a0000014','status':'waiting','assignee':'backend','description':'Gate: QA'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': True},{'name':'qa','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+echo '[{"content":"REVIEW: done\nGate-SHA: abc1234"},{"author":"qa","content":"QA PASS\nGate-SHA: abc1234"}]' > "$TMP/fixtures/comments-a0000014.json"
+OUT="$(bash "$BIN" 2>&1)"
+if printf '%s' "$(cat "$START_CALLS")" | grep -q 'START: qa'; then
+  echo "  ok   F2 mutant: stripping the role-subtraction flips the already-voted case to started"
+else
+  echo "  FAIL F2 mutant: expected qa to be (wrongly) started by the mutant, wiring may not call gate-agents-pending.py at all -> $OUT"
+  fail=1
+fi
+unset AGENT_BOOT_RECONCILE_GATEPENDING_BIN
+unset PYTHONPATH
+
 if [ "$fail" -eq 0 ]; then
   echo "selftest: PASS"
   exit 0
