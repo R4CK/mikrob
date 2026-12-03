@@ -38612,21 +38612,36 @@ Playwright-tesztekkel mérve (`tests/browser/gamemodeb0c42cb2.spec.ts`).
 skillek változatlanok, a kártya saját feltétele szerint). Vizsgálat helyett: a Kilo AI Gateway
 és az OpenCode Zen már regisztrált providerek a futó freellmapi pin-en (ae565be0,
 server/src/providers/index.ts 282-296. és 318-333. sor), a Kilo `keyless: true` (anonim
-hozzáférés). A catalog `models` tábla Kilo-sorai `enabled=1`, `api_keys`/`requests` táblában
-nulla sor erre a két platformra -- tehát élesben SENKI nem hívta még, de SEMMI nem állítja meg,
-ha egy kártya vagy routing egy Kilo/OpenCode modellt választana: nincs flag, nincs Peti-jóváhagyási
-kapu, csak az általános titok/PII-szűrő (kártya 81eb57b5), ami provider-független.
+hozzáférés). A catalog `models` tábla Kilo-sorai `enabled=1` voltak, `api_keys`/`requests`
+táblában nulla sor erre a két platformra -- tehát élesben SENKI nem hívta még. KORREKCIÓ
+(CYBERSEC NO-GO 40841, F-1): az eredeti állítás ("SEMMI nem állítja meg") téves volt -- a futó
+freellmapi forrás (services/router.ts isRoutable + selectKeyForModel) minden Kilo-hívást
+elutasít, amíg nincs `api_keys` sentinel-sor a platformra, és ilyen sor a DB-ben NEM volt;
+tehát a go-live-ig KÉT független kontroll állt fenn, nem nulla: (a) a catalog `models.enabled`
+mezője, (b) az `api_keys` sentinel hiánya. OpenCode Zen-nek ráadásul nincs catalog-sora sem.
+Az egyetlen valódi nyitott rés egy jövőbeli pin-bump vagy kulcs-import volt, nem egy sima hívás.
 **Miért:** a kártya saját elvárása ("Going live = Peti approval (outward data flow)") MÁR ma
 fennáll, csak még nem lett kihasználva -- ez nem az én munkám nyoma, az ae565be0 pin-nel jött be.
-A live-probe (döglött modell kiesése) és a 429/Retry-After kezelés sem hiányzik: generikusan
-megvan minden OpenAICompatProvider-alapú providerre (services/health.ts, cooldown-probe.ts,
-middleware/rateLimit.ts), Kilo és OpenCode Zen is ezt az ősosztályt használja.
+A live-probe (döglött modell kiesése) és a 429/Retry-After kezelés sem hiányzik: a felső
+Retry-After-feldolgozás a providers/base.ts `parseRetryAfterMs`-ében és a kulcs-benching
+services/router.ts + health.ts-ben van, generikusan minden OpenAICompatProvider-alapú
+providerre (Kilo és OpenCode Zen is ezt az ősosztályt használja); a middleware/rateLimit.ts
+a proxy SAJÁT befelé irányuló korlátozója, nem az upstream breaker (CYBERSEC NO-GO 40841, F-1
+pontosítás).
 **Mit csináltam:** egy pinning-tesztet adtam a freellm-call.selftest.sh-hoz (Test 9d), amely
 bizonyítja, hogy a titok/PII-kapu FREELLM_MODEL=kilo-auto/free mellett is lefut, mielőtt bármilyen
 HTTP-hívás elindulna (63/63 zöld a 5c0ec45d9 sha-n). ToS-ellenőrzés: OpenCode saját ToS-a kimondja,
 hogy ingyenes fiókon a tartalom felhasználható a szolgáltatás fejlesztésére; Kilo-ra nem találtam
-hivatalos ToS-szöveget, csak a saját docsuk figyelmeztetését, hogy az Auto Free upstream naplózhat.
-**Ki döntött:** nincs döntés -- eszkalálva MikroB-nak (inter-agent), mert a megosztott freellmapi
-szerviz catalog-sorainak ki/bekapcsolása a teljes flottát érinti, nem csak ezt a worktree-t.
+saját, elsődleges ToS-szöveget, csak a futó freellmapi forrás (providers/index.ts Kilo blokk,
+V20 migration note) saját, egy lépés távolságra lévő (nem közvetlenül a vendortól származó)
+figyelmeztetését, hogy az Auto Free upstream naplózhat tanításra.
+**Ki döntött:** eszkalálva MikroB-nak (inter-agent), mert a megosztott freellmapi szerviz
+catalog-sorainak ki/bekapcsolása a teljes flottát érinti, nem csak ezt a worktree-t. MikroB
+(komment 40831) containmentként a 11 platform='kilo' sort `enabled=0`-ra állította a go-live
+döntésig. Peti ezt a Telegram 14995 (2026-12-01 05:22) "Igen, ha használja a rendszer" válasszal
+jóváhagyta -- MikroB ugyanezen kártya kommentjében (40842) visszaállította a 11 sort
+`enabled=1`-re; a provider-független titok/PII-szűrő (kártya 81eb57b5) továbbra is minden
+hívás előtt fut. OpenCode Zen-t ez a jóváhagyás NEM fedi, amíg nincs catalog-sora.
 **Hivatkozás:** kártya 5ab2e7ec; REVIEW komment 40822 (Gate-SHA 5c0ec45d957508bfe5fedb9f51e8cd16a1a37e97);
-kártya 81eb57b5 (secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
+CYBERSEC NO-GO komment 40841 (ez a korrekció); MikroB komment 40831/40842; kártya 81eb57b5
+(secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
