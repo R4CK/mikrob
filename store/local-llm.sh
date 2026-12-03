@@ -288,7 +288,14 @@ require_loopback_ollama_host
 # USAGE_FILE), so a worktree copy writing beside itself would keep its calls out of the usage and
 # metering views entirely -- the same install-owned-data-resolved-script-relative class as the
 # kill switch above, with a metrics consequence instead of a security one.
-USAGE_LOG="$STATE_DIR/local-llm-usage.log"
+# LOCAL_LLM_USAGE_LOG override (card 35ca2aae): a selftest that deliberately drives this script
+# with a fake model to test the failure path has no way to keep that synthetic row out of the
+# LIVE production ledger otherwise -- measured, this is exactly how board-reconcile/morning-brief/
+# summarize/daily-log picked up a 140/152 "fail" rate (store/local-llm-model-routing.selftest.sh
+# and the freellm-first selftest both call generate with FAKE_MODEL against this same hardcoded
+# path). Defaults to the live path unchanged, same override shape as LOCAL_LLM_MODEL_ROUTING_FILE
+# above -- never a new default, only a way for a test to point elsewhere.
+USAGE_LOG="${LOCAL_LLM_USAGE_LOG:-$STATE_DIR/local-llm-usage.log}"
 log_usage() { # $1=status(ok|err|busy)  $2=elapsed_ms  $3=eval_count  $4=prompt_eval_count  $5=eval_duration_ms
   # Strip TAB/NEWLINE from free-text fields so a caller/task/source value can never
   # inject extra TSV columns or fake rows (metric-integrity hardening; Cybersec LOW).
