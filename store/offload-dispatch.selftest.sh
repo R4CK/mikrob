@@ -146,18 +146,24 @@ done
 # fresh(100s)/stale(700s) pair above only pins the true default somewhere in [100s, 700s]. This
 # boundary pair, with OFFLOAD_STALE_IN_PROGRESS_SECONDS UNSET (the real default path, not an
 # explicit override), pins it at exactly 600s.
+# BOUNDARY_NOW (card bd60ea87): freezing dispatched_at a fixed 599/601s before BOUNDARY_NOW and
+# feeding that SAME BOUNDARY_NOW to the script via OFFLOAD_DISPATCH_NOW -- a real "now" at fixture-
+# write time would otherwise race the script's own later read of the real clock: under fleet-test
+# CPU contention more than 1s can pass between the two, so a 599s-old leaf can age past 600 before
+# the script reads it and this pin would flip to FAIL though offload-dispatch.sh is unchanged.
+BOUNDARY_NOW="$(python3 -c 'import time; print(int(time.time()))')"
 python3 -c "
-import json, time
-now = int(time.time())
+import json
+now = $BOUNDARY_NOW
 cards = [
     {'id':'justUnderCard','title':'599s','description':'x','status':'in_progress','assignee':'backend','project':'MikroB','parent_id':None,'sort_order':1,'archived_at':None,'labels':[],'dispatched_at':now-599},
     {'id':'justOverCard','title':'601s','description':'x','status':'in_progress','assignee':'backend','project':'MikroB','parent_id':None,'sort_order':1,'archived_at':None,'labels':[],'dispatched_at':now-601},
 ]
 json.dump(cards, open('$TMPDIR/fixture-stale-boundary.json', 'w'))
 "
-just_under_out="$(CARD=justUnderCard bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-boundary.json" | python3 -c 'import json,sys; print(",".join(l["id"] for l in json.load(sys.stdin)))')"
+just_under_out="$(CARD=justUnderCard OFFLOAD_DISPATCH_NOW="$BOUNDARY_NOW" bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-boundary.json" | python3 -c 'import json,sys; print(",".join(l["id"] for l in json.load(sys.stdin)))')"
 check "S PIN: with OFFLOAD_STALE_IN_PROGRESS_SECONDS unset, a leaf dispatched 599s ago (just under the true 600s default) still resolves" "$just_under_out" "justUnderCard"
-just_over_out="$(CARD=justOverCard bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-boundary.json")"
+just_over_out="$(CARD=justOverCard OFFLOAD_DISPATCH_NOW="$BOUNDARY_NOW" bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-boundary.json")"
 check "S PIN: with OFFLOAD_STALE_IN_PROGRESS_SECONDS unset, a leaf dispatched 601s ago (just over the true 600s default) is excluded" "$just_over_out" "[]"
 
 # S DEFAULT MUTANT PIN (card 81025eb5, Cybered GO 33203 on 27c54ceb): the 599/601 boundary pair
@@ -166,13 +172,16 @@ check "S PIN: with OFFLOAD_STALE_IN_PROGRESS_SECONDS unset, a leaf dispatched 60
 # excluded under BOTH the real default (600) and a 601 mutant alike; neither age differs between the
 # two. Age EXACTLY 600 is the only value where the two defaults disagree: real 600 -> 600>=600 true ->
 # excluded; mutant 601 -> 600>=601 false -> resolves. This is that exact age.
+# Same BOUNDARY_NOW freeze as the 599/601 pair above -- an exact-600s age leaves zero margin, so
+# this is the pin most exposed to the fixture-write-vs-script-read gap under load.
+EXACT_NOW="$(python3 -c 'import time; print(int(time.time()))')"
 python3 -c "
-import json, time
-now = int(time.time())
+import json
+now = $EXACT_NOW
 cards = [{'id':'exactCard','title':'600s','description':'x','status':'in_progress','assignee':'backend','project':'MikroB','parent_id':None,'sort_order':1,'archived_at':None,'labels':[],'dispatched_at':now-600}]
 json.dump(cards, open('$TMPDIR/fixture-stale-exact.json', 'w'))
 "
-exact_out="$(CARD=exactCard bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-exact.json")"
+exact_out="$(CARD=exactCard OFFLOAD_DISPATCH_NOW="$EXACT_NOW" bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-exact.json")"
 check "S DEFAULT MUTANT PIN: with OFFLOAD_STALE_IN_PROGRESS_SECONDS unset, a leaf dispatched EXACTLY 600s ago is excluded (kills a 600->601 default mutant that 599/601 alone cannot)" "$exact_out" "[]"
 
 # S FALLBACK-LITERAL MUTANT PIN (card 81025eb5): the invalid-input loop above (OFFLOAD_STALE_IN_PROGRESS_SECONDS
@@ -180,8 +189,19 @@ check "S DEFAULT MUTANT PIN: with OFFLOAD_STALE_IN_PROGRESS_SECONDS unset, a lea
 # under any fallback >= 101s -- it cannot tell a correct fallback (600) from a mutated one (601).
 # Same exact-600-age trick as above, but WITH an invalid env value, so this pins the FALLBACK literal
 # itself, not the `:-600` default-expansion literal (two different lines in offload-dispatch.sh).
-stale_fallback_exact_out="$(CARD=exactCard OFFLOAD_STALE_IN_PROGRESS_SECONDS=nope bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-exact.json")"
+stale_fallback_exact_out="$(CARD=exactCard OFFLOAD_STALE_IN_PROGRESS_SECONDS=nope OFFLOAD_DISPATCH_NOW="$EXACT_NOW" bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-exact.json")"
 check "S FALLBACK-LITERAL MUTANT PIN: an invalid OFFLOAD_STALE_IN_PROGRESS_SECONDS falls back to exactly 600s (a 601s-aged leaf would still resolve under a 601 fallback, this one is excluded)" "$stale_fallback_exact_out" "[]"
+
+# FLAKE REGRESSION PIN (card bd60ea87): reproduces the exact failure MikroB measured under
+# fleet-test load -- 2+ wall-clock seconds elapse between the fixture's dispatched_at (599s before
+# a frozen NOW) and the script's read. Without OFFLOAD_DISPATCH_NOW, is_stale_in_progress() would
+# read the REAL clock at that later point, age the leaf past 600s, and this would flip to "[]"
+# (empty) exactly like the measured failure. Freezing NOW to the fixture's own "now" makes the
+# result depend only on the frozen 599s margin, never on how much real time the sleep (standing in
+# for fleet-test contention) actually took.
+sleep 2
+flake_regression_out="$(CARD=justUnderCard OFFLOAD_DISPATCH_NOW="$BOUNDARY_NOW" bash "$DISPATCH" --test-resolve < "$TMPDIR/fixture-stale-boundary.json" | python3 -c 'import json,sys; print(",".join(l["id"] for l in json.load(sys.stdin)))')"
+check "FLAKE REGRESSION: a 599s-margin leaf still resolves even after 2 real wall-clock seconds pass before the script reads it (the exact flake class MikroB measured under fleet-test load)" "$flake_regression_out" "justUnderCard"
 
 # --- decompose wrapper (card 501c489f, MikroB verdikt komment 6007) -------------------------------
 # ISOLATION (d39fc5e7 QA finding): card_decompose_candidates() reads DECOMPOSE_STOP_STATE_FILE to
@@ -191,6 +211,32 @@ check "S FALLBACK-LITERAL MUTANT PIN: an invalid OFFLOAD_STALE_IN_PROGRESS_SECON
 # so the test is independent of live operational state.
 export DECOMPOSE_STOP_STATE_FILE="$TMPDIR/decompose-type-disabled-test.json"
 printf '{}' > "$DECOMPOSE_STOP_STATE_FILE"
+
+# ISOLATION (card 531ffca2): every decompose fixture below (decompCard/vetoCard/allFourCard/...)
+# carries NO security keyword by design, so resolve_leaves_with_decompose's veto check
+# (card-build-route.sh --security-signal) is meant to resolve to "no" from the three deterministic
+# regexes ALONE -- but when none of them match, --security-signal unconditionally falls through to
+# route-classify.sh, which is NOT stubbed here and calls the REAL local-llm.sh/ollama model. That is
+# a host-global, physically-shared resource (same class as bd60ea87/0fb941e2's host-global /tmp
+# lock, just a GPU instead of a file): measured directly, 4 concurrent real route-classify.sh calls
+# on this box serialize through the GPU lock at 13.2s/16.8s/20.5s/24.2s instead of running
+# independently, so under a 20x-parallel full-selftest load (each run exercising ~12 such calls:
+# decompCard x4, allFourCard x5, vetoCard x1, the vram-hold/not-installed decompCard calls x2) the
+# queue can exceed card-build-route.sh's own 45s CARD_BUILD_ROUTE_TIMEOUT, killing the call
+# mid-flight and truncating/erroring the surrounding $DISPATCH invocation's JSON output --
+# non-deterministically failing whichever check's python json.load() happened to run against that
+# truncated output (matching the measured "EXCLUDED REASON"/"NO CAP" 4/20 flake, not a fixed pair of
+# checks). Fix: stub CARD_BUILD_ROUTE_CLASSIFY to a deterministic MECHANICAL responder for the whole
+# decompose block (every fixture here wants MECHANICAL, since none of them carry a security word),
+# so no decompose test below ever reaches the real model. The DISCRIMINATING REPRO test further down
+# still sets its own CARD_BUILD_ROUTE_CLASSIFY inline per-call (its whole point is to isolate the
+# classify stage), which overrides this export for that one invocation as normal shell precedence.
+cat > "$TMPDIR/decompose-classify-mechanical.sh" <<'STUBEOF'
+#!/usr/bin/env bash
+echo MECHANICAL
+STUBEOF
+chmod +x "$TMPDIR/decompose-classify-mechanical.sh"
+export CARD_BUILD_ROUTE_CLASSIFY="$TMPDIR/decompose-classify-mechanical.sh"
 
 decompose_ids() { CARD="$1" bash "$DISPATCH" --test-resolve-decompose < "$TMPDIR/fixture.json" | python3 -c 'import json,sys; print(",".join(sorted(l["id"] for l in json.load(sys.stdin))))'; }
 decompose_field() { CARD="$1" bash "$DISPATCH" --test-resolve-decompose < "$TMPDIR/fixture.json" | python3 -c "import json,sys; print(json.load(sys.stdin)[0].get('$2',''))"; }
@@ -1365,10 +1411,31 @@ check "shadow mode with a missing table script: no log line is written at all (f
 #       both bodies, which this immediately flags. This is a call-SITE-location check, not the
 #       presence/substring check 28818 already found too weak (that one looked for the guard
 #       TEXT inside the function; this one looks at every CALL across the whole file).
+# card 0fb941e2: offload-dispatch.sh's per-card in-flight lock (lock_file=/tmp/offload-dispatch-
+# $CARD.lock) is a HOST-GLOBAL path keyed only by the literal card id -- it is NOT namespaced to
+# this selftest's own $TMPDIR. A fixed, literal id ("m1caphold"/"m1capok") therefore collides with
+# any OTHER concurrent run of this exact selftest under fleet-test load (two lands in flight at
+# once, each running store-selftests-all-run): whichever `bash "$DISPATCH" m1capok` loses the
+# flock race prints "already in flight, skipping duplicate" and exits 0 WITHOUT ever reaching
+# freellm_fallback_capacity_hold_site, so FREELLM_ATTEMPT_MARKER never gets created -- M1 (c)
+# (which expects "reached") goes red; M1 (a) (which expects "clean"/absent) cannot tell a skipped
+# run from a correctly-blocked one, so it stays green either way, matching the asymmetric 3/10
+# flake MikroB observed only on M1 (c). Reproduced directly: two concurrent `bash "$DISPATCH"
+# m1capok` invocations against the real lock_file, one gets the lock and reaches the stub, the
+# other prints the skip line and never does. Fix: make the ids unique PER SELFTEST RUN (derived
+# from this run's own $TMPDIR, which mktemp -d already randomizes, plus $$ as a second factor) so
+# two concurrent selftest runs never share a lock_file path, without touching the dedup lock
+# itself -- that lock's behavior is real, intended production semantics, not a bug.
+M1_CAP_HOLD_ID="m1caphold-${TMPDIR##*/}-$$"
+M1_CAP_OK_ID="m1capok-${TMPDIR##*/}-$$"
 M1_CAP_KANBAN="$TMPDIR/m1cap-kanban.json"
-cat > "$M1_CAP_KANBAN" << 'EOF'
-[{"id":"m1caphold","title":"[BE] egyszeru feladat","description":"irj egy fuggvenyt","status":"planned","assignee":"backend2","project":"mikrob","parent_id":null,"sort_order":1,"archived_at":null,"labels":[]}]
-EOF
+python3 -c "
+import json
+json.dump([
+    {'id': '$M1_CAP_HOLD_ID', 'title': '[BE] egyszeru feladat', 'description': 'irj egy fuggvenyt', 'status': 'planned', 'assignee': 'backend2', 'project': 'mikrob', 'parent_id': None, 'sort_order': 1, 'archived_at': None, 'labels': []},
+    {'id': '$M1_CAP_OK_ID', 'title': '[BE] egyszeru feladat', 'description': 'irj egy fuggvenyt', 'status': 'planned', 'assignee': 'backend2', 'project': 'mikrob', 'parent_id': None, 'sort_order': 1, 'archived_at': None, 'labels': [{'name': 'gemini-ok'}]},
+], open('$M1_CAP_KANBAN', 'w'))
+"
 cat > "$TMPDIR/m1cap-stub.py" << 'PYEOF'
 import http.server, sys, os
 LOGDIR = sys.argv[1]; PORT = int(sys.argv[2]); KANBAN_FILE = sys.argv[3]
@@ -1416,9 +1483,24 @@ timeout 20 env DASHBOARD_URL="http://127.0.0.1:$M1_CAP_PORT" OFFLOAD_INSTALLED="
   OFFLOAD_VRAM_GUARD="$M1_CAP_VRAM_BUSY" OFFLOAD_FREELLM_CALL="$FREELLM_STUB" FREELLM_ATTEMPT_MARKER="$MARKER" \
   ATTEMPTS_FILE="$TMPDIR/m1cap-attempts.json" ATTEMPTS_LOCK="$TMPDIR/m1cap-attempts.lock" \
   OFFLOAD_FREELLM_SKIP_GEMINI_OK_CHECK="$TMPDIR/no-skip-file-does-not-exist" \
-  bash "$DISPATCH" m1caphold >/dev/null 2>&1
+  bash "$DISPATCH" "$M1_CAP_HOLD_ID" >/dev/null 2>&1
 check "M1 (a): real entry point (bash DISPATCH <card>, not --test-* hook), capacity-hold branch: blocked shape never reaches freellm-call.sh" \
   "$([[ -f "$MARKER" ]] && echo leaked || echo clean)" "clean"
+
+# M1 (c) (card 090ab223): the POSITIVE complement to (a), and the pin MikroB asked for -- a leaf
+# that IS allowed to reach FreeLLM (the "gemini-ok" marker, same gate as above) under the SAME
+# forced OFFLOAD_VRAM_GUARD HOLD must actually reach freellm-call.sh. Without this, (a) alone could
+# pass on a mutant that routes EVERY leaf to "blocked" under capacity-hold (never calling
+# freellm_fallback_capacity_hold_site's try_freellm_for_leaf path at all) -- which would silently
+# undo card 4eb3743e's whole point while this file still showed green.
+rm -f "$MARKER"
+timeout 20 env DASHBOARD_URL="http://127.0.0.1:$M1_CAP_PORT" OFFLOAD_INSTALLED="$M1_CAP_INSTALLED" \
+  OFFLOAD_VRAM_GUARD="$M1_CAP_VRAM_BUSY" OFFLOAD_FREELLM_CALL="$FREELLM_STUB" FREELLM_ATTEMPT_MARKER="$MARKER" \
+  ATTEMPTS_FILE="$TMPDIR/m1capok-attempts.json" ATTEMPTS_LOCK="$TMPDIR/m1capok-attempts.lock" \
+  OFFLOAD_FREELLM_SKIP_GEMINI_OK_CHECK="$TMPDIR/no-skip-file-does-not-exist" \
+  bash "$DISPATCH" "$M1_CAP_OK_ID" >/dev/null 2>&1
+check "M1 (c): real entry point, capacity-hold branch, a leaf WITH the gemini-ok marker under a forced HOLD DOES reach freellm-call.sh (the fallback 4eb3743e exists to provide)" \
+  "$([[ -f "$MARKER" ]] && echo reached || echo missing)" "reached"
 
 kill "$M1_CAP_SRV_PID" 2>/dev/null
 wait "$M1_CAP_SRV_PID" 2>/dev/null

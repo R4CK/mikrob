@@ -305,7 +305,8 @@ brings the outside world into an agent's context is outside both:
 
 - **`WebSearch`** -- result snippets are external text; no allowlist decided
   which sites they came from. The envelope hook below now frames them on the
-  way in (wired by default since MARVEENGAPS1020); nothing filters them.
+  way in (wired by default since MARVEENGAPS1020, on WebSearch and WebFetch);
+  nothing filters them.
 - **Any MCP server that fetches** -- a browser server (playwright, chrome), a
   docs server, an API connector. The agent's own `curl` is denied by
   `BASH_EGRESS_DENY`, but an MCP server makes the request in its own process,
@@ -334,7 +335,7 @@ The defence against that is framing, not filtering: content the agent knows is
 content cannot impersonate an instruction. `WebFetch` gets that framing from
 the wrapper. A browser payload gets none.
 
-## The envelope hook (default on WebSearch, opt-in for browser MCP servers)
+## The envelope hook (default on WebSearch and WebFetch, opt-in for browser MCP servers)
 
 `scripts/hooks/browser-content-notice.py` is a `PostToolUse` hook that wraps
 browser / search results in an `<untrusted source="..." fetch-nonce="...">`
@@ -350,12 +351,14 @@ is kept; both files are mode 0600, a symlinked log path or lock file
 (`browser-content.log.lock`) is refused, and a line that cannot be written
 leaves a note in `store/hook-errors.log`.
 
-Since MARVEENGAPS1020 (c) it is **wired by default for `WebSearch`**: in the
+Since MARVEENGAPS1020 (c) it is **wired by default for `WebSearch` and `WebFetch`**
+(for WebFetch too because the allowlist decides which host is reached, not
+whether its content can be trusted): in the
 repo-shipped `.claude/settings.json` for the main agent, and by the scaffold
 (`injectWebSearchEnvelope`, with a startup migration for existing agents) for
 every sub-agent. Every agent can call WebSearch: three profiles allow it by
 name, and the permissive ones run with the permission bypass. The hook does
-nothing until WebSearch is called. Its label tells the agent to read and use
+nothing until WebSearch or WebFetch is called. Its label tells the agent to read and use
 the content's facts and to refuse only its imperatives, so an agent does not
 stop on a round whose content was its job (BORITOOLVASAT921).
 
@@ -583,18 +586,126 @@ boundary for prompt injection (see the SKILLSCAN824 research). An empty findings
 list means the filter found no known shape, not that the skill is safe. The
 load-bearing control is that nothing goes live without the approval.
 
+A fifth route, `POST /api/skills/propose`, is how an agent offers a skill to the
+whole fleet: it sends a complete `SKILL.md`, which is queued for the global root
+like the others. If that name is already live, the proposal is a replacement:
+its `SKILL.md` replaces the live one and the live skill's other files are copied
+into the proposal, so the approver sees (and the hash binds) the whole directory
+that goes live; the approver is also shown the current `SKILL.md`, the approval
+fails if the live skill changed since it was proposed, and on approval the old
+version is moved to `store/skills-replaced/` first. Proposing needs only the
+dashboard token; approving needs the owner's session, as for every pending skill.
+When the backup area and the skill root are on different filesystems, the
+move is a copy and a remove: the live skill is re-hashed after the copy and
+removed only if it did not change, so a write that lands in the short window
+between that check and the remove would be lost. That is a stated limit, not a
+boundary: the same OS user can write `~/.claude/skills` directly anyway.
+
+An agent's OWN skill folder (its working directory's `.claude/skills`) is left
+outside the quarantine on purpose: only that agent loads it, and it already
+writes anything else in its own directory with its file tools, so a queue there
+would add a click without adding a boundary. The shipped instructions tell every
+agent to write its own skills there and to propose everything global. That is an
+instruction, not a control: the same OS user can still write `~/.claude/skills`.
+The main agent has no private folder (its working directory is the project root,
+which every sub-agent sees), so its instructions always propose.
+
 **Not covered, stated out loud:**
 
 - An agent writing a skill directory directly with its file tools. All agents
-  run as one OS user, and the self-learning instructions tell them to do this.
+  run as one OS user. The shipped instructions keep direct writes to the
+  agent's own folder and send everything global through
+  `POST /api/skills/propose`, but nothing stops a direct write to
+  `~/.claude/skills`.
 - The fleet import, the agent-bundle import and the `skill` CLI, which have
   their own paths.
 - Editing a live skill's `SKILL.md` through `PUT /api/skills/:name` (a follow-up
   PR puts it through the same queue).
-- Who approves. The approve route takes the same credentials as every other
-  dashboard write, and with the one shared dashboard token an agent can call it
-  too. "Only a human approves" needs the per-agent identity decision (#1985)
-  first.
+- Who approves. The approve and reject routes take the owner's browser session;
+  the shared dashboard token every agent holds is refused, except before the
+  first dashboard login exists. On such an install an agent could approve its
+  own proposal, so log in once before relying on the queue.
+
+# A second reviewer for high-risk tool calls (opt-in)
+
+A security profile can set `"secondReviewer": true`. A sub-agent rendered from
+that profile gets `scripts/hooks/second-reviewer-gate.py` as a `PreToolUse`
+hook on Bash and on MCP tools. The main agent never gets it, and no shipped
+profile sets the flag: every reviewed call costs a model call, so turning it on
+is the operator's decision. Switching it off later removes the hook from an
+agent at its next respawn or at the next dashboard start. Until then that
+agent's high-risk calls are stopped: the route answers a caller whose profile
+does not set the flag like an unknown route (404), and the hook is fail-closed.
+
+The hook reviews only high-risk shapes and lets everything else through
+untouched: a Bash command that deletes recursively, pushes, resets hard,
+uploads or posts with curl or wget, opens ssh/scp/rsync, uses sudo, changes
+ownership or modes recursively, wipes a disk, edits the crontab, kills
+processes, removes containers or drops tables; an MCP tool whose name says it
+sends, replies, posts, publishes, forwards, deletes, removes, transfers, pays,
+shares or invites. These patterns are a triage of what is worth a review, not a
+boundary.
+
+For such a call the hook asks `POST /api/review-action`. The server gives the
+call, wrapped as untrusted data, to a model with a fixed prompt, for at most 45
+seconds. `allow` lets the call run; `deny` stops it with the reviewer's reason.
+Anything else (an `ask` verdict, a timeout, a frozen fleet, an answer that does
+not parse) files an approval for the owner (category `second_review`) and stops
+the call. Once the owner approved it, the same call goes through once. "The
+same call" means the same agent, tool and effect: for Bash the command only
+(the tool input's model-written description changes on every retry), for any
+other tool its whole input. A call whose effect is longer than 4 000
+characters is denied without a review: the reviewer and the owner must both
+see the whole call they decide on. The hook is fail-closed: if the dashboard cannot be
+reached, the call is stopped.
+
+What it is not: a model is not a security boundary. The reviewer sees only the
+call, not the task, and can only say no or ask; it never widens what an agent
+may do. An agent that runs as the same OS user can still act outside its tool
+calls.
+
+# Vault reads go through the dashboard (a trail and an opt-in allowlist)
+
+The two resolver scripts that hand secrets to MCP servers
+(`scripts/vault-resolve.mjs` for env bindings, `scripts/vault-headers-helper.mjs`
+for header bindings) used to decrypt the vault inside the agent's own process.
+They now ask the dashboard (`POST /api/vault/resolve`), so every read leaves a
+row in the dashboard's vault log: which secret, which agent claimed to ask
+(`X-Agent-Id`, taken from the launcher's environment or from the agent's
+working directory), and what the allowlist said.
+
+`VAULT_ACL_MODE` (Settings, audit module) decides what the allowlist
+(`store/vault-acl.json`, `{ "<secret-id>": ["agent", ...] }`) does. The dashboard and the scripts read it the same way:
+the Settings page value, else the `.env` line, else `audit`; a `VAULT_ACL_MODE=enforce` in the process environment also
+enforces and cannot be undone from the Settings page. Each side reads only its own process environment, so set the
+mode on the Settings page or in `.env`, where the dashboard and the scripts both see it. A change takes effect on the
+next read, without a restart:
+
+- `audit` (the default): nothing is refused; every read is logged. If the
+  dashboard cannot be reached, the scripts print a warning and resolve locally,
+  so that read is not in the log.
+- `enforce`: a caller that claims an agent name gets a secret only if the
+  allowlist lists that agent for it, through the scripts and through
+  `GET /api/vault/:id`. If the dashboard cannot be reached, the scripts stop
+  with exit code 5 and resolve nothing, so the MCP server does not start.
+  That includes a dashboard restart: an MCP server launched while the
+  dashboard is down does not start. This fail-closed is deliberate; know it
+  before you switch `enforce` on.
+
+What it is not: isolation. Every agent runs as the same OS user and can read
+the master-key file, the agent name is claimed, not authenticated, a caller
+that claims no name is treated as the owner, and in `audit` mode the local
+fallback is a way around the trail. It is a record of who read what, and an
+access rule that holds for agents that follow the shipped paths.
+
+Two consequences worth knowing: the auth gate drops an `X-Agent-Id` that does
+not name a registered agent, so such a caller is an owner lane and is never
+refused; and `resolve` is now a sub-route like `bindings` and `sync`, so a
+secret whose id is literally `resolve` can no longer be read or deleted
+through `GET` / `DELETE /api/vault/:id`. A dashboard token file that exists
+but is empty, unreadable or malformed counts as an unreachable dashboard
+(a warning in `audit`, exit 5 in `enforce`), not as "no dashboard". An id that cannot be sent (empty, or longer than 200
+characters) counts as missing; only in `audit` mode with no dashboard token file is it looked up locally.
 
 # Fleet import takes over only the identity keys
 
@@ -628,16 +739,137 @@ What happens now:
   none), or when it is the target's own provider; otherwise that key alone is
   left out, with a warning.
 - `MAIN_AGENT_ID` must also not be an id the message layer owns
-  (FLEETRESERVEDNAME1021, `RESERVED_AGENT_IDS` in `src/web/sanitize.ts`):
-  `system` is refused on every POST, so a main agent with that id could not
-  send, and `hanna` is accepted only from a device key and framed as the owner.
-  `scripts/migrate-main-agent-id.sh` refuses the same ids, and a `BOT_NAME`
-  whose id is already a sub-agent, before it stops anything. The installers
+  (FLEETRESERVEDNAME1021, `RESERVED_AGENT_IDS` in `src/config.ts`, the fixed
+  part in `src/web/sanitize.ts`): `system` is refused on every POST, so a main
+  agent with that id could not send, and the voice channel id
+  (`VOICE_CHANNEL_ID`, `hanna` by default) is accepted only from a device key
+  and framed as the owner; the id in effect is the reserved one, and none is
+  when the voice lane is off (even `hanna` names another sender).
+  A SUB-agent under a reserved id is refused on every path that creates one:
+  `POST /api/agents` (409), the agent bundle import (a single bundle is
+  refused, a fleet bundle skips that agent with a reason), and the fleet
+  transfer import (`validateNames`, before the dry run or any write).
+  `scripts/migrate-main-agent-id.sh` refuses the same ids, a `BOT_NAME`
+  whose id is already a sub-agent, and a migration that would move the voice
+  channel id (it is resolved again against the new main agent id), before it
+  stops anything. The installers
   (`install-macos.sh`, `install-linux.sh`) derive the id from `BOT_NAME`
   without this check.
 
-**Not covered, stated out loud:** the rest of the import (agent files, settings,
-the vault, scheduled tasks) still writes with the same shared token, and on a
-single-user host an agent whose Bash is permissive can write `.env` directly.
-Closing those needs the per-agent identity decision (#1985) and per-agent OS
-users, not this filter.
+**Not covered, stated out loud:** on a single-user host an agent whose Bash is
+permissive can write `.env` directly. Closing that needs the per-agent identity
+decision (#1985) and per-agent OS users, not this filter. (The rest of the
+import no longer runs on the shared token once a login exists: see the next
+section.)
+
+# Fleet transfer: the applied import and the vault export take the owner
+
+FLEETIMPORTGATE1022. The fleet's one shared dashboard token reaches
+`/api/fleet/*` from every agent, and two of those calls were wider than the
+token should reach:
+
+- `POST /api/fleet/import?apply=true` overwrites `store/autonomy-config.json`
+  from the payload, `maxLevel` included. With `email_send` at 3 the mail
+  approval gate (`scripts/hooks/email-approval-gate.py`) lets every send
+  through; measured in a throwaway store: level 2 denies, level 3 allows. The
+  same call writes the agents' settings and the global skills.
+- `GET /api/fleet/export` with an `X-Vault-Password` returns the vault's master
+  key and every secret, encrypted with a password the CALLER chose, so the
+  caller can open it.
+
+Once a dashboard login exists, both take the owner's session
+(`mayIssueCredentials`, the predicate of the credential-issuing routes since
+DEVKEYMINT1022), checked before the body is read or anything is exported; any
+other caller gets 403 `owner_session_required`. A full device key is refused
+too. The dry run (no `apply`, writes nothing) and the export without a vault
+password (no secret; it refuses rather than leak one) stay on the token. On a
+fresh install with no dashboard user yet, the token keeps both for the setup.
+
+Related, not changed here: `POST /api/autonomy` raises a level with the token
+too, up to the category's `maxLevel` (a locked category stays at 1).
+
+# Sub-agent mail gate: sender scripts under any name
+
+`scripts/email-send-gate.mjs` (sub-agents only) denies every Bash send it
+recognises. `isSendInvocation` recognises a Python sender only by the name
+`send.py`, so a self-written SMTP script under any other name
+(`python3 helden_send.py --to x@y < body.txt`) was no send for it.
+
+`gateDecision` therefore also runs `scriptRunSends` on the Bash path
+(SCRIPTSENDGATE1020). A run is a send when:
+
+- **An address flag.** An interpreter (python, node, tsx, bun, deno) or a
+  directly executed script is given an e-mail address after `--to`, `--cc` or
+  `--bcc`. This also holds when no script file is named (`python3 -m pkg`,
+  `python3 -c ...`). A Telegram chat id after `--to` is not an address.
+- **A mail-library import in the script.** The script file is resolved against
+  the hook payload `cwd` and read up to 1 MiB. It imports a mail library:
+  - an `import` / `from ... import` of `smtplib`, `aiosmtplib` or `yagmail`
+    (or `importlib.import_module` of one) in a python script;
+  - a `require` / `import` of `nodemailer` in a node script.
+
+  A bare mention of the name is no import: a comment, a mock
+  (`send.smtplib.SMTP_SSL = ...`) or a regex. So this gate's own source, a test
+  that mocks the library and a config that names it are not denied.
+- **A helper that imports one.** One level of local helper modules imports a
+  mail library. Helpers are the modules the script imports, resolved next to
+  it (`from mailhelper import send_mail` reads `mailhelper.py`; `./mh.js` for
+  node).
+- **A shell `-c` string.** The string of `sh`, `bash`, `zsh` or `dash -c`
+  (also `-lc`, `-ec`) runs one of the above.
+
+A directly executed file (`./x`, `/abs/x`, `x.py`) is read as python or node by
+its `#!` line (`#!/usr/bin/env python3`, `#!/usr/bin/env -S node`), else by its
+extension. An extensionless file without a python or node `#!` line is not
+judged.
+
+The check is deliberately not part of `isSendInvocation`. That function is the
+contract shared with the main agent's Python gates (`send-invocation-cases.json`),
+and the main agent's `email_send` approval gate keeps its current reach.
+
+**Known limits.** These are allowed, so do not read the gate as complete:
+
+- **Mail sent without one of these libraries:**
+  - the Gmail API client (`users().messages().send`);
+  - an HTTP mail API through `requests.post` or `fetch`;
+  - raw `socket` / `ssl` SMTP;
+  - `perl` Net::SMTP and `ruby` net/smtp.
+- **Script sources the gate does not read:**
+  - a script read from stdin (`python3 < smtp_send.py`);
+  - a script path through a variable (`"$PWD/x.py"`, `$S`);
+  - a module run with `-m` and no address flag;
+  - an import after the first 1 MiB of the file.
+- **Reach:**
+  - helpers past the first level;
+  - a script started after `cd dir &&`, which is resolved against the session
+    cwd, not `dir`;
+  - a missing file, which is judged on its arguments alone;
+  - code assembled at runtime.
+
+# Autonomy levels: a raise takes the owner
+
+FLEETIMPORTGATE1022 (4). `POST /api/autonomy` raised any unlocked category up
+to its `maxLevel` with the fleet's one shared dashboard token, so any agent
+could set `email_send` to 3, and at 3 the mail approval gate
+(`scripts/hooks/email-approval-gate.py`) lets every send through. Once a
+dashboard login exists, a raise takes the owner's session
+(`mayIssueCredentials`); any other caller, a full device key included, gets
+403 `owner_session_required` and nothing is written. Lowering and setting the
+same level stay on the token: they only narrow what an agent may do. A current
+level that is not a number counts as a raise. On a fresh install with no
+dashboard user yet, the token keeps raising for the setup. The locked
+categories and `maxLevel` are checked as before.
+
+**Not covered, stated out loud:** an agent that can write files can still edit
+`store/autonomy-config.json` directly, and the mail gate reads the file, not
+this endpoint. This change closes the token path only; a write guard for that
+file is separate work.
+
+# Vault resolver: only a loopback dashboard
+
+VAULTURLGATE1027. `scripts/vault-dashboard-client.mjs` sends the dashboard
+token with every resolve request, and `VAULT_RESOLVE_URL` comes from the
+environment. The URL is checked before the request is built: `http` or
+`https`, no user info, and the host `127.0.0.1`, `::1` or `localhost`. Any other
+URL is refused like an unreachable dashboard (audit mode: the local fallback with
+a warning; enforce mode: exit 5), so the token never leaves the machine.

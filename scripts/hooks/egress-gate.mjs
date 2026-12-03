@@ -122,7 +122,7 @@
 // pure agentType one already built for the quarantine boundary: default-deny for a main agent,
 // open only for quarantine-reader.
 
-import { readFileSync, appendFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, appendFileSync, mkdirSync, lstatSync, openSync, fstatSync, closeSync, constants as fsConstants } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -138,6 +138,83 @@ const RUNTIME_ALLOWLIST_PATH = join(REPO_ROOT, 'store', 'egress-allowlist.json')
 // sha of every read makes that window auditable after the fact, even though the dashboard's own
 // hash-baseline watcher (egress-allowlist-baseline.ts) might not have caught the same instant.
 const EGRESS_ALLOWLIST_READ_LOG = join(REPO_ROOT, 'store', 'egress-allowlist-read.log')
+// Card 4d923262 Fix-Direction item 3 (MikroB verdict 40646): once Peti applies the OS-level lock
+// (store/egress-allowlist-os-lock.sh), this switch file is created outside the agent-writable
+// tree. Its presence is what every reader of the allowlist checks before trusting it -- the lock
+// protects the two inodes, but store/ itself stays agent-owned, so an agent can still rename the
+// directory away and recreate one with its own copy, or swap either target for a symlink. Same
+// contract as src/web/egress-allowlist-trust.ts's checkAllowlistTrust/readTrustedAllowlistFile;
+// duplicated here (not imported) because this hook is a self-contained .mjs outside the TS
+// build's rootDir, matching the existing pattern of this directory (hook-lib.mjs,
+// self-pace-gate.mjs) keeping their own constants rather than reaching into src/.
+//
+// Round 3 (MikroB verdict 40729, CYBERED NO-GO 40728): B-1 (HIGH) -- the round-2 version here did
+// lstatSync(path) for the check and loadRuntimeAllowlist then read the content with a SEPARATE
+// readFileSync(path) call; a directory-exchange race between the two steps let an agent-
+// controlled copy through in ~41% of 50000 calls (cybered's renameat2 RENAME_EXCHANGE probe,
+// reproduced against this exact hook). openTrustedAllowlistFd below opens the target ONCE with
+// O_NOFOLLOW and fstats the OPENED DESCRIPTOR, never the path again; loadRuntimeAllowlist reads
+// from that SAME descriptor. B-2 (MEDIUM) -- the round-2 default here read
+// process.env.EGRESS_LOCK_SWITCH_PATH, letting an agent point the switch check at a path that
+// does not exist and defeat the whole mechanism without touching either locked inode. The switch
+// path below is a CONSTANT; nothing in this file reads process.env for it. The `switchPath`
+// parameter loadRuntimeAllowlist takes is a non-env seam for tests only -- a function argument a
+// caller passes explicitly in source, never a value an external process can set.
+const EGRESS_LOCK_SWITCH_PATH = '/etc/marveen/egress-lock-enabled'
+
+// CYBERSEC NO-GO 40858 F-1: prompt-injection-defense.test.ts imports loadRuntimeAllowlist
+// directly and calls it with no switchPath arg, so once Peti's real apply creates the switch
+// file this hook's own trust check would fail closed on that test's non-root fixtures. This
+// mutable, IN-PROCESS-ONLY override is what the global setupFile
+// (src/__tests__/setup/egress-lock-switch-seam.ts) points at a scratch path, decoupling it
+// regardless of the real host state. NOT process.env (B-2) -- production code never calls the
+// setter, only test setup does.
+//
+// The override state lives in a separate, dependency-free module (not here, not in
+// egress-allowlist-trust.ts) -- see egress-lock-switch-seam-state.mjs's own header for the
+// module-caching bug that forced the split.
+import { getEgressLockSwitchPathOverrideForTests, __setDefaultEgressLockSwitchPathForTests } from './egress-lock-switch-seam-state.mjs'
+
+export function getDefaultEgressLockSwitchPath() {
+  return getEgressLockSwitchPathOverrideForTests() ?? EGRESS_LOCK_SWITCH_PATH
+}
+
+export { __setDefaultEgressLockSwitchPathForTests }
+
+function openTrustedAllowlistFd(path, switchPath) {
+  let switchStat
+  try {
+    switchStat = lstatSync(switchPath)
+  } catch {
+    return { trusted: true, fd: null } // lock not applied (or rolled back) -- current behavior unchanged
+  }
+  void switchStat
+  let fd
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+  } catch (e) {
+    return {
+      trusted: false,
+      reason: `egress lock is active but ${path} could not be opened without following a symlink (${e.code ?? e})`,
+    }
+  }
+  let st
+  try {
+    st = fstatSync(fd)
+  } catch (e) {
+    closeSync(fd)
+    return { trusted: false, reason: `egress lock is active but ${path} could not be fstat'd (${e.code ?? e})` }
+  }
+  if (!st.isFile()) {
+    closeSync(fd)
+    return { trusted: false, reason: `egress lock is active and ${path} is not a plain file` }
+  }
+  if (st.uid !== 0) {
+    closeSync(fd)
+    return { trusted: false, reason: `egress lock is active and ${path} is not root-owned (uid=${st.uid})` }
+  }
+  return { trusted: true, fd }
+}
 function logAllowlistRead(sha12) {
   try {
     mkdirSync(join(REPO_ROOT, 'store'), { recursive: true })
@@ -261,7 +338,18 @@ const QUARANTINE_DENY_HOSTS = new Set([
   '[::]',
   '[::1]',
   'metadata.google.internal',
+  'metadata',
   'instance-data',
+  // Card 8f1c9795 req 3: IPv6 alias names /etc/hosts ships by default on most Linux systems --
+  // reachable the same way "localhost" is, without ever looking like a numeric address.
+  'ip6-localhost',
+  'ip6-loopback',
+  'ip6-localnet',
+  'ip6-allnodes',
+  'ip6-allrouters',
+  // Azure Instance Metadata Service -- same role as 169.254.169.254 (already covered by
+  // isPrivateIPv4's link-local range) but reachable on this separate, non-link-local literal.
+  '168.63.129.16',
 ])
 
 const QUARANTINE_DENY_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa', '.lan']
@@ -271,14 +359,35 @@ const QUARANTINE_DENY_SUFFIXES = ['.localhost', '.local', '.internal', '.home.ar
 function isPrivateIPv4(host) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
   if (!m) return false
-  const [a, b] = [Number(m[1]), Number(m[2])]
+  const [a, b, c] = [Number(m[1]), Number(m[2]), Number(m[3])]
   if (m.slice(1).some((x) => Number(x) > 255)) return true // malformed -> deny
   if (a === 10 || a === 127 || a === 0) return true
   if (a === 172 && b >= 16 && b <= 31) return true
   if (a === 192 && b === 168) return true
   if (a === 169 && b === 254) return true
   if (a === 100 && b >= 64 && b <= 127) return true // CGNAT
+  if (a === 192 && b === 0 && c === 0) return true // 192.0.0.0/24, IETF protocol assignments (card 8f1c9795 req 3)
   return false
+}
+
+// Decodes a 32-bit value spread across two 16-bit hex groups (or a dotted-decimal tail) into an
+// IPv4 dotted string, the way every embedded-v4 IPv6 form below needs it. Returns null when the
+// tail is not one of those recognised shapes, so each caller can decide fail-closed on an
+// unrecognised tail (card 8f1c9795 requirement 5: this is the exact branch RedHat's mutation
+// battery found two copies of, both now routed through one function so a pin on this one covers
+// both call sites instead of two copies that can drift apart).
+// The optional leading "0:" group (card 1535f7f9 merge, EGRESSIPV6NEXT1025 follow-up) covers
+// IPv4-translated addresses (::ffff:0:HI:LO, RFC 2765/6052's ::ffff:0:0:0/96), which carry an
+// extra zero group before the embedded address that the plain 2-group form does not have --
+// without it, [::ffff:0:5db8:d822] (93.184.216.34, public) fell through to the unconditional
+// deny in the ::ffff: branch below (egress-gate-internal-names.test.ts).
+function decodeEmbeddedV4(rest) {
+  if (rest.includes('.')) return /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rest) ? rest : null
+  const hexPair = /^(?:0:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest)
+  if (!hexPair) return null
+  const hi = parseInt(hexPair[1], 16)
+  const lo = parseInt(hexPair[2], 16)
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
 }
 
 // IPv6 loopback / unique-local / link-local, with or without brackets.
@@ -286,32 +395,56 @@ function isPrivateIPv6(host) {
   const h = host.replace(/^\[|\]$/g, '').toLowerCase()
   if (!h.includes(':')) return false
   if (h === '::1' || h === '::') return true
-  if (h.startsWith('fc') || h.startsWith('fd')) return true // unique-local
-  if (h.startsWith('fe80')) return true // link-local
+  if (h.startsWith('fc') || h.startsWith('fd')) return true // unique-local, fc00::/7
+  // fe80::/10 (link-local), fec0::/10 (deprecated site-local), ff00::/8 (multicast) -- card
+  // 8f1c9795 req 2. The previous check matched the literal string "fe80" only, missing fe9x/
+  // feax/febx (still inside fe80::/10) and fec0::/10 entirely. Checked by VALUE on the first
+  // 16-bit group, not by string prefix, so the whole /10 and /8 ranges are covered exactly.
+  const firstGroup = h.split(':')[0]
+  const firstVal = firstGroup && /^[0-9a-f]{1,4}$/.test(firstGroup) ? parseInt(firstGroup, 16) : NaN
+  if (!Number.isNaN(firstVal)) {
+    if (firstVal >= 0xfe80 && firstVal <= 0xfebf) return true // fe80::/10
+    if (firstVal >= 0xfec0 && firstVal <= 0xfeff) return true // fec0::/10
+    if (firstVal >= 0xff00 && firstVal <= 0xffff) return true // ff00::/8
+  }
+  // RFC 8215 local-use NAT64 prefix 64:ff9b:1::/48 -- a SEPARATE, narrower prefix from the
+  // global 64:ff9b::/96 handled below (card 8f1c9795 req 2); denied outright, not decoded,
+  // because the prefix itself marks "local network only", independent of what is embedded in
+  // the remaining 80 bits.
+  if (h.startsWith('64:ff9b:1:')) return true
   // IPv4-mapped ::ffff: in dotted-decimal (::ffff:10.0.0.1) OR pure-hex 32-bit
-  // (::ffff:0a00:0001). Both encode an IPv4 address; reuse the v4 rules.
+  // (::ffff:0a00:0001), and IPv4-translated ::ffff:0:HI:LO (see decodeEmbeddedV4 above). All
+  // three encode an IPv4 address; reuse the v4 rules.
   if (h.startsWith('::ffff:')) {
-    const rest = h.slice(7)
-    if (rest.includes('.')) return isPrivateIPv4(rest) // dotted decimal
-    const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest)
-    if (hexPair) {
-      const hi = parseInt(hexPair[1], 16)
-      const lo = parseInt(hexPair[2], 16)
-      return isPrivateIPv4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
-    }
-    return true // ::ffff: with unrecognised tail -- deny to be safe
+    const v4 = decodeEmbeddedV4(h.slice(7))
+    return v4 === null ? true : isPrivateIPv4(v4) // unrecognised tail -- deny to be safe
   }
   // NAT64 well-known prefix 64:ff9b::/96 -- the low 32 bits are the IPv4 address.
   if (h.startsWith('64:ff9b::')) {
-    const rest = h.slice(9)
-    if (rest.includes('.')) return isPrivateIPv4(rest)
-    const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest)
-    if (hexPair) {
-      const hi = parseInt(hexPair[1], 16)
-      const lo = parseInt(hexPair[2], 16)
-      return isPrivateIPv4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
+    const v4 = decodeEmbeddedV4(h.slice(9))
+    return v4 === null ? true : isPrivateIPv4(v4) // unrecognised tail -- deny to be safe
+  }
+  // Deprecated IPv4-compatible IPv6, the whole ::/96 range (card 8f1c9795 req 0): the ENTIRE
+  // address is "::" followed by exactly the 32 bits of an embedded IPv4 and nothing else, e.g.
+  // ::7f00:1 (127.0.0.1) or ::a9fe:a9fe (169.254.169.254). Must be its own branch, not folded
+  // into the generic tail fallback below: that fallback only looks at the LAST segment, which
+  // for "::7f00:1" is just "1" -- not IPv4-shaped, so it would silently pass.
+  if (h.startsWith('::') && h.slice(2).length > 0) {
+    const v4 = decodeEmbeddedV4(h.slice(2))
+    if (v4 !== null) return isPrivateIPv4(v4)
+  }
+  // 2002::/16 (6to4): the embedded v4 is bits 16-47, i.e. the next two 16-bit groups
+  // (2002:AABB:CCDD:... -> v4 = AA.BB.CC.DD). Card 8f1c9795 req 2.
+  if (h.startsWith('2002:')) {
+    const parts = h.split(':')
+    const g1 = parts[1] ?? ''
+    const g2 = parts[2] ?? ''
+    if (/^[0-9a-f]{1,4}$/.test(g1) && /^[0-9a-f]{1,4}$/.test(g2)) {
+      const v1 = parseInt(g1, 16)
+      const v2 = parseInt(g2, 16)
+      return isPrivateIPv4(`${(v1 >> 8) & 0xff}.${v1 & 0xff}.${(v2 >> 8) & 0xff}.${v2 & 0xff}`)
     }
-    return true // 64:ff9b:: with unrecognised tail -- deny to be safe
+    return true // unrecognised tail -- deny to be safe
   }
   // Fallback: other address forms whose last colon-separated segment is a dotted IPv4.
   const tail = h.split(':').pop() ?? ''
@@ -319,10 +452,13 @@ function isPrivateIPv6(host) {
   return false
 }
 
-// KNOWN LIMIT, stated rather than papered over: this checks the hostname as
-// written. A public name that RESOLVES to a private address (DNS rebinding)
-// still passes, because the hook sees the URL, not the socket. Closing that
-// needs resolution at fetch time, which is not this layer's job.
+// KNOWN LIMIT, stated rather than papered over (card 8f1c9795 req 6): this checks the hostname
+// as written. A public name that RESOLVES to a private address (DNS rebinding) still passes,
+// because the hook sees the URL, not the socket -- closing that needs resolution at fetch time,
+// which is not this layer's job. The same gap covers wildcard-DNS "my-ip-in-the-name" services
+// such as nip.io/sslip.io (e.g. 169-254-169-254.sslip.io resolves to the IP spelled out in its
+// own label): the HOSTNAME is a public dotted name with no deny-listed literal in it at all, so
+// nothing above catches it without resolving it first. Out of scope for the same reason.
 export function isQuarantineDenied(url) {
   let parsed
   try {
@@ -331,14 +467,28 @@ export function isQuarantineDenied(url) {
     return true // unparseable -> deny
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true
-  // Strip trailing dot: FQDN normalisation (localhost. → localhost).
-  // Node's URL parser does NOT always strip it, so we do it here.
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+  // Strip ALL trailing dots (card 8f1c9795 req 1): "localhost.." was left denied-looking but
+  // actually NOT caught by the old single-dot strip, since one `replace(/\.$/, '')` on
+  // "localhost.." leaves "localhost." -- still not equal to "localhost". FQDN normalisation,
+  // repeated: Node's URL parser does not collapse a repeated trailing dot either.
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
   if (!host) return true
   if (QUARANTINE_DENY_HOSTS.has(host)) return true
   if (QUARANTINE_DENY_SUFFIXES.some((s) => host.endsWith(s))) return true
+  // be27524d: a dotless name is never a public site. The resolver turns it into an
+  // internal one: a machine's own name is a loopback address via /etc/hosts, any other bare machine
+  // name resolves through the tailnet search domain, and "metadata" is the cloud metadata short
+  // name. IPv6 literals ("[::1]", public ones too) carry no dot but have their own rule below.
+  if (!host.includes('.') && !host.includes(':')) return true
   if (isPrivateIPv4(host)) return true
   if (isPrivateIPv6(host)) return true
+  // Single-label hosts (card 8f1c9795 req 4): a bare name like "metadata" can resolve to the
+  // cloud metadata service via a VPC's DNS search-domain suffix (GCE appends
+  // "c.<project-id>.internal" etc. automatically) without the full name ever appearing in the
+  // URL. Denied unless allowlisted -- nothing is allowlisted today, since every entry in
+  // QUARANTINE_DOMAINS and ALLOWED_PREFIXES is a dotted name; a bracketed IPv6 literal (which
+  // contains ':') is not a "label" in this sense and is already judged by isPrivateIPv6 above.
+  if (!host.includes('.') && !host.includes(':')) return true
   return false
 }
 
@@ -437,13 +587,20 @@ export function firecrawlDisallowedParams(toolName, toolInput) {
 // Load the runtime allowlist from store/egress-allowlist.json.
 // FAIL-OPEN on the file: missing or malformed -> empty lists, NOT an error.
 // The caller must still apply the built-in ALLOWED_PREFIXES.
-export function loadRuntimeAllowlist() {
+export function loadRuntimeAllowlist(path = RUNTIME_ALLOWLIST_PATH, switchPath = getDefaultEgressLockSwitchPath()) {
+  const opened = openTrustedAllowlistFd(path, switchPath)
+  if (!opened.trusted) {
+    logAllowlistRead(`untrusted:${opened.reason}`)
+    return { domains: [], prefixes: [], quarantineDomains: [], quarantinePosture: 'allowlist' }
+  }
   let raw
   try {
-    raw = readFileSync(RUNTIME_ALLOWLIST_PATH, 'utf-8')
+    raw = opened.fd === null ? readFileSync(path, 'utf-8') : readFileSync(opened.fd, 'utf-8')
   } catch {
     logAllowlistRead('missing')
     return { domains: [], prefixes: [], quarantineDomains: [], quarantinePosture: 'allowlist' }
+  } finally {
+    if (opened.fd !== null) closeSync(opened.fd)
   }
   logAllowlistRead(createHash('sha256').update(raw, 'utf-8').digest('hex').slice(0, 12))
   try {

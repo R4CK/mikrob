@@ -11,7 +11,7 @@
   <!-- QR generator for the mobile-login button (renders a scannable QR of the
        ?token= bootstrap URL on the already-authenticated desktop -- the token
        never travels through chat). MIT, dependency-free, same CDN as xterm. -->
-  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js" integrity="sha384-e9EFD6BGC90bkW9aDV5xbbBfzwN7G8YImHao2lfLVKV/hPB0E0go+H3I64h7oHtA" crossorigin="anonymous"></script>
   <!-- Card dcb196f9 round 4 (Peti requirement change, msg 23664, 2026-11-22): the KG nebula view
        becomes a real 3D rotatable scene. three.js + its classic (non-ES-module) OrbitControls.js
        pinned to the same revision (0.128.0) -- the two MUST match revision or the controls throw;
@@ -22,6 +22,10 @@
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
   <script src="/lang/hu.js"></script>
   <script src="/lang/en.js"></script>
+  <!-- Fork-only/fork-overridden keys (card ee132dfc, fork-overlay pilot item 2) -- loaded AFTER
+       the base files so Object.assign in fork-*.js wins for any key both sides define. -->
+  <script src="/lang/fork-hu.js"></script>
+  <script src="/lang/fork-en.js"></script>
   <link rel="icon" href="/api/marveen/avatar">
   <link rel="apple-touch-icon" href="/api/marveen/avatar">
   <link rel="manifest" href="/manifest.json">
@@ -163,17 +167,17 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
             <span class="sb-label">Költségek</span>
           </a>
-          <a href="#" class="sb-link" data-page="tokenUsage">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>
-            <span class="sb-label">Token Monitor</span>
-          </a>
           <a href="#" class="sb-link" data-page="llmMonitor">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="12" height="6" rx="1"/><line x1="17" y1="17" x2="21" y2="17"/></svg>
             <span class="sb-label" data-i18n="nav.llmMonitor">Élő terhelés</span>
           </a>
           <a href="#" class="sb-link" data-page="llmLedger">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
-            <span class="sb-label" data-i18n="nav.llmLedger">LLM napló</span>
+            <span class="sb-label" data-i18n="nav.llmLedger">Hívásnapló és költség</span>
+          </a>
+          <a href="#" class="sb-link" data-page="llmRoute">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>
+            <span class="sb-label" data-i18n="llmRoute.nav_label">LLM útvonal</span>
           </a>
         </div>
       </div>
@@ -300,6 +304,28 @@
       </div>
       <ul class="side-effect-health-list" id="sideEffectHealthList"></ul>
     </div>
+
+    <!-- Game mode GPU-free toggle (card b0c42cb2, pair-BE 77f70f8f, contract-first, kanban
+         comment 40271): global, always-visible widget -- like #sideEffectHealthPanel above,
+         shown on every page, not just the Local LLM page, so freeing the GPU before gaming
+         never needs an extra navigation. Starts hidden until the first successful GET
+         (contract not landed yet -> stays hidden on 404). Populated by web/app-game-mode.js. -->
+    <div id="gameModePanel" class="game-mode-panel" hidden>
+      <div class="game-mode-panel-main">
+        <span class="game-mode-panel-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="7" y1="10" x2="7" y2="14"/><line x1="5" y1="12" x2="9" y2="12"/><circle cx="16" cy="10.5" r="1"/><circle cx="18.5" cy="13" r="1"/></svg>
+        </span>
+        <div class="game-mode-panel-text">
+          <strong id="gameModeStateLabel" data-i18n="gameMode.state.off">Játék mód: KI</strong>
+          <span class="game-mode-panel-sub" id="gameModeSub"></span>
+          <span class="game-mode-panel-hint" id="gameModeHint" data-i18n="gameMode.hint.off">Leállítja a lokális LLM-et és felszabadítja a GPU-t a játékhoz.</span>
+        </div>
+      </div>
+      <button type="button" class="game-mode-toggle" id="gameModeToggleBtn" role="switch" aria-checked="false" aria-label="Játék mód bekapcsolása (GPU felszabadítása)" data-i18n-aria-label="gameMode.aria.off">
+        <span class="game-mode-toggle-track"><span class="game-mode-toggle-thumb"></span></span>
+      </button>
+    </div>
+    <div class="game-mode-error" id="gameModeError" hidden role="alert"></div>
 
     <div id="authSetupBanner" class="auth-setup-banner" hidden>
       <span data-i18n="auth.banner.text">Add a username+password login for browser access.</span>
@@ -756,6 +782,10 @@
         <button class="view-btn" id="kanbanViewArchived" style="width:auto;padding:0 12px;margin-left:12px;" data-i18n="kanban.view.archived">Archiváltak</button>
       </div>
 
+      <!-- The owner's own queue: what is waiting on the person, not on an agent.
+           Rendered by renderKanbanOwnerStrip(); hidden when there is nothing. -->
+      <div id="kanbanOwnerStrip" class="kanban-owner-strip" hidden></div>
+
       <!-- Board-specific filter row (hidden when gantt active) -->
       <div id="kanbanBoardFilters" style="margin-bottom:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <label for="kanbanSearch" style="font-size:13px;color:var(--muted);white-space:nowrap;" data-i18n="kanban.filter.search_label">Keresés:</label>
@@ -1121,13 +1151,23 @@
 
     <!-- === Skills Detail Modal === -->
 
-    <!-- === LLM Ledger Page === -->
+    <!-- === LLM Ledger + Cost Page (card 133a9ec2 item 4: llmLedger + tokenUsage merged into tabs,
+         same classic-script-modularisation pattern already used for the Providers page merge --
+         old pageId 'tokenUsage' redirects here onto the Cost tab, see switchPage(). === -->
     <div class="page" id="llmLedgerPage" hidden>
       <div class="page-header">
         <div>
-          <h1 data-i18n="llmLedger.title">LLM napló</h1>
-          <p class="subtitle" data-i18n="llmLedger.subtitle">Hívások, sikerarány és megtakarított Claude tokenek szolgáltatónként, feladattípusonként és ágensenkként</p>
+          <h1 data-i18n="llmLedger.title">Hívásnapló és költség</h1>
+          <p class="subtitle" data-i18n="llmLedger.subtitle">Hívások, sikerarány, megtakarított token és token-költség szolgáltatónként, feladattípusonként és ágensenkként</p>
         </div>
+        <div class="tab-nav" id="llmLedgerTabNav">
+          <button class="tab-btn active" data-ledger-tab="calls" data-i18n="llmLedger.tab.calls">Hívásnapló</button>
+          <button class="tab-btn" data-ledger-tab="cost" data-i18n="llmLedger.tab.cost">Költség</button>
+        </div>
+      </div>
+
+      <!-- ===== Tab: Hívásnapló (the original LLM Ledger content, unchanged) ===== -->
+      <div class="tab-panel" id="tabLedgerCalls">
         <div class="llm-ledger-toolbar">
           <div class="llm-ledger-days-filter" role="group" aria-label="Időszak">
             <button class="btn-secondary btn-compact active" id="llmLedgerDays7" data-i18n="llmLedger.days.7">7 nap</button>
@@ -1135,70 +1175,221 @@
           </div>
           <button class="btn-secondary btn-compact" id="llmLedgerRefreshBtn" data-i18n="llmLedger.refresh">Frissítés</button>
         </div>
+        <p class="llm-ledger-loading" id="llmLedgerLoading" role="status" data-i18n="llmLedger.loading">Betöltés...</p>
+        <p class="llm-ledger-error" id="llmLedgerError" role="alert" hidden></p>
+        <p class="llm-ledger-empty" id="llmLedgerEmpty" role="status" hidden data-i18n="llmLedger.empty">Nincs adat a kiválasztott időszakban.</p>
+
+        <!-- Totals bar -->
+        <div class="llm-ledger-totals" id="llmLedgerTotals" hidden role="status"></div>
+
+        <!-- By provider -->
+        <section class="llm-ledger-section" aria-labelledby="llmLedgerProvidersHead">
+          <h2 class="llm-section-title" id="llmLedgerProvidersHead" data-i18n="llmLedger.providers.title">Szolgáltatónként</h2>
+          <div class="llm-ledger-table-wrap">
+            <table class="llm-ledger-table">
+              <thead>
+                <tr>
+                  <th data-i18n="llmLedger.col.provider">Szolgáltató</th>
+                  <th data-i18n="llmLedger.col.calls">Hívások</th>
+                  <th data-i18n="llmLedger.col.success_rate">Sikerarány</th>
+                  <th data-i18n="llmLedger.col.accept_rate">Elfogadás</th>
+                  <th data-i18n="llmLedger.col.latency">Késleltetés</th>
+                  <th data-i18n="llmLedger.col.tokens_saved">Megtakarított token</th>
+                </tr>
+              </thead>
+              <tbody id="llmLedgerProvidersTbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- By task type -->
+        <section class="llm-ledger-section" aria-labelledby="llmLedgerTaskTypesHead">
+          <h2 class="llm-section-title" id="llmLedgerTaskTypesHead" data-i18n="llmLedger.task_types.title">Feladattípusonként</h2>
+          <div class="llm-ledger-table-wrap">
+            <table class="llm-ledger-table">
+              <thead>
+                <tr>
+                  <th data-i18n="llmLedger.col.task_type">Feladattípus</th>
+                  <th data-i18n="llmLedger.col.calls">Hívások</th>
+                  <th data-i18n="llmLedger.col.success_rate">Sikerarány</th>
+                  <th data-i18n="llmLedger.col.tokens_saved">Megtakarított token</th>
+                </tr>
+              </thead>
+              <tbody id="llmLedgerTaskTypesTbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- By agent (with editable budget) -->
+        <section class="llm-ledger-section" aria-labelledby="llmLedgerAgentsHead">
+          <h2 class="llm-section-title" id="llmLedgerAgentsHead" data-i18n="llmLedger.agents.title">Ágensenkként (napi token-büdzsé)</h2>
+          <div class="llm-ledger-table-wrap">
+            <table class="llm-ledger-table">
+              <thead>
+                <tr>
+                  <th data-i18n="llmLedger.col.agent">Ágens</th>
+                  <th data-i18n="llmLedger.col.calls">Hívások</th>
+                  <th data-i18n="llmLedger.col.success_rate">Sikerarány</th>
+                  <th data-i18n="llmLedger.col.tokens_saved">Megtakarított token</th>
+                  <th data-i18n="llmLedger.col.daily_budget">Napi büdzsé (token)</th>
+                </tr>
+              </thead>
+              <tbody id="llmLedgerAgentsTbody"></tbody>
+            </table>
+          </div>
+        </section>
       </div>
-      <p class="llm-ledger-loading" id="llmLedgerLoading" role="status" data-i18n="llmLedger.loading">Betöltés...</p>
-      <p class="llm-ledger-error" id="llmLedgerError" role="alert" hidden></p>
-      <p class="llm-ledger-empty" id="llmLedgerEmpty" role="status" hidden data-i18n="llmLedger.empty">Nincs adat a kiválasztott időszakban.</p>
 
-      <!-- Totals bar -->
-      <div class="llm-ledger-totals" id="llmLedgerTotals" hidden role="status"></div>
+      <!-- ===== Tab: Költség (card 133a9ec2 item 4: former standalone "Token Monitor" page,
+           id/markup unchanged so app-token-usage.js needs no change -- only its container moved
+           from a top-level page into this tab-panel. A real-traffic-filtered chain cost estimate
+           strip (card 133a9ec2, GET /api/llm/chain, default excludes test traffic) sits above it. ===== -->
+      <div class="tab-panel" id="tokenUsagePage" hidden>
+        <div class="llm-ledger-totals" id="llmLedgerCostEstimate" role="status"></div>
+        <div class="page-header">
+          <div class="page-header-row" style="flex-wrap:wrap">
+            <div style="flex:1;min-width:200px">
+              <h1>Token Monitor</h1>
+              <p class="subtitle" data-i18n="tokenUsage.page_subtitle">Ügynök token-fogyasztás nyomon követése</p>
+            </div>
+            <div class="tu-header-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <select id="tuPeriod" class="input-compact" style="width:auto">
+                <option value="1h" data-i18n="tokenUsage.period.1h">1 óra</option>
+                <option value="24h" data-i18n="tokenUsage.period.24h">24 óra</option>
+                <option value="7d" selected data-i18n="tokenUsage.period.7d">7 nap</option>
+                <option value="30d" data-i18n="tokenUsage.period.30d">30 nap</option>
+              </select>
+              <select id="tuAgent" class="input-compact" style="width:auto">
+                <option value="">Mind</option>
+              </select>
+              <button class="btn-secondary btn-compact" id="tuCollectBtn" data-i18n="tokenUsage.collect_btn.collect">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                </svg>
+                Gyűjtés
+              </button>
+            </div>
+          </div>
+        </div>
 
-      <!-- By provider -->
-      <section class="llm-ledger-section" aria-labelledby="llmLedgerProvidersHead">
-        <h2 class="llm-section-title" id="llmLedgerProvidersHead" data-i18n="llmLedger.providers.title">Szolgáltatónként</h2>
+        <div class="overview-stats" id="tuSummaryCards"></div>
+
+        <div class="overview-stats" id="tuBudgetCards" style="margin-bottom:8px"></div>
+
+        <div class="overview-card" style="margin-bottom:16px">
+          <h3 data-i18n="tokenUsage.timeline_title">Idővonal</h3>
+          <div style="height:370px;position:relative;overflow:hidden">
+            <canvas id="tuCanvas"></canvas>
+          </div>
+        </div>
+
+        <div class="overview-card" id="tuModelDistSection" style="margin-bottom:16px">
+          <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+            <h3 style="margin:0" data-i18n="tokenUsage.model_dist_title">Modell eloszlás</h3>
+          </div>
+          <div id="tuModelDistContent" style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap">
+            <canvas id="tuModelPieCanvas" width="180" height="180" style="flex-shrink:0"></canvas>
+            <div id="tuModelDistTable" style="flex:1;min-width:220px"></div>
+          </div>
+        </div>
+
+        <div class="overview-card" id="tuToolStatsSection" style="margin-bottom:16px">
+          <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap">
+            <h3 style="margin:0" data-i18n="tokenUsage.tool_stats_title">MCP eszközhasználat</h3>
+            <label style="font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:4px;cursor:pointer">
+              <input type="checkbox" id="tuToolAgentBreakdown">
+              <span data-i18n="tokenUsage.tool_stats_agent_toggle">Ágens bontás</span>
+            </label>
+          </div>
+          <div id="tuToolStatsContent"></div>
+        </div>
+
+        <div class="overview-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+            <h3 style="margin:0" data-i18n="tokenUsage.biggest_calls_title">Legnagyobb hívások</h3>
+            <label style="font-size:13px;color:var(--text-secondary)">
+              Min token: <input type="number" id="tuMinTokens" value="50000" class="input-compact" style="width:80px">
+            </label>
+          </div>
+          <div id="tuDetailsTable"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- === LLM Route Page (card 133a9ec2 item 3): chain local -> freellm -> online per-stage
+         counts, routing reasons and Draft-Review rates from GET /api/llm/chain (Pair-BE 954a6a93).
+         Rendered by app-llm-route.js. === -->
+    <div class="page" id="llmRoutePage" hidden>
+      <div class="page-header">
+        <div class="page-header-row" style="flex-wrap:wrap">
+          <div>
+            <h1 data-i18n="llmRoute.page_title">LLM útvonal</h1>
+            <p class="subtitle" data-i18n="llmRoute.page_subtitle">Melyik hívás honnan ment: lokális, FreeLLM vagy online, és miért</p>
+          </div>
+          <div class="llm-ledger-toolbar">
+            <div class="llm-ledger-days-filter" role="group" aria-label="Időszak">
+              <button class="btn-secondary btn-compact active" id="llmRouteWindow24h" data-i18n="llmRoute.window.24h">24 óra</button>
+              <button class="btn-secondary btn-compact" id="llmRouteWindow7d" data-i18n="llmRoute.window.7d">7 nap</button>
+            </div>
+            <label class="llm-hint" style="display:flex;align-items:center;gap:6px;white-space:nowrap;min-height:44px">
+              <input type="checkbox" id="llmRouteIncludeTest" style="width:20px;height:20px;flex-shrink:0;cursor:pointer;">
+              <span data-i18n="llmRoute.include_test">Teszt-forgalom is</span>
+            </label>
+            <button class="btn-secondary btn-compact" id="llmRouteRefreshBtn" data-i18n="llmLedger.refresh">Frissítés</button>
+          </div>
+        </div>
+      </div>
+
+      <p class="llm-ledger-loading" id="llmRouteLoading" role="status" data-i18n="llmLedger.loading">Betöltés...</p>
+      <p class="llm-ledger-error" id="llmRouteError" role="alert" hidden></p>
+
+      <div class="llm-ledger-totals" id="llmRouteTotals" hidden role="status"></div>
+
+      <section class="llm-ledger-section" aria-labelledby="llmRouteStagesHead">
+        <h2 class="llm-section-title" id="llmRouteStagesHead" data-i18n="llmRoute.stages.title">Lépésenként</h2>
         <div class="llm-ledger-table-wrap">
           <table class="llm-ledger-table">
             <thead>
               <tr>
-                <th data-i18n="llmLedger.col.provider">Szolgáltató</th>
+                <th data-i18n="llmRoute.col.stage">Lépés</th>
                 <th data-i18n="llmLedger.col.calls">Hívások</th>
                 <th data-i18n="llmLedger.col.success_rate">Sikerarány</th>
-                <th data-i18n="llmLedger.col.accept_rate">Elfogadás</th>
                 <th data-i18n="llmLedger.col.latency">Késleltetés</th>
-                <th data-i18n="llmLedger.col.tokens_saved">Megtakarított token</th>
+                <th data-i18n="llmRoute.col.fail_reasons">Hiba-okok</th>
               </tr>
             </thead>
-            <tbody id="llmLedgerProvidersTbody"></tbody>
+            <tbody id="llmRouteStagesTbody"></tbody>
           </table>
         </div>
       </section>
 
-      <!-- By task type -->
-      <section class="llm-ledger-section" aria-labelledby="llmLedgerTaskTypesHead">
-        <h2 class="llm-section-title" id="llmLedgerTaskTypesHead" data-i18n="llmLedger.task_types.title">Feladattípusonként</h2>
+      <section class="llm-ledger-section" aria-labelledby="llmRouteReasonsHead">
+        <h2 class="llm-section-title" id="llmRouteReasonsHead" data-i18n="llmRoute.reasons.title">Routing-okok (lokális vs online)</h2>
         <div class="llm-ledger-table-wrap">
           <table class="llm-ledger-table">
             <thead>
               <tr>
-                <th data-i18n="llmLedger.col.task_type">Feladattípus</th>
+                <th data-i18n="llmRoute.col.reason">Ok</th>
                 <th data-i18n="llmLedger.col.calls">Hívások</th>
-                <th data-i18n="llmLedger.col.success_rate">Sikerarány</th>
-                <th data-i18n="llmLedger.col.tokens_saved">Megtakarított token</th>
               </tr>
             </thead>
-            <tbody id="llmLedgerTaskTypesTbody"></tbody>
+            <tbody id="llmRouteReasonsTbody"></tbody>
           </table>
         </div>
       </section>
 
-      <!-- By agent (with editable budget) -->
-      <section class="llm-ledger-section" aria-labelledby="llmLedgerAgentsHead">
-        <h2 class="llm-section-title" id="llmLedgerAgentsHead" data-i18n="llmLedger.agents.title">Ágensenkként (napi token-büdzsé)</h2>
-        <div class="llm-ledger-table-wrap">
+      <section class="llm-ledger-section" aria-labelledby="llmRouteDraftHead">
+        <h2 class="llm-section-title" id="llmRouteDraftHead" data-i18n="llmRoute.draft.title">Draft-Review verdiktek</h2>
+        <p class="llm-hint" id="llmRouteDraftEmpty" hidden data-i18n="llmRoute.draft.unavailable">Még nem mérve (a verdikt-oszlop üres minden sorban).</p>
+        <div class="llm-ledger-table-wrap" id="llmRouteDraftWrap" hidden>
           <table class="llm-ledger-table">
-            <thead>
-              <tr>
-                <th data-i18n="llmLedger.col.agent">Ágens</th>
-                <th data-i18n="llmLedger.col.calls">Hívások</th>
-                <th data-i18n="llmLedger.col.success_rate">Sikerarány</th>
-                <th data-i18n="llmLedger.col.tokens_saved">Megtakarított token</th>
-                <th data-i18n="llmLedger.col.daily_budget">Napi büdzsé (token)</th>
-              </tr>
-            </thead>
-            <tbody id="llmLedgerAgentsTbody"></tbody>
+            <thead><tr><th data-i18n="llmRoute.col.verdict">Verdikt</th><th data-i18n="llmLedger.col.calls">Darab</th></tr></thead>
+            <tbody id="llmRouteDraftTbody"></tbody>
           </table>
         </div>
       </section>
+
+      <p class="llm-hint" id="llmRouteCostLine" hidden></p>
     </div>
 
     <!-- === Providers Page (card f1e33cfb, phase 36dc9240, MikroB target structure comment 34489):
@@ -1313,6 +1504,9 @@
                  gets (LOCAL = lighter check, ONLINE = mandatory full review) -- see localLlm.offload.desc
                  for the operator-facing wording. A measured LOCAL-vs-ONLINE count beside the slider is
                  planned once R1 (954a6a93, /api/llm/chain) lands -- blocked, still `planned`. -->
+            <!-- Card 133a9ec2: contract-first client in app-llm-chain.js. Hidden by default and
+                 stays hidden until /api/llm/chain (954a6a93) actually responds -- no demo number. -->
+            <p id="llmOffloadChainSummary" class="llm-hint" role="status" aria-live="polite" hidden></p>
           </div>
 
           <!-- Task routing (card e5fc1fb4, Peti 2026-09-06). This section REPLACES the former
@@ -1871,16 +2065,37 @@
         <div class="connector-external-paths">
           <div class="connector-external-header" id="githubReposToggle">
             <span class="connector-scope-toggle">▶</span>
-            GitHub repok <span class="connector-scope-count" id="githubRepoCount">0</span>
+            <span data-i18n="connectors.github_repos">GitHub-repók</span> <span class="connector-scope-count" id="githubRepoCount">0</span>
           </div>
           <div class="connector-external-body" id="githubReposBody" hidden>
             <div id="githubRepoList"></div>
             <div class="connector-external-add">
               <input type="text" id="githubRepoInput" class="input" placeholder="https://github.com/user/repo">
-              <button class="btn-secondary btn-compact" id="githubRepoAddBtn">Telepites</button>
+              <button class="btn-secondary btn-compact" id="githubRepoAddBtn" data-i18n="connectors.catalog.install_btn">Telepítés</button>
             </div>
             <label style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;margin-top:6px"><input type="checkbox" id="githubRepoRunScripts"> <span data-i18n="connectors.run_scripts_label">npm install scriptek futtatása (a repó kódja lefut ezen a gépen)</span></label>
             <div id="githubRepoStatus" class="github-repo-status" hidden></div>
+          </div>
+        </div>
+
+        <!-- Adopted open-source inventory: code the scan finds in the agents' own
+             folders. The GitHub repos count above counts dashboard-installed
+             repos, so on its own it can read 0 while the agents use more. -->
+        <div class="connector-external-paths" id="ossInventorySection">
+          <div class="connector-external-header" id="ossInventoryToggle">
+            <span class="connector-scope-toggle">▶</span>
+            <span data-i18n="oss.title">Átvett nyílt forrású projektek</span> <span class="connector-scope-count" id="ossInventoryCount">…</span>
+          </div>
+          <div class="connector-external-body" id="ossInventoryBody" hidden>
+            <div class="oss-inv-note" data-i18n="oss.note">A bejárás által az ágensek saját mappáiban talált kód: skill-forrás, git-klón, MCP, npm, pip. A fenti „GitHub-repók” szám a dashboardon át telepített repókat számolja, ezeket nem.</div>
+            <div class="oss-inv-toolbar">
+              <span class="oss-inv-meta" id="ossInventoryMeta"></span>
+              <label class="oss-inv-check"><input type="checkbox" id="ossInventoryTransitive"> <span data-i18n="oss.show_transitive">Közvetett függőségek is (pip és npm)</span></label>
+              <button class="btn-secondary btn-compact" id="ossInventoryRefresh" data-i18n="common.refresh">Frissítés</button>
+            </div>
+            <div class="github-repo-status error" id="ossInventoryError" hidden></div>
+            <div class="oss-inv-sub" id="ossInventoryOwnClones" hidden></div>
+            <div id="ossInventoryList"></div>
           </div>
         </div>
 
@@ -2263,6 +2478,28 @@
 
       <nav class="tab-nav" id="settingsTabNav" style="margin-bottom:0"></nav>
       <div id="settingsTabPanels"></div>
+
+      <!-- GROMZOOWNERQR1030: the Gromzo app's owner QR code, collapsed at the bottom of
+           Settings (the owner asked for a less prominent place for now). The first time it is the
+           registration code, afterwards the login code for a new phone. The code is
+           drawn client-side into #gromzoQr only, shown for at most 2 minutes, then
+           wiped. Rendered by setupGromzoCard() in app.js. -->
+      <details class="card gromzo-card" id="gromzoCard" style="margin-top:16px">
+        <summary class="gromzo-summary" data-i18n="gromzo.card.title">Gromzo (mobilapp)</summary>
+        <p class="modal-desc" data-i18n="gromzo.card.desc">Itt adhatod hozzá a telefonodat a Gromzo apphoz. Először ezzel a kóddal regisztrálsz, később ezzel jelentkezik be egy új telefon ugyanabba a fiókba.</p>
+        <p class="gromzo-status" id="gromzoStatus"></p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn-primary btn-compact" id="gromzoAddPhoneBtn" data-i18n="gromzo.btn.add_phone">Telefon hozzáadása</button>
+        </div>
+        <p class="mobile-login-warn" id="gromzoError" hidden></p>
+        <div class="gromzo-qr-area" id="gromzoQrArea" hidden>
+          <div id="gromzoQr" class="mobile-login-qr"></div>
+          <p class="modal-desc" id="gromzoQrHint"></p>
+          <p class="gromzo-countdown" id="gromzoCountdown"></p>
+          <p class="mobile-login-warn" data-i18n="gromzo.qr.warn">A kód belépést ad a fiókodba. Csak a saját telefonoddal olvasd be, ne fotózd le és ne oszd meg.</p>
+          <button class="btn-secondary btn-compact" id="gromzoQrClose" data-i18n="gromzo.btn.hide">Kód elrejtése</button>
+        </div>
+      </details>
       <!-- Sticky save bar -- shown only when there are unsaved changes -->
       <div id="settingsSaveBar" style="display:none;position:sticky;bottom:0;background:var(--bg-card);border-top:1px solid var(--border);padding:12px 24px;display:none;align-items:center;justify-content:space-between;gap:12px;z-index:10">
         <span id="settingsDirtyCount" style="font-size:13px;color:var(--text-muted)"></span>
@@ -2847,7 +3084,8 @@
       </div>
     </div>
 
-    <!-- === Token Usage Page === -->
+    <!-- Token Usage styles (card 133a9ec2: markup moved into llmLedgerPage's Cost tab, id
+         "tokenUsagePage" unchanged -- this style block stays, it targets ids not the page wrapper. -->
     <style>
       .tu-active { outline: 2px solid var(--accent, #6366f1); outline-offset: -2px; }
       #tuSummaryCards { display: flex; flex-wrap: wrap; gap: 12px; }
@@ -2858,75 +3096,6 @@
         #tuTimelineChart { height: 220px !important; }
       }
     </style>
-    <div class="page" id="tokenUsagePage" hidden>
-      <div class="page-header">
-        <div class="page-header-row" style="flex-wrap:wrap">
-          <div style="flex:1;min-width:200px">
-            <h1>Token Monitor</h1>
-            <p class="subtitle" data-i18n="tokenUsage.page_subtitle">Ügynök token-fogyasztás nyomon követése</p>
-          </div>
-          <div class="tu-header-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <select id="tuPeriod" class="input-compact" style="width:auto">
-              <option value="1h" data-i18n="tokenUsage.period.1h">1 óra</option>
-              <option value="24h" data-i18n="tokenUsage.period.24h">24 óra</option>
-              <option value="7d" selected data-i18n="tokenUsage.period.7d">7 nap</option>
-              <option value="30d" data-i18n="tokenUsage.period.30d">30 nap</option>
-            </select>
-            <select id="tuAgent" class="input-compact" style="width:auto">
-              <option value="">Mind</option>
-            </select>
-            <button class="btn-secondary btn-compact" id="tuCollectBtn" data-i18n="tokenUsage.collect_btn.collect">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
-              </svg>
-              Gyűjtés
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="overview-stats" id="tuSummaryCards"></div>
-
-      <div class="overview-stats" id="tuBudgetCards" style="margin-bottom:8px"></div>
-
-      <div class="overview-card" style="margin-bottom:16px">
-        <h3 data-i18n="tokenUsage.timeline_title">Idővonal</h3>
-        <div style="height:370px;position:relative;overflow:hidden">
-          <canvas id="tuCanvas"></canvas>
-        </div>
-      </div>
-
-      <div class="overview-card" id="tuModelDistSection" style="margin-bottom:16px">
-        <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
-          <h3 style="margin:0" data-i18n="tokenUsage.model_dist_title">Modell eloszlás</h3>
-        </div>
-        <div id="tuModelDistContent" style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap">
-          <canvas id="tuModelPieCanvas" width="180" height="180" style="flex-shrink:0"></canvas>
-          <div id="tuModelDistTable" style="flex:1;min-width:220px"></div>
-        </div>
-      </div>
-
-      <div class="overview-card" id="tuToolStatsSection" style="margin-bottom:16px">
-        <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap">
-          <h3 style="margin:0" data-i18n="tokenUsage.tool_stats_title">MCP eszközhasználat</h3>
-          <label style="font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:4px;cursor:pointer">
-            <input type="checkbox" id="tuToolAgentBreakdown">
-            <span data-i18n="tokenUsage.tool_stats_agent_toggle">Ágens bontás</span>
-          </label>
-        </div>
-        <div id="tuToolStatsContent"></div>
-      </div>
-
-      <div class="overview-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
-          <h3 style="margin:0" data-i18n="tokenUsage.biggest_calls_title">Legnagyobb hívások</h3>
-          <label style="font-size:13px;color:var(--text-secondary)">
-            Min token: <input type="number" id="tuMinTokens" value="50000" class="input-compact" style="width:80px">
-          </label>
-        </div>
-        <div id="tuDetailsTable"></div>
-      </div>
-    </div>
 
     <!-- === Updates Page === -->
     <div class="page" id="updatesPage" hidden>
@@ -3345,6 +3514,12 @@
           <h4 data-i18n="kanban.test_steps.title">Tesztelési lépések</h4>
           <pre class="card-detail-test-steps-body" id="cardDetailTestStepsBody"></pre>
         </div>
+        <!-- Card ee8638e0 (#566): what the closing agent said it checked.
+             Hidden while the card has no evidence. -->
+        <div class="card-detail-test-steps card-detail-evidence" id="cardDetailEvidence" hidden>
+          <h4 data-i18n="kanban.evidence.title">Indoklás</h4>
+          <pre class="card-detail-test-steps-body" id="cardDetailEvidenceBody"></pre>
+        </div>
         <div class="card-detail-labels">
           <h4 data-i18n="kanban.modal.labels_title">Címkék</h4>
           <div class="label-pill-list" id="cardLabelList"></div>
@@ -3423,11 +3598,11 @@
         </div>
 
         <div id="cardChildrenSection" style="display:none; margin-top:12px">
-          <h4 data-i18n="kanban.modal.subtasks_title">Subtask-ok</h4>
+          <h4 data-i18n="kanban.modal.subtasks_title">Részfeladatok</h4>
           <div id="cardChildrenList" class="comments-list"></div>
           <div id="cardAddSubtaskSection" style="display:none; margin-top:8px">
             <div class="form-row" style="gap:8px; align-items:center">
-              <input type="text" id="newSubtaskTitle" placeholder="Új alfeladat neve..." data-i18n-placeholder="kanban.detail.subtask_placeholder" style="flex:1; padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:13px">
+              <input type="text" id="newSubtaskTitle" placeholder="Új részfeladat neve..." data-i18n-placeholder="kanban.detail.subtask_placeholder" style="flex:1; padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:13px">
               <button class="btn-primary btn-compact" id="addSubtaskBtn" data-i18n="common.btn.add">Hozzáadás</button>
             </div>
           </div>
@@ -3482,7 +3657,7 @@
           <textarea id="breakdownSuccessCriteria" class="input" rows="2" placeholder="Mikor tekinthető sikeresnek a feladat?" data-i18n-placeholder="kanban.breakdown.success_placeholder" style="width:100%;resize:vertical;font-size:13px"></textarea>
         </div>
         <div class="detail-actions" style="gap:8px; margin-top:16px">
-          <button class="btn-primary" id="breakdownAcceptBtn" data-i18n="kanban.breakdown.accept_btn">Subtask-ok létrehozása</button>
+          <button class="btn-primary" id="breakdownAcceptBtn" data-i18n="kanban.breakdown.accept_btn">Részfeladatok létrehozása</button>
           <button class="btn-secondary" id="breakdownRejectBtn" data-i18n="common.btn.cancel">Mégse</button>
         </div>
       </div>
@@ -4722,11 +4897,13 @@
   <script src="/app-elements.js"></script>
   <script src="/app-helpers.js"></script>   <!-- slice 41: Toast, SVG icons, escapeHtml, STATUS labels -->
   <script src="/app-health-panel.js"></script>  <!-- card 2d9c0bb2: global side-effect health banner, after app-helpers.js for t()/escapeHtml() -->
+  <script src="/app-game-mode.js"></script>  <!-- card b0c42cb2, pair-BE 77f70f8f: global game-mode GPU-free toggle, after app-helpers.js for t()/showToast() -->
   <script src="/app-page-switch.js"></script>
   <script src="/app-kanban.js"></script>
   <script src="/app-modals.js"></script>
   <script src="/app-conversation.js"></script>
   <script src="/app-local-llm.js"></script>
+  <script src="/app-llm-chain.js"></script>  <!-- card 133a9ec2: shared client for /api/llm/chain (Pair-BE 954a6a93, done) -->
   <script src="/app-freellm.js"></script>
   <script src="/app-token-usage.js"></script>
   <script src="/app-ideas.js"></script>
@@ -4748,6 +4925,7 @@
   <script src="/app-kg.js"></script>  <!-- card 8bb7cf54 (MT-11): Megoldas-tar (knowledge graph) page -->
   <script src="/app-kg-nebula.js"></script>  <!-- card dcb196f9: live nebula graph view, after app-kg.js for kgFetch/kgSelectNode/kgState sharing -->
   <script src="/app-llm-ledger.js"></script>  <!-- card 52c48470: F4 LLM usage ledger by provider/task/agent -->
+  <script src="/app-llm-route.js"></script>  <!-- card 133a9ec2 item 3: LLM route page over /api/llm/chain -->
   <script src="/app-llm-monitor.js"></script>   <!-- card 87be1810: LLM monitor page (task-events swimlane); after app-overview.js for the shared ovw-llmdist CSS/idiom -->
   <script src="/app-autonomy.js"></script>
   <script src="/app-terminal.js"></script>

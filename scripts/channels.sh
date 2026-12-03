@@ -1039,7 +1039,9 @@ export CLAUDE_CODE_DISABLE_AGENT_VIEW=1
 #     self-heal for an update a power-off or a race left half-finished.
 #   * claude PRESENT -> at most one update per 24h (stamp file), in the
 #     BACKGROUND. A foreground `npm install -g` would hold the Telegram
-#     channel offline for the 20-40s it takes, on every boot.
+#     channel offline for the 20-40s it takes, on every boot. And only once
+#     the main session is up (claude_daily_check_start, DAILYRACE1024): the
+#     install swaps the very binary the session launches from.
 # Failures are logged, never fatal: a stale claude still works, and a missing
 # one is retried by the next KeepAlive restart 30 seconds later.
 CLAUDE_UPDATE_STAMP="$INSTALL_DIR/store/.claude-update-stamp"
@@ -1070,11 +1072,8 @@ claude_install() {
 # one machine, the same second-install vector that broke the install four
 # times in one day in July.
 #
-# Auto-updating the native install from here is ALSO off, on purpose:
-# `claude update` on a native install can misdetect itself as npm-global and
-# reinstall the npm package, re-creating the very second install this block
-# prevents. Upgrading a native build is a deliberate step (`claude install
-# stable`), not a side effect of a boot.
+# The native install is updated by `claude update`, never by npm, and only
+# behind the guard in claude_native_update below (NATIVEAUTOUPD1642).
 CLAUDE_NATIVE_ROOT="$HOME/.local/share/claude/versions"
 claude_realpath() {
   python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null \
@@ -1198,17 +1197,175 @@ claude_native_behind_npm_note() {
   fi
 }
 
+# DAILYRACE1024: the daily update is decided here but STARTED only once the
+# main session is up (claude_daily_check_start, after START_TS below). Started
+# here, in the background, it raced the launch a few lines down: `npm install
+# -g` replaces bin/claude.exe in place, and a launch that lands in that window
+# dies at once -- before remain-on-exit is set, so the whole tmux session goes
+# with it. Measured on a live install, three of five daily checks: install OK
+# 3 s after START, then "rapid-exit after 0s reason=session-gone", exit 1, the
+# OnFailure crash alert, and a systemd restart 10 s later (2026-10-14 20:09,
+# 2026-10-16 07:37, 2026-10-21 04:37). The two checks that did not crash took
+# 73-75 s (a new version to download): the swap came after the session was up,
+# and replacing the file under a running claude is harmless. So the update now
+# always runs under a running session, never under a launch; a new version
+# takes effect on the next restart, as before.
+DAILY_CLAUDE_CHECK=0
+claude_daily_check_start() {
+  case "$DAILY_CLAUDE_CHECK" in
+    1) DAILY_CLAUDE_CHECK=0; claude_install "daily check" & ;;
+    native) DAILY_CLAUDE_CHECK=0; claude_native_update "daily check" & ;;
+  esac
+}
+
+# NATIVEAUTOUPD1642 (#1642): a native host is updated once a day with
+# `claude update`, behind a guard. Until this, a native host never updated at
+# all (the reporter's sat on 2.1.284 from late September).
+#
+# The earlier worry was that `claude update` on a native install misdetects
+# itself as npm-global and installs a second, npm copy. Measured 2026-10-29 on
+# an isolated native 2.1.169 (macOS arm64, npm on the PATH, with and without
+# DISABLE_AUTOUPDATER=1): it moved ~/.local/bin/claude to versions/2.1.312,
+# kept the old version dir, created no npm copy, and its only npm call was a
+# read-only `npm --global config get prefix`; a second run said "up to date",
+# rc 0. The reporter measured the same on Ubuntu (2.1.284 -> 2.1.296). The
+# guard keeps that a checked fact on every run rather than an assumption:
+#   - the launcher still points into the versions dir and its build runs
+#     `--version`;
+#   - no npm-global claude appeared that was not there before;
+#   - `claude` on the PATH is still the launcher.
+# Any miss puts the launcher back on the build it pointed at before and is
+# logged as FAILED in channels-failures.log. The swap is a symlink re-point,
+# not a file replaced in place, and it runs after the launch like the npm path
+# (DAILYRACE1024), so the new build takes effect on the next restart.
+#
+# It has its own stamp on purpose: $CLAUDE_UPDATE_STAMP means "npm installed
+# after this build" to claude_host_is_native_now and
+# claude_native_behind_npm_note, and a native update writing it would read as
+# a host that went back to npm.
+#
+# `claude update` and `--version` run with an empty CLAUDE_CONFIG_DIR and
+# TELEGRAM_STATE_DIR: a child claude that loads the channel plugin takes the
+# bot poller from the running session (docs/mcp-list-channel-plugin.md). The
+# update itself works from $HOME, not the config dir (measured above).
+#
+# On by default: the owner's decision (#1642, 2026-10-30, option A); it is made HERE and
+# nowhere else. CLAUDE_NATIVE_AUTOUPDATE=1 / =0 in .env overrides it per host.
+CLAUDE_NATIVE_AUTOUPDATE_DEFAULT=1
+CLAUDE_NATIVE_UPDATE_STAMP="$INSTALL_DIR/store/.claude-native-update-stamp"
+claude_native_autoupdate_on() {
+  local v=""
+  [ -f "$INSTALL_DIR/.env" ] && v="$(grep -E '^CLAUDE_NATIVE_AUTOUPDATE=' "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)"
+  case "$v" in
+    1|0) ;;
+    *) v="$CLAUDE_NATIVE_AUTOUPDATE_DEFAULT" ;;
+  esac
+  [ "$v" = "1" ]
+}
+claude_under_native_root() {  # claude_under_native_root <resolved path>
+  local root
+  root="$(claude_realpath "$CLAUDE_NATIVE_ROOT")"
+  [ -n "$1" ] && [ -n "$root" ] || return 1
+  case "$1" in
+    "$root"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+claude_npm_copy_state() {
+  local npm_root
+  command -v npm >/dev/null 2>&1 || { echo "no-npm"; return 0; }
+  npm_root="$(npm root -g 2>/dev/null)"
+  if [ -n "$npm_root" ] && [ -d "$npm_root/@anthropic-ai/claude-code" ]; then echo "present"; else echo "absent"; fi
+}
+# claude_native_runs <path>: the build is there and answers --version, in the
+# same plugin-free environment as the update.
+claude_native_runs() {
+  local iso="$INSTALL_DIR/store/.claude-native-update-env"
+  [ -n "$1" ] && [ -x "$1" ] || return 1
+  CLAUDE_CONFIG_DIR="$iso/config" TELEGRAM_STATE_DIR="$iso/telegram" "$1" --version </dev/null >/dev/null 2>&1
+}
+claude_native_update() {
+  local why="$1" launcher="$HOME/.local/bin/claude" iso="$INSTALL_DIR/store/.claude-native-update-env"
+  local l0 l1 t1 n0 n1 out rc reason="" tmo="" target how v
+  l0="$(readlink "$launcher" 2>/dev/null)"
+  n0="$(claude_npm_copy_state)"
+  mkdir -p "$iso/config" "$iso/telegram" 2>/dev/null
+  # One attempt a day, success or not: a failing update is retried tomorrow,
+  # not on every restart.
+  : > "$CLAUDE_NATIVE_UPDATE_STAMP" 2>/dev/null
+  command -v timeout >/dev/null 2>&1 && tmo="timeout 900"
+  echo "$(date '+%F %T') claude update START (native, $why): ${l0##*/}" >&2
+  out="$(CLAUDE_CONFIG_DIR="$iso/config" TELEGRAM_STATE_DIR="$iso/telegram" $tmo "$launcher" update </dev/null 2>&1)"
+  rc=$?
+  l1="$(readlink "$launcher" 2>/dev/null)"
+  t1="$(claude_realpath "$launcher")"
+  n1="$(claude_npm_copy_state)"
+  if [ "$rc" != "0" ]; then
+    reason="claude update exited $rc: $(printf '%s' "$out" | tail -1)"
+  elif ! claude_under_native_root "$t1"; then
+    reason="the launcher no longer points into $CLAUDE_NATIVE_ROOT (${t1:-<nothing>})"
+  elif ! claude_native_runs "$t1"; then
+    reason="the new build does not run --version ($t1)"
+  elif [ "$n1" != "$n0" ]; then
+    reason="an npm-global claude appeared (npm copy: $n0 -> $n1)"
+  elif [ "$(command -v claude 2>/dev/null)" != "$launcher" ]; then
+    reason="claude on the PATH is no longer $launcher ($(command -v claude 2>/dev/null))"
+  fi
+  if [ -z "$reason" ]; then
+    echo "$(date '+%F %T') claude update OK (native, $why): ${l0##*/} -> ${l1##*/}" >&2
+    return 0
+  fi
+  if [ -n "$l0" ] && [ "$l1" != "$l0" ]; then
+    # Back to the previous build only if it is still there and runs: an update
+    # that pruned it would otherwise leave a dangling launcher, and the next
+    # start's relink would pick the newest dir -- the broken one (review #2339).
+    # Failing that, the newest build that runs; failing that, say so and leave
+    # the launcher alone rather than claim a restore.
+    target=""
+    if claude_native_runs "$l0"; then
+      target="$l0"; how="launcher restored to ${l0##*/}"
+    else
+      for v in $(ls -1 "$CLAUDE_NATIVE_ROOT" 2>/dev/null | sort -V -r); do
+        if claude_native_runs "$CLAUDE_NATIVE_ROOT/$v"; then target="$CLAUDE_NATIVE_ROOT/$v"; break; fi
+      done
+      if [ -n "$target" ]; then
+        how="the previous build ${l0##*/} is gone or does not run; launcher set to the newest build that runs, ${target##*/}"
+      else
+        how="the previous build ${l0##*/} is gone or does not run, and NO native build runs; launcher left on ${l1##*/}, claude will not start until a working build is installed (claude install stable)"
+      fi
+    fi
+    if [ -n "$target" ] && [ "$target" != "$l1" ]; then
+      command -v chflags >/dev/null 2>&1 && chflags -h nouchg "$launcher" 2>/dev/null
+      ln -sfn "$target" "$launcher" 2>/dev/null || how="moving the launcher to $target FAILED"
+    fi
+    reason="$reason; $how"
+  fi
+  if [ "$n1" = "present" ] && [ "$n0" != "present" ]; then
+    reason="$reason; the npm copy is still installed at $(npm root -g 2>/dev/null)/@anthropic-ai/claude-code (npm uninstall -g @anthropic-ai/claude-code removes it)"
+  fi
+  echo "$(date '+%F %T') claude update FAILED (native, $why): $reason" >&2
+  { echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: claude update FAILED (native, $why): $reason" >> "$INSTALL_DIR/store/channels-failures.log"; } 2>/dev/null
+  return 1
+}
+
 if ! command -v claude >/dev/null 2>&1; then
   if ! claude_relink_native; then
     claude_install "binary missing -- self-heal"
   fi
 elif claude_is_native; then
-  echo "$(date '+%F %T') claude update SKIPPED: native install, npm path disabled" >&2
   claude_native_behind_npm_note
+  if [ "$AVX_LESS" = "0" ] && claude_native_autoupdate_on \
+     && [ -z "$(find "$CLAUDE_NATIVE_UPDATE_STAMP" -mtime -1 2>/dev/null)" ]; then
+    # Due, not started: see DAILYRACE1024 above.
+    DAILY_CLAUDE_CHECK=native
+  elif ! claude_native_autoupdate_on; then
+    echo "$(date '+%F %T') claude update SKIPPED: native install, auto-update off (CLAUDE_NATIVE_AUTOUPDATE)" >&2
+  fi
 elif [ "$AVX_LESS" = "0" ] && [ -z "$(find "$CLAUDE_UPDATE_STAMP" -mtime -1 2>/dev/null)" ]; then
   # AVX-less hosts are excluded on purpose: their claude is pinned, and
   # "keep it current" is exactly what breaks them.
-  claude_install "daily check" &
+  # Due, not started: see DAILYRACE1024 above.
+  DAILY_CLAUDE_CHECK=1
 fi
 
 CLAUDE="$(command -v claude)"
@@ -1378,25 +1535,21 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although a fleet setup-token exists (store/.claude-oauth-token) -- MAIN_AGENT_ISOLATED_CONFIG is unset, so the main bot authenticates from the rotating shared credential and can 401 into a silent channel." >> "$INSTALL_DIR/store/channels-failures.log"
     if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
       _guard_port="$(grep -E '^WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
-      # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card b267df80): 0600 temp
-      # header file instead of a curl argv (/proc/<pid>/cmdline is world-readable).
-      _hdr_file="$(mktemp)"; chmod 600 "$_hdr_file"
-      printf 'Authorization: Bearer %s\n' "$(cat "$INSTALL_DIR/store/.dashboard-token")" > "$_hdr_file"
-      curl -s --max-time 5 -X POST "http://localhost:${_guard_port:-3420}/api/messages" \
+      # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card b267df80): stdin
+      # header instead of a curl argv (/proc/<pid>/cmdline is world-readable) --
+      # and instead of a 0600 tempfile (card 0aba66b8, CYBERED NO-GO 8c291307:
+      # a mktemp'd header file with no matching trap survives SIGTERM mid-run).
+      _guard_http="$(printf 'Authorization: Bearer %s\n' "$(cat "$INSTALL_DIR/store/.dashboard-token")" \
+        | curl -s --max-time 5 -X POST "http://localhost:${_guard_port:-3420}/api/messages" \
         -H "Content-Type: application/json" \
-        -H @"$_hdr_file" \
+        -H @- \
         -d "{\"from\":\"$(_guard_sender)\",\"to\":\"${MAIN_AGENT_ID:-marveen}\",\"content\":\"[GUARD] A fo agens a KOZOS ~/.claude alol indult, pedig van flotta setup-token (store/.claude-oauth-token). A MAIN_AGENT_ISOLATED_CONFIG nincs beallitva, ezert az auth a rotalodo megosztott credentialbol megy: ez lejarhat, 401-be all a TUI, es a csatorna NEMAN elerhetetlen lesz. Teendo: MAIN_AGENT_ISOLATED_CONFIG=1 beallitasa, majd channels session restart.\"}" \
-        -o /dev/null -w '%{http_code}' 2>>"$INSTALL_DIR/store/channels-failures.log" > "$INSTALL_DIR/store/.channels-guard-http.$$" || true
-      # Honest delivery (NOTIFYVAKSWEEP826 zaro kor): a fenti WARN csak a helyi
-      # logban el -- ha a koordinatornak szolo POST elbukik, az is a logba
-      # kerul, kulonben a riasztas-vesztes lathatatlan.
-      _guard_http="$(cat "$INSTALL_DIR/store/.channels-guard-http.$$" 2>/dev/null || echo 000)"
-      rm -f "$INSTALL_DIR/store/.channels-guard-http.$$"
+        -o /dev/null -w '%{http_code}' 2>>"$INSTALL_DIR/store/channels-failures.log")" || _guard_http=000
       case "$_guard_http" in
         2*) : ;;
         *) echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN guard alert POST failed (HTTP ${_guard_http:-000}) -- a fenti WARN nem erte el a koordinatort" >> "$INSTALL_DIR/store/channels-failures.log" ;;
       esac
-      rm -f "$_hdr_file"; unset _guard_port _guard_http _hdr_file
+      unset _guard_port _guard_http
     fi
   fi
   # Trigger 2 (below): an install that HAS run isolated before. Its
@@ -1408,23 +1561,19 @@ if [ -n "$_node_bin" ] && [ -f "$INSTALL_DIR/dist/web/agent-process.js" ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although isolated dir $INSTALL_DIR/.channels-config exists -- MAIN_AGENT_ISOLATED_CONFIG resolution came back empty (overrides/.env key lost?). Auth rides the rotating shared session and can 401." >> "$INSTALL_DIR/store/channels-failures.log"
     if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
       _guard_port="$(grep -E '^WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
-      _hdr_file="$(mktemp)"; chmod 600 "$_hdr_file"
-      printf 'Authorization: Bearer %s\n' "$(cat "$INSTALL_DIR/store/.dashboard-token")" > "$_hdr_file"
-      curl -s --max-time 5 -X POST "http://localhost:${_guard_port:-3420}/api/messages" \
+      # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card b267df80): stdin
+      # header instead of a curl argv/tempfile -- see the matching comment above.
+      _guard_http="$(printf 'Authorization: Bearer %s\n' "$(cat "$INSTALL_DIR/store/.dashboard-token")" \
+        | curl -s --max-time 5 -X POST "http://localhost:${_guard_port:-3420}/api/messages" \
         -H "Content-Type: application/json" \
-        -H @"$_hdr_file" \
+        -H @- \
         -d "{\"from\":\"$(_guard_sender)\",\"to\":\"${MAIN_AGENT_ID:-marveen}\",\"content\":\"[GUARD] A channels session most a KOZOS ~/.claude alol indult, pedig letezik izolalt config dir (.channels-config). A MAIN_AGENT_ISOLATED_CONFIG beallitas valoszinuleg elveszett (store/config-overrides.json torlodott es nincs .env kulcs). Az auth a rotalodo shared sessionbol megy, 401-veszely. Teendo: MAIN_AGENT_ISOLATED_CONFIG=1 visszaallitasa, majd channels session restart.\"}" \
-        -o /dev/null -w '%{http_code}' 2>>"$INSTALL_DIR/store/channels-failures.log" > "$INSTALL_DIR/store/.channels-guard-http.$$" || true
-      # Honest delivery (NOTIFYVAKSWEEP826 zaro kor): a fenti WARN csak a helyi
-      # logban el -- ha a koordinatornak szolo POST elbukik, az is a logba
-      # kerul, kulonben a riasztas-vesztes lathatatlan.
-      _guard_http="$(cat "$INSTALL_DIR/store/.channels-guard-http.$$" 2>/dev/null || echo 000)"
-      rm -f "$INSTALL_DIR/store/.channels-guard-http.$$"
+        -o /dev/null -w '%{http_code}' 2>>"$INSTALL_DIR/store/channels-failures.log")" || _guard_http=000
       case "$_guard_http" in
         2*) : ;;
         *) echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN guard alert POST failed (HTTP ${_guard_http:-000}) -- a fenti WARN nem erte el a koordinatort" >> "$INSTALL_DIR/store/channels-failures.log" ;;
       esac
-      rm -f "$_hdr_file"; unset _guard_port _guard_http _hdr_file
+      unset _guard_port _guard_http
     fi
   fi
   unset _cfg_raw _cfg_line _cfg_mode _cfg_dir
@@ -1786,6 +1935,21 @@ if [ "$CHANNEL_PROVIDER" = "telegram" ]; then
     python3 "$INSTALL_DIR/scripts/patch-telegram-plugin.py" --state "$INSTALL_DIR/store/telegram-plugin-patch.json" 2>> "$INSTALL_DIR/store/channels-failures.log" || true
   fi
 fi
+
+# Discord answer buttons (DCBTN1023): the plugin's reply tool gets an optional
+# `buttons` list. Same rules as the Telegram patch above: before the plugin is
+# spawned, only the cache this session launches from, idempotent, a missing
+# anchor leaves the file unchanged with one loud line, never fails the start.
+# Also when Discord is only co-listened (CHANNEL_PLUGINS_EXTRA).
+case " $CHANNEL_PROVIDER $CHANNEL_PLUGINS_EXTRA " in
+  *" discord "*|*" discord@"*)
+    if [ -n "$CFG_ENV" ]; then
+      CLAUDE_CONFIG_DIR="$_cfg_dir" python3 "$INSTALL_DIR/scripts/patch-discord-plugin.py" --state "$INSTALL_DIR/store/discord-plugin-patch.json" 2>> "$INSTALL_DIR/store/channels-failures.log" || true
+    else
+      python3 "$INSTALL_DIR/scripts/patch-discord-plugin.py" --state "$INSTALL_DIR/store/discord-plugin-patch.json" 2>> "$INSTALL_DIR/store/channels-failures.log" || true
+    fi
+    ;;
+esac
 
 # Hybrid channel-coordinator model: the native plugin stays the PRIMARY inbound
 # path (it always polls getUpdates here -- never outbound-only). The standalone
@@ -2177,6 +2341,14 @@ fi
 # failure and exit non-zero so the service manager's own back-off kicks in
 # instead of tight-looping and burning API tokens.
 START_TS=$(date +%s)
+
+# DAILYRACE1024: the session is launched and past its dialogs; only now may the
+# daily update swap the binary under it. A session that is already gone does
+# not get it: this start exits as a rapid failure, and the next start, under a
+# session that came up, runs the check instead.
+if $TMUX has-session -t "=$SESSION:" 2>/dev/null; then
+  claude_daily_check_start
+fi
 
 # Plugin liveness watchdog (main channels session only) -- a last-resort
 # backstop UNDER the dashboard channel-monitor, not a replacement. The monitor

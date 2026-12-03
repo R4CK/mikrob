@@ -46,6 +46,28 @@ vi.mock('../web/kanban-landed-guard.js', () => ({
 }))
 vi.mock('../web/kanban-gate-completeness-guard.js', () => ({
   GATE_AGENT_NAMES: new Set(['qa', 'qa2', 'cybersec', 'cybersec2', 'cybered']),
+  // Stand-in for the real anchoredGateVerdict (kanban-gate-completeness-guard.ts), kept aligned
+  // with its actual regex (CYBERSEC NO-GO 40795, L-3): the WHITEHAT/REDHAT aliases and the
+  // (?![-\w]) outcome boundary -- not a bare \b -- so "GO-WITH-CONDITIONS" is correctly NOT "GO"
+  // here either. See the unmocked L-3 test below for a control against the real implementation.
+  anchoredGateVerdict: (content: string) => {
+    const body = content.replace(/^(?:[ \t]*Gate-SHA\s*:[^\n]*\n|[ \t]*\n)*/i, '')
+    const m =
+      /^\s*(?:REVIEW[ \t]*(?::[ \t]*)?)?(QA|CYBERSEC|WHITEHAT|CYBERED|REDHAT)(\d*)(?:[ \t]*(?:GATE|VERDICT))?[ \t]*(?::[ \t]*)?(PASS|FAIL|GO|NO-GO|SKIP)(?![-\w])/i.exec(
+        body,
+      )
+    if (!m) return null
+    const AGENT_MAP: Record<string, string> = {
+      QA: 'qa',
+      CYBERSEC: 'cybersec',
+      WHITEHAT: 'cybersec',
+      CYBERED: 'cybered',
+      REDHAT: 'cybered',
+    }
+    const base = AGENT_MAP[m[1]!.toUpperCase()]!
+    const agent = m[2] === '2' ? `${base}2` : base
+    return { agent, outcome: m[3]!.toUpperCase() }
+  },
 }))
 vi.mock('../logger.js', () => ({
   logger: { warn: () => {}, info: () => {} },
@@ -303,6 +325,193 @@ describe('cardLandingsGuardVerdict', () => {
       const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
       expect(v.blocked).toBe(false)
       expect(addedComments).toHaveLength(0)
+    })
+  })
+
+  // Card 2f9eb805 (fix for 7 measured false warns found classifying F8/4465c76c's 7-day log):
+  // latestGatedSha used to require the builder's hand-off comment to literally START with the
+  // word "review" (rule 4c) -- a builder who skips that literal first line (a SEPARATE violation
+  // review-presence-guard already flags) made this guard see no evidence at all, or -- on a
+  // multi-round card -- stale-pin to an OLDER compliant round instead of the real latest one, even
+  // though the latest round landed correctly and a real gate had GO'd/PASSed that exact sha.
+  describe('card 2f9eb805: gate-confirmed non-REVIEW hand-off', () => {
+    const NEW_SHA = 'f999c26bd27a97c6a6be34cbf92d17f2f0dcde82'
+
+    it('a non-REVIEW hand-off whose sha a real QA PASS confirms IS accepted (measured: 54765aa6/2ba5fa66/a1c38d36/de0bd561/d037b970)', () => {
+      comments = [
+        { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nsome notes, no literal REVIEW first line` },
+        { author: 'qa', content: `QA PASS\nGate-SHA: ${NEW_SHA}` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0) // silent pass -- the landing row matches the confirmed sha
+    })
+
+    it('a non-REVIEW hand-off with NO gate confirmation stays unrecognized (negative control -- do not widen too far)', () => {
+      comments = [{ author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line, and nobody gated this` }]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(1) // still warns -- "no gated sha" (ungated-but-has-a-row class, F2)
+      expect(addedComments[0].content).toContain('Nincs olyan REVIEW-szerű')
+    })
+
+    it('STALE-PIN regression (measured: 1124f53f/9309c0f8): a later, non-REVIEW, GATE-CONFIRMED round beats an earlier compliant REVIEW round', () => {
+      const OLD_SHA = 'aaa1111111111111111111111111111111111aa'
+      comments = [
+        // round 1: compliant REVIEW, gated, but NOT what actually landed in the end
+        { author: 'backend3', content: `REVIEW\nGate-SHA: ${OLD_SHA}` },
+        { author: 'cybersec', content: `CYBERSEC GO\nGate-SHA: ${OLD_SHA}` },
+        // round 2 (later): real landing, but the hand-off comment skips the literal "REVIEW" line
+        { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nfix for round 1's residual` },
+        { author: 'qa', content: `QA PASS\nGate-SHA: ${NEW_SHA}` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0) // must resolve to round 2 (NEW_SHA), not stale-pin to round 1
+    })
+
+    it('a GATE verdict alone, with no non-gate comment EVER naming that sha, can never supply a gated sha by itself', () => {
+      comments = [{ author: 'cybersec', content: `CYBERSEC GO\nGate-SHA: ${NEW_SHA}` }]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+      process.env.LANDING_GUARD = 'enforce'
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+      // no non-gate candidate exists at all -> gated is null -> F2's "ungated card" block fires
+      expect(v.blocked).toBe(true)
+    })
+
+    // QA FAIL 40792 on this card's own round-1 fix: gateConfirmedSha used .some() over ALL gate
+    // comments for the sha, so a retracted PASS (the gate correcting itself with a later FAIL on
+    // the SAME sha, no new commit) still counted as confirmation forever.
+    it('QA FAIL 40792: a gate retracting its own PASS with a later FAIL on the SAME sha must NOT keep confirming it', () => {
+      comments = [
+        { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+        { author: 'qa', content: `QA PASS\nGate-SHA: ${NEW_SHA}` },
+        { author: 'qa', content: `QA FAIL\nGate-SHA: ${NEW_SHA}\n(retracting my own PASS, found a bug)` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+      process.env.LANDING_GUARD = 'enforce'
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+      // the retraction means this sha is no longer gate-confirmed -> gated resolves to null ->
+      // F2's "ungated card" block fires, same as if no gate had ever confirmed it.
+      expect(v.blocked).toBe(true)
+    })
+
+    it('a later GO from a DIFFERENT gate after a FAIL on the same sha still confirms (latest overall wins, not latest-per-gate)', () => {
+      comments = [
+        { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+        { author: 'qa', content: `QA FAIL\nGate-SHA: ${NEW_SHA}` },
+        { author: 'cybersec', content: `CYBERSEC GO\nGate-SHA: ${NEW_SHA}` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+
+    // CYBERSEC NO-GO 40795 (round 2's own regression): the "latest verdict wins" loop treated a
+    // gate SKIP (carrying a Gate-SHA line) as a verdict, so a SKIP posted after a real PASS/GO on
+    // the SAME sha un-confirmed it -- re-opening this card's own false-warn class on a real landed
+    // card. Round 3: SKIP is not a verdict, it is skipped exactly like a non-match.
+    describe('round 3 (CYBERSEC NO-GO 40795): SKIP is not a verdict', () => {
+      it('a gate SKIP after its OWN PASS on the same sha must NOT un-confirm it', () => {
+        comments = [
+          { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+          { author: 'qa', content: `QA PASS\nGate-SHA: ${NEW_SHA}` },
+          { author: 'qa', content: `QA SKIP (already gated, nothing new)\nGate-SHA: ${NEW_SHA}` },
+        ]
+        landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+        const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+        expect(v.blocked).toBe(false)
+        expect(addedComments).toHaveLength(0)
+      })
+
+      it('a SKIP after a DIFFERENT gate\'s GO on the same sha must NOT un-confirm it', () => {
+        comments = [
+          { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+          { author: 'cybersec', content: `CYBERSEC GO\nGate-SHA: ${NEW_SHA}` },
+          { author: 'qa', content: `QA SKIP (already gated)\nGate-SHA: ${NEW_SHA}` },
+        ]
+        landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+        const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+        expect(v.blocked).toBe(false)
+        expect(addedComments).toHaveLength(0)
+      })
+
+      it('cbeeba61 real-board replay: hand-off X, GO X, then a later SKIP quoting the SAME Gate-SHA line -- still pins X', () => {
+        comments = [
+          { author: 'backend2', content: `Gate-SHA: ${NEW_SHA}\nlint-only delta, no literal REVIEW first line` },
+          { author: 'cybersec2', content: `CYBERSEC GO\nGate-SHA: ${NEW_SHA}` },
+          { author: 'cybersec', content: `CYBERSEC SKIP (already gated by cybersec2)\nGate-SHA: ${NEW_SHA}` },
+        ]
+        landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+        const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+        expect(v.blocked).toBe(false)
+        expect(addedComments).toHaveLength(0)
+      })
+    })
+
+    // CYBERSEC NO-GO 40795, L-1 (pin gap): round 2 was already correct on these four shapes but had
+    // no test pinning them -- each must go red under its named one-line mutant.
+    describe('L-1 pins (behaviour already correct, now pinned)', () => {
+      it('H2: a gate PASS/GO on a DIFFERENT sha does not confirm this one (per-sha, not blanket)', () => {
+        comments = [
+          { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+          { author: 'qa', content: `QA PASS\nGate-SHA: deadbeef00000000deadbeef00000000deadbeef` },
+        ]
+        landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+        process.env.LANDING_GUARD = 'enforce'
+        const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+        expect(v.blocked).toBe(true) // the different-sha PASS must not confirm NEW_SHA -> ungated -> F2
+      })
+
+      it('H3: a non-gate-authored "QA PASS"-shaped comment does not confirm (author check intact)', () => {
+        comments = [
+          { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+          { author: 'mallory', content: `QA PASS\nGate-SHA: ${NEW_SHA}` },
+        ]
+        landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+        process.env.LANDING_GUARD = 'enforce'
+        const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+        expect(v.blocked).toBe(true)
+      })
+
+      it('H5: a SKIP with no prior real PASS/GO on the sha does not confirm it on its own', () => {
+        comments = [
+          { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+          { author: 'qa', content: `QA SKIP\nGate-SHA: ${NEW_SHA}` },
+        ]
+        landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+        process.env.LANDING_GUARD = 'enforce'
+        const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+        expect(v.blocked).toBe(true)
+      })
+
+      it('H7: a non-verdict gate note (no PASS/FAIL/GO/NO-GO/SKIP keyword) does not reset an earlier confirmation', () => {
+        comments = [
+          { author: 'backend3', content: `Gate-SHA: ${NEW_SHA}\nno literal REVIEW first line` },
+          { author: 'qa', content: `QA PASS\nGate-SHA: ${NEW_SHA}` },
+          { author: 'qa', content: `INFO: re-ran the suite for my own audit trail, no change\nGate-SHA: ${NEW_SHA}` },
+        ]
+        landings = [{ card_id: 'c1', work_sha: NEW_SHA, merge_sha: '' }]
+        const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend3')
+        expect(v.blocked).toBe(false)
+        expect(addedComments).toHaveLength(0)
+      })
+    })
+
+    // CYBERSEC NO-GO 40795, L-3: the test file's stand-in anchoredGateVerdict is now aligned with
+    // production (alias map + (?![-\w]) boundary), but a mock drifting back out of sync would not
+    // be caught by any test above. This control imports the REAL implementation directly.
+    it('L-3: the REAL anchoredGateVerdict (unmocked) accepts the WHITEHAT/REDHAT aliases and rejects "GO-WITH-CONDITIONS"', async () => {
+      const real = await vi.importActual<typeof import('../web/kanban-gate-completeness-guard.js')>(
+        '../web/kanban-gate-completeness-guard.js',
+      )
+      expect(real.anchoredGateVerdict('WHITEHAT GO\nGate-SHA: x')).toEqual({ agent: 'cybersec', outcome: 'GO' })
+      expect(real.anchoredGateVerdict('REDHAT NO-GO\nGate-SHA: x')).toEqual({ agent: 'cybered', outcome: 'NO-GO' })
+      expect(real.anchoredGateVerdict('CYBERSEC GO-WITH-CONDITIONS\nGate-SHA: x')).toBe(null)
     })
   })
 })

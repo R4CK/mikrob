@@ -166,6 +166,8 @@ reports/
 # '*/**/.claude/' keeps nested .claude dirs ignored like before.
 .claude/*
 !.claude/settings.json
+# HOOKDRIFT926: the hook sidecar travels with the settings it describes.
+!.claude/hooks.metadata.json
 */**/.claude/
 .config/
 
@@ -338,3 +340,6 @@ supabase/.temp
 # ~/.claude/skill-archive -- a separate, remote-less local git repo (store/skill-archive-sync.sh /
 # store/skill-archive-restore.sh). store/skill-archive/ is therefore just an ordinary path under
 # the blanket `store/*` ignore above; no exception needed or wanted here.
+
+# Install-local hook scripts named by store/extra-hooks.json (docs/config-reference.md)
+local-hooks/

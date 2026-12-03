@@ -35,13 +35,14 @@ import {
   getKanbanCheckpoints, tryAddKanbanCheckpoint,
 } from '../../db.js'
 import { isForceActor, forceActors } from '../../kanban-force-actors.js'
-import { fireCardBuildRoute, fireCardWorktree } from '../kanban-route-dispatch.js'
+import { fireCardWorktree } from '../kanban-route-dispatch.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { parseMegoldasTarLines, recordKgUsageFeedback } from '../../kg/usage.js'
 import { openKgDb, kgDbPath } from '../../kg/store.js'
 import { measureAgentIdentityClaim } from '../agent-identity-measure.js'
 import { OWNER_NAME, BOT_NAME, MAIN_AGENT_ID, STORE_DIR, WEB_HOST, WEB_PORT, KANBAN_LABEL_COLORS, KANBAN_LABEL_COLORS_REJECTED, KANBAN_LABEL_COLORS_OVERFLOW, DB_FILENAME, PROJECT_ROOT } from '../../config.js'
 import { listAgentNames, readAgentDisplayName, isKnownAgent } from '../agent-config.js'
+import { nicknameFor } from '../team-nicknames.js'
 import { isAgentRunning } from '../agent-process.js'
 import { readHardStop, isNewDevStartBlocked } from '../../costops/weekly-hard-stop.js'
 import { landedGuardVerdict, GENERATED_COMMENT_AUTHORS } from '../kanban-landed-guard.js'
@@ -248,14 +249,47 @@ const KANBAN_READONLY_FIELDS = new Set<string>([
   // /claim and /release (a PUT must not be a way around the compare-and-set),
   // so they are accepted-and-ignored here, never written.
   'claimed_by', 'claimed_at', 'claim_expires_at',
+  // done_evidence is written only by a move to done (see the /move route);
+  // a whole-card PUT carries it back and must not 400 on it.
+  'done_evidence',
 ])
 
 // Every key POST /api/kanban/:id/move accepts; anything else is a 400, same
 // rule as the PUT above. `force`/`reason` are the newDevStopWouldBlock override
 // (same shape as the PUT's), not generic card fields -- they belong here, not
 // in KANBAN_WRITABLE_FIELDS. `expected_status` (upstream #1975, adopted 2026-10-24 during
-// Koteg 19) is the compare-and-set guard.
-const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'force', 'reason', 'expected_status'] as const
+// Koteg 19) is the compare-and-set guard. `evidence` (Koteg 27, upstream #2026) is below.
+const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'force', 'reason', 'expected_status', 'evidence'] as const
+
+// Evidence on done (one human, many agents). The owner cannot re-check every
+// card a fleet of agents closes, so the card's own BUILDER may only close a card by saying
+// what it checked: a test run, a PR link, a file read back, a measured number. A move to done
+// by the builder without it lands in testing instead, and the answer says why -- the work is
+// kept, it just waits for a look. A human (browser session, or a token caller naming no agent)
+// closes as before. CYBERED NO-GO 34342, F1: this must NOT catch the fleet's own independent
+// closers (MikroB/mikrob the orchestrator, qa/qa2/cybersec/cybersec2/cybered the gate agents) --
+// rule 4 is "the builder never closes its own work", not "no agent may ever close anything";
+// a DB check (14 days, kanban_card_events to_status=done) found 114 real closes by mikrob and 8
+// by qa that this redirect would have wrongly caught. isBuilderActorCloser below checks the
+// ACTOR is the card's own assignee, not merely that it is SOME known agent.
+export const KANBAN_EVIDENCE_MAX_CHARS = 2000
+
+export function isAgentActor(actor: string | undefined): boolean {
+  if (!actor) return false
+  const a = actor.trim().toLowerCase()
+  if (a === MAIN_AGENT_ID.toLowerCase()) return true
+  return listAgentNames().some((n) => n.toLowerCase() === a)
+}
+
+// The redirect fires only when an agent is closing a card IT WAS ASSIGNED TO -- the builder
+// closing its own work, exactly what rule 4 forbids. An agent closing a DIFFERENT agent's card
+// (the orchestrator dispatching/landing, or a gate agent signing off someone else's work) is the
+// independent review the rule exists to require, not the thing it blocks.
+export function isBuilderActorCloser(actor: string | undefined, assignee: string | null | undefined): boolean {
+  if (!isAgentActor(actor)) return false
+  if (!actor || !assignee) return false
+  return actor.trim().toLowerCase() === assignee.trim().toLowerCase()
+}
 
 // A headless agent cannot "drag" a card to done, so the dispatch hands it the
 // exact curl commands to (1) post a short, human-readable result summary as a
@@ -291,6 +325,7 @@ export function kanbanMoveInstructions(id: string, target: string): string {
   const moveUrl = `${base}/api/kanban/${id}/move`
   const commentUrl = `${base}/api/kanban/${id}/comments`
   const cardUrl = `${base}/api/kanban/${id}`
+  const claimUrl = `${base}/api/kanban/${id}/claim`
   // Escalation target when blocked: sub-agents hand back to the main agent
   // (their delegator), who triages and only escalates to the operator when
   // the block genuinely needs a human decision. Only the main agent itself
@@ -357,6 +392,21 @@ export function kanbanMoveInstructions(id: string, target: string): string {
     // legyen éles restart). A záró-státusz-példa törölve, a maradék (nem-gate) példa megtartva.
     'A "description:" sort is OLVASD EL, ne csak a státuszt: ha benne kártya-specifikus kikötés áll (pl. "nincs éles restart"), az felülírja ennek a sablonnak a NEM-gate-releváns alapértelmezéseit -- a záró-státuszt (2. lépés: mindig "waiting") a kártya leírása SOHA nem írhatja felül.',
     '',
+    // The status probe above answers "is the work already done?", not "is
+    // someone else doing it right now?": two agents can both read in_progress
+    // and both start. The claim is the atomic lock that settles it, so where the
+    // lock is on the dispatch hands it over as a runnable step. With the lock
+    // off /claim answers 404 claim_lock_disabled, so the step is left out and
+    // the text never tells an agent to call a route that cannot work.
+    ...(isKanbanClaimLockEnabled() ? [
+      'FOGLALD LE a kártyát, MIELŐTT dolgozni kezdesz (két ügynök ne dolgozzon ugyanazon):',
+      `  curl -s -w '\\nHTTP %{http_code}\\n' -X POST ${claimUrl} \\`,
+      `    ${auth} \\`,
+      `    -H 'Content-Type: application/json' \\`,
+      `    -d '{"agent":"${target}"}'`,
+      'Csak HTTP 200 után kezdj bele. Ha a válasz 409 (más foglalja, a válasz megmondja, ki és meddig), NE dolgozz rajta párhuzamosan, jelezd a delegálódnak. A foglalás alapból 2 óráig él; hosszabb munkánál ugyanezzel a hívással újítsd meg. Automatikusan elengedi a done, a waiting vagy a testing státusz, az archiválás, és az is, ha a kártyát másra osztod át (lent, elakadásnál): így az átvevő le tudja foglalni.',
+      '',
+    ] : []),
     'A kártyát in_progress-re húzták. Amikor VÉGEZTÉL, két lépés (mindkettő a kártyára kerül, a web UI-ban látszik):',
     '',
     '1) Írj egy "REVIEW" kezdetű rövid eredmény-összefoglalót kommentként (1-2 mondat: mi lett a vége):',
@@ -382,6 +432,18 @@ export function kanbanMoveInstructions(id: string, target: string): string {
     // found and removed exactly this sentence as a gate-bypass injection lever (a card
     // description could talk an agent into skipping the always-waiting rule). That
     // removal stands; `done` never appears as a self-set target in this template.
+    //
+    // Koteg 27 (upstream #2026, "evidence on done"): NOT adopted here either, same reason
+    // -- this template is the opposite governance model. Upstream lets an agent self-close
+    // straight to done by attaching its own evidence string; this fleet's rule 4
+    // (CLAUDE.md, Peti 2026-07-05) is that the author NEVER verifies/closes their own work,
+    // full stop -- every card goes to waiting and an INDEPENDENT gate (QA/Cybersec/Cybered)
+    // closes it. A self-attested "evidence" field is exactly the kind of self-certification
+    // this fleet already rejected once this batch (see email-send-gate.mjs's recipient-ledger
+    // note and the deleted approvals-consume-category.test.ts) -- same shape, same answer.
+    // The `evidence` field itself stays wired at the API/DB level (harmless, optional,
+    // useful if a HUMAN or a gate wants to attach it when moving a card), just never
+    // suggested here as the path to self-close.
     'Az "expected_status":"in_progress" mező feltételessé teszi a mozgatást: csak akkor lép, ha a kártya MÉG in_progress. Ha a válasz HTTP 409 ("status_conflict", a "current_status" mező mutatja, hol tart most), a kártya közben továbblépett: NE mozgasd újra feltétel nélkül, NE dolgozz rajta tovább, hanem jelezd a delegálódnak.',
     '',
     // The "actor" field is not decoration: it is what tells the board WHO moved
@@ -938,6 +1000,59 @@ export function buildHeartbeatSummaryResponse(
 // 2dd78397: GET is served now (one card, archived ones included).
 const KANBAN_CARD_METHODS = ['GET', 'PUT', 'DELETE'] as const
 
+// Card 12b0f698: the status values the kanban_cards CHECK constraint accepts (db.ts),
+// testing included: a filter narrower than the column would hide those cards.
+export const KANBAN_STATUS_VALUES = ['planned', 'in_progress', 'testing', 'waiting', 'done'] as const
+
+// Card 12b0f698: an `ids=` list longer than this is refused; a caller that needs more
+// cards than that is better served by the list itself.
+const KANBAN_IDS_MAX = 500
+
+// The keys a list element carries, in its own order: the list query's seq, the table's
+// columns (read from the schema, so a new column is selectable the day it is added), the
+// computed last_status_at, and the two arrays the route embeds.
+function kanbanListFieldNames(): string[] {
+  const columns = (getDb().prepare("SELECT name FROM pragma_table_info('kanban_cards')").all() as { name: string }[])
+    .map((row) => row.name)
+  return ['seq', ...columns, 'last_status_at', 'labels', 'blockers', 'blocked', 'blockedBy']
+}
+
+// One comma list from a query parameter (repeats joined): trimmed, empties and repeats
+// dropped. null when the parameter is absent; [] when it is present but says nothing, which
+// the callers refuse rather than read as "no filter".
+function csvParam(params: URLSearchParams, key: string): string[] | null {
+  if (!params.has(key)) return null
+  const values: string[] = []
+  for (const raw of params.getAll(key)) {
+    for (const part of raw.split(',')) {
+      const value = part.trim()
+      if (value && !values.includes(value)) values.push(value)
+    }
+  }
+  return values
+}
+
+// `fields=` for the list and the single-card read: the requested keys, or a 400 body naming
+// the accepted ones. `id` is always kept, so a narrowed row can still be told apart.
+function parseFieldsParam(params: URLSearchParams): { fields: Set<string> | null } | { error: Record<string, unknown> } {
+  const requested = csvParam(params, 'fields')
+  if (requested === null) return { fields: null }
+  const accepted = kanbanListFieldNames()
+  const unknown = requested.filter((field) => !accepted.includes(field))
+  if (!requested.length || unknown.length) {
+    return { error: { error: requested.length ? 'unknown field' : 'empty fields', unknown, accepted, hint: 'az id mindig benne van' } }
+  }
+  return { fields: new Set(requested) }
+}
+
+function pickFields(row: Record<string, unknown>, fields: ReadonlySet<string>): Record<string, unknown> {
+  const picked: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(row)) {
+    if (key === 'id' || fields.has(key)) picked[key] = value
+  }
+  return picked
+}
+
 // 2dd78397: a write that lands on an ARCHIVED card used to answer exactly like one on a live card,
 // so the writer never learned that nobody reads the card any more. The write still happens (a 409
 // would break every existing caller that closes or comments after archiving); the successful
@@ -988,7 +1103,8 @@ export function isKanbanClaimLockEnabled(): boolean {
 //     prevent. Soft: the dashboard's drag carries no actor and must keep working.
 //   - evidence_warning: closed as done without a single non-system comment since
 //     the work started (no done without evidence). Soft for
-//     the same reason; the warning names the fix.
+//     the same reason; the warning names the fix. Skipped when the move itself
+//     carried "evidence": the closer already said what it checked.
 //   - unblocked: the waiting cards this close released back to planned.
 // Best-effort like the dispatch: the move has already happened, so a failure in
 // here is logged and swallowed rather than turned into a 500.
@@ -997,6 +1113,7 @@ export function statusChangeExtras(
   before: Pick<KanbanCard, 'status' | 'claimed_by' | 'claim_expires_at'> | undefined,
   newStatus: unknown,
   actor?: string | null,
+  opts?: { evidenceGiven?: boolean },
 ): Record<string, unknown> {
   const extras: Record<string, unknown> = {}
   if (!before || before.status === newStatus) return extras
@@ -1007,7 +1124,7 @@ export function statusChangeExtras(
       'Ha nem te vagy, NE dolgozz rajta párhuzamosan: egyeztess vele, vagy várd meg, amíg elengedi.'
   }
   if (newStatus === 'done') {
-    try {
+    if (!opts?.evidenceGiven) try {
       const ev = getDoneEvidence(id)
       if (ev && ev.comments === 0) {
         extras.evidence_warning =
@@ -1046,22 +1163,26 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, url } = ctx
 
   if (path === '/api/kanban' && method === 'GET') {
-    // Card 5aaf7209 item 1: an unknown query-parameter used to be ACCEPTED and silently ignored --
-    // measured on the live install, six agents tried three different names (includeArchived/
-    // archived/include_archived) for the same intent, none got feedback. Same reasoning as the
-    // status/assignee fail-closed-on-unknown-VALUE comment below, one level up: unknown NAME.
-    // Card 514a9fb3 M1: `limit` joins the known set -- two live callers
-    // (store/gate-pretriage-card.sh, store/reconstruction-landed-sweep.sh) already
-    // sent `?limit=` before this endpoint's unknown-param 400 existed, and the 400
-    // broke both (one silently, behind `|| true`; one loudly). Grep-checked every
-    // /api/kanban? caller under store/ and scripts/ -- these two plus two `?status=`
-    // callers are the entire live set, nothing else is in play.
-    const KNOWN_KANBAN_QUERY_PARAMS = new Set(['status', 'assignee', 'agent', 'includeArchived', 'limit'])
-    const unknownParams = [...ctx.url.searchParams.keys()].filter((k) => !KNOWN_KANBAN_QUERY_PARAMS.has(k))
-    if (unknownParams.length > 0) {
+    // Card 5aaf7209 item 1 + card 12b0f698 (upstream baeb14a79): an unknown query-parameter used
+    // to be ACCEPTED and silently ignored -- measured on the live install, six agents tried three
+    // different names (includeArchived/archived/include_archived) for the same intent, none got
+    // feedback.
+    // RE-DECIDED (card 1535f7f9, Koteg 28 upstream sync): card 12b0f698's `fields=`/`ids=` are the
+    // better way to narrow a read, but this fork's own regression test (card 514a9fb3, Gate-SHA
+    // 813c22cc) pins `limit=` as still LIVE: store/gate-pretriage-card.sh (?limit=500) and
+    // store/reconstruction-landed-sweep.sh (?limit=600) both call it in production today. Kept,
+    // not dropped -- an upstream deprecation this fork cannot adopt until both scripts move off it.
+    const KNOWN_PARAMS = new Set(['agent', 'assignee', 'includeArchived', 'status', 'ids', 'fields', 'limit'])
+    const unknown = [...ctx.url.searchParams.keys()].filter((k) => !KNOWN_PARAMS.has(k))
+    if (unknown.length) {
       json(res, {
-        error: `Ismeretlen query-parameter: ${unknownParams.join(', ')}`,
-        known: [...KNOWN_KANBAN_QUERY_PARAMS],
+        // Named, not generic (card 5aaf7209 item 1): the operator has to be able to tell WHICH
+        // parameter was rejected without reading past the first field.
+        error: `unknown query parameter: ${unknown.join(', ')}`,
+        unknown,
+        known: [...KNOWN_PARAMS],
+        hint: 'a lapok szurese "agent" (vagy "assignee"), "status", "ids", a mezoke "fields"; '
+            + 'EGY lapot a /api/kanban/<id> utvonal ad, nem a ?id= parameter',
       }, 400)
       return true
     }
@@ -1076,18 +1197,71 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       }, 400)
       return true
     }
-
-    const labelsByCard = getLabelsForAllCards()
-    // Card 38788337: the same one-query-not-N+1 treatment for dependency state. `blocked` is
-    // DERIVED, never stored -- a stored flag would be a second source of truth that goes stale the
-    // moment a predecessor closes, and this board is polled far more often than it is edited.
-    const blockersByCard = getUnmetPredecessorsForAllCards()
-    // card d06a325d/58669bf2: kanban_card_blockers is a second, independent predecessor-edge type
-    // (the /blockers route) -- merged into the same derived `blocked`/`blockedBy` field, deduped
-    // by id, so a card blocked only via that route is not shown as free.
-    const cardBlockersByCard = getUnmetCardBlockersForAllCards()
-    let cards = listKanbanCards(includeArchived).map((card) => {
-      const blockers = [...(blockersByCard.get(card.id) ?? [])]
+    // Card 5aaf7209 item 3: `assignee=` and `agent=` are the SAME filter under two names.
+    // Köteg 12 (upstream 0bea3cd7): isKnownAgent alone only covers CONFIGURED agents --
+    // external contributors get cards too; kanbanAssigneeExists checks the board itself.
+    const agent = ctx.url.searchParams.get('agent') ?? ctx.url.searchParams.get('assignee') ?? undefined
+    if (agent !== undefined) {
+      const wanted = agent.toLowerCase()
+      const isConfigured = [OWNER_NAME, BOT_NAME, ...listAgentNames()].some((n) => n.toLowerCase() === wanted)
+      if (!isConfigured && !kanbanAssigneeExists(agent)) {
+        json(res, {
+          error: `unknown agent: ${agent}`, agent,
+          hint: 'lásd GET /api/kanban/assignees az elfogadott nevekért, vagy egy a táblán már szereplő assignee (kis/nagybetű mindegy)',
+        }, 400)
+        return true
+      }
+    }
+    // Card 12b0f698: status, ids and fields narrow the answer (about 79 whole-board reads, 18.7 MB,
+    // held the dashboard after one night start) -- pushed into SQL via db.ts's listKanbanCards opts.
+    const statuses = csvParam(ctx.url.searchParams, 'status')
+    if (statuses !== null) {
+      const invalid = statuses.filter((s) => !(KANBAN_STATUS_VALUES as readonly string[]).includes(s))
+      if (!statuses.length || invalid.length) {
+        json(res, { error: statuses.length ? 'unknown status' : 'empty status', invalid, accepted: [...KANBAN_STATUS_VALUES] }, 400)
+        return true
+      }
+    }
+    const ids = csvParam(ctx.url.searchParams, 'ids')
+    if (ids !== null && (!ids.length || ids.length > KANBAN_IDS_MAX)) {
+      json(res, {
+        error: ids.length ? `too many ids (${ids.length}, max ${KANBAN_IDS_MAX})` : 'empty ids',
+        hint: 'teljes azonositok vesszovel elvalasztva; a rovid (prefix) alak nem illeszkedik',
+      }, 400)
+      return true
+    }
+    const fieldsParse = parseFieldsParam(ctx.url.searchParams)
+    if ('error' in fieldsParse) {
+      json(res, fieldsParse.error, 400)
+      return true
+    }
+    const { fields } = fieldsParse
+    // card 514a9fb3 M1a: fail-closed the same way the other filters do, never silently ignored.
+    const limitRaw = ctx.url.searchParams.get('limit')
+    let limit: number | null = null
+    if (limitRaw !== null) {
+      limit = Number(limitRaw)
+      if (!Number.isInteger(limit) || limit < 1) {
+        json(res, { error: 'Az limit érvénytelen. Egész szám, legalább 1.' }, 400)
+        return true
+      }
+    }
+    // A narrowed read that leaves out labels/blockers/blocked/blockedBy does not build their map.
+    const labelsByCard = !fields || fields.has('labels') ? getLabelsForAllCards() : new Map()
+    const blockersByCard = !fields || fields.has('blockers') ? getBlockersForAllCards() : new Map()
+    // Card 38788337 + d06a325d/58669bf2: `blocked`/`blockedBy` are DERIVED from unmet
+    // predecessors (kanban_dependencies) unioned with unmet card-blockers (kanban_card_blockers),
+    // deduped by id -- a card blocked only via one of the two edge types must not read as free.
+    // Kept alongside upstream's simpler `blockers` (ALL links regardless of status): the two
+    // fields answer different questions (is this card actually stuck vs what links to it) and
+    // the single-card route (GET /api/kanban/<id>, below) carries both for the same reason.
+    const needsBlocked = !fields || fields.has('blocked') || fields.has('blockedBy')
+    const predByCard = needsBlocked ? getUnmetPredecessorsForAllCards() : new Map()
+    const cardBlockersByCard = needsBlocked ? getUnmetCardBlockersForAllCards() : new Map()
+    const cards = listKanbanCards({
+      includeArchived, agent, ...(statuses ? { statuses } : {}), ...(ids ? { ids } : {}),
+    }).map((card) => {
+      const blockers = [...(predByCard.get(card.id) ?? [])]
       const seen = new Set(blockers.map((c) => c.id))
       for (const b of cardBlockersByCard.get(card.id) ?? []) {
         if (!seen.has(b.id)) { blockers.push(b); seen.add(b.id) }
@@ -1095,56 +1269,15 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       return {
         ...card,
         labels: labelsByCard.get(card.id) ?? [],
-        blocked: blockers.length > 0,
-        blockedBy: blockers.map((c) => ({ id: c.id, title: c.title, status: c.status })),
+        blockers: blockersByCard.get(card.id) ?? [],
+        ...(needsBlocked ? {
+          blocked: blockers.length > 0,
+          blockedBy: blockers.map((c) => ({ id: c.id, title: c.title, status: c.status })),
+        } : {}),
       }
     })
-    // Card 37ea2f96: `?status=` / `?assignee=` were ACCEPTED and ignored -- the endpoint returned all
-    // 265 cards whatever was asked, so every caller (gates, scanners, the dashboard) filtered client
-    // side and shipped the whole board over the wire each time. A parameter that looks like it works
-    // and does not is worse than an absent one: a caller trusts it and reads the wrong set.
-    //
-    // FAIL-CLOSED ON AN UNKNOWN VALUE: `?status=waitng` (a typo) returns an EMPTY list rather than
-    // everything. Silently widening a filter is how "why is this card in my sweep?" happens.
-    const wanted = filterValues(ctx.url, 'status')
-    if (wanted !== null) cards = cards.filter((c) => wanted.has(String(c.status)))
-    // Card 5aaf7209 item 3: `assignee=` and `agent=` are the SAME filter under two names -- the
-    // dashboard and this fork's own CLAUDE.md teach different ones for the same intent. Accept
-    // either (assignee takes precedence if, oddly, both are given), and 400 on a name that is not a
-    // real agent rather than silently returning an empty list -- the same "an unknown value should
-    // say so" reasoning as the status filter above.
-    const assignees = filterValues(ctx.url, 'assignee') ?? filterValues(ctx.url, 'agent')
-    if (assignees !== null) {
-      // Card 514a9fb3 M1: listAgentNames() only lists sub-agents with a directory
-      // under agents/ -- MikroB (MAIN_AGENT_ID) is a real, first-class agent and
-      // the assignee on 107 live cards, but has no such directory, so a plain
-      // Set-membership check 400'd `assignee=mikrob`. isKnownAgent() already
-      // carries the MAIN_AGENT_ID special case other callers (isKnownAgent's own
-      // router use) rely on -- reuse it instead of re-deriving the same rule here.
-      // Köteg 12 (upstream 0bea3cd7): isKnownAgent alone only covers CONFIGURED agents --
-      // external contributors get cards too (card-assignee, not a fleet agent), and must stay
-      // filterable. kanbanAssigneeExists checks whether the name already appears on the board.
-      const unknownAgents = [...assignees].filter((a) => !isKnownAgent(a) && !kanbanAssigneeExists(a))
-      if (unknownAgents.length > 0) {
-        json(res, { error: `Ismeretlen agent: ${unknownAgents.join(', ')}` }, 400)
-        return true
-      }
-      cards = cards.filter((c) => assignees.has(String(c.assignee ?? '')))
-    }
-    // Card 514a9fb3 M1: `limit=` caps the returned array (both live callers used it as
-    // a generous ceiling on an already-small board, not a real pagination need) --
-    // fail-closed on a non-numeric value rather than silently ignoring it, same
-    // reasoning as the other filters above.
-    const limitRaw = ctx.url.searchParams.get('limit')
-    if (limitRaw !== null) {
-      const limitNum = Number(limitRaw)
-      if (!Number.isInteger(limitNum) || limitNum < 0) {
-        json(res, { error: `Érvénytelen limit: ${limitRaw}` }, 400)
-        return true
-      }
-      cards = cards.slice(0, limitNum)
-    }
-    jsonMaybeGzip(req, res, cards)
+    const limited = limit !== null ? cards.slice(0, limit) : cards
+    jsonMaybeGzip(req, res, fields ? limited.map((card) => pickFields(card, fields)) : limited)
     return true
   }
 
@@ -1368,10 +1501,18 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/kanban/assignees' && method === 'GET') {
-    const agents = listAgentNames().map((name) => ({ name, type: 'agent', displayName: readAgentDisplayName(name) || name }))
+    // `nickname` is the character name behind the portrait. Undefined when
+    // store/team-nicknames.json has no entry, and the board then falls back to
+    // the plain name.
+    const agents = listAgentNames().map((name) => ({
+      name,
+      type: 'agent',
+      displayName: readAgentDisplayName(name) || name,
+      nickname: nicknameFor(name),
+    }))
     json(res, [
-      { name: OWNER_NAME, type: 'owner' },
-      { name: BOT_NAME, type: 'bot' },
+      { name: OWNER_NAME, type: 'owner', nickname: nicknameFor(OWNER_NAME) },
+      { name: BOT_NAME, type: 'bot', nickname: nicknameFor(BOT_NAME) },
       ...agents,
     ])
     return true
@@ -1724,6 +1865,17 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
         return true
       }
     }
+    // Evidence on done: the PUT carries no evidence field, so the builder closing its own
+    // card through it would skip the rule. A card the BUILDER puts to done here goes to testing
+    // instead -- unless it is already done (a whole-card PUT of an unrelated edit round-trips
+    // status:'done' and must not reopen it). isBuilderActorCloser, not isAgentActor alone (CYBERED
+    // NO-GO 34342, F1): this must not catch mikrob/qa/cybersec/cybered closing someone ELSE's card.
+    let putNeedsEvidence = false
+    const putCardBeforeStatus = getKanbanCard(id)
+    if (data.status === 'done' && isBuilderActorCloser(who.actor, putCardBeforeStatus?.assignee) && putCardBeforeStatus?.status !== 'done') {
+      data.status = 'testing'
+      putNeedsEvidence = true
+    }
     // PUT to in_progress clears but does not dispatch; /move remains the only
     // dispatch path (KARTYADISPATCH1010). writeKanbanCard applies the shared
     // dispatched_at clear (kanbanWriteClearsDispatch, db.ts); no fireKanbanDispatch call belongs here.
@@ -1767,11 +1919,10 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       specTemplateGuardCheck(id, specTemplatePrevStatus, data.status, actor)
       reviewPresenceGuardCheck(id, specTemplatePrevStatus, data.status, actor)
       void decisionsGuardCheck(id, specTemplatePrevStatus, data.status, actor)
-      // Card 64f56f97 requirement 1: a fresh planned->in_progress transition always routes
-      // through card-build-route.sh, even on this PUT path (which, unlike /move, never wakes
-      // an agent -- KARTYADISPATCH1010 above). Fire-and-forget; see kanban-route-dispatch.ts.
+      // Card e41f45ee: the card-build-route.sh enforcement that used to run here (card
+      // 64f56f97) is retired -- see kanban-route-dispatch.ts's own header. fireCardWorktree
+      // (card cd3e577b/562698d4) is unrelated and stays.
       if (data.status === 'in_progress' && specTemplatePrevStatus === 'planned') {
-        fireCardBuildRoute(id)
         fireCardWorktree(
           id,
           typeof data.assignee === 'string' ? data.assignee : before?.assignee,
@@ -1781,8 +1932,20 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       onKanbanCardStatusChanged(id, specTemplatePrevStatus, data.status)
       const after = getKanbanCard(id)
       // Card 08bf8326 (#567): a card this one blocked may now be free to go.
-      if (before?.status !== 'done' && after?.status === 'done') notifyUnblockedCards(id, actor)
-      json(res, { ok: true, version: written.version, ...archivedNote(after), ...statusChangeExtras(id, before, data.status, actor) }); return true
+      if (before?.status !== 'done' && after?.status === 'done') notifyUnblockedCards(id, who.actor)
+      json(res, {
+        // ok is false when the close was held: a client that reads only ok must not report a closed card.
+        ok: !putNeedsEvidence,
+        version: written.version,
+        ...(putNeedsEvidence ? {
+          status: 'testing',
+          evidence_required: true,
+          note: 'An agent closes a card only through POST /api/kanban/:id/move with "evidence". The card was moved to testing, not done.',
+        } : {}),
+        ...archivedNote(after),
+        ...statusChangeExtras(id, before, data.status ?? before?.status, who.actor),
+      })
+      return true
     }
     if (written.reason === 'stale') {
       // An instruction, not a diagnosis: the next act has to be a re-read. Reposting
@@ -1972,12 +2135,20 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `Unknown field(s): ${unknownMoveKeys.join(', ')}. Accepted: ${KANBAN_MOVE_FIELDS.join(', ')}` }, 400)
       return true
     }
-    const { status, sort_order, actor: rawActor, force, reason, expected_status } = moveBody as
-      { status: Parameters<typeof moveKanbanCard>[1]; sort_order?: number; actor?: unknown; force?: unknown; reason?: unknown; expected_status?: unknown }
+    const { status, sort_order, actor: rawActor, force, reason, expected_status, evidence } = moveBody as
+      { status: Parameters<typeof moveKanbanCard>[1]; sort_order?: number; actor?: unknown; force?: unknown; reason?: unknown; expected_status?: unknown; evidence?: unknown }
     // Optional compare-and-set guard (upstream #1975, adopted 2026-10-24 during Koteg 19).
     // Absent (undefined/null) keeps the old unconditional move. Present, it must name a real
     // status: an unknown value could never match, and a 409 would wrongly suggest someone else
     // moved it.
+    if (evidence !== undefined && evidence !== null && typeof evidence !== 'string') {
+      json(res, { error: 'evidence must be a string or null' }, 400)
+      return true
+    }
+    if (typeof evidence === 'string' && evidence.length > KANBAN_EVIDENCE_MAX_CHARS) {
+      json(res, { error: `evidence is longer than ${KANBAN_EVIDENCE_MAX_CHARS} characters` }, 400)
+      return true
+    }
     const hasExpected = expected_status !== undefined && expected_status !== null
     if (hasExpected && !(KANBAN_STATUSES as readonly string[]).includes(expected_status as string)) {
       json(res, { error: `Invalid expected_status. Accepted: ${KANBAN_STATUSES.join(', ')}` }, 400)
@@ -1991,32 +2162,55 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const writeActor = kanbanWriteActor(rawActor, ctx.auth)
     if ('error' in writeActor) { json(res, { error: writeActor.error }, 400); return true }
     const actor = writeActor.actor
-    if (newDevStopWouldBlock(id, status, force === true, actor)) {
+    const hasEvidence = typeof evidence === 'string' && evidence.trim() !== ''
+    // Koteg 27 (upstream #2026, "evidence on done"): NOT adopting the evidence-bypass-to-done
+    // escape hatch -- this fleet's rule 4 (CLAUDE.md, Peti 2026-07-05) is that the card's BUILDER
+    // never closes its own work to done, full stop, no exception for attaching evidence (see the
+    // dispatch-template note above for the same decision, and the recipient-ledger rejection
+    // earlier this same batch for the same self-certification shape). A builder-actor move to
+    // 'done' is always redirected to 'testing' here, regardless of evidence; evidence, if
+    // given, is still stored (useful metadata for whoever reviews it next). Computed BEFORE the
+    // guards below so they see the EFFECTIVE status, not the raw requested one -- otherwise a
+    // redirect-to-testing could trip a done-only guard (degradedOrchestratorRefusal) for a
+    // transition that is no longer actually going to done.
+    //
+    // isBuilderActorCloser, not isAgentActor alone (CYBERED NO-GO 34342, F1): an unconditional
+    // "any known agent closing to done" redirect ALSO caught the fleet's own independent closers
+    // -- MikroB/mikrob the orchestrator and qa/qa2/cybersec/cybersec2/cybered the gate agents,
+    // whose closing authority rule 4 explicitly grants. A 14-day DB check (kanban_card_events,
+    // to_status='done') found 114 real closes by mikrob and 8 by qa that the unconditional
+    // version would have wrongly redirected. The fix is narrower: redirect only when the actor
+    // IS the card's own assignee (the builder closing its own work), never when a different
+    // agent is doing the (legitimate) closing.
+    const cardBeforeMove = getKanbanCard(id)
+    const needsEvidenceRedirect = status === 'done' && isBuilderActorCloser(actor, cardBeforeMove?.assignee) && cardBeforeMove?.status !== 'done'
+    const effectiveStatus: Parameters<typeof moveKanbanCard>[1] = needsEvidenceRedirect ? 'testing' : status
+    if (newDevStopWouldBlock(id, effectiveStatus, force === true, actor)) {
       json(res, { error: NEW_DEV_STOP_MESSAGE }, 409)
       return true
     }
     {
-      const v = await landedGuardVerdict(id, status, force === true, actor)
+      const v = await landedGuardVerdict(id, effectiveStatus, force === true, actor)
       if (v.blocked) { json(res, { error: v.message }, 409); return true }
     }
     {
-      const v = cardLandingsGuardVerdict(id, status, force === true, actor)
+      const v = cardLandingsGuardVerdict(id, effectiveStatus, force === true, actor)
       if (v.blocked) { json(res, { code: 'landing_record_required', error: v.message }, 409); return true }
     }
     {
-      const v = gateCompletenessGuardVerdict(id, status, force === true, actor)
+      const v = gateCompletenessGuardVerdict(id, effectiveStatus, force === true, actor)
       if (v.blocked) { json(res, { error: v.message }, 409); return true }
     }
     {
-      const v = planGrillingGuardVerdict(id, status, force === true, actor)
+      const v = planGrillingGuardVerdict(id, effectiveStatus, force === true, actor)
       if (v.blocked) { json(res, { code: 'plan_grilling_required', error: v.message }, 409); return true }
     }
     {
-      const v = draftReviewGuardVerdict(id, status, force === true, actor)
+      const v = draftReviewGuardVerdict(id, effectiveStatus, force === true, actor)
       if (v.blocked) { json(res, { code: 'draft_review_required', error: v.message }, 409); return true }
     }
     {
-      const v = await decisionsGuardVerdict(id, status, force === true, actor)
+      const v = await decisionsGuardVerdict(id, effectiveStatus, force === true, actor)
       if (v.blocked) { json(res, { code: 'decisions_entry_required', error: v.message }, 409); return true }
     }
     {
@@ -2025,7 +2219,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     }
     // Card d5638d28: refuse a transition INTO done while degraded-orchestrator mode is on,
     // regardless of who/what is moving the card -- see degraded-orchestrator-guard.ts.
-    if (status === 'done') {
+    if (effectiveStatus === 'done') {
       const refusal = degradedOrchestratorRefusal('kanban move to done', force === true, actor)
       if (refusal) { json(res, { code: 'degraded_orchestrator_blocked', error: refusal }, 409); return true }
     }
@@ -2036,11 +2230,11 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const before = getKanbanCard(id)
     const specTemplatePrevStatus = before?.status
     {
-      const v = dependencyBlockBody(id, status, force === true, actor)
+      const v = dependencyBlockBody(id, effectiveStatus, force === true, actor)
       if (v.blocked) { json(res, v.body!, 409); return true }
     }
     // Card 4bbb5167 -- see the sibling block in the PUT handler for why the check is repeated here.
-    if (statusWouldChange(id, status) &&
+    if (statusWouldChange(id, effectiveStatus) &&
         bulkAttributionRequired(Math.floor(Date.now() / 1000),
           actor,
           typeof reason === 'string' ? reason : undefined,
@@ -2049,30 +2243,39 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       return true
     }
     if (moveKanbanCard(
-      id, status, sort_order ?? 0, actor, force === true, typeof reason === 'string' ? reason : undefined,
+      id, effectiveStatus, sort_order ?? 0, actor, force === true, typeof reason === 'string' ? reason : undefined,
       hasExpected ? (expected_status as Parameters<typeof moveKanbanCard>[1]) : undefined,
+      hasEvidence ? (evidence as string) : undefined,
     )) {
-      specTemplateGuardCheck(id, specTemplatePrevStatus, status, actor)
-      reviewPresenceGuardCheck(id, specTemplatePrevStatus, status, actor)
-      void decisionsGuardCheck(id, specTemplatePrevStatus, status, actor)
+      specTemplateGuardCheck(id, specTemplatePrevStatus, effectiveStatus, actor)
+      reviewPresenceGuardCheck(id, specTemplatePrevStatus, effectiveStatus, actor)
+      void decisionsGuardCheck(id, specTemplatePrevStatus, effectiveStatus, actor)
       // Wake the assigned agent once when the card enters in_progress -- unless
       // that agent is the one who moved it (self-pickup needs no wake-up).
       // Fire-and-forget: fireKanbanDispatch's own try/catch means this never rejects, and
       // awaiting it here would hold the HTTP response on a pane-idle wait (card 900178fa).
-      if (status === 'in_progress') void fireKanbanDispatch(id, actor)
-      // Card 64f56f97 requirement 1: same enforcement as the PUT handler above, for this
-      // path's own fresh planned->in_progress transitions (self-advance-pickup.sh and
-      // MikroB's own dispatch both move cards through /move, not PUT).
-      if (status === 'in_progress' && specTemplatePrevStatus === 'planned') {
-        fireCardBuildRoute(id)
+      if (effectiveStatus === 'in_progress') void fireKanbanDispatch(id, actor)
+      // Card e41f45ee: same retirement as the PUT handler above (card-build-route.sh no
+      // longer fires here). fireCardWorktree stays.
+      if (effectiveStatus === 'in_progress' && specTemplatePrevStatus === 'planned') {
         fireCardWorktree(id, before?.assignee, before?.title)
       }
-      onKanbanCardStatusChanged(id, specTemplatePrevStatus, status)
+      onKanbanCardStatusChanged(id, specTemplatePrevStatus, effectiveStatus)
       // Card 08bf8326 (#567): a reorder inside the done column is not a closing -- only a
       // real transition to done frees the cards waiting on this one.
       const moved = getKanbanCard(id)
       if (specTemplatePrevStatus !== 'done' && moved?.status === 'done') notifyUnblockedCards(id, actor)
-      json(res, { ok: true, ...archivedNote(moved), ...statusChangeExtras(id, before, status, actor) })
+      json(res, {
+        // ok is false when the close was held: a client that reads only ok must not report a closed card.
+        ok: !needsEvidenceRedirect,
+        ...(needsEvidenceRedirect ? {
+          status: 'testing',
+          evidence_required: true,
+          note: 'An agent closes a card only through an independent gate (QA/Cybersec/Cybered) via waiting -- see rule 4. The card was moved to testing, not done.',
+        } : {}),
+        ...archivedNote(moved),
+        ...statusChangeExtras(id, before, effectiveStatus, actor, { evidenceGiven: hasEvidence }),
+      })
       return true
     }
     // Nothing changed: a missing card stays the old 404; an existing card means either the
@@ -2156,32 +2359,6 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const cards = listArchivedKanbanCards({ q, project, label, from, to, limit })
       .map(card => ({ ...card, labels: labelsByCard.get(card.id) ?? [] }))
     json(res, { cards, total: cards.length, limit })
-    return true
-  }
-
-  // card ebf7d95c: the only way to read ONE card used to be GET /api/kanban and filtering the whole
-  // list client-side -- PUT/DELETE on this exact path already worked, so a 404 here read as "the
-  // card doesn't exist / a sync bug" rather than "this verb was never wired up", and repeatedly
-  // confused both Teszter and MikroB into the wrong diagnosis. Deliberately placed AFTER every
-  // other single-segment /api/kanban/<word> GET route above (archived, labels, assignees,
-  // heartbeat-summary): kanbanCardMatch's `([^/]+)` matches any one segment, including those literal
-  // words, so this must not shadow them -- an id can never collide with a route checked first.
-  if (kanbanCardMatch && method === 'GET') {
-    const id = decodeURIComponent(kanbanCardMatch[1])
-    const card = getKanbanCard(id)
-    if (!card) { json(res, { error: `Kártya nem található: ${id}` }, 404); return true }
-    // Same derived fields as the list, so a caller that opened one card sees what the board shows.
-    // card d06a325d/58669bf2: merged with kanban_card_blockers, same reasoning as the list route.
-    const blockers = [...getUnmetKanbanPredecessors(id)]
-    const seenBlockerIds = new Set(blockers.map((c) => c.id))
-    for (const b of getUnmetCardBlockers(id)) {
-      if (!seenBlockerIds.has(b.id)) { blockers.push(b); seenBlockerIds.add(b.id) }
-    }
-    json(res, {
-      ...card,
-      blocked: blockers.length > 0,
-      blockedBy: blockers.map((c) => ({ id: c.id, title: c.title, status: c.status })),
-    })
     return true
   }
 
@@ -2574,15 +2751,61 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
-  // 2dd78397: ONE card by id, archived ones included (the list GET leaves those out), with its
-  // description. Here, after every fixed single-segment path (/api/kanban/archived and the rest),
-  // for the same reason as the 405 below: placed earlier, "archived" would be read as a card id.
-  const singleCardGetMatch = path.match(/^\/api\/kanban\/([^/]+)$/)
-  if (singleCardGetMatch && method === 'GET') {
-    const id = decodeURIComponent(singleCardGetMatch[1])
-    const card = getKanbanCard(id)
-    if (!card) { json(res, { error: `Kártya nem található: ${id}` }, 404); return true }
-    json(res, card)
+  // RE-DECIDED (card 1535f7f9, Koteg 28 upstream sync): this route used to be SHADOWED by an
+  // older `kanbanCardMatch && method === 'GET'` handler (card ebf7d95c) placed earlier in this
+  // function -- same path/method match, so it always won and this entire block was dead code
+  // (kanban-single-card-and-filters.test.ts caught it: missing fields=/unknown-param handling,
+  // the plain "Kártya nem található: <id>" 404 with no prefix note, no last_status_at/
+  // active_seconds). The old handler is removed; this one (fields=, includeArchived via
+  // listKanbanCards, the fuller 404) is strictly its superset.
+  //
+  // Card 12b0f698: one card, in the list element's own shape (seq, the columns,
+  // last_status_at, labels, blockers), archived or not; comments have their own
+  // route. The list's 400 hint has long pointed callers here while this answered
+  // 405, so they fetched the whole board instead. Down here for the same reason
+  // as the 405 below: the fixed one-segment paths (/api/kanban/archived,
+  // /stuck, /labels, ...) have already had their turn.
+  if (kanbanCardMatch && method === 'GET') {
+    const id = decodeURIComponent(kanbanCardMatch[1])
+    const unknown = [...url.searchParams.keys()].filter((k) => k !== 'fields')
+    if (unknown.length) {
+      json(res, {
+        // Named, not generic (card 5aaf7209 item 1): the operator has to be able to tell WHICH
+        // parameter was rejected without reading past the first field.
+        error: `unknown query parameter: ${unknown.join(', ')}`,
+        unknown,
+        known: ['fields'],
+        hint: 'egy lap: legfeljebb ?fields=; tobb lap: GET /api/kanban?ids=<id1>,<id2>',
+      }, 400)
+      return true
+    }
+    const fieldsParse = parseFieldsParam(url.searchParams)
+    if ('error' in fieldsParse) {
+      json(res, fieldsParse.error, 400)
+      return true
+    }
+    const [card] = listKanbanCards({ includeArchived: true, ids: [id] })
+    if (!card) {
+      json(res, { error: `Kártya nem található: ${id}. Teljes azonosító kell, a rövidített (prefix) alak nem működik.` }, 404)
+      return true
+    }
+    // blocked/blockedBy mirrors the list route (card 38788337 + d06a325d/58669bf2): the SAME
+    // byte shape the list gives for this card, just via the per-card predicate instead of the
+    // bulk query (kanban-dependencies.test.ts: "the list endpoint uses the bulk one, GET /:id
+    // the single one").
+    const unmetBlockers = [...getUnmetKanbanPredecessors(id)]
+    const seenUnmet = new Set(unmetBlockers.map((c) => c.id))
+    for (const b of getUnmetCardBlockers(id)) {
+      if (!seenUnmet.has(b.id)) { unmetBlockers.push(b); seenUnmet.add(b.id) }
+    }
+    const element = {
+      ...card,
+      labels: getLabelsForCard(id),
+      blockers: getBlockersForCard(id),
+      blocked: unmetBlockers.length > 0,
+      blockedBy: unmetBlockers.map((c) => ({ id: c.id, title: c.title, status: c.status })),
+    }
+    json(res, fieldsParse.fields ? pickFields(element, fieldsParse.fields) : element)
     return true
   }
 

@@ -43,7 +43,13 @@ async function loadSkills(agentName) {
       const delBtn = item.querySelector('.btn-icon-danger')
       if (delBtn) {
         delBtn.addEventListener('click', async () => {
-          if (!confirm(t('skills.confirm.delete', { name: skill.name }))) return
+          const confirmed = await confirmDialog({
+            title: t('skills.confirm.delete_title'),
+            message: t('skills.confirm.delete', { name: skill.name }),
+            okLabel: t('skills.confirm.delete_ok'),
+            danger: true,
+          })
+          if (!confirmed) return
           try {
             await fetch(`/api/agents/${encodeURIComponent(agentName)}/skills/${encodeURIComponent(skill.name)}`, { method: 'DELETE' })
             showToast(t('skills.toast.deleted'))
@@ -109,7 +115,17 @@ document.getElementById('saveSkillBtn').addEventListener('click', async () => {
   const isGlobal = skillModalScope === 'global'
   if (!isGlobal && !currentAgent) return
   const name = document.getElementById('skillName').value.trim()
-  if (!name) { document.getElementById('skillName').focus(); return }
+  if (!name) {
+    document.getElementById('skillName').focus()
+    showToast(t('skills.toast.name_required'))
+    return
+  }
+  const description = document.getElementById('skillDescription').value.trim()
+  if (!description) {
+    document.getElementById('skillDescription').focus()
+    showToast(t('skills.toast.desc_required'))
+    return
+  }
 
   const btn = document.getElementById('saveSkillBtn')
   btn.disabled = true
@@ -125,22 +141,23 @@ document.getElementById('saveSkillBtn').addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name,
-        description: document.getElementById('skillDescription').value.trim(),
+        description,
       }),
     })
     if (!res.ok) {
       const err = await res.json()
-      throw new Error(err.error || 'Hiba')
+      throw new Error(err.error || t('common.error'))
     }
+    const created = await res.json().catch(() => ({}))
     closeModal(skillModalOverlay)
-    showToast(t('skills.toast.added'))
+    showToast(created.pending ? t('skills.toast.queued') : t('skills.toast.added'))
     if (isGlobal) {
       loadGlobalSkills()
     } else {
       loadSkills(agentApiName())
     }
   } catch (err) {
-    showToast(`Hiba: ${err.message}`)
+    showToast(`${t('common.error')}: ${err.message}`)
   } finally {
     btn.disabled = false
     btn.querySelector('.btn-text').hidden = false

@@ -111,15 +111,14 @@ try_oauth_usage() {
   [ -z "$tok" ] && return 1
   # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card edb7559f): this is a DIFFERENT credential
   # from the dashboard token (the Anthropic OAuth usage token), but the same leak class -- any secret
-  # in curl argv is readable via /proc/<pid>/cmdline. Private 0600 header file, removed right after use
-  # (function-scoped: this runs once per invocation, well before the script's own exit).
-  local hdr_file body
-  hdr_file="$(mktemp)"; chmod 600 "$hdr_file"
-  printf 'Authorization: Bearer %s\n' "$tok" > "$hdr_file"
-  body="$(curl -s --max-time 8 -H @"$hdr_file" \
+  # in curl argv is readable via /proc/<pid>/cmdline. Token via stdin header, never argv or disk
+  # (card 0aba66b8: a header FILE still leaked on disk if the script was killed before its own
+  # rm -f ran).
+  local body
+  body="$(printf 'Authorization: Bearer %s\n' "$tok" \
+    | curl -s --max-time 8 -H @- \
     -H "anthropic-beta: oauth-2025-04-20" \
     https://api.anthropic.com/api/oauth/usage 2>/dev/null || true)"
-  rm -f "$hdr_file"
   [ -z "$body" ] && return 1
   # Best-effort parse: look for a weekly "all models" utilization field. Schema
   # is undocumented, so we try a few likely keys and bail quietly on mismatch.
@@ -193,36 +192,101 @@ try:
 except Exception:
     prev = {}
 prev_nd_active = prev.get('newDevStopActive') is True
+now = int(time.time())
+
+# Card ab6f0aa7 (WhiteHat2 CYBERSEC GO F3 on b73722e1, gate comment 19097): a SHORT false->true
+# blip (a transient bad % read, or a brief manual toggle) used to count as a brand-new activation
+# -- which reset the anchor forward and the snapshot to empty, so edges/cards tied to the FIRST
+# episode suddenly looked older-than-the-anchor and lost their linked-card exemption, even though
+# nothing about the real episode had ended. Bridge a short gap: if the deactivation that just
+# preceded this reactivation was within NEW_DEV_STOP_HYSTERESIS_SEC, resume the earlier episode's
+# anchor+snapshot instead of starting fresh. A genuine, longer stand-down (the window elapsed)
+# still gets a FRESH activation, same as before.
+try:
+    hysteresis_sec = int(os.environ.get('NEW_DEV_STOP_HYSTERESIS_SEC', '120'))
+    if hysteresis_sec < 0:
+        hysteresis_sec = 120
+except (TypeError, ValueError):
+    hysteresis_sec = 120
 
 if nd_active and prev_nd_active:
     # Still the SAME activation episode -- never restamp.
     activated_at = prev.get('newDevStopActivatedAt')
     if not isinstance(activated_at, (int, float)):
-        activated_at = int(time.time())  # a prior flag predates this field entirely; start tracking now
+        activated_at = now  # a prior flag predates this field entirely; start tracking now
     snapshot = prev.get('inProgressAtActivation')
     snapshot = sorted(s for s in snapshot if isinstance(s, str)) if isinstance(snapshot, list) else []
+    last_deactivated_at = None
+    last_episode_activated_at = None
+    last_episode_snapshot: list = []
 elif nd_active:
-    # false -> true (or the very first write ever): a FRESH activation. Snapshot which cards are
-    # in_progress RIGHT NOW, before any new planned card can start -- F2's fix: a card reopened to
-    # in_progress AFTER this moment can never enter this set, no matter how it got reopened.
-    activated_at = int(time.time())
-    snapshot = []
-    try:
-        db_path = os.path.join(os.path.dirname(path) or '.', 'claudeclaw.db')
-        conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True, timeout=2)
+    # false -> true (or the very first write ever). Check whether the preceding deactivation (if
+    # any) was short enough to bridge -- the saved pre-deactivation episode lives in the
+    # newDevStopLastEpisode* fields below (NOT in newDevStopActivatedAt/inProgressAtActivation,
+    # which get nulled the moment the stop goes inactive -- see the `else` branch -- so external
+    # readers still see "not active, no anchor" immediately, unchanged from before).
+    last_deactivated = prev.get('newDevStopLastDeactivatedAt')
+    saved_activated_at = prev.get('newDevStopLastEpisodeActivatedAt')
+    saved_snapshot = prev.get('newDevStopLastEpisodeSnapshot')
+    bridge = (
+        isinstance(last_deactivated, (int, float))
+        and isinstance(saved_activated_at, (int, float))
+        and (now - last_deactivated) <= hysteresis_sec
+    )
+    if bridge:
+        activated_at = saved_activated_at
+        snapshot = (
+            sorted(s for s in saved_snapshot if isinstance(s, str))
+            if isinstance(saved_snapshot, list) else []
+        )
+    else:
+        # A genuinely fresh activation. Snapshot which cards are in_progress RIGHT NOW, before any
+        # new planned card can start -- F2's fix: a card reopened to in_progress AFTER this moment
+        # can never enter this set, no matter how it got reopened.
+        activated_at = now
+        snapshot = []
         try:
-            rows = conn.execute(
-                "SELECT id FROM kanban_cards WHERE status = 'in_progress' AND archived_at IS NULL"
-            ).fetchall()
-            snapshot = sorted(r[0] for r in rows)
-        finally:
-            conn.close()
-    except Exception:
-        snapshot = []  # fail-safe: an unreadable DB just means no exemptions this activation, not a crash
+            db_path = os.path.join(os.path.dirname(path) or '.', 'claudeclaw.db')
+            conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True, timeout=2)
+            try:
+                rows = conn.execute(
+                    "SELECT id FROM kanban_cards WHERE status = 'in_progress' AND archived_at IS NULL"
+                ).fetchall()
+                snapshot = sorted(r[0] for r in rows)
+            finally:
+                conn.close()
+        except Exception:
+            snapshot = []  # fail-safe: an unreadable DB just means no exemptions this activation
+    last_deactivated_at = None
+    last_episode_activated_at = None
+    last_episode_snapshot = []
 else:
-    # Not active: nothing is exempted, so nothing to remember until the next activation.
+    # Not active: the PUBLIC anchor/snapshot are nulled immediately, same as always (external
+    # readers must still see "not active, no anchor" right away).
     activated_at = None
     snapshot = []
+    if prev_nd_active:
+        # true -> false transition: stamp the bridge-state fresh, saving the episode's real values
+        # so a quick bounce-back (within the window) can resume it instead of starting over.
+        last_deactivated_at = now
+        last_episode_activated_at = prev.get('newDevStopActivatedAt')
+        raw_episode_snapshot = prev.get('inProgressAtActivation')
+        last_episode_snapshot = (
+            sorted(s for s in raw_episode_snapshot if isinstance(s, str))
+            if isinstance(raw_episode_snapshot, list) else []
+        )
+    else:
+        # Already inactive -- carry the bridge-state forward UNCHANGED (same "freeze at the real
+        # transition" pattern as newDevStopActivatedAt above), so staying inactive does not keep
+        # resetting the clock and does not keep extending the bridge window either.
+        prev_last_deactivated = prev.get('newDevStopLastDeactivatedAt')
+        last_deactivated_at = prev_last_deactivated if isinstance(prev_last_deactivated, (int, float)) else None
+        last_episode_activated_at = prev.get('newDevStopLastEpisodeActivatedAt')
+        raw_episode_snapshot = prev.get('newDevStopLastEpisodeSnapshot')
+        last_episode_snapshot = (
+            sorted(s for s in raw_episode_snapshot if isinstance(s, str))
+            if isinstance(raw_episode_snapshot, list) else []
+        )
 
 payload = {
     'active': active,
@@ -230,9 +294,12 @@ payload = {
     'testStop': thr,
     'newDevStop': nd,
     'newDevStopActive': nd_active,
-    'updatedAt': int(time.time()),
+    'updatedAt': now,
     'newDevStopActivatedAt': activated_at,
     'inProgressAtActivation': snapshot,
+    'newDevStopLastDeactivatedAt': last_deactivated_at,
+    'newDevStopLastEpisodeActivatedAt': last_episode_activated_at,
+    'newDevStopLastEpisodeSnapshot': last_episode_snapshot,
     'exemptAgents': ['mikrob'],
     'reason': reason,
 }

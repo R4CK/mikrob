@@ -31,7 +31,7 @@ document.getElementById('addScheduleBtn').addEventListener('click', () => {
     setTimeout(() => document.getElementById('scheduleName').focus(), 200)
   })
 })
-document.getElementById('scheduleModalClose').addEventListener('click', () => closeModal(scheduleModalOverlay))
+document.getElementById('scheduleModalClose').addEventListener('click', () => requestOverlayClose(scheduleModalOverlay))
 attachOverlayCloseGuard(scheduleModalOverlay)
 
 // Frequency change handler
@@ -261,8 +261,12 @@ async function loadScheduleAgents() {
 
 async function loadSchedules() {
   try {
+    // Card 12b0f698: GET /api/schedules leaves prompts out by default (most readers only need a
+    // name/cron/flag, and ~2338 tasks' worth of prompt text is wasted on every read) -- but the
+    // edit modal (openEditSchedule) fills schedulePrompt from this same loaded list, so a save
+    // right after open would otherwise write back an empty prompt. ?include=prompt opts back in.
     const [schedulesRes] = await Promise.all([
-      fetch('/api/schedules'),
+      fetch('/api/schedules?include=prompt'),
       loadScheduleAgents(),
     ])
     schedules = await schedulesRes.json()
@@ -433,7 +437,13 @@ function makeScheduleRow(task) {
 
     row.querySelector('[data-action="delete"]').addEventListener('click', async (e) => {
       e.stopPropagation()
-      if (!confirm(t('tasks.confirm.task_delete'))) return
+      const confirmed = await confirmDialog({
+        title: t('tasks.confirm.task_delete_title'),
+        message: t('tasks.confirm.task_delete', { name: task.description || task.name }),
+        okLabel: t('tasks.confirm.task_delete_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
       try {
         await fetch(`/api/schedules/${encodeURIComponent(task.name)}`, { method: 'DELETE' })
         showToast(t('tasks.toast.deleted'))
@@ -470,7 +480,7 @@ function renderScheduleList(tasks) {
 }
 
 const scheduleRunHistoryOverlay = document.getElementById('scheduleRunHistoryOverlay')
-document.getElementById('scheduleRunHistoryClose').addEventListener('click', () => closeModal(scheduleRunHistoryOverlay))
+document.getElementById('scheduleRunHistoryClose').addEventListener('click', () => requestOverlayClose(scheduleRunHistoryOverlay))
 attachOverlayCloseGuard(scheduleRunHistoryOverlay)
 
 const RUN_STATUS_LABEL = {

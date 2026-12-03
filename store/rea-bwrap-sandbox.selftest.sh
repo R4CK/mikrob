@@ -686,6 +686,42 @@ read -r PVR_RC_MUT PVR_ERRNO_MUT <<< "$PVR_OUT_MUT"
 check "RED-MUTANT (card 7f6d435f): removing process_vm_readv from DENY_SYSCALLS is caught (EPERM gone)" \
   "$([ "$PVR_ERRNO_MUT" != "1" ] && echo 1 || echo 0)"
 
+# Card f2ea28e9 (Cybersec 26031 item 6): the package-tree hash must not depend on the CALLER's
+# locale. No hu_HU/en_US locale is installed on every host (this one has only C/C.utf8/POSIX), so
+# do not rely on a real collation difference: swap SORT_BIN in a probe copy for a recorder that
+# writes the LC_ALL it was started with and then runs the real sort, and assert it is "C" even
+# though the caller exports LC_ALL=hu_HU.UTF-8. The mutant copy drops the pin and must be caught.
+LC_REC="$WORK/lc-recorder.sh"
+printf '%s\n' '#!/bin/bash' 'printf "%s" "${LC_ALL-unset}" > "$SORT_LC_OUT"' 'exec /usr/bin/sort "$@"' > "$LC_REC"
+chmod +x "$LC_REC"
+LC_PROBE="$WORK/rea-bwrap-sandbox-lc.sh"
+# Like every other probe here: drop the real final exec (it would start the real engine) and
+# end the copy with a no-op, so only the hash step runs. head -n -1 removes exactly that line.
+head -n -1 "$REAL" | sed "s#^SORT_BIN=.*#SORT_BIN=\"$LC_REC\"#" > "$LC_PROBE"
+printf '  true\n' >> "$LC_PROBE"
+LC_MUT="$WORK/rea-bwrap-sandbox-lc-mutant.sh"
+sed 's#| LC_ALL=C "\$SORT_BIN"#| "$SORT_BIN"#' "$LC_PROBE" > "$LC_MUT"
+chmod +x "$LC_PROBE" "$LC_MUT"
+check "LC_ALL probe: differs from the real script only by the SORT_BIN line and the final exec line" \
+  "$([ "$(diff "$REAL" "$LC_PROBE" | grep -c '^[<>]')" = "4" ] && echo 1 || echo 0)"
+check "LC_ALL mutant: the unpinned copy differs from the probe by exactly the sort line" \
+  "$([ "$(diff "$LC_PROBE" "$LC_MUT" | grep -c '^[<>]')" = "2" ] && echo 1 || echo 0)"
+for lc_val in "hu_HU.UTF-8" "en_US.UTF-8"; do
+  rm -f "$WORK/lc-out-pin" "$WORK/lc-out-mut"
+  env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="/usr" GHIDRA_INSTALL_DIR="/usr" \
+    REA_JADX_MCP_JAR="/usr/bin/true" REA_KUNA_COMMAND="/usr/bin/true" \
+    LC_ALL="$lc_val" LANG="$lc_val" SORT_LC_OUT="$WORK/lc-out-pin" \
+    bash "$LC_PROBE" >/dev/null 2>&1 || true
+  env -i HOME="$HOME" PATH="/usr/bin:/bin" JAVA_HOME="/usr" GHIDRA_INSTALL_DIR="/usr" \
+    REA_JADX_MCP_JAR="/usr/bin/true" REA_KUNA_COMMAND="/usr/bin/true" \
+    LC_ALL="$lc_val" LANG="$lc_val" SORT_LC_OUT="$WORK/lc-out-mut" \
+    bash "$LC_MUT" >/dev/null 2>&1 || true
+  check "package-tree hash sort runs under LC_ALL=C when the caller exports $lc_val (card f2ea28e9)" \
+    "$([ "$(cat "$WORK/lc-out-pin" 2>/dev/null || true)" = "C" ] && echo 1 || echo 0)"
+  check "RED-MUTANT (card f2ea28e9): dropping the LC_ALL=C pin is caught (sort sees $lc_val)" \
+    "$([ "$(cat "$WORK/lc-out-mut" 2>/dev/null || true)" = "$lc_val" ] && echo 1 || echo 0)"
+done
+
 if [ "$FAIL" -eq 0 ]; then
   echo "selftest: $PASS passed, 0 failed"
   exit 0

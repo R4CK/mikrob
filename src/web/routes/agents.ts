@@ -1,15 +1,18 @@
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync, renameSync } from 'node:fs'
+import { isSingleLineEnvValue } from '../../env.js'
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs'
 import { CLAUDE_MODELS } from '../../model-catalog.js'
 import { join, extname, dirname } from 'node:path'
 import { homedir, platform, tmpdir } from 'node:os'
-import { execFileAsync } from '../exec-async.js'
+import type { ServerResponse } from 'node:http'
+import { execFileAsync, type ExecAsyncResult } from '../exec-async.js'
 import { logger } from '../../logger.js'
 import { beginRestart, endRestart } from '../restart-lock.js'
 import { restartOptsFromBody } from '../restart-wake.js'
 import { isModelProfileId, MODEL_PROFILE_IDS } from '../../model-profiles.js'
-import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT } from '../../config.js'
+import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT, RESERVED_AGENT_IDS } from '../../config.js'
 import { createAgentMessage, listPendingChannelRequests, updateChannelRequestStatus, getDb, claimPendingForAgent, markMessageFailed, getKanbanCardStateByIdPrefix, countNewerMessagesFromSameSender,
   getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards } from '../../db.js'
+import { nicknameFor } from '../team-nicknames.js'
 import { deriveAgentStatus, AGENT_STATUS_THRESHOLDS } from '../agent-status.js'
 import type { AgentStatusSignals, AgentStatusRow } from '../agent-status.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from '../agent-message-wrap.js'
@@ -59,6 +62,7 @@ import {
   writeAgentMemoryIsolation,
   readAgentClaudeConfigDir,
   readAgentRemoteConfig,
+  readAgentRunAsUser,
   readAgentRemoteHost,
   writeAgentRemoteConfig,
   readAgentVoiceConfig,
@@ -67,7 +71,7 @@ import {
   type AuthMode,
   readJsonObjectForWrite,
 } from '../agent-config.js'
-import { readClaudePlans, resolveAgentConfigDir } from '../claude-plans.js'
+import { readClaudePlans } from '../claude-plans.js'
 import {
   readAgentTeam,
   writeAgentTeam,
@@ -101,6 +105,9 @@ import {
   getProvider,
   channelStateDir,
   readChannelToken,
+  readChannelEnv,
+  teamsSecretExpiry,
+  TEAMS_SECRET_EXPIRY_KEY,
   checkTelegramTokenBusy,
   generateSlackAppManifest,
   getSlackAppSetupInstructions,
@@ -123,6 +130,7 @@ import {
   agentSessionName,
   sendPromptToSession,
   capturePane,
+  withTmuxBatch,
   paneCurrentCommand,
   delay,
   resolveAgentProvider,
@@ -158,7 +166,8 @@ import {
 import { sanitizeAgentName, safeJoin, writeFileNoFollowSync, isPlausibleChannelSenderId } from '../sanitize.js'
 import { isReservedSenderId } from '../system-directive-id.js'
 import { parseMultipart } from '../multipart.js'
-import { readBody, json, jsonMaybeGzip, serveFile } from '../http-helpers.js'
+import { readBody, readBodyOrRefuse, json, jsonMaybeGzip, serveFile } from '../http-helpers.js'
+import { serializeSkillsDir } from '../skills-dir-queue.js'
 import {
   exportAgentBundle,
   importAgentBundle,
@@ -186,6 +195,14 @@ import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js
 // card 5c134edf). Both configDirFor() implementations already handle MAIN_AGENT_ID correctly.
 import { configDirFor } from '../context-restart-gate-runner.js'
 import { kindAllowed, FORBIDDEN_KIND, rejectIfNotHumanAuth } from './auth.js'
+// Upstream (baeb14a79) pairs this import block with its own runSlackSmokeTest/runSlackSmokeTestNow
+// (promisify(execFile), a serialization queue). isValidModelId/InvalidModelIdError are already
+// imported above (line 36-37), so that half of the hunk is correctly skipped (dead code/duplicate
+// import). BUT the underlying bug the queue + stderr-keep fix it carries (#2254) is real and
+// applies to this fork's own execFileAsync-based route below just as much: two overlapping smoke
+// tests can both pass on the same new gate.inbound.deliver entry, and a passing run's stderr was
+// silently dropped. Ported as smokeTestQueue below (same shape as skills-dir-queue.ts's
+// serializeSkillsDir), not upstream's unused function pair -- 1535f7f9 fleet-test fix.
 
 // Which credential kinds may read a transcript. NAMED principals only: a
 // logged-in human, or a key enrolled to that human's own device. Deliberately
@@ -330,6 +347,21 @@ const remoteRunStateCache = new RemoteStatusCache<AgentRunState>(5000)
 const localRunStateCache = new RemoteStatusCache<AgentRunState>(2000)
 const remotePaneCache = new RemoteStatusCache<string | null>(3000)
 const localPaneCache = new RemoteStatusCache<string | null>(2000)
+
+// One computed /api/agents/activity answer shared by every open dashboard tab.
+const ACTIVITY_CACHE_TTL_MS = 2000
+let activityCache: { at: number; entries: unknown[] } | null = null
+// Also clears the per-agent run-state/pane caches above (card a9417631 fix round): they are
+// the SAME kind of module-level state, just added later (card 9a2fd3f7) without a test hook --
+// a test that resets only activityCache still saw stale pane/run-state entries carried over
+// from an earlier test in the same file (same keys, same fake-timer T0 making them look fresh).
+export function resetAgentsActivityCacheForTests(): void {
+  activityCache = null
+  remoteRunStateCache.clear()
+  localRunStateCache.clear()
+  remotePaneCache.clear()
+  localPaneCache.clear()
+}
 
 // Resolve an agent's run state through a short-TTL cache -- always, local or
 // remote (card 9a2fd3f7). `isRemote` is passed by the caller (it already read
@@ -477,6 +509,27 @@ function resolveAccessPath(name: string, provider: ChannelProviderType): string 
   return join(dir, 'access.json')
 }
 
+// ACCESSREADFAIL1030: the read half of every dashboard write to a channel
+// access.json (pairing approve, allowlist remove, Slack channel-request
+// approve). A MISSING file is a fresh start ({}), as before. A file that
+// EXISTS but cannot be read (EACCES/EPERM/...) or is not a JSON object is
+// refused: the route answers 500, writes nothing and renames nothing.
+// readFileOr's '{}' fallback used to turn an unreadable file into an empty
+// allowlist that the route then wrote back, wiping allowFrom, policy and
+// groups. readJsonObjectForWrite logs the path and the error, never the
+// file's contents. Returns null once the error response has been sent.
+function readChannelAccessForWrite(res: ServerResponse, accessPath: string): Record<string, any> | null {
+  try {
+    return readJsonObjectForWrite(accessPath)
+  } catch (err) {
+    json(res, {
+      error: 'access.json exists but cannot be read or is not valid JSON; nothing was changed',
+      detail: err instanceof Error ? err.message : String(err),
+    }, 500)
+    return null
+  }
+}
+
 function extractBotId(token: string): string | null {
   const colon = token.indexOf(':')
   if (colon < 1) return null
@@ -547,6 +600,8 @@ export interface AgentSummary {
   hasSlack: boolean
   hasGooglechat: boolean
   hasTeams: boolean
+  /** The agent's own channel provider from agent-config.json, null when unset. */
+  channelProvider: string | null
   status: 'configured' | 'draft'
   running: boolean
   /** Tri-state: 'running' | 'stopped' | 'unreachable' (remote ssh failure). */
@@ -554,8 +609,15 @@ export interface AgentSummary {
   /** Remote ssh destination + workdir, or null for a local agent. */
   remoteHost: string | null
   remoteWorkdir: string | null
+  /** The OS user the agent runs as (agent-config.json runAsUser, validated by
+   *  readAgentRunAsUser -- the same value the spawn uses), null when not
+   *  configured. Not a secret: tools acting for the agent read it here instead
+   *  of parsing agent-config.json themselves (#2358). */
+  runAsUser: string | null
   session?: string
   hasAvatar: boolean
+  /** Character nickname from store/team-nicknames.json; undefined when unset. */
+  nickname?: string
   autoRestart: AutoRestartConfig
   /** Per-agent context-guard config, carried here for the same reason as
    *  autoRestart: the settings pane renders both from one detail fetch. */
@@ -580,6 +642,8 @@ interface AgentDetail extends AgentSummary {
   mcpJson: string
   skills: { name: string; hasSkillMd: boolean }[]
   hasAvatar: boolean
+  /** Character nickname from store/team-nicknames.json; undefined when unset. */
+  nickname?: string
   hasApiKey: boolean
 }
 
@@ -611,7 +675,12 @@ interface AgentDetail extends AgentSummary {
 // launcher's logic is how the two paths drift.
 export function resolveTranscriptLocation(name: string): { workingDir: string; configDir: string | undefined } {
   if (!isMainChannelsAgent(name)) {
-    return { workingDir: agentDir(name), configDir: resolveAgentConfigDir(name).configDir ?? undefined }
+    // configDirFor, not resolveAgentConfigDir: the latter only knows an explicit
+    // claudeConfigDir field and answers null for an auto-provisioned
+    // agents/<name>/.claude-config, so the listing read the host default root and
+    // showed contextTokens null while the guard (configDirFor) saw the live
+    // transcript (measured 2026-10-26 on a sub-agent of the owner's install).
+    return { workingDir: agentDir(name), configDir: configDirFor(name) }
   }
   const isolated = join(PROJECT_ROOT, '.channels-config')
   return {
@@ -701,13 +770,16 @@ async function getAgentSummary(name: string): Promise<AgentSummary> {
     hasSlack: sc.hasSlack,
     hasGooglechat: gc.hasGooglechat,
     hasTeams: tc.hasTeams,
+    channelProvider: readAgentChannelProvider(name),
     status: hasClaudeMd && hasSoulMd ? 'configured' : 'draft',
     running,
     runState,
     remoteHost: remote.host,
     remoteWorkdir: remote.workdir,
+    runAsUser: readAgentRunAsUser(name),
     session,
     hasAvatar: findAvatarForAgent(name) !== null,
+    nickname: nicknameFor(name),
     autoRestart: readAutoRestartConfig(name),
     contextGuard: readContextGuardConfig(name),
     contextTokens,
@@ -746,6 +818,7 @@ async function getAgentDetail(name: string): Promise<AgentDetail> {
     mcpJson,
     skills,
     hasAvatar: findAvatarForAgent(name) !== null,
+    nickname: nicknameFor(name),
     hasApiKey: getSecret(`agent-${name}-api-key`) !== null,
   }
 }
@@ -754,6 +827,11 @@ export function listAgentSummaries(): Promise<AgentSummary[]> {
   // Promise.all, not a sequential loop (card 9a2fd3f7): each getAgentSummary() now does
   // non-blocking file I/O, so this fans the whole fleet out concurrently instead of
   // awaiting one agent's transcript reads before starting the next.
+  //
+  // NOT wrapped in withTmuxBatch: that helper requires a SYNCHRONOUS fn (assertSync throws
+  // if it returns a thenable) -- incompatible now that getAgentSummary is async. Upstream's
+  // version here predates the card 9a2fd3f7 async refactor; the other two call sites below
+  // (withTmuxBatch at the sync hot paths) are untouched and still correct.
   return Promise.all(listAgentNames().map(getAgentSummary))
 }
 
@@ -777,6 +855,27 @@ const INBOX_DRAIN_CAP = 10
 // (paneCommand null => never 'dead') rather than paying that on every tick.
 function paneActivityLabel(running: boolean, pane: string | null, paneCommand: string | null = null): ActivityState {
   return activityState({ running, pane, paneCommand })
+}
+
+// One smoke test at a time, as while the call was synchronous (#2254): the script passes on
+// ANY new gate.inbound.deliver entry that lands in the agent's audit.jsonl after it started, so
+// a run overlapping another could pass on the other run's delivery. Same shape as
+// skills-dir-queue.ts's serializeSkillsDir.
+let smokeTestQueue: Promise<unknown> = Promise.resolve()
+
+async function runSlackSmokeTest(scriptPath: string, name: string): Promise<ExecAsyncResult> {
+  const run = smokeTestQueue.then(async () => {
+    const smoke = await execFileAsync('/bin/bash', [scriptPath, name], {
+      timeoutMs: 60_000,
+      env: { ...process.env, SLACK_SMOKE_TEST_ALLOWED: 'true' },
+    })
+    // execSync let the script's stderr through to the dashboard's own; the async call
+    // dropped it on success -- keep it (a failing run already returns it in `output`).
+    if (smoke.status === 0 && smoke.stderr) process.stderr.write(smoke.stderr)
+    return smoke
+  })
+  smokeTestQueue = run.catch(() => {})
+  return run
 }
 
 export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promise<boolean> {
@@ -920,38 +1019,48 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const bgAgentsOf = (running: boolean, pane: string | null): { total: number; running: number; queued: number } | null =>
       running && pane !== null ? detectBackgroundAgents(pane) : null
 
+    const now = Date.now()
+    if (activityCache && now - activityCache.at >= 0 && now - activityCache.at < ACTIVITY_CACHE_TTL_MS) {
+      jsonMaybeGzip(req, res, activityCache.entries)
+      return true
+    }
+
     const entries: Array<{ name: string; isMain: boolean; running: boolean; state: string; mode: string | null; bgAgents: { total: number; running: number; queued: number } | null; tail: string[] }> = []
 
-    // Main agent runs in the --channels session, not agent-<name>.
-    {
-      const mainPane = capturePane(MAIN_CHANNELS_SESSION)
-      const running = mainPane !== null
-      const mainPaneCommand = running ? paneCurrentCommand(MAIN_CHANNELS_SESSION) : null
-      entries.push({
-        name: MAIN_AGENT_ID,
-        isMain: true,
-        running,
-        state: paneActivityLabel(running, mainPane, mainPaneCommand),
-        mode: modeOf(running, mainPane),
-        bgAgents: bgAgentsOf(running, mainPane),
-        tail: tailOf(mainPane),
-      })
-    }
+    withTmuxBatch(() => {
+      // Main agent runs in the --channels session, not agent-<name>.
+      {
+        const mainPane = capturePane(MAIN_CHANNELS_SESSION)
+        const running = mainPane !== null
+        const mainPaneCommand = running ? paneCurrentCommand(MAIN_CHANNELS_SESSION) : null
+        entries.push({
+          name: MAIN_AGENT_ID,
+          isMain: true,
+          running,
+          state: paneActivityLabel(running, mainPane, mainPaneCommand),
+          mode: modeOf(running, mainPane),
+          bgAgents: bgAgentsOf(running, mainPane),
+          tail: tailOf(mainPane),
+        })
+      }
 
-    for (const name of withoutMainAgent(listAgentNames())) {
-      // Resolve run state + pane through the short-TTL caches (local and
-      // remote) so this 3s-polled endpoint never blocks the event loop, either
-      // on an ssh timeout or on a burst of local tmux execFileSync calls
-      // (card 9a2fd3f7).
-      const host = readAgentRemoteHost(name)
-      const runState = agentRunStateCached(name, host != null)
-      const running = runState === 'running'
-      const pane = running ? capturePaneCached(name, host) : null
-      const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
-      const state = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand)
-      entries.push({ name, isMain: false, running, state, mode: modeOf(running, pane), bgAgents: bgAgentsOf(running, pane), tail: tailOf(pane) })
-    }
+      for (const name of withoutMainAgent(listAgentNames())) {
+        // Resolve run state + pane through the short-TTL caches (local and
+        // remote) so this 3s-polled endpoint never blocks the event loop, either
+        // on an ssh timeout or on a burst of local tmux execFileSync calls
+        // (card 9a2fd3f7).
+        const host = readAgentRemoteHost(name)
+        const runState = agentRunStateCached(name, host != null)
+        const running = runState === 'running'
+        const pane = running ? capturePaneCached(name, host) : null
+        const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
+        const state = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand)
+        entries.push({ name, isMain: false, running, state, mode: modeOf(running, pane), bgAgents: bgAgentsOf(running, pane), tail: tailOf(pane) })
+      }
+    })
 
+    // Stamped after the compute: under load one compute can take most of the TTL itself.
+    activityCache = { at: Date.now(), entries }
     jsonMaybeGzip(req, res, entries)
     return true
   }
@@ -999,25 +1108,27 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
 
     const rows: AgentStatusRow[] = []
-    {
-      const mainPane = capturePane(MAIN_CHANNELS_SESSION)
-      const running = mainPane !== null
-      const mainPaneCommand = running ? paneCurrentCommand(MAIN_CHANNELS_SESSION) : null
-      rows.push(deriveAgentStatus(signalsFor(MAIN_AGENT_ID, true, running, mainPane, running ? 'running' : 'stopped', mainPaneCommand)))
-    }
-    for (const name of withoutMainAgent(listAgentNames())) {
-      const host = readAgentRemoteHost(name)
-      const runState = agentRunStateCached(name, host != null)
-      const running = runState === 'running'
-      let pane: string | null = null
-      if (running) {
-        pane = host
-          ? remotePaneCache.getOrRefresh(name, Date.now(), () => capturePane(agentSessionName(name), host), null)
-          : capturePane(agentSessionName(name))
+    withTmuxBatch(() => {
+      {
+        const mainPane = capturePane(MAIN_CHANNELS_SESSION)
+        const running = mainPane !== null
+        const mainPaneCommand = running ? paneCurrentCommand(MAIN_CHANNELS_SESSION) : null
+        rows.push(deriveAgentStatus(signalsFor(MAIN_AGENT_ID, true, running, mainPane, running ? 'running' : 'stopped', mainPaneCommand)))
       }
-      const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
-      rows.push(deriveAgentStatus(signalsFor(name, false, running, pane, runState, paneCommand)))
-    }
+      for (const name of withoutMainAgent(listAgentNames())) {
+        const host = readAgentRemoteHost(name)
+        const runState = agentRunStateCached(name, host != null)
+        const running = runState === 'running'
+        let pane: string | null = null
+        if (running) {
+          pane = host
+            ? remotePaneCache.getOrRefresh(name, Date.now(), () => capturePane(agentSessionName(name), host), null)
+            : capturePane(agentSessionName(name))
+        }
+        const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
+        rows.push(deriveAgentStatus(signalsFor(name, false, running, pane, runState, paneCommand)))
+      }
+    })
 
     jsonMaybeGzip(req, res, rows)
     return true
@@ -1170,6 +1281,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const cliRefusal = await refuseIfCliCannotLaunch(model)
     if (cliRefusal) { json(res, { error: cliRefusal.message, code: cliRefusal.code, params: cliRefusal.params }, 400); return true }
     if (name === MAIN_AGENT_ID) { json(res, { error: 'Name is reserved for the main agent' }, 409); return true }
+    // An id the message layer owns (FLEETRESERVEDNAME1021, with the configured
+    // voice channel id, VOICECHANNELID1022): a sub-agent under it could not
+    // send, or would be framed as something it is not.
+    if (RESERVED_AGENT_IDS.includes(name)) { json(res, { error: 'Name is reserved by the system' }, 409); return true }
     if (existsSync(agentDir(name))) { json(res, { error: 'Agent already exists' }, 409); return true }
 
     scaffoldAgentDir(name)
@@ -1418,10 +1533,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // same root cause as upstream's #2188).
     // Args are passed as argv, not interpolated into a shell string, so an agent name
     // can no longer reach `bash -c`.
-    const smoke = await execFileAsync('/bin/bash', [scriptPath, name], {
-      timeoutMs: 60_000,
-      env: { ...process.env, SLACK_SMOKE_TEST_ALLOWED: 'true' },
-    })
+    const smoke = await runSlackSmokeTest(scriptPath, name)
     if (smoke.status === 0) json(res, { ok: true, output: smoke.stdout })
     else json(res, { ok: false, output: smoke.stdout + smoke.stderr }, 200)
     return true
@@ -1470,16 +1582,24 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const token = readChannelToken(provider, envPath) || (!isMain && provider === 'telegram' ? parseTelegramToken(name) : null)
     if (!token) { json(res, { error: `${provider} not configured for this agent` }, 404); return true }
     const channelProvider = getProvider(provider)
-    const result = await channelProvider.validateToken(token)
+    const channelEnv = readChannelEnv(envPath, [...channelProvider.envKeys, TEAMS_SECRET_EXPIRY_KEY])
+    const result = channelProvider.validateCredentials
+      ? await channelProvider.validateCredentials(channelEnv)
+      : await channelProvider.validateToken(token)
+    const secretExpiry = provider === 'teams' ? teamsSecretExpiry(channelEnv[TEAMS_SECRET_EXPIRY_KEY]) : undefined
+    if (secretExpiry?.state === 'invalid') {
+      logger.warn({ agent: name, value: secretExpiry.value }, 'Teams secret expiry date is not YYYY-MM-DD; ignored')
+    }
     if (result.ok) {
       json(res, {
         ok: true,
         botName: result.botName,
         ...(result.missingScopes ? { scopes: result.scopes, missingScopes: result.missingScopes } : {}),
+        ...(secretExpiry ? { secretExpiry } : {}),
       })
       return true
     }
-    json(res, { error: result.error }, 400)
+    json(res, { error: result.error, ...(secretExpiry ? { secretExpiry } : {}) }, 400)
     return true
   }
 
@@ -1502,6 +1622,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         JSON.parse(body.toString()) as { saKeyPath?: string; projectId?: string; subscription?: string; owner?: string; allowDomain?: string }
       if (!saKeyPath?.trim() || !projectId?.trim() || !subscription?.trim() || !owner?.trim()) {
         json(res, { error: 'Google Chat: saKeyPath, projectId, subscription és owner kötelező' }, 400); return true
+      }
+      // Each goes into the channel .env as one KEY=value line (ENVTEAMSNAME1028).
+      if (![saKeyPath, projectId, subscription].every((v) => isSingleLineEnvValue(v.trim()))) {
+        json(res, { error: 'Google Chat: a mezők nem tartalmazhatnak sortörést' }, 400); return true
       }
       const gcDir = isMain ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
       mkdirSync(gcDir, { recursive: true })
@@ -1564,6 +1688,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
     const { botToken, appToken, channelId, extra, allowFrom } = JSON.parse(body.toString()) as { botToken: string; appToken?: string; channelId?: string; extra?: unknown; allowFrom?: unknown }
     if (!botToken?.trim()) { json(res, { error: 'botToken is required' }, 400); return true }
+    // Each token goes into the channel .env as one KEY=value line (ENVTEAMSNAME1028); refused before any network check.
+    if (![botToken, appToken ?? '', channelId ?? ''].every((v) => typeof v === 'string' && isSingleLineEnvValue(v.trim()))) {
+      json(res, { error: 'A token nem tartalmazhat sortörést' }, 400); return true
+    }
 
     // AGENTEXTRACH1006: `extra: true` connects this provider NEXT TO the
     // agent's primary channel instead of replacing it. The primary's
@@ -2051,10 +2179,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       ? channelStateDir(provider)
       : channelStateDir(provider, agentDir(name))
     const accessPath = join(chDir, 'access.json')
-    const accessContent = readFileOr(accessPath, '{}')
+    const access = readChannelAccessForWrite(res, accessPath)
+    if (!access) return true
 
     try {
-      const access = JSON.parse(accessContent)
       const pending = access.pending || {}
       const entry = pending[code.trim()]
 
@@ -2173,7 +2301,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, result)
     } catch (err) {
       logger.error({ err }, 'Failed to create invite')
-      json(res, { error: 'Failed to create invite' }, 500)
+      // The detail names a refused unreadable/invalid access.json or
+      // invites.json (ACCESSREADFAIL1030) -- path only, never contents.
+      json(res, { error: 'Failed to create invite', detail: err instanceof Error ? err.message : String(err) }, 500)
     }
     return true
   }
@@ -2242,8 +2372,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       ? channelStateDir(provider)
       : channelStateDir(provider, agentDir(name))
     const accessPath = join(chDir, 'access.json')
+    const access = readChannelAccessForWrite(res, accessPath)
+    if (!access) return true
     try {
-      const access = JSON.parse(readFileOr(accessPath, '{}'))
       if (kind === 'user') {
         access.allowFrom = (access.allowFrom || []).filter((s: string) => s !== id)
         // safeJoin blocks a traversal id (e.g. "..%2F..%2Ftmp%2Fvictim") from
@@ -2293,18 +2424,17 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (provider !== 'slack') { json(res, { error: 'Only Slack agents support channel requests' }, 400); return true }
 
     const accessPath = resolveAccessPath(name, provider)
+    // A missing file starts from the default policy, as before. An existing
+    // file that cannot be read or parsed is refused (ACCESSREADFAIL1030): it
+    // used to be renamed to .corrupt-* and replaced by a fresh one, which
+    // dropped the live allowFrom/groups -- for a read error too, not only for
+    // a corrupt file.
+    let access: any = { dmPolicy: 'allowlist', allowFrom: [], groups: {} }
+    if (existsSync(accessPath)) {
+      access = readChannelAccessForWrite(res, accessPath)
+      if (!access) return true
+    }
     try {
-       
-      let access: any = { dmPolicy: 'allowlist', allowFrom: [], groups: {} }
-      if (existsSync(accessPath)) {
-        try {
-          access = JSON.parse(readFileSync(accessPath, 'utf-8'))
-        } catch (parseErr) {
-          const backupPath = `${accessPath}.corrupt-${Math.floor(Date.now() / 1000)}`
-          try { renameSync(accessPath, backupPath) } catch { /* best effort */ }
-          logger.warn({ parseErr, accessPath, backupPath }, 'Corrupt access.json backed up, starting fresh')
-        }
-      }
       if (!access.channels) access.channels = {}
 
       const channelConfig: Record<string, unknown> = { requireMention: opts.requireMention !== false }
@@ -2499,8 +2629,11 @@ function compactPrompt(): string {
     // agents on Claude Code 2.1.193, where a `--continue` resume does not load
     // the --channels plugin MCP server (agent comes up deaf).
     let startFresh = false
+    // A body that did not arrive in full is refused, not read as "no options".
+    const startBodyRaw = await readBodyOrRefuse(req, res)
+    if (!startBodyRaw) return true
     let startBody: { fresh?: unknown; force?: unknown; actor?: unknown } = {}
-    try { startBody = JSON.parse((await readBody(req)).toString() || '{}'); startFresh = startBody.fresh === true } catch {}
+    try { startBody = JSON.parse(startBodyRaw.toString() || '{}'); startFresh = startBody.fresh === true } catch {}
     // Card d5638d28: refuse starting an agent while degraded-orchestrator mode is on, same
     // owner-bypass convention as the kanban move-to-done guard (degraded-orchestrator-guard.ts).
     {
@@ -2651,8 +2784,10 @@ function compactPrompt(): string {
     // RESTARTWAKE927: a --continue restart wakes the agent once it is up; a
     // caller that wakes the agent itself can send { "wake": false } (no caller
     // in this repository does today). See restart-wake.ts.
-    let restartBody = ''
-    try { restartBody = (await readBody(req)).toString() } catch {}
+    // A body that did not arrive in full is refused, not read as "no options".
+    const restartRaw = await readBodyOrRefuse(req, res)
+    if (!restartRaw) return true
+    const restartBody = restartRaw.toString()
     const result = await restartAgentProcess(name, restartOptsFromBody(restartBody))
     if (result.ok) { json(res, { ok: true }); return true }
     // Card d5638d28 round 2 (CYBERED NO-GO 32207 F1): restartAgentProcess now runs the same
@@ -2689,18 +2824,23 @@ function compactPrompt(): string {
   // before the generic /api/agents/:name GET further down, or "export-all"
   // would be read as an agent name.
   if (path === '/api/agents/export-all' && method === 'GET') {
-    const names = listAgentNames().filter((n) => n !== MAIN_AGENT_ID)
-    if (names.length === 0) { json(res, { error: 'No agents to export' }, 404); return true }
     const includeSecrets = /[?&]secrets=(1|true)\b/.test(req.url || '')
     const work = mkdtempSync(join(tmpdir(), 'marveen-fleet-dl-'))
     const outPath = join(work, fleetBundleFilename())
     try {
-      exportAllAgentsBundle(outPath, names, {
-        includeSecrets,
-        exportedBy: MAIN_AGENT_ID,
-        exportedAt: new Date().toISOString(),
+      // The tar reads every agent's skills: it waits on the skills directory queue, like the fleet export.
+      const data = await serializeSkillsDir(() => {
+        // Listed on the queue: the bundle holds the agents the operations queued before it left.
+        const names = listAgentNames().filter((n) => n !== MAIN_AGENT_ID)
+        if (names.length === 0) return null
+        exportAllAgentsBundle(outPath, names, {
+          includeSecrets,
+          exportedBy: MAIN_AGENT_ID,
+          exportedAt: new Date().toISOString(),
+        })
+        return readFileSync(outPath)
       })
-      const data = readFileSync(outPath)
+      if (!data) { json(res, { error: 'No agents to export' }, 404); return true }
       res.writeHead(200, {
         'Content-Type': 'application/gzip',
         'Content-Disposition': `attachment; filename="${fleetBundleFilename()}"`,
@@ -2729,12 +2869,18 @@ function compactPrompt(): string {
     const work = mkdtempSync(join(tmpdir(), 'marveen-agent-dl-'))
     const outPath = join(work, bundleFilename(name))
     try {
-      exportAgentBundle(name, outPath, {
-        includeSecrets,
-        exportedBy: MAIN_AGENT_ID,
-        exportedAt: new Date().toISOString(),
+      // The tar reads the agent's skills: it waits on the skills directory queue.
+      const data = await serializeSkillsDir(() => {
+        // Checked again on the queue: a delete queued before this export may have removed the agent.
+        if (!existsSync(agentDir(name))) return null
+        exportAgentBundle(name, outPath, {
+          includeSecrets,
+          exportedBy: MAIN_AGENT_ID,
+          exportedAt: new Date().toISOString(),
+        })
+        return readFileSync(outPath)
       })
-      const data = readFileSync(outPath)
+      if (!data) { json(res, { error: 'Agent not found' }, 404); return true }
       res.writeHead(200, {
         'Content-Type': 'application/gzip',
         'Content-Disposition': `attachment; filename="${bundleFilename(name)}"`,
@@ -2811,11 +2957,13 @@ function compactPrompt(): string {
       return true
     }
 
+    const upload: Buffer = bundle
     try {
       // One endpoint accepts either format: peek the manifest, then dispatch to
       // the single-agent or whole-fleet importer.
-      if (peekBundleKind(bundle) === 'fleet') {
-        const result = importAllAgentsBundle(bundle, { overwrite, allowRiskyFields })
+      // The importers write agent directories, skills included: they wait on the skills directory queue.
+      if (peekBundleKind(upload) === 'fleet') {
+        const result = await serializeSkillsDir(() => importAllAgentsBundle(upload, { overwrite, allowRiskyFields }))
         for (const a of result.imported) seedContextGuardForNewAgent(a.name)
         // An imported agent is a NEW agent on this machine: the bundle carries
         // the agent directory, never store/context-guard.json. Same rule as
@@ -2840,7 +2988,7 @@ function compactPrompt(): string {
         return true
       }
 
-      const result = importAgentBundle(bundle, { overrideName: overrideName || undefined, overwrite, allowRiskyFields })
+      const result = await serializeSkillsDir(() => importAgentBundle(upload, { overrideName: overrideName || undefined, overwrite, allowRiskyFields }))
       seedContextGuardForNewAgent(result.name)
       logger.info({ name: result.name, overwritten: result.overwritten, secrets: result.manifest.includesSecrets }, 'Agent imported from bundle')
       json(res, {
@@ -3015,6 +3163,10 @@ function compactPrompt(): string {
 
   if (agentMatch && method === 'DELETE') {
     const name = decodeURIComponent(agentMatch[1])
+    // A directory named after the main agent is not a sub-agent: deleting it
+    // here would remove whatever it holds and strip the main agent from every
+    // team's reportsTo/delegatesTo (MAINGHOST1024).
+    if (isMainChannelsAgent(name)) { json(res, { error: 'The main agent cannot be deleted' }, 400); return true }
     const dir = agentDir(name)
     if (!existsSync(dir)) { json(res, { error: 'Agent not found' }, 404); return true }
     // Clear the desired run-state FIRST, before anything yields (upstream's
@@ -3050,14 +3202,22 @@ function compactPrompt(): string {
     // forms. stopAgentProcess() reads config from the dir (remote host, channel
     // provider) for its orphan reap, so it must run while the dir still exists.
     let stoppedRunningAgent = false
-    if (isAgentRunning(name)) {
+    const stopTracked = async (): Promise<void> => {
+      if (!isAgentRunning(name)) return
       const stopRes = await stopAgentProcess(name)
-      stoppedRunningAgent = stopRes.ok
+      stoppedRunningAgent = stoppedRunningAgent || stopRes.ok
       if (!stopRes.ok) {
         logger.warn({ name, error: stopRes.error }, 'Agent delete: could not stop the running session before deleting -- a ghost session may remain')
       }
     }
-    rmSync(dir, { recursive: true, force: true })
+    await stopTracked()
+    // An assign may be copying a skill into this directory: the removal waits on the skills directory queue.
+    await serializeSkillsDir(async () => {
+      // Started again while the removal waited (by hand: the reconciler no longer wants it): stop it first,
+      // for the same reason as above.
+      await stopTracked()
+      rmSync(dir, { recursive: true, force: true })
+    })
     cleanupTeamReferences(name)
     json(res, { ok: true, stoppedRunningAgent })
     return true

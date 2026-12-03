@@ -3,21 +3,35 @@ import { join, sep, basename } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { execShellAsync } from '../exec-async.js'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { logger } from '../../logger.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
 import { AGENTS_BASE_DIR, listAgentNames, readFileOr, agentDir } from '../agent-config.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../../config.js'
 import { generateSkillMd } from '../agent-scaffold.js'
 import {
-  approvePending, getPending, importArchiveToPending, listPending, nameConflict, queueGeneratedSkill, rejectPending, targetRoot,
+  approvePending, getPending, importArchiveToPending, listPending, nameConflict, queueGeneratedSkill, queueProposedSkill, MAX_PROPOSED_SKILL_BYTES, rejectPending, targetRoot,
   type SkillTarget,
 } from '../skill-quarantine.js'
 import { parseMultipart } from '../multipart.js'
 import { readBody, json } from '../http-helpers.js'
 import { sanitizeSkillName, shellEscape } from '../sanitize.js'
 import { agentKeyToAgentId } from '../auth-device-keys.js'
+import { serializeSkillsDir } from '../skills-dir-queue.js'
 import type { RouteContext } from './types.js'
 import { mayIssueCredentials, OWNER_SESSION_REQUIRED } from './auth.js'
+
+const execFileAsync = promisify(execFile)
+
+// zip and cp run as an argv (no shell) and off the event loop: the synchronous
+// shell form froze the whole dashboard for up to its 10-15 s timeout. stdin is
+// closed at once, as execSync did.
+async function runTool(file: string, args: string[], opts: { cwd?: string; timeout: number }): Promise<void> {
+  const pending = execFileAsync(file, args, opts)
+  pending.child.stdin?.end()
+  await pending
+}
 
 function parseFrontmatterField(content: string, field: string): string {
   const fmMatch = content.match(/^---\s*\n([\s\S]*?)\n---/)
@@ -232,11 +246,14 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     }
     const tmpZip = join(tmpdir(), `skills-export-${randomUUID()}.zip`)
     try {
-      await execShellAsync(
-        `cd ${shellEscape(USER_SKILLS_DIR)} && zip -r ${shellEscape(tmpZip)} . --include "*/SKILL.md" --include "*/references/*"`,
-        { timeoutMs: 15000 }
-      )
-      const stat = statSync(tmpZip)
+      // Only the zip itself holds the queue: once it is written, tmpZip is a private copy.
+      // runTool/serializeSkillsDir (upstream) replaces the old shellEscape+execShellAsync shell
+      // string here: an argv call off the event loop, same root cause as card 89d0bfde elsewhere
+      // in this batch -- shellEscape itself stays imported for the other call site below (cp).
+      const stat = await serializeSkillsDir(async () => {
+        await runTool('zip', ['-r', tmpZip, '.', '--include', '*/SKILL.md', '--include', '*/references/*'], { cwd: USER_SKILLS_DIR, timeout: 15000 })
+        return statSync(tmpZip)
+      })
       res.setHeader('Content-Type', 'application/zip')
       res.setHeader('Content-Disposition', 'attachment; filename="skills-export.zip"')
       res.setHeader('Content-Length', stat.size)
@@ -310,8 +327,9 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     let hash: unknown
     try { hash = (JSON.parse(body.toString() || '{}') as { hash?: unknown }).hash } catch { hash = undefined }
-    let r
-    try { r = approvePending(id, hash) } catch { r = { ok: false as const, status: 404, error: 'Pending skill not found' } }
+    const r = await serializeSkillsDir(() => {
+      try { return approvePending(id, hash) } catch { return { ok: false as const, status: 404, error: 'Pending skill not found' } }
+    })
     if (!r.ok) { json(res, { error: r.error }, r.status); return true }
     logger.info({ id, name: r.name, path: r.path, auth: ctx.auth?.kind }, 'Pending skill approved and installed')
     json(res, { ok: true, name: r.name })
@@ -426,6 +444,30 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // D4: an agent proposes a complete SKILL.md for the GLOBAL root. It is queued like a generated
+  // skill and waits for the owner's approval; an already-live name is a replacement, whose
+  // approval backs the old version up (skill-quarantine.ts). Proposing needs only the dashboard
+  // token every agent holds; approving stays owner-only (see the pending routes above).
+  if (path === '/api/skills/propose' && method === 'POST') {
+    let body: { name?: unknown; skill_md?: unknown; reason?: unknown }
+    try { body = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'Invalid JSON body' }, 400); return true }
+    const rawName = typeof body?.name === 'string' ? body.name : ''
+    const name = sanitizeSkillName(rawName)
+    if (!name || name !== rawName) { json(res, { error: 'Invalid skill name (use lowercase letters, digits and hyphens)' }, 400); return true }
+    const root = targetRoot({ scope: 'global' })
+    if (!join(root, name).startsWith(root + sep)) { json(res, { error: 'Invalid skill name' }, 400); return true }
+    const skillMd = body?.skill_md
+    if (typeof skillMd !== 'string' || !skillMd.trim()) { json(res, { error: 'skill_md (the full SKILL.md text) is required' }, 400); return true }
+    if (Buffer.byteLength(skillMd) > MAX_PROPOSED_SKILL_BYTES) { json(res, { error: `skill_md is over ${MAX_PROPOSED_SKILL_BYTES} bytes` }, 400); return true }
+    const reason = typeof body?.reason === 'string' ? body.reason.slice(0, 2000) : undefined
+    const proposedBy = typeof ctx.auth?.agent === 'string' && ctx.auth.agent ? ctx.auth.agent : undefined
+    const r = queueProposedSkill(name, skillMd, { proposedBy, reason })
+    if (!r.ok) { json(res, { error: r.error }, r.status); return true }
+    logger.info({ name, id: r.meta.id, replaces: !!r.meta.replaces, proposedBy }, 'Global skill proposed and queued for approval')
+    json(res, { ok: true, name, pending: true, id: r.meta.id, replaces: !!r.meta.replaces })
+    return true
+  }
+
   // MARVEENGAPS1020 (b): a generated skill is QUEUED for approval, never written
   // into the global root, which every agent of the fleet loads. See
   // skill-quarantine.ts for what the approver is shown and what is not covered.
@@ -531,27 +573,31 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { agents: targetAgents } = JSON.parse(body.toString()) as { agents: string[] }
 
-    const allAgentNames = listAgentNames()
+    await serializeSkillsDir(async () => {
+      // Checked again on the queue: a delete queued before this assign may have removed the source.
+      if (!existsSync(globalSkillDir)) { json(res, { error: 'Skill not found' }, 404); return }
+      const allAgentNames = listAgentNames()
 
-    for (const agentName of targetAgents) {
-      if (!allAgentNames.includes(agentName)) continue
-      const agentSkillsDir = join(AGENTS_BASE_DIR, agentName, '.claude', 'skills')
-      mkdirSync(agentSkillsDir, { recursive: true })
-      const destDir = join(agentSkillsDir, skillName)
-      if (existsSync(destDir)) rmSync(destDir, { recursive: true, force: true })
-      await execShellAsync(`cp -r ${shellEscape(globalSkillDir)} ${shellEscape(destDir)}`, { timeoutMs: 10000 })
-    }
-
-    for (const agentName of allAgentNames) {
-      if (targetAgents.includes(agentName)) continue
-      const agentSkillDir = join(AGENTS_BASE_DIR, agentName, '.claude', 'skills', skillName)
-      if (existsSync(agentSkillDir)) {
-        rmSync(agentSkillDir, { recursive: true, force: true })
+      for (const agentName of targetAgents) {
+        if (!allAgentNames.includes(agentName)) continue
+        const agentSkillsDir = join(AGENTS_BASE_DIR, agentName, '.claude', 'skills')
+        mkdirSync(agentSkillsDir, { recursive: true })
+        const destDir = join(agentSkillsDir, skillName)
+        if (existsSync(destDir)) rmSync(destDir, { recursive: true, force: true })
+        await execShellAsync(`cp -r ${shellEscape(globalSkillDir)} ${shellEscape(destDir)}`, { timeoutMs: 10000 })
       }
-    }
 
-    logger.info({ skillName, agents: targetAgents }, 'Skill assignment updated')
-    json(res, { ok: true })
+      for (const agentName of allAgentNames) {
+        if (targetAgents.includes(agentName)) continue
+        const agentSkillDir = join(AGENTS_BASE_DIR, agentName, '.claude', 'skills', skillName)
+        if (existsSync(agentSkillDir)) {
+          rmSync(agentSkillDir, { recursive: true, force: true })
+        }
+      }
+
+      logger.info({ skillName, agents: targetAgents }, 'Skill assignment updated')
+      json(res, { ok: true })
+    })
     return true
   }
 

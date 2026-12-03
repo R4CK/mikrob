@@ -30,6 +30,10 @@ mean "let it through". The block message says how to make it inspectable.
 Contract: PreToolUse. Reads the hook payload on stdin, exit 0 = allow,
 exit 2 = block (stderr goes back to the model).
 """
+import base64
+import codecs
+import email
+import email.header
 import html
 import json
 import os
@@ -98,6 +102,30 @@ _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # the shared send-invocation-cases.json binds the two.
 _CMD_POSITION_KEYWORDS = frozenset(("if", "then", "else", "elif", "do", "while", "until", "{", "!"))
 _SENDER_PROG = re.compile(r"^(sendmail|msmtp|swaks)$", re.I)
+# MAILGATEAPIB1027 (Samu 50983): mail / mailx / s-nail send when given an address, a subject, a cc/bcc/from/attach
+# option or any operand (a recipient); with none of these (`mail`, `mail -f mbox`, `mail -u user`) they read mail.
+_MAIL_PROG = re.compile(r"^(mail|mailx|s-nail)$", re.I)
+_MAIL_SEND_OPT = re.compile(r"^-[A-Za-z]*[sbcrtaAq]")
+_CURL_SMTP = re.compile(r"^(?:smtps?://|--mail-(?:rcpt|from)(?:=|$))", re.I)
+
+
+def _mail_prog_sends(rest) -> bool:
+    skip = False
+    for t in rest:
+        if skip:
+            skip = False
+            continue
+        if "@" in t:
+            return True
+        if t in ("-f", "-u"):
+            skip = True
+            continue
+        if t.startswith("-"):
+            if _MAIL_SEND_OPT.match(t):
+                return True
+            continue
+        return True
+    return False
 _SENDPY = re.compile(r"^send\.py$", re.I)
 # SUBAGENTMAILGATE1016 (upstream, adopted 2026-10-17): a version-suffixed interpreter
 # (python3.12, python3.13, the free-threaded python3.13t) is the same python; the old
@@ -145,10 +173,181 @@ _CODE_EXECISH = re.compile(
 _CODE_SENDER_LIT = re.compile(r"sendmail|msmtp|swaks|send\.py", re.I)
 
 
-def _code_string_sends(code: str) -> bool:
-    if _CODE_SEND.search(code) or _CODE_SEND_MODULE.search(code):
+# MAILGATESCRIPT1027: a Microsoft Graph send endpoint (sendMail, or send/reply/replyAll/forward of a message)
+# MAILGATESCRIPT1027 R2: no ASCII word character, '-' or non-ASCII letter may follow the action word (the same rule in
+# both twins), so send-preview, or reply followed by an accented letter, is no action; any punctuation ends it.
+# MAILGATESCRIPT1027 R1: a send needs the endpoint shape AND Graph evidence in the same text (an application
+# route of the same shape is no send); `\/` is normalised to `/` first (JSON-escaped URLs).
+_GRAPH_SEND = re.compile(
+    r"/(?:me|users/[^\n]{1,120}?)/(?:sendMail(?![A-Za-z0-9_-]|[^\x00-\x7f])|messages/[^\n]{1,160}?/(?:send|reply|replyAll|forward)(?![A-Za-z0-9_-]|[^\x00-\x7f]))",
+    re.I,
+)
+_GRAPH_EVIDENCE = re.compile(r"graph\.microsoft\.com|microsoft-graph-client|msgraph|\.api\s*\(", re.I)
+
+
+def _graph_sends(text: str) -> bool:
+    t = text.replace("\\/", "/")
+    return bool(_GRAPH_SEND.search(t) and _GRAPH_EVIDENCE.search(t))
+
+
+# MAILGATEHTTPAPI1027: an HTTP mail API reached from a script (Marveen 50920: a Gmail REST send from
+# urllib went past the approval gate, because only SMTP, nodemailer and Graph were known). Each provider
+# needs its own evidence AND a send shape in the same text, so a Gmail read (messages list, profile) or a
+# text that only names the provider is no send. The evidence is a literal API host or a client call or
+# package name, never the bare provider word: after the `\/` normalisation a gate's own regex source and
+# comments carry the shapes, and a gate file must not count as a sender. Mirrored in email-send-gate.mjs
+# (MAIL_API_RULES); scripts/hooks/mail-api-send-cases.json binds the two twins.
+_ACTION_END = r"(?![A-Za-z0-9_-]|[^\x00-\x7f])"
+_MAIL_API_RULES = (
+    # Gmail: the REST host (also when the URL is assembled from a base) or the Python or Node gmail client;
+    # the send shapes are the messages or drafts send call.
+    (re.compile(r"gmail\.googleapis\.com|[/]gmail[/]v1[/]|\bbuild\s*\(\s*['\"]gmail['\"]|\bgoogle\.gmail\s*\(|['\"]@googleapis/gmail['\"]", re.I),
+     re.compile(r"/(?:messages|drafts)/send" + _ACTION_END + r"|\.(?:messages|drafts)\s*(?:\(\s*\))?\s*\.send\s*\(", re.I)),
+    # Resend: the emails endpoint on the API host (and its batch), or the SDK's emails.send( on a client
+    # of any name (Samu 50950 A1: `const client = new Resend(k)`), the package being the evidence.
+    (re.compile(r"api\.resend\.com|['\"]resend['\"]|\bimport\s+resend\b", re.I),
+     re.compile(r"api\.resend\.com/emails(?:/batch)?" + _ACTION_END + r"|\.emails\.send\s*\(", re.I)),
+    # SendGrid: v3 mail send on the API host, or the mail client.
+    (re.compile(r"api\.sendgrid\.com|['\"]@sendgrid/mail['\"]|\bSendGridAPIClient\s*\(", re.I),
+     re.compile(r"api\.sendgrid\.com/v3/mail/send" + _ACTION_END + r"|['\"]@sendgrid/mail['\"]|\bSendGridAPIClient\s*\(", re.I)),
+    # Mailgun: the API host with a v3 domain messages path (an assembled URL too), or the client's
+    # messages.create( next to the package name. A bare "/messages" is no evidence: the dashboard's own
+    # /api/messages is one.
+    (re.compile(r"mailgun\.net|['\"]mailgun(?:\.js)?['\"]", re.I),
+     re.compile(r"/v3/[^\n]{1,200}?/messages(?:\.mime)?" + _ACTION_END + r"|\.messages\.create\s*\(", re.I)),
+    # Postmark: the email endpoints on the API host (single, batch, with a template), or the SDKs (MAILGATEAPIB1027,
+    # Samu 50950 B1): the node client's sendEmail family, python postmarker's emails.send family.
+    (re.compile(r"api\.postmarkapp\.com|['\"]postmark['\"]|\bpostmarker\b", re.I),
+     re.compile(r"api\.postmarkapp\.com/email(?:/batch|/withTemplate)?" + _ACTION_END
+                + r"|\.sendEmail(?:Batch|WithTemplate|BatchWithTemplates)?\s*\(|\.emails\.send(?:_batch|_with_template)?\s*\(", re.I)),
+)
+
+def _mail_api_sends(text: str) -> bool:
+    t = text.replace("\\/", "/")
+    return any(ev.search(t) and send.search(t) for ev, send in _MAIL_API_RULES)
+
+
+def _web_mail_sends(text: str) -> bool:
+    """A Microsoft Graph send or an HTTP mail API send in a code string or a script file."""
+    return _graph_sends(text) or _mail_api_sends(text)
+
+
+# MAILGATEHEREDOCFP1027: a send marker that only sits in DATA is no send. A heredoc or a -c string that writes an
+# inter-agent message or a probe file carries the sender's words in a string literal ("the gate knows smtplib",
+# "client.emails.send(...)"), and the rules, read on the raw text, refused it every day. The interpreter's code is
+# read with its prose blanked: a string literal whose text holds whitespace (a sentence, a JSON body, a docstring)
+# and every comment become spaces, the length and the line breaks kept. A literal without whitespace stays as it is,
+# because that is how a real send carries its evidence: a URL, a package name, a 'sendmail' argv item, 'send'. The
+# interpolations of an f-string or a template literal are code and stay. An unterminated literal is left raw, so a
+# cut text is judged as before. Not a parser: a JS regex literal holding a quote can shift the scan (stated limit).
+# Mirrored in email-send-gate.mjs (maskProseLiterals); scripts/hooks/prose-literal-cases.json binds the two.
+_PY_STR_PREFIX = re.compile(r"(?i)(?:rb|br|fr|rf|r|b|u|f)$")
+
+
+def _mask_prose_literals(text: str, lang) -> str:
+    if lang not in ("py", "js"):
+        return text
+    out = []
+    i, n = 0, len(text)
+
+    def blank(s):
+        return "".join(c if c == "\n" else " " for c in s)
+
+    while i < n:
+        c = text[i]
+        if lang == "py" and c == "#":
+            j = text.find("\n", i)
+            j = n if j == -1 else j
+            out.append(blank(text[i:j]))
+            i = j
+            continue
+        if lang == "js" and text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j == -1 else j
+            out.append(blank(text[i:j]))
+            i = j
+            continue
+        if lang == "js" and text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            if j == -1:
+                out.append(text[i:])
+                break
+            out.append(blank(text[i:j + 2]))
+            i = j + 2
+            continue
+        if c in "'\"" or (lang == "js" and c == "`"):
+            prefix = ""
+            if lang == "py":
+                k = i
+                while k > 0 and text[k - 1].isalpha() and i - k < 2:
+                    k -= 1
+                if k < i and _PY_STR_PREFIX.match(text[k:i]) and (k == 0 or not (text[k - 1].isalnum() or text[k - 1] == "_")):
+                    prefix = text[k:i].lower()
+            triple = lang == "py" and text.startswith(c * 3, i)
+            quote = c * 3 if triple else c
+            interp = (lang == "js" and c == "`") or "f" in prefix
+            multiline = triple or (lang == "js" and c == "`")
+            j = i + len(quote)
+            parts = []  # (is_code, text) between the quotes
+            buf = []
+            closed = False
+            while j < n:
+                ch = text[j]
+                if ch == "\\" and j + 1 < n:
+                    buf.append(text[j:j + 2])
+                    j += 2
+                    continue
+                if text.startswith(quote, j):
+                    closed = True
+                    break
+                if ch == "\n" and not multiline:
+                    break
+                if interp and ((lang == "js" and text.startswith("${", j)) or (lang == "py" and ch == "{" and not text.startswith("{{", j))):
+                    start = j + (2 if lang == "js" else 1)
+                    depth, k = 1, start
+                    while k < n and depth:
+                        if text[k] == "{":
+                            depth += 1
+                        elif text[k] == "}":
+                            depth -= 1
+                        k += 1
+                    if depth:
+                        break
+                    parts.append((False, "".join(buf)))
+                    buf = []
+                    parts.append((True, text[j:k]))
+                    j = k
+                    continue
+                if interp and lang == "py" and text.startswith("{{", j):
+                    buf.append("{{")
+                    j += 2
+                    continue
+                buf.append(ch)
+                j += 1
+            if not closed:
+                # Raw up to where the scan stopped: its text is not read again as code (a `//` in it is no comment).
+                out.append(text[i:j])
+                i = j
+                continue
+            parts.append((False, "".join(buf)))
+            # ASCII whitespace only, the same set in both twins (str.isspace and JS \s differ outside ASCII).
+            prose = any(any(ch in " \t\n\r\f\v" for ch in s) for code, s in parts if not code)
+            out.append(quote)
+            for code, s in parts:
+                out.append(s if code or not prose else blank(s))
+            out.append(quote)
+            i = j + len(quote)
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _code_string_sends(code: str, lang=None) -> bool:
+    masked = _mask_prose_literals(code, lang)
+    if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _web_mail_sends(masked):
         return True
-    return bool(_CODE_EXECISH.search(code) and _CODE_SENDER_LIT.search(code))
+    return bool(_CODE_EXECISH.search(masked) and _CODE_SENDER_LIT.search(code))
 # Token-ELEJERE horgonyzott cel-minta: egy URL-argumentum vagy csupasz
 # domain/utvonal illik ra; egy JSON-payload ('{...api.resend.com...}') nem.
 _RESEND_TARGET = re.compile(r"^(https?://)?([^/@\s]*\.)?api\.resend\.com(/|$|\s|$)", re.I)
@@ -509,6 +708,88 @@ _RECIPIENT_FLAG = re.compile(r"^--to?(=|$)")
 _UNDECIDABLE_PATH = re.compile(r"[*?[{$]")
 
 
+# FLEETTOFLAG1025 v4 (Merlin 34827, after three RO rounds of tokenizer patches): no tokenizer reading of the recipient value any
+# more. On an UNDECIDABLE program or script the recipient flag is a send, EXCEPT when every --to / --to= value is a KNOWN agent name
+# (the install's agents/ directories and its MAIN_AGENT_ID) AND the WHOLE command line has no `@`, no `~` word other than a `~/` path
+# and no --cc / --bcc. Every other shape is a send (fail-closed): a continuation, a redirection or a future form next to the value
+# simply is not a known agent name, and an address anywhere in the line blocks the exception.
+_FLEET_EXEMPT_BLOCK = re.compile(r"@|(?:^|[\s='\"(])~(?!/)|--b?cc\b")
+_FLEET_TOKEN_BLOCK = re.compile(r"--(?:cc?|bc{0,2})(?:=|\Z)|~(?!/)")   # on the DEQUOTED words: `--c""c`, `--\cc` are `--cc` to the program;
+# (v4.1, Merlin 34962) an argparse abbreviation (--c, --b, --bc) is --cc / --bcc to a default-argparse script: a send
+_AGENT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*\Z")
+KNOWN_AGENTS_OVERRIDE = None   # the shared conformance list sets it (send-invocation-cases.json known_agents); None = the install
+_LINE_EXEMPT_OK = [False]      # set per top-level is_send_invocation call from the WHOLE command line
+
+
+def _tok(t: str) -> str:
+    """a token as the program sees it after a backslash-newline: the glued leading / trailing newlines cut"""
+    return t.strip("\n")
+
+
+def _recipient_flag(t: str) -> bool:
+    """the --to / --t flag on the cut token (RO #56 minor 1: the python `$` also matched before a trailing newline, the JS one not)"""
+    return _RECIPIENT_FLAG.match(_tok(t)) is not None
+
+
+def _known_agents() -> set:
+    """the agent names of THIS install: <root>/agents/* directories and MAIN_AGENT_ID in <root>/.env (root = two levels above
+    this file). Any read error = an empty set, i.e. no exception (fail-closed)."""
+    if KNOWN_AGENTS_OVERRIDE is not None:
+        return set(KNOWN_AGENTS_OVERRIDE)
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    names = set()
+    try:
+        d = os.path.join(root, "agents")
+        names |= {n for n in os.listdir(d) if _AGENT_NAME.match(n) and os.path.isdir(os.path.join(d, n))}
+    except OSError:
+        pass   # no agents/ directory: only the main agent can be known
+    try:
+        with open(os.path.join(root, ".env"), encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\s*MAIN_AGENT_ID\s*=\s*['\"]?([^'\"\s#]+)", line)
+                if m and _AGENT_NAME.match(m.group(1)):
+                    names.add(m.group(1))
+    except OSError:
+        pass   # no .env: the main agent is not known (fail-closed)
+    return names
+
+
+def _line_clean(cmd: str) -> bool:
+    """FLEETTOFLAG1025 v4 (Codex 0dd77c650df7): no address marker in the line -- neither in the raw text (`@`, `~`-word, --cc/--bcc)
+    nor in any DEQUOTED word of any segment, the substitution-flattened form included (`--c""c "$E"` is `--cc` to the program).
+    An unparseable line is not clean (fail-closed)."""
+    if _FLEET_EXEMPT_BLOCK.search(cmd):
+        return False
+    try:
+        words = [t for c in (cmd, flatten_substitutions(cmd)) for seg in _segments_tokens(c) for t in seg]
+    except ValueError:
+        return False
+    return not any("@" in w or _FLEET_TOKEN_BLOCK.match(_tok(w)) for w in words)
+
+
+def _fleet_to_exempt(rest) -> bool:
+    """FLEETTOFLAG1025 v4: True (not a letter) only if the whole line passed the address check and every --to / --t value -- the
+    very next token, or the part after `=` -- is a known agent name. A missing or empty value is not a name."""
+    if not _LINE_EXEMPT_OK[0]:
+        return False
+    vals = []
+    for i, t in enumerate(rest):
+        tt = _tok(t)
+        if tt in ("--to", "--t"):
+            vals.append(_tok(rest[i + 1]) if i + 1 < len(rest) else "")
+        elif tt.startswith(("--to=", "--t=")):
+            vals.append(tt.split("=", 1)[1])
+    if not vals:
+        return False
+    known = _known_agents()
+    return all(v in known for v in vals)
+
+
+def _undecidable_recipient_sends(rest) -> bool:
+    """an undecidable program / script with a recipient flag is a send unless the fleet-agent exception holds"""
+    return any(_recipient_flag(t) for t in rest) and not _fleet_to_exempt(rest)
+
+
 def _python_script_operand(rest):
     """(script, stdin, stdin_redirect) for an interpreter's argument list."""
     stdin_redirect = False
@@ -528,8 +809,8 @@ def _python_script_operand(rest):
             stdin_redirect = True
             i += 2 if t == "<" else 1
             continue
-        if re.match(r"^\d*>", t):
-            i += 2 if re.match(r"^\d*>>?$", t) else 1
+        if re.match(r"^[0-9]*>", t):   # ASCII digits only, as the JS twin (and bash: a file descriptor is ASCII)
+            i += 2 if re.match(r"^[0-9]*>>?$", t) else 1
             continue
         if t.startswith("-") and len(t) > 1:
             i += 1
@@ -598,12 +879,12 @@ def flatten_substitutions(cmd: str) -> str:
 
 
 def _python_head_sends(rest) -> bool:
-    recipient = any(_RECIPIENT_FLAG.match(t) for t in rest)
+    recipient = any(_recipient_flag(t) for t in rest)
     script, stdin, stdin_redirect = _python_script_operand(rest)
     if script is not None and _SENDPY.match(_basename(script)):
         return recipient
     if script is not None and _UNDECIDABLE_PATH.search(script):
-        return recipient  # MAILGATEVARARGS1020
+        return _undecidable_recipient_sends(rest)  # MAILGATEVARARGS1020, FLEETTOFLAG1025 v4
     if stdin or (script is None and stdin_redirect):
         return recipient
     return False
@@ -618,6 +899,11 @@ def _head_is_send(toks, depth: int) -> bool:
     rest = toks[1:]
     if _SENDER_PROG.match(prog):
         return True
+    if _MAIL_PROG.match(prog) and _mail_prog_sends(rest):
+        return True
+    # MAILGATEAPIB1027: curl speaks SMTP too (an smtp:// or smtps:// URL, --mail-rcpt, --mail-from)
+    if _CURLISH.match(prog) and any(_CURL_SMTP.match(t) for t in rest):
+        return True
     # burkolo hejj: a -c string-argumentum maga is parancs -- rekurzio
     if _WRAPPER_SHELL.match(prog) and depth < 3:
         for i, t in enumerate(rest):
@@ -627,7 +913,7 @@ def _head_is_send(toks, depth: int) -> bool:
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
         for i, t in enumerate(rest):
-            if t in ("-c", "-e", "--eval") and i + 1 < len(rest) and _code_string_sends(rest[i + 1]):
+            if t in ("-c", "-e", "--eval") and i + 1 < len(rest) and _code_string_sends(rest[i + 1], _lang_of(prog)):
                 return True
     # send.py futtatasa (kozvetlenul, vagy python/runner utan) --to cimzettel
     candidates = [prog] + (
@@ -639,13 +925,16 @@ def _head_is_send(toks, depth: int) -> bool:
         for i, t in enumerate(rest):
             if t == "-m" and i + 1 < len(rest) and rest[i + 1].rsplit(".", 1)[-1] == "send":
                 candidates.append("send.py")
-    if any(_SENDPY.match(c) for c in candidates) and any(_RECIPIENT_FLAG.match(t) for t in rest):
+    if any(_SENDPY.match(c) for c in candidates) and any(_recipient_flag(t) for t in rest):
         return True
     if _PYTHON.match(prog) and _python_head_sends(rest):
         return True
     # an interpreter or program that cannot be resolved statically ($PY, a glob,
     # a substitution) with a recipient flag: what runs is undecidable here
-    if _UNDECIDABLE_PATH.search(toks[0]) and any(_RECIPIENT_FLAG.match(t) for t in rest):
+    # FLEETTOFLAG1025: the address rule -- but a send.py run by it (`$PY scripts/support-mail/send.py --to x`) keeps the bare flag rule
+    script = _python_script_operand(rest)[0]   # the script position (interpreter options, redirections skipped), not a data argument
+    if _UNDECIDABLE_PATH.search(toks[0]) and (_undecidable_recipient_sends(rest) or (
+            script is not None and _SENDPY.match(_basename(script)) and any(_recipient_flag(t) for t in rest))):
         return True
     # graph-mail kimeno alparanccsal (tsx/node runner utan is)
     if any(_GRAPHMAIL.match(_basename(t)) for t in toks) and "send" in rest:
@@ -709,10 +998,19 @@ def wrapper_depth_hit(cmd: str) -> bool:
 _HEREDOC_SENDER_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])""")
 
 
-def _heredoc_body_sends(body: str) -> bool:
-    if _CODE_SEND.search(body) or _CODE_SEND_MODULE.search(body):
+def _heredoc_body_sends(body: str, lang=None) -> bool:
+    masked = _mask_prose_literals(body, lang)
+    if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked):
         return True
-    return bool(_CODE_EXECISH.search(body) and _HEREDOC_SENDER_ARGV.search(body))
+    return bool(_CODE_EXECISH.search(masked) and _HEREDOC_SENDER_ARGV.search(body))
+
+
+def _lang_of(prog: str):
+    """The masking language of an interpreter (MAILGATEHEREDOCFP1027): python, a JS runtime, else none."""
+    prog = _basename(prog)
+    if _PYTHON.match(prog):
+        return "py"
+    return "js" if _NODEISH.match(prog) else None
 
 
 _HEREDOC_SHELL = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:bash|sh|zsh|dash)\b[^\n<]*$", re.I)
@@ -744,7 +1042,7 @@ def _written_then_run(cmd: str, written: dict, depth: int) -> bool:
             if not args or args[0] not in written:
                 continue
             body = written[args[0]]
-            if (_PYTHON.match(prog) or _NODEISH.match(prog)) and _heredoc_body_sends(body):
+            if (_PYTHON.match(prog) or _NODEISH.match(prog)) and _heredoc_body_sends(body, _lang_of(prog)):
                 return True
             if _WRAPPER_SHELL.match(prog) and depth < 3 and is_send_invocation(body, _depth=depth + 1):
                 return True
@@ -764,13 +1062,14 @@ def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
             if _WRAPPER_SHELL.match(piped.group(1)):
                 if depth < 3 and is_send_invocation(pbody, _depth=depth + 1):
                     return True
-            elif _heredoc_body_sends(pbody):
+            elif _heredoc_body_sends(pbody, _lang_of(piped.group(1))):
                 return True
         line_start = cmd.rfind("\n", 0, m.start()) + 1
         head = cmd[line_start:m.start()]
         body = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
-        if _HEREDOC_INTERP.search(head):
-            if _heredoc_body_sends(body):
+        interp = _HEREDOC_INTERP.search(head)
+        if interp:
+            if _heredoc_body_sends(body, _lang_of(interp.group(1))):
                 return True
         elif _HEREDOC_SHELL.search(head) and depth < 3:
             if is_send_invocation(body, _depth=depth + 1):
@@ -779,6 +1078,9 @@ def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
 
 
 def is_send_invocation(cmd: str, _depth: int = 0) -> bool:
+    # FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
+    # A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
+    _LINE_EXEMPT_OK[0] = (_depth == 0 or _LINE_EXEMPT_OK[0]) and _line_clean(cmd)
     if _heredoc_program_sends(cmd, _depth):
         return True
     try:
@@ -800,6 +1102,415 @@ def is_send_invocation(cmd: str, _depth: int = 0) -> bool:
         return any(_segment_is_send(toks, _depth) for toks in _segments_tokens(flat))
     except ValueError:
         return bool(_FALLBACK_LITERALS.search(cmd))
+
+# MAILGATESCRIPT1027: a mail send done by a SCRIPT FILE. is_send_invocation sees the command text only,
+# so `node send-it.mjs` or `python3 notify.py` ran a mail past the main agent's approval gate. This is the
+# port of scriptRunSends in email-send-gate.mjs (the sub-agent gate; see SCRIPTSENDGATE1020 there for the
+# rationale and the stated limits): the script an interpreter runs is read, and it is a send when it imports
+# an SMTP library or nodemailer, or names a Microsoft Graph send endpoint, itself or in one level of local
+# helpers. Unlike the JS twin it is FAIL-CLOSED, because here a "send" only asks for the level check: a script
+# that cannot be found or read, or is too large, or whose path is a variable, counts as a send. Deliberately
+# NOT part of is_send_invocation (the shared contract of send-invocation-cases.json); email-approval-gate.py
+# calls it next to it.
+_PY_MAIL_MODULE = r"(?:(?:aio)?smtplib|yagmail)"
+_PY_MAIL_IMPORT = re.compile(
+    r"^[ \t]*(?:import[ \t]+[^\n#]*\b" + _PY_MAIL_MODULE + r"\b|from[ \t]+" + _PY_MAIL_MODULE + r"\b[^\n]*\bimport\b)"
+    r"|\bimport_module\(\s*['\"]" + _PY_MAIL_MODULE + r"['\"]",
+    re.M,
+)
+_NODE_MAIL_MODULE = r"['\"]nodemailer['\"]"
+_NODE_MAIL_IMPORT = re.compile(
+    r"\brequire\s*\(\s*" + _NODE_MAIL_MODULE + r"\s*\)|^[ \t]*import\b[^\n]*" + _NODE_MAIL_MODULE
+    + r"|\bimport\s*\(\s*" + _NODE_MAIL_MODULE + r"\s*\)",
+    re.M,
+)
+# MAILGATESCRIPT1027 R2: groups: 1 = X and 2 = NAMES of `from X import NAMES`, 3 = NAMES of `import NAMES`
+_PY_LOCAL_IMPORT = re.compile(
+    r"^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import\b(?:[ \t]*\(?[ \t]*([\w., \t]+))?|import[ \t]+([\w., \t]+))", re.M)
+_NODE_LOCAL_IMPORT = re.compile(
+    # MAILGATESCRIPT1027 R1: `export ... from './x'` (an ESM re-export) loads the helper too
+    # MAILGATESCRIPT1027 R2: a type-only import or export loads nothing
+    r"(?:^[ \t]*export(?![ \t]+type[ \t]*(?:\{|\*|[A-Za-z_$][\w$]*[ \t]+from\b))\b[^\n]*?\bfrom\s*|\brequire\s*\(\s*|^[ \t]*import(?![ \t]+type[ \t]*(?:\{|\*|[A-Za-z_$][\w$]*[ \t]+from\b))\b[^\n]*?\bfrom\s*|^[ \t]*import\s*|\bimport\s*\(\s*)['\"](\.{1,2}/[^'\"\n]+)['\"]",
+    re.M,
+)
+_NODE_EXTS = ("", ".js", ".mjs", ".cjs", ".ts", "/index.js", "/index.mjs", "/index.ts")
+_HELPER_LIMIT = 40
+_ADDRESS_FLAG = re.compile(r"^--(?:to|cc|bcc)(?:=(.*))?$", re.S)
+_SCRIPT_FILE = re.compile(r"\.(?:py|mjs|cjs|js|ts)$", re.I)
+_SHELL_C_FLAG = re.compile(r"^-[a-zA-Z]*c[a-zA-Z]*$")
+_SCRIPT_READ_LIMIT = 1024 * 1024
+_SHEBANG_READ_LIMIT = 512
+_SHELL_C_DEPTH = 3
+
+
+def _read_script_head(path: str, limit: int = _SCRIPT_READ_LIMIT):
+    """The first `limit` bytes of the file as text, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(limit).decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+
+
+_CD_OPTIONS = ("-P", "-L", "-e", "-@")
+
+
+def _cd_bases(cwd, cmd_words):
+    """MAILGATESCRIPT1027 R1: (bases, undecidable): the directories a relative script may be under -- cwd, and
+    every literal `cd DIR` target of the command (cumulative over chained cds, and DIR alone under cwd).
+    undecidable: some `cd` names a directory that cannot be known here (a variable, `-`, `~user`, none)."""
+    cwd_abs = isinstance(cwd, str) and os.path.isabs(cwd)
+    cur = cwd if cwd_abs else None
+    bases = [cwd] if cwd_abs else []
+    undecidable = False
+    i = 0
+    while i < len(cmd_words):
+        if cmd_words[i] != "cd":
+            i += 1
+            continue
+        i += 1
+        while i < len(cmd_words) and cmd_words[i] in _CD_OPTIONS:
+            i += 1
+        if i < len(cmd_words) and cmd_words[i] == "--":
+            i += 1  # MAILGATESCRIPT1027 R2: `--` ends the options, the next word is DIR even when it starts with `-`
+        d = cmd_words[i] if i < len(cmd_words) else None
+        tilde = d is not None and (d == "~" or d.startswith("~/"))
+        if (not d or d == "-" or (d.startswith("~") and not tilde) or _UNDECIDABLE_PATH.search(d)):
+            undecidable = True
+            cur = None
+            continue
+        if tilde:
+            new = os.path.expanduser(d)
+        elif os.path.isabs(d):
+            new = d
+        elif cur is not None:
+            new = os.path.join(cur, d)
+        else:
+            undecidable = True
+            cur = None
+            continue
+        bases.append(new)
+        if not tilde and not os.path.isabs(d) and cwd_abs:
+            bases.append(os.path.join(cwd, d))
+        cur = new
+    return list(dict.fromkeys(os.path.normpath(b) for b in bases)), undecidable
+
+
+def _relative_under_undecidable_cd(script, cwd, cmd_words) -> bool:
+    """MAILGATESCRIPT1027 R1: a relative script-shaped operand and a cd that cannot be resolved."""
+    if not script or os.path.isabs(script) or script == "~" or script.startswith("~/"):
+        return False
+    if not (_SCRIPT_FILE.search(script) or "/" in script):
+        return False
+    return _cd_bases(cwd, cmd_words)[1]
+
+
+def _resolve_script_paths(script, cwd, cmd_words):
+    """Every absolute path the script operand can name: itself when absolute, `~` expanded, a relative
+    one under cwd and under every literal `cd DIR` target of the command. May be empty."""
+    if not script or _UNDECIDABLE_PATH.search(script):
+        return []
+    p = script
+    if p == "~" or p.startswith("~/"):
+        p = os.path.expanduser(p)
+    if os.path.isabs(p):
+        return [p]
+    bases = _cd_bases(cwd, cmd_words)[0]
+    out = []
+    for b in bases:
+        c = os.path.normpath(os.path.join(b, p))
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def _node_script_operand(prog, rest):
+    """node/tsx/bun/deno: the first non-option word is the script (-e/--eval code strings are
+    is_send_invocation's). `bun run x` / `deno run x` skip the run word; `npx tsx x` / `npx ts-node x` /
+    `npx node x` name the script after the runner, any other npx package is no script."""
+    words = []
+    for t in rest:
+        if t == "--":
+            continue
+        if t.startswith("-"):
+            return None
+        words.append(t)
+        if len(words) == 2:
+            break
+    if prog == "npx":
+        return (words[1] if len(words) > 1 else None) if words and words[0] in ("tsx", "ts-node", "node") else None
+    if prog in ("bun", "deno") and words and words[0] == "run":
+        return words[1] if len(words) > 1 else None
+    return words[0] if words else None
+
+
+def _address_flag_given(rest) -> bool:
+    for i, t in enumerate(rest):
+        m = _ADDRESS_FLAG.match(t)
+        if not m:
+            continue
+        val = m.group(1) if m.group(1) is not None else (rest[i + 1] if i + 1 < len(rest) else "")
+        if "@" in val:
+            return True
+    return False
+
+
+def _shebang_kind(text):
+    """'py' | 'node' | None from a #! line (`#!/usr/bin/python3`, `#!/usr/bin/env -S node`)."""
+    m = re.match(r"#!\s*(\S+)([^\n]*)", text or "")
+    if not m:
+        return None
+    prog = _basename(m.group(1))
+    if prog == "env":
+        prog = _basename(next((w for w in m.group(2).split() if not w.startswith("-") and "=" not in w), ""))
+    if _PYTHON.match(prog):
+        return "py"
+    if _NODEISH.match(prog) and prog != "npx":
+        return "node"
+    return None
+
+
+def _local_helper_paths(path, text, kind):
+    """One level of local helpers: modules the script imports, resolved next to it."""
+    # MAILGATESCRIPT1027 R1: next to the script and, for a symlinked entry, next to its real path
+    dirs = [os.path.dirname(path)]
+    try:
+        real = os.path.dirname(os.path.realpath(path))
+        if real not in dirs:
+            dirs.append(real)
+    except (OSError, ValueError):
+        pass  # the lexical directory only
+    # MAILGATESCRIPT1027 R2: the limit applies per directory, so a symlinked entry's real-path helpers are looked at
+    lists = []
+    for d in dirs:
+        out = []
+        if kind == "py":
+            for m in _PY_LOCAL_IMPORT.finditer(text):
+                if m.group(1) and m.group(1).startswith("."):
+                    x = m.group(1)
+                    rest = x.lstrip(".")
+                    base = d
+                    for _ in range(len(x) - len(rest) - 1):
+                        base = os.path.dirname(base)
+                    if rest:
+                        rels = [rest.replace(".", "/")]
+                    else:
+                        rels = [(n.split() or [""])[0] for n in (m.group(2) or "").split(",")]
+                    for rel in rels:
+                        if rel:
+                            out += [os.path.normpath(os.path.join(base, rel + ".py")),
+                                    os.path.normpath(os.path.join(base, rel, "__init__.py"))]
+                    continue
+                names = [m.group(1)] if m.group(1) else [(n.split() or [""])[0] for n in (m.group(3) or "").split(",")]
+                for name in names:
+                    if not name or name.startswith("."):
+                        continue
+                    rel = name.replace(".", "/")
+                    out += [os.path.normpath(os.path.join(d, rel + ".py")),
+                            os.path.normpath(os.path.join(d, rel, "__init__.py"))]
+        else:
+            for m in _NODE_LOCAL_IMPORT.finditer(text):
+                out += [os.path.normpath(os.path.join(d, m.group(1) + ext)) for ext in _NODE_EXTS]
+        lists.append([p for p in dict.fromkeys(out) if p != path][:_HELPER_LIMIT])
+    return list(dict.fromkeys(p for lst in lists for p in lst))
+
+
+# MAILGATEAPIB1027 (Samu 50983): a subprocess that runs a mail program, written into a FILE, went through, while
+# the same code as a -c string did not. The file path takes a CALL shape: a process-starting call whose first
+# argument (a string, or the first item of a list) starts with sendmail, msmtp or swaks. Read on the raw text, since
+# a shell string ('sendmail -t < m.eml') holds whitespace and the masker blanks it. Not the code-string rule as it
+# is: measured over the repo, its loose form (exec word anywhere, the sender word anywhere, plus sendMail( / mail.send
+# / SMTP( anywhere) made 21 of the gates' own sources and tests a "sender" for the sub-agents' hard gate, which
+# would refuse running them. Not send.py either: the support-mail test harnesses run it under stubs.
+# Samu 50995 N1: the call is found on the MASKED text (its name and the opening parenthesis are code there; a call
+# shape quoted inside a prose literal is blanked), and its first argument is read from the RAW text at the same
+# position (the masker keeps the length in code points), since a shell string holds whitespace.
+_FILE_EXEC_CALL = re.compile(
+    r"(?:\bsubprocess\.(?:run|call|check_call|check_output|Popen)|\bos\.(?:system|popen)|\bexec(?:File)?(?:Sync)?|\bspawn(?:Sync)?)\s*\(")
+_FILE_EXEC_ARG = re.compile(r"""\s*\[?\s*['"`](?:[^'"`\s]*/)?(?:sendmail|msmtp|swaks)(?=['"`\s])""")
+
+
+def _file_exec_sends(raw: str, masked: str) -> bool:
+    if len(raw) != len(masked):  # not expected; the raw text is then judged alone, which errs toward a send
+        masked = raw
+    return any(_FILE_EXEC_ARG.match(raw, m.end()) for m in _FILE_EXEC_CALL.finditer(masked))
+
+
+def _text_sends(raw: str, masked: str, imports) -> bool:
+    """A script file's (or helper's) text: the mail imports, the web mail APIs, and a call that runs a mail program."""
+    return bool(imports.search(masked) or _web_mail_sends(masked) or _file_exec_sends(raw, masked))
+
+
+def _file_sends(path, text, kind, read_script) -> bool:
+    imports = _PY_MAIL_IMPORT if kind == "py" else _NODE_MAIL_IMPORT
+    lang = "py" if kind == "py" else "js"
+    if _text_sends(text, _mask_prose_literals(text, lang), imports):
+        return True
+    # The helpers are found on the raw text: a helper named only in a docstring is read too, which errs toward a send.
+    for h in _local_helper_paths(path, text, kind):
+        t = read_script(h, _SCRIPT_READ_LIMIT)
+        if t is not None and _text_sends(t, _mask_prose_literals(t, lang), imports):
+            return True
+    return False
+
+
+# MAILGATEDIRZIP1027: python runs a directory's __main__.py, and a zip app's __main__.py from inside the
+# archive. The archive is not unpacked here, so a zip run by python is a send.
+_ZIP_MAGIC = "PK\x03\x04"
+
+
+def _judge_candidates(paths, kind, read_script):
+    """(readable, verdict): a send when ANY readable candidate sends -- the candidates are where the script
+    may be (cwd, each `cd` target), and which one runs is not known here; a file over the read limit is a send."""
+    readable = False
+    for path in paths:
+        text = read_script(path, _SCRIPT_READ_LIMIT + 1)
+        if text is None and kind == "py":
+            path = os.path.join(path, "__main__.py")
+            text = read_script(path, _SCRIPT_READ_LIMIT + 1)
+        if text is None and kind == "node":
+            # node runs DIR/package.json "main", else DIR/index.js; a main that cannot be read as named is a send
+            pkg = read_script(os.path.join(path, "package.json"), _SCRIPT_READ_LIMIT + 1)
+            main = None
+            if pkg is not None:
+                try:
+                    data = json.loads(pkg)
+                except ValueError:
+                    return True, True
+                main = data.get("main") if isinstance(data, dict) else None
+            declared = isinstance(main, str) and main != ""
+            path = os.path.normpath(os.path.join(path, main)) if declared else os.path.join(path, "index.js")
+            text = read_script(path, _SCRIPT_READ_LIMIT + 1)
+            if text is None and declared:
+                return True, True
+        if text is None:
+            continue
+        readable = True
+        if kind == "py" and _ZIP_MAGIC in text:
+            return True, True
+        if len(text.encode("utf-8")) > _SCRIPT_READ_LIMIT or _file_sends(path, text, kind, read_script):
+            return True, True
+    return readable, False
+
+
+def _python_module(rest):
+    """MAILGATESCRIPT1027 R1: MOD of `-m MOD` / `-mMOD` among the interpreter options, else None."""
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        if t == "-m":
+            return rest[i + 1] if i + 1 < len(rest) else None
+        if re.match(r"^-m[^-]", t):
+            return t[2:]
+        # MAILGATEDIRZIP1027: -m at the end of a cluster of flags without a value (`-um MOD`, `-BmMOD`)
+        cluster = re.match(r"^-[bBdEhiIOPqRsSuvVx]+m(.*)$", t)
+        if cluster:
+            return cluster.group(1) or (rest[i + 1] if i + 1 < len(rest) else None)
+        if t in _PY_OPT_WITH_ARG:
+            i += 2
+            continue
+        if t.startswith("-") and t != "--" and not t.startswith("-c"):
+            i += 1
+            continue
+        return None
+    return None
+
+
+def _python_module_sends(module, cwd, cmd_words, read_script) -> bool:
+    """MAILGATESCRIPT1027 R1: `python -m MOD` runs MOD.py or MOD/__main__.py under cwd or a cd target. An
+    installed module cannot be read here, so with no readable candidate it is not a send."""
+    if not re.match(r"^[\w.]+$", module):
+        return False
+    rel = module.replace(".", "/")
+    bases, undecidable = _cd_bases(cwd, cmd_words)
+    if undecidable:
+        return True  # MAILGATESCRIPT1027 R2: a cd that cannot be resolved: fail-closed
+    paths = []
+    for base in bases:
+        paths += [os.path.normpath(os.path.join(base, rel + ".py")),
+                  os.path.normpath(os.path.join(base, rel, "__main__.py"))]
+    return _judge_candidates(paths, "py", read_script)[1]
+
+
+def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
+    if not toks:
+        return False
+    prog = _basename(toks[0])
+    rest = toks[1:]
+    if _WRAPPER_SHELL.match(prog):
+        if depth >= _SHELL_C_DEPTH:
+            return False
+        for i in range(len(rest) - 1):
+            if _SHELL_C_FLAG.match(rest[i]) and script_run_sends(rest[i + 1], cwd, read_script, depth + 1, cmd_words):
+                return True
+        return False
+    if _PYTHON.match(prog):
+        if _address_flag_given(rest):  # also under -m / -c, where no file is named
+            return True
+        module = _python_module(rest)
+        if module:
+            return _python_module_sends(module, cwd, cmd_words, read_script)
+        script = _python_script_operand(rest)[0]
+        kind = "py"
+    elif _NODEISH.match(prog):
+        script = _node_script_operand(prog, rest)
+        # MAILGATESCRIPT1027 R1: npx with another package than the tsx / ts-node / node runner form is no script run
+        if prog == "npx" and script is None:
+            return False
+        if _address_flag_given(rest):
+            return True
+        kind = "node"
+    elif _SCRIPT_FILE.search(toks[0]) or "/" in toks[0]:
+        # a directly executed file: its #! line picks the interpreter, else its extension
+        # MAILGATESCRIPT1027 R1: every candidate is judged on its own, with its own kind
+        paths = _resolve_script_paths(toks[0], cwd, cmd_words)
+        ext_kind = "py" if re.search(r"\.py$", toks[0], re.I) else "node" if _SCRIPT_FILE.search(toks[0]) else None
+        if _relative_under_undecidable_cd(toks[0], cwd, cmd_words):
+            return True
+        addr = _address_flag_given(rest)
+        readable = False
+        for p in paths:
+            head = read_script(p, _SHEBANG_READ_LIMIT)
+            if head is None:
+                continue
+            kind = _shebang_kind(head) or ext_kind
+            if not kind:
+                continue
+            if addr:
+                return True
+            readable = True
+            if _judge_candidates([p], kind, read_script)[1]:
+                return True
+        if readable:
+            return False
+        if not ext_kind:
+            # no candidate with a kind is readable: a #! line cannot be known, the extension gives none
+            return False
+        return True  # the kind is known and no candidate is readable: fail-closed
+    else:
+        return False
+    if script is None:
+        return False
+    if _UNDECIDABLE_PATH.search(script):
+        return True  # what runs is undecidable here: fail-closed
+    if _relative_under_undecidable_cd(script, cwd, cmd_words):
+        return True  # MAILGATESCRIPT1027 R1: a relative script after a cd that cannot be resolved: fail-closed
+    readable, verdict = _judge_candidates(_resolve_script_paths(script, cwd, cmd_words), kind, read_script)
+    if readable:
+        return verdict
+    return bool(_SCRIPT_FILE.search(script) or "/" in script)  # a missing script is a send; `bun test` is not
+
+
+def script_run_sends(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=()) -> bool:
+    if read_script is None:
+        read_script = _read_script_head
+    try:
+        segments = _segments_tokens(cmd)
+    except ValueError:
+        return False  # unparseable: is_send_invocation's legacy fallback already judged it
+    cmd_words = list(_cd_words) + [w for toks in segments for w in toks]
+    return any(_head_runs_sender_script(h, cwd, read_script, depth, cmd_words)
+               for toks in segments for h in _command_heads(toks))
 
 
 # --- Hungarian detection (accent-insensitive markers) -----------------------
@@ -1097,6 +1808,29 @@ def mixed_script_words(text: str):
 
 
 EM_DASH = "—"
+# ENDASHGATE1030: an en dash after a word with horizontal white space before it (NBSP and tabs included, line breaks
+# not) and either horizontal white space and a word after it, or the end of the line (a dash where the line was
+# broken), i.e. a dash in prose; an unspaced range ("10–12") and a list marker at the start of a line do not match.
+# Group 1 is the character before the white space, for the range exception below.
+SPACED_EN_DASH = re.compile(r"(\S)[^\S\r\n]+\u2013(?:[^\S\r\n]+(?=\S)|[^\S\r\n]*(?=\r?\n|$))")
+# A time span or a date range is a range, not a dash ("10:00 – 12:00", "október 30. – november 2.", "2026 – 2027"):
+# a digit, or a period right after a digit ("30."), before the white space, and a digit or a month name (lower case,
+# inflected too: "novemberig") after the dash. Any other period or colon before it is prose ("kész. – 3 dolog").
+_DIGITS = "0123456789"
+_RANGE_AFTER = re.compile(r"\d|(?:január|február|március|április|május|június|július|augusztus|szeptember|október"
+                          r"|november|december)")
+
+
+def spaced_en_dashes(prose: str) -> int:
+    """How many spaced en dashes in `prose` are dashes (ENDASHGATE1030); a time span or date range is not one."""
+    n = 0
+    for m in SPACED_EN_DASH.finditer(prose):
+        before = m.group(1)
+        number_before = before in _DIGITS or (before == "." and m.start() > 0 and prose[m.start() - 1] in _DIGITS)
+        if number_before and _RANGE_AFTER.match(prose, m.end()):
+            continue
+        n += 1
+    return n
 
 # GATEPERSIST816: owner-specific NAME rules load from an UNTRACKED local file,
 # not from this (public-repo) script. The generic checks (accents, em dash,
@@ -1637,7 +2371,14 @@ _MAX_BODY_FILE_BYTES = 1024 * 1024  # 1 MiB
 # EMAIL_SERVER_RE-based classification (NOT ADOPTED, see email-send-gate.mjs's entry).
 try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from email_extract import classify_mail_tool, collect_harder_mail_text, is_harder_mail_tool  # noqa: E402
+    # Koteg 28 (upstream baeb14a79): is_ms365_tool/ms365_text_checked ARE imported here, same
+    # drift-risk reasoning as collect_harder_mail_text above -- ms365_text_checked's recursive
+    # Graph-shape walk is not a plain text-extraction function. collect_bash_body/collect_mcp_body
+    # from upstream's import list are NOT adopted: this file keeps its own copies of those two
+    # (see the module docstring + the comment above), so importing them here would shadow the
+    # local defs below with upstream's versions instead.
+    from email_extract import (classify_mail_tool, collect_harder_mail_text, is_harder_mail_tool,  # noqa: E402
+                               is_ms365_tool, ms365_text_checked)
 except Exception as _extract_exc:  # noqa: BLE001 -- deliberate fail-closed stub
     _EXTRACT_ERR = repr(_extract_exc)
 
@@ -1646,6 +2387,12 @@ except Exception as _extract_exc:  # noqa: BLE001 -- deliberate fail-closed stub
 
     def is_harder_mail_tool(tool_name):
         return False
+
+    def is_ms365_tool(tool_name):
+        return False
+
+    def ms365_text_checked(tool_input):
+        return ("", None)
 
     def classify_mail_tool(tool_name):
         # Without the shared classifier nothing can be classified precisely.
@@ -1729,6 +2476,16 @@ def collect_bash_body(cmd: str):
     # A single `<` only. Without the lookarounds a heredoc (`<<'EOF'`) matches
     # here and the quoted delimiter is taken for a filename -- caught by the
     # first live probe of this gate, which blocked with "'EOF': No such file".
+    # NOTE (CYBERSEC F-1, card 1b4c566e gate 184f8fa42, regression fix): this
+    # lookbehind was briefly widened to (?<![<=])<(?!<) to stop curl's
+    # `-F name=<file` form being matched twice (once here, once by the
+    # dedicated _FILE_BODY_FORMS entry below). That widening also stopped this
+    # branch from reading every OTHER `x=<file` shell redirect (e.g.
+    # `--body=</path/file`, a real stdin redirect in bash), a one-token
+    # evasion of the audit that did not exist on develop: 34 of 40 probed send
+    # shapes went from exit 2 to exit 0. The `-F` double-match this guarded
+    # against is harmless (both branches read the same file and append the
+    # same text to `parts`), so the lookbehind is reverted to the original.
     redirect = re.search(r"(?<!<)<(?!<)\s*([^\s|;&<>]+)", cmd)
     if redirect:
         raw = redirect.group(1)
@@ -1739,17 +2496,312 @@ def collect_bash_body(cmd: str):
         if reason:
             return ("\n".join(parts), f"a torzs-fajl nem olvashato ({path}: {reason})")
         parts.append(text)
+    # GATEBINVAK916 (upstream, adopted on card 1b4c566e): curl's `@file` payload
+    # (-d/--data/--data-binary/--data-urlencode/--json @path) and the sibling
+    # file-body shapes -- -F/--form name=@path, wget --post-file/--body-file,
+    # curl -T/--upload-file. Before this, only the `<` redirect above was read;
+    # these equivalent file-body flags fell through to the pipe-check below and
+    # (having no pipe either) returned clean text ('') -- an audit that silently
+    # inspected nothing while reporting success. This gate only AUDITS at call
+    # time, it never anchors an approval on what it reads (unlike
+    # email_extract.py's PR2 approval gate, which treats the SAME shapes as
+    # unreadable/fail-closed for exactly that reason, TOCTOU924/card 14256aac) --
+    # so it is correct to READ and audit the file here, same as the `<` redirect
+    # immediately above, not to refuse it.
+    for label, rx in _FILE_BODY_FORMS:
+        m = rx.search(cmd)
+        if not m:
+            continue
+        ref = m.group(1)
+        if ref in ("-", "."):
+            if not parts:
+                return ("", f"a torzs stdin-rol jon ({label} {ref}), heredoc nelkul -- a hook nem latja")
+            continue
+        path = os.path.expandvars(os.path.expanduser(ref))
+        if "$" in path:
+            return ("\n".join(parts), f"a torzs egy fel nem oldhato utvonalrol jon ({label} {ref})")
+        text, reason = _safe_read_text(path)
+        if reason:
+            return ("\n".join(parts), f"a torzs-fajl nem olvashato ({label} {path}: {reason})")
+        parts.append(text)
     if not parts and re.search(r"\|\s*(python3?|node|tsx)?[^|]*send", cmd):
         return ("", "a torzs egy pipe-bol jon, a hook nem latja")
     return ("\n".join(parts), None)
+
+
+# GATEBINVAK916: the file-body shapes. Each flag must stand alone (leading
+# space or start), so an address like x@y.hu or an @ inside a quoted payload is
+# never taken for a file. Measured list (email_extract.py's own GATEBINVAK916
+# review, same regex set, kept in step on purpose): the six @-flags, plus the
+# five shapes that also send a FILE but were not read: --data-urlencode
+# name@file, -F/--form name=@file or name=<file, wget --post-file/--body-file,
+# curl -T. NOT here, deliberately: --data-raw (sends a literal "@path", reads
+# no file) and --form-string (literal). The inline literal flags (-d '...',
+# --post-data '...') stay outside this branch as before.
+_REF = r"['\"]?([^\s'\"|;&<>]+)"
+_FILE_BODY_FORMS = (
+    ("@", re.compile(
+        r"(?:^|\s)(?:-d|--data|--data-binary|--data-ascii|--json|--data-urlencode)"
+        r"(?:=|\s+|(?<=-d))['\"]?@([^\s'\"|;&<>]+)")),
+    ("--data-urlencode name@", re.compile(
+        r"(?:^|\s)--data-urlencode(?:=|\s+)['\"]?[A-Za-z0-9_.-]+@([^\s'\"|;&<>]+)")),
+    ("-F/--form name=@|<", re.compile(
+        r"(?:^|\s)(?:-F|--form)(?:=|\s+)['\"]?[^\s'\"=]+=[@<]([^\s'\";|&<>]+)")),
+    ("wget --post-file/--body-file", re.compile(
+        r"(?:^|\s)--(?:post|body)-file(?:=|\s+)" + _REF)),
+    ("curl -T/--upload-file", re.compile(
+        r"(?:^|\s)(?:-T|--upload-file)(?:=|\s+)" + _REF)),
+)
+
+
+_KNOWN_CTE = {"", "7bit", "8bit", "binary", "quoted-printable", "base64"}
+
+
+def _decode_mime_part(part):
+    """Decode ONE non-multipart MIME part's payload using ITS OWN Content-Transfer-Encoding
+    and charset. Returns (text, ok); ok=False means UNREADABLE, not empty -- the caller must
+    deny, never fall back to treating it as nothing-to-check.
+
+    Cybersec2 40103 F-3 widened what counts as unreadable past "raised an exception":
+      - An UNKNOWN Content-Transfer-Encoding (anything outside _KNOWN_CTE) denies outright --
+        get_payload(decode=True) silently returns an unknown CTE's payload UNDECODED (measured:
+        a bogus CTE label next to a base64 body stayed allow, 0->0).
+      - A base64 part is re-validated with base64.b64decode(..., validate=True) BEFORE trusting
+        get_payload(decode=True): Python's own base64 decoder is lenient on a malformed tail (a
+        few stray characters past valid padding, or a mid-quad truncation) and silently keeps
+        the undecoded leftover as literal bytes instead of raising -- the dash/accent text
+        earlier in the body still read as clean (measured: 0->0 on both a corrupted-tail and a
+        truncated-mid-quad raw, while a cut exactly on a 4-char boundary already denied).
+      - After a successful strict-charset decode, a C1 control character (U+0080-U+009F) in the
+        result denies too: these never appear legitimately in prose, and are the exact
+        fingerprint of a charset LABEL that does not match what the sender meant (a declared
+        iso-8859-1/iso-8859-2 part whose byte 0x97 is really cp1252's em dash decodes, per the
+        DECLARED charset, to U+0097 -- a real decode, not an error, but not the actual text
+        either; measured 2->0). The gate cannot tell what the sender meant, so it does not
+        answer "clean" for it.
+    """
+    cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
+    if cte not in _KNOWN_CTE:
+        return "", False
+    if cte == "base64":
+        raw_text = part.get_payload(decode=False)
+        if not isinstance(raw_text, str):
+            return "", False
+        try:
+            base64.b64decode(re.sub(r"\s+", "", raw_text), validate=True)
+        except Exception:
+            return "", False
+    try:
+        payload = part.get_payload(decode=True)
+    except Exception:
+        return "", False
+    if payload is None:
+        return "", True  # no body on this part -- legitimately empty, not an error
+    charset = part.get_content_charset() or "utf-8"
+    try:
+        text = payload.decode(charset, errors="strict")
+    except (LookupError, UnicodeDecodeError):
+        return "", False
+    if any(0x80 <= ord(c) <= 0x9F for c in text):
+        return "", False
+    return text, True
+
+
+def _decode_header_text(msg, header_name):
+    """Read one header, applying the SAME rules the body path (_decode_mime_part) applies to
+    a MIME part -- Cybersec2 40163 F-3: round 3 only checked for U+FFFD, so an RFC 2047
+    encoded-word with an UNKNOWN charset whose payload happens to be ASCII-only decoded
+    "clean" with no error at all (no replacement character to catch), and a latin-1/latin-2
+    encoded-word landing in the C1 control range (0x97 under iso-8859-1/-2 -- cp1252's em dash)
+    passed the same way the body-level version of this byte used to, before this round.
+    Uses email.header.decode_header on the message's OWN (compat32) header value, which hands
+    back each encoded-word's RAW bytes and declared charset name (or a literal ASCII string,
+    or bytes tagged 'unknown-8bit' for a literal 8-bit byte run that is not an encoded-word at
+    all -- RFC 6532 says to read that as UTF-8, same as _decode_raw_rfc822's body path does).
+    Returns (text, ok); ok=False means UNREADABLE: an unrecognised charset name (codecs cannot
+    look it up), bytes that do not decode under their own declared/implied charset, or a
+    decoded piece landing in the C1 control range.
+    """
+    value = msg.get(header_name)
+    if not value:
+        return "", True
+    try:
+        pieces = email.header.decode_header(value)
+    except Exception:
+        return "", False
+    chunks = []
+    for part, charset in pieces:
+        if isinstance(part, bytes):
+            use_charset = charset or "unknown-8bit"
+            if use_charset == "unknown-8bit":
+                use_charset = "utf-8"
+            else:
+                try:
+                    codecs.lookup(use_charset)
+                except LookupError:
+                    return "", False
+            try:
+                text = part.decode(use_charset, errors="strict")
+            except (LookupError, UnicodeDecodeError):
+                return "", False
+        else:
+            text = part
+        if any(0x80 <= ord(c) <= 0x9F for c in text):
+            return "", False
+        chunks.append(text)
+    return "".join(chunks), True
+
+
+def _decode_raw_rfc822(raw_value):
+    """Card f3ecb2a7 L3 (Cybered GO 28421) + Cybersec2 NO-GO 40068/40103/40163 F-1/F-2/F-3:
+    Gmail API's own send/draft shape (`users.messages.send`, `drafts.create`) carries the
+    WHOLE RFC822 message as base64url in `raw`, instead of a separate body/subject field -- a
+    letter built this way skipped every check below. Binding design rule (MikroB, round 3):
+    this gate may only answer "clean" for a raw message it FULLY read; anything it could not
+    fully read is denied, never allowed.
+    Parses the decoded bytes as a real RFC822 message, walks every part, and decodes each
+    text/* part by ITS OWN Content-Transfer-Encoding and charset (_decode_mime_part) -- the
+    same thing an MUA does to render the letter. Subject/To/Cc/Bcc headers get the SAME
+    charset/C1-control rules via _decode_header_text, since a dangerous Subject line is as
+    real as a dangerous body. A parser DEFECT anywhere -- the top-level message or any part
+    (bad base64 padding/length inside a header encoded-word, a multipart with no boundary, an
+    invalid header) -- denies outright: email's own parser records these instead of raising,
+    so trusting "no exception" alone missed them.
+    Returns (text, ok). ok=False means the call is UNREADABLE (undecodable outer base64url
+    layer, unparseable RFC822 message, any parser defect, or any part/header that
+    _decode_mime_part/_decode_header_text could not fully read) -- the caller must fail closed
+    on this, EVEN WHEN a sibling field in the same call carries a clean body: an undecodable
+    raw part can hide anything, and a clean sibling field does not vouch for it.
+    """
+    if raw_value is None:
+        return "", True  # no raw field at all -- nothing to decode, not an error
+    if not isinstance(raw_value, str) or not raw_value:
+        return "", False
+    try:
+        padded = raw_value + "=" * (-len(raw_value) % 4)
+        raw_bytes = base64.urlsafe_b64decode(padded)
+    except Exception:
+        return "", False
+    try:
+        msg = email.message_from_bytes(raw_bytes)
+    except Exception:
+        return "", False
+    chunks = []
+    for header_name in ("Subject", "To", "Cc", "Bcc"):
+        text, ok = _decode_header_text(msg, header_name)
+        if not ok:
+            return "", False
+        if text:
+            chunks.append(text)
+    for part in msg.walk():
+        if part.defects:
+            return "", False
+        if part.is_multipart():
+            continue
+        if not part.get_content_type().startswith("text/"):
+            continue
+        text, ok = _decode_mime_part(part)
+        if not ok:
+            return "", False
+        if text:
+            chunks.append(text)
+    return "\n".join(chunks), True
+
+
+def _find_all_raw_rfc822(tool_input):
+    """Collect EVERY `raw` RFC822 value across the nesting shapes real Gmail/MCP tool schemas
+    use (Cybersec2 40163 F-2 regression: round 3 stopped at the FIRST match, so a call
+    carrying a clean raw in one slot and a dangerous raw in another --
+    {"raw": clean, "message": {"raw": dash}} -- let the dangerous one through unaudited,
+    exactly what the binding rule 40106 forbids). Checks top-level `raw`
+    (users.messages.send), bare `message.raw` (drafts.create's own documented request shape),
+    and `requestBody.message.raw` (vendor wrappers that mirror the full REST envelope one
+    level deeper). Returns a list (possibly empty, possibly with more than one entry); the
+    caller decodes and audits EACH one, and the strictest verdict wins.
+    """
+    found = []
+    raw = tool_input.get("raw")
+    if raw is not None:
+        found.append(raw)
+    message = tool_input.get("message")
+    if isinstance(message, dict):
+        raw = message.get("raw")
+        if raw is not None:
+            found.append(raw)
+    request_body = tool_input.get("requestBody")
+    if isinstance(request_body, dict):
+        message = request_body.get("message")
+        if isinstance(message, dict):
+            raw = message.get("raw")
+            if raw is not None:
+                found.append(raw)
+    return found
+
+
+def _collect_nested_strings(value, _depth=4):
+    """Recursively collect every string leaf inside a dict/list value, bounded in depth so a
+    deeply nested structure cannot create unbounded work (Cybersec2 40163 F-1 regression):
+    round 3 SKIPPED any plain field (body/text/message/subject/...) whose value was a dict
+    outright, to stop a {"message": {"raw": ...}} envelope from being stringified as prose --
+    but that also silently dropped real text sitting one level inside a dict-valued field,
+    e.g. {"body": {"text": <dangerous>}} or {"message": {"text": <dangerous>}}, whenever
+    another field kept the overall call's text non-empty (so the empty-text fail-closed path
+    never fired either). Walking instead of skipping audits that text without reintroducing
+    the str(dict)-of-a-raw-envelope noise this was meant to avoid.
+
+    Cybersec2 40200 F-1 regression: at the depth bound this returned [] -- an empty read, not a
+    denial -- so a dict OR list nested 4+ levels under a plain field (e.g. body.a.b.c.d) vanished
+    exactly like the round-3 outright skip did, just one bound further out. The binding rule
+    (MikroB 40106) is "clean only for what was fully read"; an unread branch below the bound is
+    the same "could not fully read" case the raw path already denies on, not a silent pass.
+    Returning str(value) here means the caller's downstream text checks still see and judge
+    whatever is left at the bound, instead of it disappearing.
+    """
+    if _depth <= 0:
+        return [str(value)]
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        out = []
+        for v in value.values():
+            out.extend(_collect_nested_strings(v, _depth - 1))
+        return out
+    if isinstance(value, (list, tuple)):
+        out = []
+        for v in value:
+            out.extend(_collect_nested_strings(v, _depth - 1))
+        return out
+    return []
 
 
 def collect_mcp_body(tool_input: dict):
     # forwardText: the claude.ai Gmail connector's forward tool carries the
     # added note here, not in "text"/"body" (GMAILCONNECTOR914).
     fields = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
-    got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
-    return "\n".join(got)
+    got = []
+    for f in fields:
+        value = tool_input.get(f)
+        if not value:
+            continue
+        if isinstance(value, (dict, list, tuple)):
+            got.extend(_collect_nested_strings(value))
+        else:
+            got.append(str(value))
+    for raw in _find_all_raw_rfc822(tool_input):
+        decoded, raw_ok = _decode_raw_rfc822(raw)
+        if not raw_ok:
+            # F-1/F-2/F-3: an undecodable/unreadable raw is unreadable ON ITS OWN TERMS -- do
+            # not fall back to auditing only a clean sibling field (body/text/... or another
+            # raw slot), which would silently hide whatever this one cannot be fully read as.
+            return "\n".join(got), (
+                "a `raw` mezot (RFC822 szintu) nem tudtam teljesen elolvasni -- ismeretlen "
+                "kodolas, serult base64, parser-hiba, vagy nem-dekodolhato fejsor/resz, es ez "
+                "onmagaban tiltas, meg akkor is, ha egy masik mezo vagy masik raw tiszta "
+                "szoveget hordoz"
+            )
+        if decoded:
+            got.append(decoded)
+    return "\n".join(got), None
 
 
 
@@ -1763,13 +2815,321 @@ def collect_mcp_body(tool_input: dict):
 MDV2_ESCAPE = re.compile(r"\\([^\w\s])")
 
 
-# UPSTREAM-SYNC Koteg 18 (card d06a325d): upstream's GATEHTTP924 (Discord/Telegram-API/community
-# curl-send audit, function http_channel_gate) is NOT re-adopted here. This fork already evaluated
-# this exact function on card ee7bc2ba (Cybersec NO-GO @ 26f2b4f2) and found it half-wired dead
-# code -- defined, never called from main(), so its presence would only look like coverage without
-# providing any. Re-checked fresh against THIS round's copy: still never wired into main()'s Bash
-# dispatch, same finding. If this gap is worth closing, it needs its own card with the wiring done
-# in the same change, not a definition left for a later round to maybe call.
+# UPSTREAM-SYNC Koteg 18 (card d06a325d) left upstream's GATEHTTP924 (Discord/
+# community curl-send audit, function http_channel_gate) out as half-wired dead
+# code (Cybersec NO-GO @ 26f2b4f2, card ee7bc2ba): defined, never called from
+# main(). Card 1b4c566e closes that gap -- wired below, in the same change.
+
+
+def _gate_log(message: str) -> None:
+    """Append one TIMESTAMPED line to the gate log (adopted from upstream
+    verbatim, card 1b4c566e). Local time with the offset, never UTC, so an
+    entry can be placed in time."""
+    try:
+        from datetime import datetime
+        stamp = datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+        with open(_GATE_LOG, "a", encoding="utf-8") as fh:
+            fh.write(f"{stamp} {message.rstrip()}\n")
+    except OSError:
+        pass
+
+
+_GATE_LOG = os.path.join(os.path.dirname(_LOCAL_RULES), "outgoing-copy-gate.log")
+
+
+def pass_with_warning(msg: str) -> str:
+    """A non-blocking warning, for BOTH readers (adopted from upstream
+    verbatim, card 1b4c566e). `systemMessage` is shown on the host's terminal
+    only; the agent that just made the call learns of it through
+    `hookSpecificOutput.additionalContext`."""
+    return json.dumps({
+        "systemMessage": msg,
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg},
+    })
+
+
+# --- HTTP channel sends made with curl (GATEHTTP924) ------------------------
+# Before this, the Bash arm recognised exactly one kind of send (email) plus,
+# opt-in, the fork's own Telegram-Bot-API-from-Bash feature (GATETG816). A curl
+# to the community API or to Discord's REST API went with no audit at all.
+#
+# TELEGRAM BOT API IS DELIBERATELY NOT A TARGET HERE, unlike upstream's own
+# list. Upstream's http_channel_gate is fail-CLOSED on an unreadable body
+# ("these are deferrable writes... a public text that skipped the audit costs
+# more than a retry"). This fork's OWN Telegram-from-Bash gate (GATETG816,
+# card 74181db2, telegram_bash_gate below) is deliberately fail-OPEN on the
+# exact same channel, because Telegram is the owner's only supervision
+# channel and silencing it costs more than a slipped accent -- a decision
+# already taken and tested here. main()'s dispatch is if/elif/else
+# (is_send_invocation / telegram_bash_enabled()+is_telegram_bash_send /
+# else), so http_channel_gate can never run on a call telegram_bash_gate
+# already took -- there is no run-order collision between the two gates
+# (CYBERSEC, comment 39236, card 1b4c566e gate 184f8fa42: the prior wording
+# here claimed one and was wrong). The real reason is the OFF state:
+# telegram_bash_enabled() defaults to false, and while it is off a Telegram
+# send falls through to this else arm untouched by telegram_bash_gate. Adding
+# Telegram to _HTTP_CHANNEL_TARGETS would then audit it fail-closed in
+# exactly the state the feature's own default means to leave it fully
+# unaudited -- "off" should mean off, not "audited by a sibling gate
+# instead". The community API and Discord REST have no such existing
+# default-off decision to override.
+_HTTP_CHANNEL_TARGETS = (
+    ("marveen.io", re.compile(
+        r"^((https?://)?([^/\s]*\.)?api\.marveen\.io|\$\{?\w+\}?)(/[^\s]*)?"
+        r"/(feed/posts(/[^/\s]+/comments)?|mentions/[^/\s]+/reply)/?(\?\S*)?$", re.I)),
+    ("Discord API", re.compile(
+        r"^(https?://)?([^/\s]*\.)?discord(app)?\.com/api(/v\d+)?/channels/[^/\s]+/messages(/[^/\s]+)?/?(\?\S*)?$",
+        re.I)),
+)
+# Only the prose a human reads. ids, chat ids, parse modes and urls stay out:
+# auditing them would block on tokens nobody reads as text.
+_HTTP_TEXT_FIELDS = ("title", "content", "text", "caption", "message")
+
+
+def _http_channel_segment(cmd: str):
+    """(label, tokens) of the first curl segment that SENDS to a covered
+    human-facing HTTP channel, or (None, None)."""
+    try:
+        segments = _segments_tokens(cmd)
+    except ValueError:
+        return None, None
+    for toks in segments:
+        while toks and _ENV_ASSIGN.match(toks[0]):
+            toks = toks[1:]
+        if not toks or not _CURLISH.match(_basename(toks[0])):
+            continue
+        rest = toks[1:]
+        for label, target in _HTTP_CHANNEL_TARGETS:
+            if any(target.match(t) for t in rest):
+                if _curl_resend_verdict(_basename(toks[0]), rest) == "read":
+                    return None, None  # a GET of the feed: nothing is sent
+                return label, toks
+    return None, None
+
+
+def _http_channel_text(raw: str) -> str:
+    """The human-read prose of a channel body: JSON object fields, or the same
+    fields form-encoded (Telegram accepts both, kept for other form-encoded
+    channels). Unknown shape: the raw body."""
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict):
+        return "\n".join(str(obj[f]) for f in _HTTP_TEXT_FIELDS
+                         if isinstance(obj.get(f), str) and obj.get(f))
+    if obj is None:
+        from urllib.parse import parse_qs
+        form = parse_qs(raw, keep_blank_values=False)
+        got = [v for f in _HTTP_TEXT_FIELDS for v in form.get(f, [])]
+        if got:
+            return "\n".join(got)
+    return raw
+
+
+def http_channel_gate(cmd: str) -> None:
+    """Exit 2 on a copy problem or an unreadable body, exit 0 when clean.
+    RETURNS (does not exit) when the command is not a covered HTTP send, so
+    the caller's other arms still run."""
+    label, toks = _http_channel_segment(cmd)
+    if label is None:
+        return
+    try:
+        raw, unreadable = _curl_payload_raw(cmd, toks, all_flags=True)
+        if unreadable:
+            sys.stderr.write(
+                f"KIMENO-SZOVEG KAPU ({label}): TILTVA, mert a kimeno szoveget nem tudtam "
+                f"megvizsgalni.\nOk: {unreadable}.\n\n"
+                "Ez szandekosan fail-closed: egy vizsgalhatatlan kuldes pont a kaput utne ki.\n"
+                "Vizsgalhato alak: idezett heredoc (--data-binary @- <<'JSON'), "
+                "@/abszolut/ut.json, vagy inline -d '...' behelyettesites nelkul.\n")
+            sys.exit(2)
+        if raw is None:
+            sys.exit(0)  # a bare POST: nothing of ours is being sent
+        text = _http_channel_text(raw)
+        if not text.strip():
+            sys.exit(0)
+        problems = audit(text)
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- deliberate blanket: fail-open-loud
+        head = f"outgoing-copy-gate: HTTP-csatorna-ag ({label}) belso hiba, FAIL-OPEN atengedes"
+        tail = " -- ez az uzenet a szoveg-ellenorzes NELKUL ment ki."
+        sys.stderr.write(f"{head}: {exc!r}{tail}\n")
+        _gate_log(f"{head}: {exc!r}{tail}")
+        print(pass_with_warning(f"{head}: {type(exc).__name__}{tail}"))
+        sys.exit(0)
+    if problems:
+        sys.stderr.write(
+            f"KIMENO-SZOVEG KAPU ({label}): TILTVA, az uzenet nem mehet ki igy.\n\n"
+            + "\n".join(f"  - {p}" for p in problems)
+            + "\n\nJavitsd a szoveget es kuldd ujra.\n")
+        sys.exit(2)
+    sys.exit(0)
+
+
+# --- Inter-agent messages: HOMOGLYPH-ONLY (INTERAGENTHOMOGLIF923) -----------
+# `curl .../api/messages` is NOT an email send (send-invocation-cases.json pins
+# it expected:false, and that stays), so none of the copy rules above ever ran
+# on it: no accent audit, no name rule, no em dash -- correctly, because the
+# fleet's internal traffic is written WITHOUT accents and the full audit would
+# block most of it. One dimension is added here and nothing else: a MIXED-SCRIPT
+# word (homoglyph). The fleet coordinates by card ids, agent names and file
+# paths passed in messages; a Cyrillic 'a' in one of those does not look wrong,
+# it silently points at something that does not exist.
+#
+# FAILURE DIRECTION IS THE OPPOSITE OF THE EMAIL BRANCH:
+#   - homoglyph FOUND          -> BLOCK (exit 2), naming the word and the char;
+#   - body NOT INTERPRETABLE   -> PASS, with a loud named warning + gate-log
+#     (unreadable path, $-path,    line. On this channel a false block mutes an
+#     run-time substitution,       agent (the fleet's coordination backbone);
+#     non-object JSON, unknown     the threat is our own agent emitting a
+#     shape)                       lookalike by accident, not an attacker, so
+#                                  fail-open-loud is the right side.
+# All three shapes are covered: quoted heredoc (--data-binary @- <<'JSON'),
+# @file, and inline -d '...'.
+_IA_TARGET = re.compile(r"^(https?://)?[^/\s]*/api/messages/?(\?\S*)?$", re.I)
+_IA_DATA_FLAGS = ("-d", "--data", "--data-binary", "--data-raw", "--data-ascii", "--json")
+_IA_SUBST = re.compile(r"\$\(|`|\$\{?\w")
+
+
+def _ia_segment(cmd: str):
+    """Tokens of the curl segment that POSTs to /api/messages, or None."""
+    try:
+        segments = _segments_tokens(cmd)
+    except ValueError:
+        return None
+    for toks in segments:
+        while toks and _ENV_ASSIGN.match(toks[0]):
+            toks = toks[1:]
+        if toks and _CURLISH.match(_basename(toks[0])) and any(_IA_TARGET.match(t) for t in toks[1:]):
+            return toks
+    return None
+
+
+# The fleet's everyday form is `S=/abs/scratch; ... --data-binary @$S/m.json`:
+# the variable is assigned a LITERAL earlier in the SAME command string. That
+# is deterministic, so it is resolved here instead of warned about. Only a
+# plain literal value counts (no quotes-with-$, no substitution); anything
+# else stays unresolved and is warned about.
+_IA_ASSIGN = re.compile(r"""(?:^|[;&|\n(]\s*|\s)(?:export\s+)?([A-Za-z_]\w*)=(?:"([^"$`]*)"|'([^']*)'|([^\s;&|$`'"()]+))""")
+
+
+def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
+    local = {}
+    for m in _IA_ASSIGN.finditer(cmd):
+        local[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+    def sub(m):
+        name = m.group(1) or m.group(2)
+        return local.get(name, m.group(0))
+    return re.sub(r"\$\{(\w+)\}|\$(\w+)", sub, ref)
+
+
+def _curl_payload_raw(cmd: str, toks, all_flags: bool = False):
+    """(raw_body, unreadable_reason) of a curl data flag, from the three shapes
+    (inline -d, @file, quoted heredoc via @-). raw_body is None when the call
+    carries no data flag at all. Shared by the inter-agent homoglyph gate and
+    the HTTP channel gate (GATEHTTP924), so both read the SAME body the same
+    way. all_flags: curl joins repeated -d values with '&' (a form body such
+    as `-d chat_id=1 -d text=...`); the HTTP gate needs every part, or the
+    text field hides behind the first flag. The inter-agent gate keeps
+    first-only."""
+    raw = None
+    parts = []
+    for i, t in enumerate(toks):
+        val = None
+        is_raw_flag = False
+        for f in _IA_DATA_FLAGS:
+            if t == f and i + 1 < len(toks):
+                val = toks[i + 1]
+            elif t.startswith(f + "="):
+                val = t[len(f) + 1:]
+            elif f == "-d" and t.startswith("-d") and len(t) > 2 and not t.startswith("--"):
+                val = t[2:]
+            if val is not None:
+                is_raw_flag = f == "--data-raw"
+                break
+        if val is None:
+            continue
+        if val.startswith("@") and not is_raw_flag:
+            ref = val[1:]
+            if ref == "-":
+                m = re.search(r"<<-?\s*'?(\w+)'?[^\n]*\n(.*?)\n\1(?=\s|$)", cmd, re.S)
+                if not m:
+                    return None, "a torzs stdin-rol jon (@-), heredoc nelkul"
+                if not re.search(r"<<-?\s*'", cmd) and _IA_SUBST.search(m.group(2)):
+                    return None, "a heredoc NEM idezett, es shell-behelyettesitest tartalmaz"
+                raw = m.group(2)
+            else:
+                path = os.path.expandvars(os.path.expanduser(_ia_resolve_local_vars(cmd, ref)))
+                if "$" in path:
+                    return None, f"a torzs fel nem oldhato @utvonalrol jon (@{ref})"
+                try:
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        raw = fh.read()
+                except OSError as exc:
+                    return None, f"a torzs-fajl (@{ref}) nem olvashato ({exc.strerror or exc})"
+        else:
+            if _IA_SUBST.search(val):
+                return None, "az inline torzs shell-behelyettesitest tartalmaz, futasidoben dol el"
+            raw = val
+        if not all_flags:
+            break
+        parts.append(raw)
+    if all_flags and parts:
+        return "&".join(parts), None
+    return raw, None
+
+
+def _ia_payload(cmd: str, toks):
+    """(text, unreadable_reason) of the message body, from the three shapes."""
+    raw, unreadable = _curl_payload_raw(cmd, toks)
+    if unreadable:
+        return None, unreadable
+    if raw is None:
+        # No data flag at all: a GET of the queue (the most frequent call on
+        # this path) or a bare POST. Nothing is being SENT, so nothing to scan
+        # and nothing to warn about -- a warning here would fire on every
+        # queue read.
+        return "", None
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return None, "a torzs nem ervenyes JSON"
+    if not isinstance(obj, dict):
+        return None, "a torzs JSON, de nem objektum"
+    # EVERY string field: a lookalike in `to` misroutes as silently as one in
+    # `content` misleads.
+    strings = [str(v) for v in obj.values() if isinstance(v, str)]
+    return "\n".join(strings), None
+
+
+def inter_agent_homoglyph_gate(cmd: str) -> None:
+    """Exit 2 on a homoglyph, exit 0 otherwise (loudly when unreadable).
+    Only called for a command that is NOT an email send."""
+    toks = _ia_segment(cmd)
+    if toks is None:
+        sys.exit(0)
+    text, unreadable = _ia_payload(cmd, toks)
+    if unreadable:
+        msg = ("outgoing-copy-gate (inter-agent, homoglifa): a torzs NEM vizsgalhato -- "
+               f"{unreadable}. Az uzenet ATMENT, homoglifa-ellenorzes NELKUL. "
+               "Vizsgalhato alak: idezett heredoc (--data-binary @- <<'JSON') vagy @/abszolut/ut.json.")
+        _gate_log(msg)
+        print(pass_with_warning(msg))
+        sys.exit(0)
+    mixed = mixed_script_words(text)
+    if mixed:
+        shown = "; ".join(f"{w!r} -- benne {name}" for w, _c, name in mixed[:5])
+        more = f" (+{len(mixed) - 5} tovabbi)" if len(mixed) > 5 else ""
+        sys.stderr.write(
+            "KIMENO-SZOVEG KAPU (inter-agent): TILTVA -- VEGYES IRASRENDSZERU SZO (homoglifa), "
+            f"{len(mixed)} db: {shown}{more}.\n"
+            "Egy kartya-azonositoban, agens-nevben vagy utvonalban ez neman felreiranyit. "
+            "Javitsd a szoveget es kuldd ujra. (Itt CSAK a homoglifa fut, ekezet- es copy-szabaly nem.)\n"
+        )
+        sys.exit(2)
+    sys.exit(0)
 
 
 def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
@@ -1786,9 +3146,14 @@ def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
     # tapped label is what the recipient sees and sends back. A label this gate
     # did not read would be the silent zero above, so every label joins the body;
     # a value that is not a list is read as it is (the loud side).
+    # DCBTN1023: the Discord reply tool's buttons (scripts/patch-discord-plugin.py)
+    # are objects, {label, style}: only the label is shown, so only the label is
+    # read -- the dict's own words (label, style, success) would be ASCII noise in
+    # the accent ratio. An object without a string label is read as it is.
     buttons = tool_input.get("buttons")
     if isinstance(buttons, (list, tuple)):
-        got += [str(b) for b in buttons if str(b).strip()]
+        got += [s for s in (str(b["label"]) if isinstance(b, dict) and isinstance(b.get("label"), str) else str(b)
+                            for b in buttons) if s.strip()]
     elif buttons:
         got.append(str(buttons))
     joined = "\n".join(got)
@@ -2217,6 +3582,21 @@ def audit(text: str):
             f"DUPLA KOTOJEL gondolatjel-potlokent {dh} helyen (' -- ') -- Szabi jelzese: "
             "ugyanugy zavaro, mint az em dash. Ird at kotojel nelkul: kettospont, zarojel, vagy uj mondat."
         )
+    # ENDASHGATE1030 (2026-10-30): a szokozzel korulvett EN DASH (" – ", U+2013) a
+    # magyar gondolatjel tipikus alakja, es eddig atment (a kapu csak az em dash-t
+    # es a " -- "-t nezte). A PROZAN merjuk, mint a dupla kotojelet. A szo utani,
+    # vizszintes szokozzel (NBSP, tab is) kezdodo en dash szamit, ha utana szokoz es
+    # szo, vagy a sor vege jon. Nem gondolatjel: a szokoz nelkuli tartomany ("10–12"),
+    # a sor eleji felsorolasjel ("– elem"), es az idosav/datumtartomany ("10:00 –
+    # 12:00", "oktober 30. – november 2."): tartomany, nem gondolatjel (Samu
+    # 55873/55879; spaced_en_dashes). Az &ndash; entitas a fenti html.unescape
+    # miatt ugyanide jut.
+    ed = spaced_en_dashes(prose)
+    if ed:
+        problems.append(
+            f"GONDOLATJEL (en dash szokozokkel, ' – ', U+2013) {ed} helyen -- a gondolatjel tilos. "
+            "Ird at: kettospont, zarojel, vagy uj mondat. Idosav es datumtartomany (10:00 – 12:00, 10–12) tartomany, nem gondolatjel: az maradhat."
+        )
     # 4. ellenorzes (GATEHOMOGLIF816): vegyes irasrendszeru szo. SZANDEKOSAN
     # NEM magyar-kapuzott (elteres Marveen specjetol, ervvel): az FP-vedelem
     # maga a VEGYES-szo szabaly -- egy legitim idegen idezet szavai TISZTA
@@ -2359,9 +3739,25 @@ _EMAIL_SERVER_RE = re.compile(r"__[a-z0-9_-]*(?:gmail|resend)[a-z0-9_-]*__", re.
 # a deny-list inside an allow-list, so a FUTURE unenumerated synonym is still a residual risk
 # (the durable fix the card points at is an explicit full-name allowlist, left as a separate,
 # larger change).
+#
+# Card f3ecb2a7 (Cybersec GO LOW on bb562959 @7f7ff1243, comment 28430, L1): the prefix class
+# below used to be an unbounded `[A-Za-z0-9_-]*` with NO required boundary before the verb, so
+# the verb match was effectively a SUBSTRING search, not a token match -- target_x matched "get"
+# at "tar|get_", forget_x matched "get" at "for|get_", publish_get_x's own "get_" would have
+# matched too had "publish" not already been a danger word. Measured by Cybersec live (BASE vs
+# HEAD on 7f7ff1243): target_x and forget_x flip 2 -> 0 (copy gate), deny true -> false (mjs
+# twin), and credential-gate.py (which reuses THIS regex, see its own header comment) follows
+# the same classifier. Fixed by requiring the prefix, if any is consumed, to end in a digit or a
+# separator (`[0-9_-]`) -- exactly the shape every real vendor prefix in this file's own tests
+# already has (v2, v-2_, work-, shared_inbox_: each ends in a digit or a separator right before
+# the verb), while an ordinary English word whose tail happens to spell a verb (target, forget)
+# never does, because the character right before that embedded "get" is a plain letter. The
+# no-separator vendor-prefix shape (v2search_emails, tested explicitly below) still matches,
+# since "v2" ends in the digit '2'.
 _EMAIL_SAFE_TOOL_RE = re.compile(
     r"^(?!.*(?:send|reply|forward|dispatch|deliver|submit|transmit|post|publish|relay|respond"
-    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))[A-Za-z0-9_-]*(?:search|get|list|read|delete)[-_]",
+    r"|fwd|mail[-_]?out|ship|answer|xmit|snd|rply))(?:[A-Za-z0-9_-]*[0-9_-])?"
+    r"(?:search|get|list|read|delete)[-_]",
     re.I,
 )
 # Koteg 23a: two curated look-alikes whose SUFFIX names a real read/settings noun, not a send,
@@ -2418,6 +3814,22 @@ _MANAGE_EMAIL_OUTBOUND_OPS = {"send", "reply", "reply_all", "replyall", "forward
 # text means "nothing of ours yet" (an update may carry only the changed fields), not a
 # fail-closed deny -- same treatment _EMAIL_DRAFT_OPTIONAL_RE gives the direct-tool-name form.
 _MANAGE_EMAIL_DRAFT_OPS = {"create_draft", "update_draft", "draft_email", "draft"}
+# Card f3ecb2a7 (Cybersec GO LOW on bb562959 @7f7ff1243, comment 28430, L2; Cybered's own
+# comment 28421, L2, same finding): the branch below used to sys.exit(0) for EVERY operation
+# that was not in _MANAGE_EMAIL_OUTBOUND_OPS/_MANAGE_EMAIL_DRAFT_OPS -- fail-OPEN on anything
+# unlisted (send_message, schedule_send, reply_to, compose, save_draft), on a missing operation
+# (empty string), and on a non-string operation (str(['send']) never matches any set either).
+# This is a positive allowlist of the operations actually known to carry no outgoing text of
+# ours (the same read/settings vocabulary this file's own sibling gates already recognise for
+# manage_email: search/read/label/list/archive/trash/modify/threads/triage/get) -- an operation
+# NOT in this set falls through to the same text-collection + audit path a send gets, so an
+# unlisted op WITH a body is audited like any other send, and an unlisted op with NO body (the
+# shape every measured bypass above actually has) hits the existing fail-closed "unreadable"
+# branch instead of a silent exit 0.
+_MANAGE_EMAIL_READ_OPS = {
+    "search", "read", "get", "label", "labels", "list", "archive", "trash",
+    "modify", "threads", "triage", "settings",
+}
 # The kinds whose payload carries OUR text and is audited here. send_draft is
 # deliberately NOT one of them: it carries only a draftId, so there is no text
 # of ours in the call (the draft's text was audited when it was written), and
@@ -2478,19 +3890,22 @@ def main():
     elif re.search(r"(^|__)[A-Za-z0-9_-]*manage_email$", tool, re.I):
         op = str(tool_input.get("operation") or tool_input.get("action") or "").strip().lower().replace("-", "_")
         if op in _MANAGE_EMAIL_DRAFT_OPS:
-            text = collect_mcp_body(tool_input)
-            if not text.strip():
+            text, unreadable = collect_mcp_body(tool_input)
+            if not unreadable and not text.strip():
                 sys.exit(0)  # a draft op whose body may legitimately be absent -- nothing to audit yet
-            unreadable = None
-        elif op not in _MANAGE_EMAIL_OUTBOUND_OPS:
+        elif op in _MANAGE_EMAIL_READ_OPS:
             sys.exit(0)  # search/read/labels/trash...: no outgoing text of ours
         else:
+            # Everything else -- a known outbound op (_MANAGE_EMAIL_OUTBOUND_OPS), an unlisted
+            # string op, a missing operation, or a non-string operation -- is audited the same
+            # way a send is: a real body gets checked, no body hits the fail-closed "unreadable"
+            # branch below. Fail-closed on the unknown, not fail-open (card f3ecb2a7, L2).
             # A bare forward carries someone else's text and an EMPTY note: there is
             # nothing of ours to audit, and the fail-closed "unreadable" branch below
             # would block it for no reason.
             if op == "forward" and not str(tool_input.get("body") or "").strip():
                 sys.exit(0)
-            text, unreadable = collect_mcp_body(tool_input), None
+            text, unreadable = collect_mcp_body(tool_input)
     # Card 498d53c1 (Cybersec MEDIUM on a4164e95): a tool-NAME list drifts -- send_draft and
     # the hyphenated resend__send-email both slipped past the name-list check below before
     # this existed. Deny-by-default for the whole gmail__/resend__ SERVER: any tool on it that
@@ -2499,11 +3914,10 @@ def main():
         bare = _bare_tool_name(tool)
         if _EMAIL_SAFE_TOOL_RE.search(bare) or _EMAIL_LOOKALIKE_SAFE_RE.search(bare):
             sys.exit(0)  # explicit read/settings op -- not a send
-        text = collect_mcp_body(tool_input)
-        if not text.strip() and _EMAIL_DRAFT_OPTIONAL_RE.search(bare):
+        text, unreadable = collect_mcp_body(tool_input)
+        if not unreadable and not text.strip() and _EMAIL_DRAFT_OPTIONAL_RE.search(bare):
             sys.exit(0)  # a draft op whose body may legitimately be absent (e.g. send_draft's
                          # draftId-only call) -- nothing of ours to check, not a fail-closed deny
-        unreadable = None
     # GMAILCONNECTOR914: the claude.ai Gmail connector's send-shaped tools
     # (mcp__claude_ai_Gmail__send_message / reply / reply_all / forward) carry
     # no "send_email" in the name, so this detector fell through to sys.exit(0)
@@ -2511,7 +3925,7 @@ def main():
     # now, whatever the server-name prefix. (Kept as a fast path for readability;
     # subsumed by the deny-by-default branch above for any gmail__/resend__ name.)
     elif re.search(r"send_email", tool, re.I):
-        text, unreadable = collect_mcp_body(tool_input), None
+        text, unreadable = collect_mcp_body(tool_input)
     # Koteg 23a (upstream #1995 continued): off-brand server, no "gmail"/"resend" substring at
     # all, but the bare name is one of the curated dangerous send-shaped verbs anyway -- either
     # an exact curated name, or "gmail"/"resend" and a send-shaped verb BOTH present as their own
@@ -2524,21 +3938,43 @@ def main():
             and _EMAIL_OFFBRAND_VERB_SUFFIX_RE.search(_bare_tool_name(tool))
         )
     ):
-        text, unreadable = collect_mcp_body(tool_input), None
+        text, unreadable = collect_mcp_body(tool_input)
     # Koteg 23a (upstream #1995 continued): a draft op's bare name (create_draft/update_draft/
     # draft_email) is unambiguously email-draft-shaped regardless of server branding -- same
     # reasoning as the curated dangerous-name set above, extended to the optional-body draft
     # treatment _EMAIL_DRAFT_OPTIONAL_RE already gives the on-brand-server form.
     elif _EMAIL_DRAFT_OPTIONAL_RE.search(_bare_tool_name(tool)):
-        text = collect_mcp_body(tool_input)
-        if not text.strip():
+        text, unreadable = collect_mcp_body(tool_input)
+        if not unreadable and not text.strip():
             sys.exit(0)
-        unreadable = None
     elif mail_kind in _AUDITED_MAIL_KINDS:
         # The formatted-harder-mail case is caught by the top-of-chain `if` above (it must
-        # run before _EMAIL_DRAFT_OPTIONAL_RE, not after it) -- this is the plain-text /
-        # non-harder-mail remainder of what that kind covers.
-        text, unreadable = collect_mcp_body(tool_input), None
+        # run before _EMAIL_DRAFT_OPTIONAL_RE, not after it), so by the time control reaches
+        # here that case is already excluded -- this is the plain-text / non-harder-mail
+        # remainder of what this kind covers.
+        #
+        # Koteg 28 (upstream baeb14a79), MS365MAIL1024: update-mail-message / update-shared-
+        # mailbox-message are drafts that may carry only a flag (isRead) or a changed field,
+        # not a letter -- with no text there is nothing of ours to audit, and the fail-closed
+        # "no inspectable text" branch below would block the read-flag flip for no reason.
+        # SECURITY review on MS365MAIL1024, round 2: the Graph read is chosen by the tool NAME
+        # (is_ms365_tool), so a non-Graph tool with an object body is audited on its flat fields
+        # and a Graph tool without a Graph shape still is; a Graph call is read through
+        # ms365_text_checked (not the plain collect_mcp_body) so a case-duplicate key (a
+        # "Subject" next to a "subject") comes back unreadable here, not "no text" -- losing
+        # that distinction (e.g. by routing through collect_mcp_body's own MS365 detection,
+        # which swallows the reason) would silently let an ambiguous Graph letter through
+        # unaudited. An update tool skips the audit only when it is readable AND carries no text.
+        is_update = (str(tool or "").lower().replace("-", "_")
+                     .endswith(("update_mail_message", "update_shared_mailbox_message")))
+        if is_ms365_tool(tool):
+            text, unreadable = ms365_text_checked(tool_input)
+            if is_update and not unreadable and not text:
+                sys.exit(0)
+        else:
+            text, unreadable = collect_mcp_body(tool_input)
+            if is_update and not unreadable and not text:
+                sys.exit(0)
     elif tool == "Bash":
         cmd = str(tool_input.get("command") or "")
         # Card 74181db2: a Bot API send written in Bash is the ONLY Telegram route a role
@@ -2557,20 +3993,22 @@ def main():
         # so it still reaches the branch below; and anything that looks like BOTH is treated as
         # the email it is, on the fail-closed path.
         #
-        # Upstream batch 8 (94765127) wires a call to inter_agent_homoglyph_gate() here instead
-        # of the telegram branch below -- NOT adopted (and its definition + dedicated helpers
-        # removed from this merge entirely, see the block above `def main()`): this fork already
-        # evaluated that exact function on card ee7bc2ba (Cybersec NO-GO @ 26f2b4f2) and found it
-        # half-wired dead code (calls the undefined `_gate_log`, own tests red), by MikroB's
-        # decision removed rather than landed half-finished. Re-checked fresh here, not reused
-        # blindly (per this card's own instruction): `_gate_log` is STILL undefined anywhere in
-        # this file, so the upstream call site would NameError the first time it reached an
-        # unreadable body. The prior finding still holds.
+        # Card 1b4c566e: a Bash curl that is neither a mail send nor (when opted in) a
+        # Telegram-Bot-API send used to fall straight through to sys.exit(0) -- no audit at
+        # all on a Discord/community HTTP send or an inter-agent /api/messages POST. Both
+        # gates below are adopted from upstream's GATEHTTP924/INTERAGENTHOMOGLIF923 (see the
+        # block above `def main()` for http_channel_gate/inter_agent_homoglyph_gate, and the
+        # Telegram-exclusion decision recorded there). inter_agent_homoglyph_gate() always
+        # exits (0 or 2) once reached, same as telegram_bash_gate above; the explicit
+        # sys.exit(0) after it is unreachable in practice but keeps this branch as
+        # self-documenting as its sibling arms.
         if is_send_invocation(cmd):
             text, unreadable = collect_bash_body(cmd)
         elif telegram_bash_enabled() and is_telegram_bash_send(cmd):
             telegram_bash_gate(cmd)  # exits; never falls through
         else:
+            http_channel_gate(cmd)  # exits if a covered HTTP channel send; else returns
+            inter_agent_homoglyph_gate(cmd)  # exits; never falls through
             sys.exit(0)
     else:
         sys.exit(0)

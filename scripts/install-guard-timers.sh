@@ -1,4 +1,85 @@
 #!/bin/bash
+# --selftest (card 77f70f8f, CYBERSEC NO-GO 40342 F-2): a scratch-HOME, stubbed-systemd,
+# stubbed-pidof run proving the down-guard timer is skipped while game mode is ON, and enabled
+# normally otherwise -- the "simulated reboot that runs the installer" MikroB asked for. Placed
+# before the real script's `set -euo pipefail` so it can report its own pass/fail and exit,
+# never falling through into a real-host run.
+if [ "${1:-}" = "--selftest" ]; then
+  set -u
+  fail=0
+  ok() { echo "  ok   $1"; }
+  no() { echo "  FAIL $1"; fail=1; }
+
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  export HOME="$tmp/home"
+  mkdir -p "$HOME"
+  FAKE_BIN="$tmp/fake-bin"
+  mkdir -p "$FAKE_BIN"
+  CALL_LOG="$tmp/calls.log"
+  cat > "$FAKE_BIN/systemctl" <<EOF
+#!/usr/bin/env bash
+echo "systemctl \$*" >> "$CALL_LOG"
+exit 0
+EOF
+  chmod +x "$FAKE_BIN/systemctl"
+  # pidof systemd gates the whole enable block (real-host safety: do nothing on a headless box
+  # with no user systemd yet) -- stub it so the selftest exercises that block deterministically,
+  # independent of whether THIS host happens to run systemd as pid 1.
+  cat > "$FAKE_BIN/pidof" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = "systemd" ] && exit 0
+exit 1
+EOF
+  chmod +x "$FAKE_BIN/pidof"
+  export PATH="$FAKE_BIN:$PATH"
+  export SYSTEMCTL_BIN="$FAKE_BIN/systemctl"
+  export MAIN_AGENT_ID="testagent"
+  export GAME_MODE_STATE_DIR="$tmp/store"
+  mkdir -p "$GAME_MODE_STATE_DIR"
+
+  # 1. Game mode OFF (no state file at all, the common case): the down-guard timer is enabled
+  #    normally, same as every other guard timer.
+  rm -f "$GAME_MODE_STATE_DIR/game-mode.json"
+  : > "$CALL_LOG"
+  bash "$0" >/dev/null 2>&1
+  grep -q "enable --now testagent-ollama-down-guard.timer" "$CALL_LOG" \
+    && ok "no game-mode state: down-guard timer enabled normally" \
+    || no "no game-mode state: down-guard timer should have been enabled: $(cat "$CALL_LOG")"
+
+  # 2. Game mode ON (simulated reboot: a fresh install/startup pass runs while active=true) --
+  #    the down-guard timer must be SKIPPED, not re-enabled, undoing game-mode.sh's own disable.
+  echo '{"active": true, "setAt": 1, "by": "tester", "reason": "gaming", "inProgress": false, "action": "on"}' \
+    > "$GAME_MODE_STATE_DIR/game-mode.json"
+  : > "$CALL_LOG"
+  out="$(bash "$0" 2>&1)"
+  if grep -q "enable --now testagent-ollama-down-guard.timer" "$CALL_LOG"; then
+    no "game mode ON (simulated reboot/update pass): down-guard timer was RE-ENABLED (CYBERSEC NO-GO 40342 F-2 regression): $(cat "$CALL_LOG")"
+  else
+    ok "game mode ON (simulated reboot/update pass): down-guard timer left disabled"
+  fi
+  printf '%s' "$out" | grep -q "left disabled -- game mode is ON" \
+    && ok "game mode ON: the skip is reported, not silent" \
+    || no "game mode ON: expected a message naming the skip, got: $out"
+  # Every OTHER guard timer must still be enabled -- this is a ONE-unit exception, not a
+  # blanket "do nothing while gaming".
+  grep -q "enable --now testagent-channel-watchdog.timer" "$CALL_LOG" \
+    && ok "game mode ON: sibling guard timers (e.g. channel-watchdog) still enabled normally" \
+    || no "game mode ON: sibling guard timers were skipped too, not just the down-guard: $(cat "$CALL_LOG")"
+
+  # 3. Game mode OFF again (active:false, as game-mode.sh's OFF leaves it): back to normal.
+  echo '{"active": false, "setAt": 2, "by": "tester", "inProgress": false, "action": "off"}' \
+    > "$GAME_MODE_STATE_DIR/game-mode.json"
+  : > "$CALL_LOG"
+  bash "$0" >/dev/null 2>&1
+  grep -q "enable --now testagent-ollama-down-guard.timer" "$CALL_LOG" \
+    && ok "game mode OFF again: down-guard timer enabled normally (not stuck skipped)" \
+    || no "game mode OFF again: down-guard timer should have been enabled: $(cat "$CALL_LOG")"
+
+  if [ "$fail" -eq 0 ]; then echo "selftest: PASS"; else echo "selftest: FAIL"; fi
+  exit "$fail"
+fi
+
 # Install the independent resilience guard timers as systemd --user units.
 #
 # WHY: the dashboard has an in-process channel-monitor that respawns a wedged
@@ -25,6 +106,10 @@
 #                                      item 6) -- it used to silently sit down for
 #                                      hours with only a quiet dashboard tile to show
 #                                      for it.
+#   mikrob-node-modules-integrity-guard (1 min) : spelling-independent write detector on the live
+#                                      clone's node_modules (card ddea2bb5, f39ce778 decision
+#                                      40112's "layer 2") -- alerts (inter-agent + direct Bot API)
+#                                      on an unsanctioned change, never auto-repairs.
 #   mikrob-build-freshness-guard (5 min) : alert (direct Bot API) when dist/ falls
 #                                      behind a landed src/ change (card 77075367) --
 #                                      a gated security fix sat inactive for ~1h with
@@ -64,6 +149,30 @@ SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-systemctl}"
 INSTALL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 UNIT_DIR="$HOME/.config/systemd/user"
 STORE="$INSTALL_DIR/store"
+# F-2 (card 77f70f8f, CYBERSEC NO-GO 40342): override point for the game-mode state dir (tests
+# only; production reads $STORE, the same default game-mode.sh itself uses).
+GAME_MODE_STATE_DIR="${GAME_MODE_STATE_DIR:-$STORE}"
+
+# F-2 (CYBERSEC NO-GO 40342): while game mode is ON, game-mode.sh deliberately `disable`s the
+# down-guard timer (so it never alerts about a REQUESTED Ollama stop). This install/startup
+# script runs on every boot and every update pass (scripts/startup.sh, install-linux.sh) and used
+# to unconditionally `enable --now` it again, undoing that disable the moment the user-manager
+# next starts or an update runs -- exactly the "closed claim not true" gap CYBERSEC measured.
+game_mode_is_active() {
+  local f="$GAME_MODE_STATE_DIR/game-mode.json"
+  if [ ! -f "$f" ]; then
+    echo false
+    return 0
+  fi
+  python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print("true" if d.get("active") is True else "false")
+except Exception:
+    print("false")
+' "$f" 2>/dev/null || echo false
+}
 
 # Prefer an already-exported MAIN_AGENT_ID (install-linux.sh passes it), else
 # read it from .env, else the brand-unaware default.
@@ -166,6 +275,13 @@ write_timer   ollama-down-guard "Run the MikroB Ollama-down guard every 5 minute
 write_service build-freshness-guard "MikroB build-freshness guard (dist/ vs landed src/ -> alert on stale build)" build-freshness-guard.sh journal
 write_timer   build-freshness-guard "Run the MikroB build-freshness guard every 5 minutes"                                     90s  5min
 
+# Card ddea2bb5 (f39ce778 decision 40112, "layer 2"): spelling-independent, so the cadence just
+# needs to beat how long an interrupted npm ci leaves node_modules half-wiped before anyone
+# notices -- 60s matches disk-space-guard's own cadence for the same reason (a wedge that matters
+# in minutes, not hours).
+write_service node-modules-integrity-guard "MikroB node_modules integrity guard (spelling-independent write detector on the live clone)" node-modules-integrity-guard.sh journal
+write_timer   node-modules-integrity-guard "Run the MikroB node_modules integrity guard every minute"                                     90s  60s
+
 # Card edd8b398 (load-brake phase 19f3bbb5, Feladat 1's systemd wiring): a load spike needs a much
 # faster cadence than the other guards above, so it gets its own tighter timer. The script lives in
 # store/ (with the rest of the load-guard family), not scripts/ like the others -- write_service
@@ -198,9 +314,24 @@ echo "Rendered guard-timer units for MAIN_AGENT_ID=$MAIN_AGENT_ID into $UNIT_DIR
 # user session exists. Never hard-fail the caller (install-linux.sh) over this.
 if pidof systemd >/dev/null 2>&1 && "$SYSTEMCTL_BIN" --user status >/dev/null 2>&1; then
   "$SYSTEMCTL_BIN" --user daemon-reload || true
+  GAME_MODE_ACTIVE="$(game_mode_is_active)"
   for t in channel-watchdog stuck-modal-guard disk-space-guard token-health-guard load-guard ollama-down-guard build-freshness-guard boot-reconcile; do
+    if [ "$t" = "ollama-down-guard" ] && [ "$GAME_MODE_ACTIVE" = "true" ]; then
+      echo "  ${MAIN_AGENT_ID}-ollama-down-guard.timer: left disabled -- game mode is ON (card 77f70f8f, CYBERSEC NO-GO 40342 F-2)"
+      continue
+    fi
     "$SYSTEMCTL_BIN" --user enable --now "${MAIN_AGENT_ID}-${t}.timer" || echo "  warn: could not enable ${MAIN_AGENT_ID}-${t}.timer"
   done
+  # Card ddea2bb5, MikroB decision 40229: CYBERSEC's hard conditions HC-1 (no --max-time/
+  # TimeoutStartSec, a wedged dashboard stalls the tick) and HC-2 (a dead timer goes unreported)
+  # are not fixed yet. The unit still gets written every pass (so it's a one-flag flip once
+  # HC-1/HC-2 land), but stays opt-in -- same shape as gemini-day-draft-tick below -- until Peti
+  # explicitly turns it on.
+  if [ "${NODE_MODULES_INTEGRITY_GUARD_ENABLE:-0}" = "1" ]; then
+    "$SYSTEMCTL_BIN" --user enable --now "${MAIN_AGENT_ID}-node-modules-integrity-guard.timer" || echo "  warn: could not enable ${MAIN_AGENT_ID}-node-modules-integrity-guard.timer"
+  else
+    echo "  node-modules-integrity-guard.timer: rendered but NOT enabled (opt-in -- set NODE_MODULES_INTEGRITY_GUARD_ENABLE=1 to enable)"
+  fi
   # Card 5cb861e6 Cybersec NO-GO (F1, comment 26900): the tick makes real Gemini calls, and a
   # 503-outage cap bug means this unit stays opt-in (off by default) until the fix is landed and
   # gated -- it must NOT auto-enable on every install/startup pass like the local-only guards above.

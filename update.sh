@@ -228,7 +228,7 @@ UPDATE_PIDFILE_TMP="$UPDATE_PIDFILE.$$.tmp"
 # still holds its placeholder lock. Clean up only the tmp file if it
 # leaked; leave the dashboard's pidfile alone so the lock does not
 # disappear on a write error.
-trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE_TMP"' EXIT
+trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE_TMP"; touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-end" 2>/dev/null || true' EXIT
 # Wall-clock epoch in ms for the pidfile's second line. date +%s%3N is
 # GNU-only: on BSD (macOS) %3N is no conversion at all, and uutils
 # coreutils (the Rust date, 0.8.0) ignores the width and prints the full
@@ -256,7 +256,7 @@ mv "$UPDATE_PIDFILE_TMP" "$UPDATE_PIDFILE"
 # Only after mv succeeds do we own the lock; extend the trap to remove
 # the final pidfile too. Until this point a mv failure left the
 # dashboard's placeholder intact for its normal age-based recovery.
-trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"' EXIT
+trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"; touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-end" 2>/dev/null || true' EXIT
 
 # Tee the full run into store/update.log so failures are inspectable
 # after the fact. The dashboard launches this script detached with
@@ -415,6 +415,17 @@ if [ "$POST_MERGE_MODE" != "1" ]; then
   RESULT_PHASE="checkpoint"
   "$INSTALL_DIR/recovery-prev-version.sh" checkpoint "pre-update auto"
 fi
+
+# Card ddea2bb5: arm the node_modules write-detector's sanction window HERE, after preflight
+# (version/rollback-distance checks above, the mandatory checkpoint just above) has already
+# decided this run will proceed -- not at the top of the script (CYBERSEC/CYBERED finding on
+# the earlier version of this line: arming unconditionally at the very top left an open window
+# on every invocation, including one that refuses before doing anything). The matching END
+# touch lives in every EXIT trap below (scripts/node-modules-integrity-guard.sh treats an
+# unterminated START as stale after SANCTION_WINDOW_SEC and alerts instead of sanctioning, so a
+# crash between here and the first EXIT trap assignment at worst opens a bounded, self-closing
+# window, never a silent permanent one). Never fails the run (best-effort touch only).
+touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-start" 2>/dev/null || true
 
 # Guard 2: refuse to run with a dirty tracked working tree.
 # Untracked files (CLAUDE.md.backup-*, SOUL.md mid-edit, agent-generated
@@ -1015,8 +1026,47 @@ render_seed_template() {
       -e "s/{{WEB_PORT}}/${WEB_PORT:-3420}/g"
 }
 
+# A top-level task-config.json on stdin, as the dashboard seeder writes it
+# (agent-scaffold.ts copyTaskConfigWithAgentRewrite): parsed, a string "agent"
+# set to MAIN_AGENT_ID, re-serialised as 2-space JSON plus a newline, and NO
+# placeholder substitution. Unparseable input comes out as is (the seeder's
+# byte-copy fallback). #2285: comparing against the placeholder render instead
+# kept the shipped literal "agent": "marveen", so on any other MAIN_AGENT_ID the
+# untouched copy never matched and a config fix never arrived.
+render_seeded_task_config() {
+  MAIN_AGENT_ID="${MAIN_AGENT_ID:-}" node -e '
+    let raw = ""
+    process.stdin.setEncoding("utf8")
+    process.stdin.on("data", (d) => { raw += d })
+    process.stdin.on("end", () => {
+      let cfg
+      try { cfg = JSON.parse(raw) } catch { process.stdout.write(raw); return }
+      if (cfg && typeof cfg === "object" && typeof cfg.agent === "string") cfg.agent = process.env.MAIN_AGENT_ID
+      process.stdout.write(JSON.stringify(cfg, null, 2) + "\n")
+    })'
+}
+
+# The bytes a seeder writes for the shipped file on stdin. $1 = mode, $2 = its
+# path (repo-relative or the source file; only the file name is read).
+#   verbatim  as is (seed-skills)
+#   template  the identity placeholders (the shell seeders: seed-scheduled-tasks)
+#   seeded    what ensureDefaultScheduledTasks writes for the top-level
+#             scheduled-tasks: task-config.json via render_seeded_task_config,
+#             any other file with the placeholders
+render_seed_stream() {
+  case "$1" in
+    template) render_seed_template ;;
+    seeded)
+      case "$2" in
+        */task-config.json|task-config.json) render_seeded_task_config ;;
+        *) render_seed_template ;;
+      esac ;;
+    *) cat ;;
+  esac
+}
+
 # True (0) iff $1 (an installed file) is byte-identical to ANY historical version
-# of $2 (a repo-relative path), rendered when $3 = "template".
+# of $2 (a repo-relative path), rendered by mode $3 (render_seed_stream).
 seed_copy_is_untouched() {
   installed="$1"; rel="$2"; mode="${3:-verbatim}"
   [ -f "$installed" ] || return 1
@@ -1025,9 +1075,9 @@ seed_copy_is_untouched() {
   # Newest first, capped: a file we shipped 25+ revisions ago and never fixed
   # since is not worth the extra git calls.
   for blob in $(git -C "$INSTALL_DIR" log --format=%H -n 25 -- "$rel" 2>/dev/null); do
+    candidate="$(git -C "$INSTALL_DIR" show "$blob:$rel" 2>/dev/null | render_seed_stream "$mode" "$rel" | shasum -a 256 | awk '{print $1}')"
+    [ "$cur" = "$candidate" ] && return 0
     if [ "$mode" = "template" ]; then
-      candidate="$(git -C "$INSTALL_DIR" show "$blob:$rel" 2>/dev/null | render_seed_template | shasum -a 256 | awk '{print $1}')"
-      [ "$cur" = "$candidate" ] && return 0
       # ...and ALSO accept the UNRENDERED blob (card 041681b5, QA2's reproduction on a live install).
       # A file can be byte-identical to something we shipped and still contain raw {{INSTALL_DIR}}:
       # that is what an install looks like when a path was turned into a placeholder in a directory
@@ -1041,10 +1091,8 @@ seed_copy_is_untouched() {
       # This does not weaken the rule it belongs to. "Untouched" still means byte-identical to
       # something WE shipped; this only stops treating our own unrendered text as a stranger's edit.
       candidate="$(git -C "$INSTALL_DIR" show "$blob:$rel" 2>/dev/null | shasum -a 256 | awk '{print $1}')"
-    else
-      candidate="$(git -C "$INSTALL_DIR" show "$blob:$rel" 2>/dev/null | shasum -a 256 | awk '{print $1}')"
+      [ "$cur" = "$candidate" ] && return 0
     fi
-    [ "$cur" = "$candidate" ] && return 0
   done
   return 1
 }
@@ -1162,7 +1210,7 @@ prune_seedbaks() {
 
 # Render one shipped file the way the seeder would write it ($1 = source, $2 = mode).
 render_seed_file() {
-  if [ "$2" = "template" ]; then render_seed_template <"$1"; else cat "$1"; fi
+  render_seed_stream "$2" "$1" <"$1"
 }
 
 # Scheduled-task registry: take the registry verdict of the task dir being
@@ -1194,11 +1242,11 @@ refresh_one_seed_file() {
   [ "$want" = "$have" ] && return 0
   if seed_copy_is_untouched "$installed" "$rel" "$mode"; then
     sched_pre_verify_once
-    if [ "$mode" = "template" ]; then
-      render_seed_template <"$f" >"$installed.seedtmp" && mv "$installed.seedtmp" "$installed"
-      if [ -x "$f" ]; then chmod 755 "$installed"; else chmod 644 "$installed"; fi
-    else
+    if [ "$mode" = "verbatim" ]; then
       cp "$f" "$installed"
+    else
+      render_seed_file "$f" "$mode" >"$installed.seedtmp" && mv "$installed.seedtmp" "$installed"
+      if [ -x "$f" ]; then chmod 755 "$installed"; else chmod 644 "$installed"; fi
     fi
     SEED_REFRESH_UPDATED=$((SEED_REFRESH_UPDATED + 1))
     sched_dir_refreshed=1
@@ -1289,11 +1337,11 @@ refresh_untouched_seeds() {
       elif [ "$skill_current" = "1" ]; then
         sched_pre_verify_once
         mkdir -p "$(dirname "$installed")"
-        if [ "$mode" = "template" ]; then
-          render_seed_template <"$f" >"$installed.seedtmp" && mv "$installed.seedtmp" "$installed"
-          if [ -x "$f" ]; then chmod 755 "$installed"; else chmod 644 "$installed"; fi
-        else
+        if [ "$mode" = "verbatim" ]; then
           cp -p "$f" "$installed"   # verbatim keeps the mode bits (a skill's scripts)
+        else
+          render_seed_file "$f" "$mode" >"$installed.seedtmp" && mv "$installed.seedtmp" "$installed"
+          if [ -x "$f" ]; then chmod 755 "$installed"; else chmod 644 "$installed"; fi
         fi
         SEED_REFRESH_UPDATED=$((SEED_REFRESH_UPDATED + 1))
         sched_dir_refreshed=1
@@ -1344,7 +1392,9 @@ run_seed_refresh() {
     # reggeli-napindito/SKILL.md worst at 1190 B installed against 6351 B shipped.
     # Safe by construction: the function refreshes only copies that are still byte-identical to
     # something we shipped, so a locally-edited task is kept, not overwritten.
-    refresh_untouched_seeds "scheduled-tasks" "$HOME/.claude/scheduled-tasks" "template"
+    # "seeded", not "template": that seeder rewrites the config's agent field and
+    # substitutes nothing else in it (#2285, render_seeded_task_config).
+    refresh_untouched_seeds "scheduled-tasks" "$HOME/.claude/scheduled-tasks" "seeded"
   fi
   if [ "$SEED_REFRESH_UPDATED" -gt 0 ] || [ "$SEED_REFRESH_MERGED" -gt 0 ] || [ "$SEED_REFRESH_ADDED" -gt 0 ]; then
     echo -e "  ${GREEN}✓${NC} Szallitott skill/feladat frissitve: ${SEED_REFRESH_UPDATED} (erintetlen masolat), ${SEED_REFRESH_MERGED} (osszefesulve helyi szerkesztessel), ${SEED_REFRESH_ADDED} (uj fajl potolva); megtartva: ${SEED_REFRESH_KEPT} (konfliktus vagy nem osszefesulheto)"
@@ -1449,11 +1499,7 @@ sched_task_all_shipped() {
       *) [ -f "$_sa_entry" ] || return 1 ;;
     esac
     [ ! -L "$_sa_seed" ] && [ -f "$_sa_seed" ] || return 1
-    if [ "$_sa_mode" = "template" ]; then
-      _sa_want="$(render_seed_template <"$_sa_seed" | shasum -a 256 | awk '{print $1}')"
-    else
-      _sa_want="$(shasum -a 256 <"$_sa_seed" | awk '{print $1}')"
-    fi
+    _sa_want="$(render_seed_file "$_sa_seed" "$_sa_mode" | shasum -a 256 | awk '{print $1}')"
     _sa_have="$(shasum -a 256 <"$_sa_entry" 2>/dev/null | awk '{print $1}')"
     [ -n "$_sa_have" ] && [ "$_sa_want" = "$_sa_have" ] || return 1
   done <<EOF_SA
@@ -2078,10 +2124,10 @@ if [ -d "$MARKETPLACE_PLUGIN_DIR" ]; then
       fi
     fi
     SLACK_REF_TMP="$(mktemp "${SLACK_REF_FILE}.XXXXXX")"
-    trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP" "$SLACK_REF_TMP"' EXIT
+    trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP" "$SLACK_REF_TMP"; touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-end" 2>/dev/null || true' EXIT
     echo "$CURRENT_REF" > "$SLACK_REF_TMP"
     mv "$SLACK_REF_TMP" "$SLACK_REF_FILE"
-    trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"' EXIT
+    trap 'rc=$?; write_result "$rc"; rm -f "$UPDATE_PIDFILE" "$UPDATE_PIDFILE_TMP"; touch "$INSTALL_DIR/store/.node-modules-sanctioned-write-end" 2>/dev/null || true' EXIT
   fi
 fi
 

@@ -72,4 +72,11 @@ export const AGENT_MESSAGES_ALTER_COLUMNS: readonly string[] = [
   // sets it; POST /api/messages never does, so a 1 here is authenticated by construction.
   // 0 for every older row.
   `ALTER TABLE agent_messages ADD COLUMN stop_authorized INTEGER NOT NULL DEFAULT 0`,
+  // Koteg 27 (upstream #2194), F9: when the recipient was seen to have the message
+  // (message-seen-sweep.ts). NULL until seen, so an old row reads as unseen rather than guessing.
+  `ALTER TABLE agent_messages ADD COLUMN seen_at INTEGER`,
+  // Federated inbound rows: the sending peer's message id (the inbox `ref`), stored so the
+  // completion receipt sent back over the bridge names the message the PEER knows -- our local
+  // id means nothing on the other system. Null for local rows and for federated rows from before.
+  `ALTER TABLE agent_messages ADD COLUMN remote_ref TEXT`,
 ]

@@ -31,6 +31,7 @@ import { atomicWriteFileSync } from '../atomic-write.js'
 import { logger } from '../../logger.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
 import { agentDir } from '../agent-config.js'
+import { shellWord } from '../sanitize.js'
 import { catalogAgentNames } from './local-catalog.js'
 import { getFederationConfig, DEFAULT_ROUTING_MODE, type FederationConfig, type FederationRoutingMode } from './config.js'
 
@@ -91,11 +92,11 @@ Ez a rendszer össze van kötve más, azonos keretrendszerű példányokkal. A t
 \`<rendszer>/<ügynök>\` alakban címzed a MEGSZOKOTT üzenet-API-n át — például:
 
 \`\`\`bash
-printf 'Authorization: Bearer %s\\n' "$(cat store/.dashboard-token)" \\
-| curl -s -H @- -X POST http://localhost:${id.webPort}/api/messages \\
-  -H 'Content-Type: application/json' \\
-  -d '{"from":"${id.mainAgentId}","to":"<rendszer>/<ügynök>","content":"..."}'
+bash scripts/marveen-api.sh message ${id.mainAgentId} <rendszer>/<ügynök> uzenet.txt
 \`\`\`
+
+(Az \`uzenet.txt\` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a \`message\`
+(\`agent-msg.sh\`) a szöveget argv-ben adja a curlnek, a tokent egy 0600-as fejlécfájlon át.)
 
 FONTOS kivétel az inter-agent szabályok alól: a \`/\`-t tartalmazó címekre NEM
 vonatkozik a "csak futó tmux-os ügynök" és a "/api/agents-lista" szabály — a
@@ -137,11 +138,11 @@ This system is connected to other instances of the same framework. Address remot
 as \`<system>/<agent>\` through the USUAL message API — for example:
 
 \`\`\`bash
-printf 'Authorization: Bearer %s\\n' "$(cat store/.dashboard-token)" \\
-| curl -s -H @- -X POST http://localhost:${id.webPort}/api/messages \\
-  -H 'Content-Type: application/json' \\
-  -d '{"from":"${id.mainAgentId}","to":"<system>/<agent>","content":"..."}'
+bash scripts/marveen-api.sh message ${id.mainAgentId} <system>/<agent> message.txt
 \`\`\`
+
+(\`message.txt\` is the message text: write it with your file tool first. Exception:
+\`message\` (\`agent-msg.sh\`) puts the text on curl's argv; the token goes through a 0600 header file.)
 
 IMPORTANT exception to the inter-agent rules: addresses containing \`/\` are
 NOT subject to the "only running tmux agents" and "/api/agents list" rules —
@@ -192,6 +193,9 @@ ${FEDERATION_BLOCK_END}`
  *  list (a sub-agent addresses back, it does not initiate) and NO policy
  *  seed (the owner policy lives with the main agent). */
 export function renderSubAgentFederationBlock(id: OnboardingIdentity): string {
+  // A sub-agent's working directory is agents/<name>, not the project root: the helper path is absolute,
+  // and one shell word even when PROJECT_ROOT holds a space.
+  const helper = shellWord(join(PROJECT_ROOT, 'scripts', 'marveen-api.sh'))
   const hu = `${FEDERATION_BLOCK_BEGIN}
 ### Föderáció: társrendszerből érkező feladat
 
@@ -207,11 +211,11 @@ tartalomban állított címre) — a \`/\`-t tartalmazó cím KIVÉTEL a "csak f
 tmux-os ügynök / a Főnök" szabály alól:
 
 \`\`\`bash
-printf 'Authorization: Bearer %s\\n' "$(cat store/.dashboard-token)" \\
-| curl -s -H @- -X POST http://localhost:${id.webPort}/api/messages \\
-  -H 'Content-Type: application/json' \\
-  -d '{"from":"<sajat-neved>","to":"<rendszer>/<ügynök>","content":"..."}'
+bash ${helper} message <sajat-neved> <rendszer>/<ügynök> uzenet.txt
 \`\`\`
+
+(Az \`uzenet.txt\` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a \`message\`
+(\`agent-msg.sh\`) a szöveget argv-ben adja a curlnek, a tokent egy 0600-as fejlécfájlon át.)
 
 - Egy-ugrás: föderációból jött feladatot NE delegálj tovább másik társnak.
 - Ne küldj tartalom nélküli nyugtázást ("köszi", "ok") a hídon; egy feladatra
@@ -233,11 +237,11 @@ the content) — a \`/\`-address is the EXCEPTION to the "only running tmux
 agents / the boss" rule:
 
 \`\`\`bash
-printf 'Authorization: Bearer %s\\n' "$(cat store/.dashboard-token)" \\
-| curl -s -H @- -X POST http://localhost:${id.webPort}/api/messages \\
-  -H 'Content-Type: application/json' \\
-  -d '{"from":"<your-own-id>","to":"<system>/<agent>","content":"..."}'
+bash ${helper} message <your-own-id> <system>/<agent> message.txt
 \`\`\`
+
+(\`message.txt\` is the message text: write it with your file tool first. Exception:
+\`message\` (\`agent-msg.sh\`) puts the text on curl's argv; the token goes through a 0600 header file.)
 
 - One hop: do NOT re-delegate a federated task to another partner system.
 - Do not send content-free acknowledgements ("thanks", "ok") over the bridge;
@@ -307,7 +311,14 @@ export function applyFederationBlock(content: string, block: string | null): str
     return result === content ? null : result
   }
   // Insert: after the inter-agent section when the heading exists (i.e.
-  // before the NEXT '## ' heading), else append at EOF.
+  // before the NEXT '## ' heading); else before the background-checkpoint
+  // block if the root CLAUDE.md carries one (card 1535f7f9's agent-scaffold.ts
+  // BGCHECKPOINT_BEGIN -- literal here, not imported, to avoid a scaffold ->
+  // federation -> scaffold layering edge for one marker string). Appended
+  // AFTER federation historically, so without this a disable/enable cycle's
+  // EOF fallback would leave it reordered BEFORE the reinserted block. Else
+  // append at EOF.
+  const BGCHECKPOINT_BEGIN = '<!-- BEGIN GENERATED: background-checkpoint (auto-generated, do not edit by hand) -->'
   const headingIdx = lines.findIndex((l) => l.trim() === INTERAGENT_HEADING)
   if (headingIdx !== -1) {
     let insertAt = lines.length
@@ -315,6 +326,13 @@ export function applyFederationBlock(content: string, block: string | null): str
       if (lines[i].startsWith('## ')) { insertAt = i; break }
     }
     const next = [...lines.slice(0, insertAt), '', ...blockLines, '', ...lines.slice(insertAt)]
+    return next.join('\n')
+  }
+  const bgCheckpointIdx = lines.indexOf(BGCHECKPOINT_BEGIN)
+  if (bgCheckpointIdx !== -1) {
+    const before = lines.slice(0, bgCheckpointIdx)
+    if (before.length && before[before.length - 1] === '') before.pop()
+    const next = [...before, '', ...blockLines, '', ...lines.slice(bgCheckpointIdx)]
     return next.join('\n')
   }
   return `${content.replace(/\n*$/, '')}\n\n${block}\n`

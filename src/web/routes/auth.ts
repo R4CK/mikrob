@@ -113,13 +113,18 @@ function str(v: unknown): string {
 
 // Explicit principal allowlist. Compares on the kind string so tests can
 // exercise kinds the AuthResult union does not carry yet; anything not listed
-// (including undefined auth, which the gate should have 401'd already) fails.
+// (including undefined OR NULL auth, which the gate should have 401'd already)
+// fails. `== null` on purpose (card a9417631, F-6 follow-up): a caller can hand
+// this a literal `null` (not just `undefined`) -- types.ts's own doc comment on
+// the sibling federation field treats "absent/undefined and null" as the same
+// no-identity case, and `auth !== undefined` alone let a null auth reach
+// `auth.kind` and throw instead of refusing cleanly.
 //
 // Exported (2026-09-03) because the transcript route needs the same predicate:
 // a caller-side gate duplicated in two files is exactly the kind of security
 // check that drifts apart. One definition, one place to audit.
 export function kindAllowed(auth: RouteContext['auth'], kinds: readonly string[]): boolean {
-  return auth !== undefined && kinds.includes(auth.kind)
+  return auth != null && kinds.includes(auth.kind)
 }
 
 export const FORBIDDEN_KIND = { error: 'Forbidden for this credential type' }

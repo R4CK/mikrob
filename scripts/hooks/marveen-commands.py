@@ -125,6 +125,7 @@ def remaining():
 BUILTIN_NAMES = frozenset({
     "help", "status", "queue", "runs", "jobs", "approvals", "model",
     "context", "usage", "board", "commands", "stop", "resume",
+    "gpufree", "gpuback",
 })
 
 WINDOW_LABELS = [

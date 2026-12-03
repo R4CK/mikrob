@@ -49,6 +49,7 @@ import { registerModelWriteCommands, readModelChoices as readChoiceList, readHol
 import { contextClear } from './session-control.js'
 import { pullFleetBrake } from './routes/fleet-freeze.js'
 import { readFleetFreeze, REASON_MAX as FLEET_REASON_MAX } from './fleet-freeze.js'
+import { setGameMode } from '../game-mode.js'
 
 function clip(s: string, n: number): string {
   const one = s.replace(/\s+/g, ' ').trim()
@@ -520,7 +521,7 @@ export function boardText(cards: KanbanCard[], owner: string = OWNER_NAME): stri
       if (shown >= LIMIT) break
       lines.push(cardLine(c, owner, byId))
       const kids = openChildren(c, open).length
-      if (kids > 0) lines.push(`    └ ${kids} alfeladat`)
+      if (kids > 0) lines.push(`    └ ${kids} részfeladat`)
       first ??= c
       shown++
     }
@@ -634,7 +635,7 @@ export function boardHelpText(handle: string = botHandle()): string {
     '/board: a kanban tábla',
     '',
     '/board          ami rád vár (várakozik + hozzád rendelt)',
-    '/board 41       egy kártya, alfeladataival',
+    '/board 41       egy kártya, részfeladataival',
     '/board all      minden nyitott kártya, fában',
     '',
     'Egy oszlop:',
@@ -707,7 +708,7 @@ export function cardDetailText(card: KanbanCard, cards: KanbanCard[] = listKanba
   ]
   if (parent) lines.push(`↑ Szülő: ${seqOf(parent)}) ${clip(parent.title, TITLE_MAX)}`)
   if (kids.length > 0) {
-    lines.push('', `Alfeladatok (${openKids.length} nyitott${kids.length > openKids.length ? `, ${kids.length - openKids.length} kész` : ''}):`)
+    lines.push('', `Részfeladatok (${openKids.length} nyitott${kids.length > openKids.length ? `, ${kids.length - openKids.length} kész` : ''}):`)
     for (const k of openKids) lines.push(`${cardLine(k, owner, byId, { parentMark: false })} · ${k.status}`)
   }
   lines.push('', clip(card.description ?? '(nincs leírás)', 800), '', `Kommentek (${comments.length}):`)
@@ -850,6 +851,27 @@ export function registerBuiltinCommands(): void {
       const st = readFleetFreeze()
       if (!st) return reply(ctx, 'A flotta nincs fagyasztva.')
       return reply(ctx, `A flotta ${st.mode === 'stop' ? 'leállítva' : 'fagyasztva'} (${st.by}): ${st.reason}\n${UNFREEZE_HOW}`)
+    },
+  })
+
+  // Card 77f70f8f (Peti Telegram 14912/14914): one-command GPU free/restore for gaming, owner-only
+  // (same as every command here -- dispatchForChat's own ownerId check, no extra gate needed). The
+  // actual transition is shared with the dashboard button via src/game-mode.ts -- one behavior, not
+  // two drifting implementations. Hyphenated names are not valid command names (commands.ts's
+  // NAME_RE), hence "gpufree"/"gpuback" rather than the card text's illustrative "/gpu-free".
+  registerCommand({
+    name: 'gpufree', kind: 'write', usage: '/gpufree [<indok>]',
+    description: 'Jatek mod BE: GPU felszabaditas (helyi LLM ki, modellek lepakolva, Ollama + orzo leallitva)',
+    run: async (ctx, args) => {
+      const result = await setGameMode('on', 'telegram-owner', args.join(' ').trim())
+      return reply(ctx, result.message)
+    },
+  })
+  registerCommand({
+    name: 'gpuback', kind: 'write', description: 'Jatek mod KI: GPU visszaallitas (Ollama + orzo-timer inditva, helyi LLM visszaallitva)',
+    run: async ctx => {
+      const result = await setGameMode('off', 'telegram-owner')
+      return reply(ctx, result.message)
     },
   })
 

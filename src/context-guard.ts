@@ -84,6 +84,14 @@ export interface ContextGuardConfig {
    *  least urgent, since the session is not in danger and not expensive, it
    *  is simply about to start a card its transcript knows nothing about. */
   newCardHandoffEnabled: boolean
+  /** How long (minutes) one restart need of the agent may be held while it
+   *  owns a live heavy-job gate job (scripts/heavy-job-gate.sh), running or
+   *  queued: at most this long per hold episode, an unbroken run of
+   *  restarting sweeps (src/web/heavy-job-hold.ts), however many jobs come
+   *  and go. A restart kills the agent's process tree, the gated job with it
+   *  (measured: a 36-minute gated test run ended in 143 with no result). Past
+   *  it the restart goes ahead. 0 = never hold. */
+  heavyJobDeferMaxMinutes: number
 }
 
 export const DEFAULT_CONTEXT_GUARD: ContextGuardConfig = {
@@ -140,6 +148,10 @@ export const DEFAULT_CONTEXT_GUARD: ContextGuardConfig = {
   // losing it to a tier that never fires.
   dailyHandoffTime: null,
   newCardHandoffEnabled: false,
+  // 45 minutes: longer than the measured gated run that a restart killed
+  // (2182 s = 36 min), shorter than a saturated agent should stay
+  // unreachable. A job that outlives it is killed, loudly.
+  heavyJobDeferMaxMinutes: 45,
 }
 
 /**
@@ -189,6 +201,13 @@ export function normalizeContextGuardConfig(raw: unknown): ContextGuardConfig {
     // typo disarms the tier instead of scheduling it at an unreadable time.
     dailyHandoffTime: parseHHMM(o.dailyHandoffTime) !== null ? (o.dailyHandoffTime as string).trim() : null,
     newCardHandoffEnabled: o.newCardHandoffEnabled === true, // default-off (opt-in), like the other tiers
+    // 0 is a real value here (never defer), so not mins(): only a finite,
+    // non-negative number is taken, capped at a day so a typo cannot park a
+    // saturated agent indefinitely.
+    heavyJobDeferMaxMinutes:
+      (typeof o.heavyJobDeferMaxMinutes === 'number' && Number.isFinite(o.heavyJobDeferMaxMinutes) && o.heavyJobDeferMaxMinutes >= 0)
+        ? Math.min(o.heavyJobDeferMaxMinutes, 24 * 60)
+        : DEFAULT_CONTEXT_GUARD.heavyJobDeferMaxMinutes,
   }
 }
 
@@ -444,6 +463,10 @@ export interface GuardInputs {
    *  working -- deferring on `!paneIdle` would protect wedged panes from
    *  the restart that is their only way out. */
   paneBusy: boolean
+  /** The idle-looking pane still runs background work: a BashTool background
+   *  shell, a Monitor or a sub-agent (pane-state hasBackgroundWork). Vetoes the
+   *  idle-flush tier, whose restart would kill that work (IDLEFLUSHVETO812). */
+  paneBackgroundWork: boolean
   /** Session is ready to receive a prompt (post-restart readiness). */
   sessionReady: boolean
   /** Current HANDOFF.md mtime (ms), or null when the file does not exist. */
@@ -1209,7 +1232,7 @@ export function decideGuard(
         return none(`${USAGE_LIMIT_REASON_PREFIX}: session blocked by a usage limit -- no handoff, flush or restart until it lifts`, cleared)
       }
       if (cfg.enabled && inputs.pct !== null) {
-        const wedgeTier = decideWedgeTiers(nowMs, inputs, cfg, cleared, none)
+        const wedgeTier = decideWedgeTiers(nowMs, inputs, cfg)
         if (wedgeTier) return wedgeTier
       }
       // Idle-flush tier. Ranked BELOW the wedge tiers deliberately: those two
@@ -1438,13 +1461,14 @@ export function decideGuard(
 
 type NoneFn = (reason: string, next?: GuardState) => GuardDecision
 
-/** The two wedge tiers (hardPct restart, actPct handoff). Null = neither applies. */
+/**
+ * The two wedge tiers (hardPct restart, actPct handoff). Null = neither applies.
+ * A busy pane past hardPct gets the handoff request, not the restart.
+ */
 function decideWedgeTiers(
   nowMs: number,
   inputs: GuardInputs,
   cfg: ContextGuardConfig,
-  cleared: GuardState,
-  none: NoneFn,
 ): GuardDecision | null {
   const pct = inputs.pct as number
   if (pct >= cfg.hardPct) {
@@ -1453,11 +1477,22 @@ function decideWedgeTiers(
     // POSITIVELY busy pane is working, not wedged -- restarting it cuts
     // a live turn and destroys any queued/parked input with it (Szabi,
     // 2026-07-27: agents restarted mid-work, dispatched instructions
-    // lost). Defer while busy; the sweep re-decides every interval, and
-    // a turn that tips into saturation is caught by the saturation net,
-    // which deliberately ignores the busy signal.
+    // lost). Working also means it can still answer a handoff request
+    // after its turn, the way it answers the act tier's. So ask, and let
+    // await-handoff do the waiting: that phase never cuts a live turn
+    // either, restarts on the first sweep that finds the pane no longer
+    // busy, and warns once when the turn runs far past the deadline.
+    // Deferring here instead was silent, and the restart that ended it
+    // came with no handoff written. The usual way into this branch is a
+    // context that jumped from below actPct past hardPct between two
+    // sweeps (one parallel tool batch can), so the act tier never asked.
+    // A turn that tips into saturation is still caught by the saturation
+    // net, which deliberately ignores the busy signal.
     if (inputs.paneBusy) {
-      return none(`hard threshold (${Math.round(pct * 100)}%) but agent mid-turn -- deferring restart`, cleared)
+      return handoffRequest(
+        nowMs, inputs, cfg,
+        `hard threshold (${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but agent mid-turn -- requesting handoff, the restart waits for the turn`,
+      )
     }
     return restartDecision(
       nowMs,
@@ -1513,6 +1548,16 @@ function decideIdleFlush(
   if (!inputs.paneIdle) {
     return none(
       `idle-flush: heavy and quiet, but pane is not confirmed idle -- deferring`,
+      cleared,
+    )
+  }
+  // IDLEFLUSHVETO812: a quiet transcript and an idle footer are also what a
+  // session looks like while a background shell, a Monitor or a sub-agent runs
+  // (a long build, a gh poll, an await). The flush would restart it and kill
+  // that work, so this tier waits until the footer carries no such counter.
+  if (inputs.paneBackgroundWork) {
+    return none(
+      `idle-flush: heavy and quiet, but the pane still runs background work (shell, monitor or sub-agent) -- deferring`,
       cleared,
     )
   }

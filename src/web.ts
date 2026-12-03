@@ -8,7 +8,8 @@ import { PROJECT_ROOT, STORE_DIR, WEB_HOST, DASHBOARD_PUBLIC_URL, DASHBOARD_ALLO
 import { renderBootstrapNotice } from './web/bootstrap-notice.js'
 import { watchEgressAllowlistBaseline, queueAllowlistReport } from './web/egress-allowlist-baseline.js'
 import { loadOrCreateDashboardToken } from './web/dashboard-auth.js'
-import { resolveAuth, requiresAuth, isFederationWireEndpoint, type AuthResult } from './web/auth-gate.js'
+import { gateRequest, requiresAuth, type AuthResult } from './web/auth-gate.js'
+import { createAgentTokenResolver } from './web/agent-tokens.js'
 import { operatorGateDecision } from './web/operator-gate.js'
 import { nightGateDecision } from './web/night-gate.js'
 import { readOperatorAccess } from './web/operator-access.js'
@@ -21,8 +22,9 @@ import { CONTENT_SECURITY_POLICY } from './web/csp.js'
 import { json } from './web/http-helpers.js'
 import { detectLanIp } from './web/network-info.js'
 import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-config.js'
+import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { ensureRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
-import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureNpmProtectGuard, ensureDbWriteGuard, ensureLiveCheckoutWriteGuard, ensureBlastRadiusGuard, ensurePentestToolInstallGuard, ensureSymlinkedNodeModulesGuard, ensureAgentKeySecretGuard, ensureCdChainGuard, ensureBashEgressGuard, ensureOutgoingCopyGate, outgoingCopyGateEnabled, ensureNoisyCommandGuard, ensureGitProtectGuard, ensureTaskstateReplayMatcher, ensureGateSharedMemoryInjectAgentArg, ensureSharedMemoryInject, ensureGovernanceGateCommands, ensureDestructiveGate, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureLanguageSection, ensureMemorySaveSection, ensureDailyLogSection, ensureWebSearchEnvelope } from './web/agent-scaffold.js'
+import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureNpmProtectGuard, ensureDbWriteGuard, ensureLiveCheckoutWriteGuard, ensureBlastRadiusGuard, ensurePentestToolInstallGuard, ensureSymlinkedNodeModulesGuard, ensureAgentKeySecretGuard, ensureCdChainGuard, ensureBashEgressGuard, ensureOutgoingCopyGate, outgoingCopyGateEnabled, ensureNoisyCommandGuard, ensureGitProtectGuard, ensureTaskstateReplayMatcher, ensureGateSharedMemoryInjectAgentArg, ensureSharedMemoryInject, ensureGovernanceGateCommands, ensureDestructiveGate, ensureDbWriteGate, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureLanguageSection, ensureMemorySaveSection, ensureDailyLogSection, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureBackgroundCheckpointSection } from './web/agent-scaffold.js'
 import { shouldRegisterHooks, pruneStaleHooksFromSettingsFile } from './web/hook-registration-guard.js'
 import { mainAgentConfigDirIfSeparate } from './web/agent-process.js'
 import { refreshMarveenBotUsername } from './web/telegram.js'
@@ -38,7 +40,9 @@ import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startUtilizationSampler } from './web/local-llm-utilization-history.js'
 import { gpuInfo, isGpuLockHeld } from './web/routes/local-llm.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
+import { startTeamsCredentialMonitor } from './web/teams-credential-monitor.js'
 import { startStuckInputWatcher } from './web/stuck-input-watcher.js'
+import { startMessageSeenSweep } from './web/message-seen-sweep.js'
 import { startMidTurnCommandWatcher } from './web/midturn-commands.js'
 import { startInboxNudgeWatcher } from './web/inbox-nudge-watcher.js'
 import { startScaffoldSectionSweeper } from './web/scaffold-section-sweeper.js'
@@ -52,6 +56,7 @@ import { startKanbanArchiveRunner } from './web/kanban-archive-runner.js'
 import { startContextRestartGateRunner, setMainSweepHook } from './web/context-restart-gate-runner.js'
 import { startEventLoopLagMonitor } from './web/event-loop-lag-monitor.js'
 import { collectTokenUsage } from './web/token-usage.js'
+import { checkAgentBudgets, collectTokenUsageAndCheckBudgets } from './web/agent-budget-alerts.js'
 import { logger } from './logger.js'
 import { tryHandleAuth } from './web/routes/auth.js'
 import { tryHandleSecurity } from './web/routes/security.js'
@@ -80,12 +85,14 @@ import { sweepOrphanTaskStates } from './web/agent-taskstate.js'
 import { tryHandleDailyLog } from './web/routes/daily-log.js'
 import { tryHandleStuckIncidents } from './web/routes/stuck-incidents.js'
 import { tryHandlePrLedger } from './web/routes/pr-ledger.js'
+import { tryHandleOpensourceInventory } from './web/routes/opensource-inventory.js'
 import { tryHandleHomoglyphs } from './web/routes/homoglyphs.js'
 import { tryHandleMemories } from './web/routes/memories.js'
 import { tryHandleKg } from './web/routes/kg.js'
 import { tryHandleMigrate } from './web/routes/migrate.js'
 import { tryHandleKanbanVerdicts } from './web/kanban-verdicts.js'
 import { tryHandleKanban } from './web/routes/kanban.js'
+import { trackSlowRequest } from './web/slow-request-log.js'
 import { tryHandleKanbanProjects } from './web/routes/kanban-projects.js'
 import { tryHandleCardLandings } from './web/routes/card-landings.js'
 import { tryHandleHeartbeat } from './web/routes/heartbeat.js'
@@ -116,6 +123,7 @@ import { tryHandleTelegramOutbox } from './web/routes/telegram-outbox.js'
 import { startTelegramOutboxDrain } from './web/telegram-outbox.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
+import { tryHandleGromzo } from './web/routes/gromzo.js'
 import { tryHandleTokenUsage } from './web/routes/token-usage.js'
 import { tryHandleLlmLedger } from './web/routes/llm-ledger.js'
 import { tryHandleLlmChain } from './web/routes/llm-chain.js'
@@ -140,6 +148,7 @@ import { tryHandleVaultSshKeys } from './web/routes/vault-ssh-keys.js'
 import { tryHandleFreellmKeys } from './web/routes/freellm-keys.js'
 import { tryHandleFreellmStatus } from './web/routes/freellm-status.js'
 import { tryHandleLocalLlm } from './web/routes/local-llm.js'
+import { tryHandleGameMode } from './web/routes/game-mode.js'
 import { tryHandleIntegratedRepos } from './web/routes/integrated-repos.js'
 import type { RouteContext } from './web/routes/types.js'
 import { isMalformedBodyError } from './web/malformed-body.js'
@@ -157,6 +166,9 @@ export function startWebServer(port = 3420): http.Server {
   ensureDirs()
 
   const DASHBOARD_TOKEN = loadOrCreateDashboardToken()
+  // Per-agent tokens (agent-tokens.ts): with no agents/<name>/.dashboard-token
+  // on disk (AGENT_TOKENS off, the default) it never matches.
+  const resolveAgentToken = createAgentTokenResolver()
   const allowedOrigins = new Set([
     `http://localhost:${port}`,
     `http://127.0.0.1:${port}`,
@@ -169,6 +181,9 @@ export function startWebServer(port = 3420): http.Server {
     const url = new URL(req.url || '/', `http://localhost:${port}`)
     const path = url.pathname
     const method = req.method || 'GET'
+    // Card 12b0f698: every request slower than SLOW_REQUEST_MS leaves one line (method,
+    // path without ids, query keys, status, size, time). Before anything can answer.
+    trackSlowRequest(res, method, url)
 
     // Set on every response, before any route writes headers (card bac41395). See
     // src/web/csp.ts for the directive-by-directive reasoning.
@@ -209,17 +224,16 @@ export function startWebServer(port = 3420): http.Server {
     // decides whether a missing principal is a 401 (gated /api/* + fleet
     // manifest) or a public probe (auth status/login, avatars, AND our fork's
     // /api/public-digest fleet-health endpoint -- see auth-gate.ts requiresAuth).
-    const auth: AuthResult = resolveAuth(req, url, path, method, DASHBOARD_TOKEN)
-    if (requiresAuth(path, method) && auth.kind === 'none') {
-      if (isFederationWireEndpoint(path, method)) {
-        // 401s are otherwise silent; federation-endpoint auth failures are the
-        // brute-force surface -- make them visible (round-2 scoped-token gate).
-        logger.warn({ path, method }, 'federation: rejected wire-endpoint auth')
-      }
-      res.writeHead(401, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ error: 'Unauthorized' }))
-      return
-    }
+    // gateRequest (auth-gate.ts) is the extracted gate -- resolveAuth, then the
+    // 401 for a gated path with no principal -- plus, for a sub-agent's OWN
+    // token only (AGENT_TOKENS), the allowlist scope and the identity binding
+    // (403). The shared token passes through it unchanged.
+    const auth: AuthResult | null = await gateRequest(req, res, url, path, method, {
+      dashboardToken: DASHBOARD_TOKEN,
+      resolveAgentToken,
+      mainAgentId: MAIN_AGENT_ID,
+    })
+    if (auth === null) return
     // DASHOPERATOR1005: an operator-scoped key reaches /api/operator/* only,
     // decided here, before ANY handler (including network-info below) runs.
     if (requiresAuth(path, method)) {
@@ -244,7 +258,7 @@ export function startWebServer(port = 3420): http.Server {
     }
     const fedPeerForCtx: string | null = auth.kind === 'federation' ? auth.peer : null
     const ctxAuth =
-      auth.kind === 'token' ? { kind: 'token' as const, agent: auth.agent }
+      auth.kind === 'token' ? { kind: 'token' as const, agent: auth.agent, ...(auth.tokenAgent ? { tokenAgent: auth.tokenAgent } : {}) }
       : auth.kind === 'device' ? { kind: 'device' as const, device: auth.device, deviceId: auth.deviceId, scope: auth.scope }
       : auth.kind === 'session' ? { kind: 'session' as const, user: auth.user }
       : auth.kind === 'federation' ? { kind: 'federation' as const, peer: auth.peer }
@@ -274,6 +288,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleDailyLog(routeCtx)) return
       if (await tryHandleStuckIncidents(routeCtx)) return
       if (await tryHandlePrLedger(routeCtx)) return
+      if (await tryHandleOpensourceInventory(routeCtx)) return
       if (await tryHandleHomoglyphs(routeCtx)) return
       if (await tryHandleMemories(routeCtx)) return
       if (await tryHandleKg(routeCtx)) return
@@ -316,6 +331,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleTelegramOutbox(routeCtx)) return
       if (await tryHandleDesktopLock(routeCtx)) return
       if (await tryHandleFleetFreeze(routeCtx)) return
+      if (await tryHandleGromzo(routeCtx)) return
       if (await tryHandleTokenUsage(routeCtx)) return
       if (await tryHandleLlmLedger(routeCtx)) return
       if (await tryHandleLlmChain(routeCtx)) return
@@ -336,6 +352,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleFreellmStatus(routeCtx)) return
       if (await tryHandleVaultSsh(routeCtx)) return
       if (await tryHandleLocalLlm(routeCtx)) return
+      if (await tryHandleGameMode(routeCtx)) return
       if (await tryHandleIntegratedRepos(routeCtx)) return
       if (await tryHandleAuditLog(routeCtx)) return
       if (await tryHandleFleetQ(routeCtx)) return
@@ -567,6 +584,8 @@ export function startWebServer(port = 3420): http.Server {
   // only signal a silently deaf poller leaves behind.
   const channelIntakeInterval = webOnly ? undefined : startChannelIntakeMonitor(PROJECT_ROOT)
   if (!webOnly) logger.info('Channel intake monitor started (5min poll, 100s offset)')
+  const teamsCredentialInterval = webOnly ? undefined : startTeamsCredentialMonitor()
+  if (!webOnly) logger.info('Teams credential monitor started (daily, 5min offset)')
 
   // CostOps: reflect the local config's fixed costs into the ledger once at boot + every
   // 10 minutes. Deliberately NOT done inside the GET /api/costs/summary handler -- a read
@@ -576,6 +595,9 @@ export function startWebServer(port = 3420): http.Server {
 
   const stuckInputInterval = webOnly ? undefined : startStuckInputWatcher()
   if (!webOnly) logger.info('Stuck-input watcher started (15s poll, 20s offset)')
+
+  const messageSeenInterval = webOnly ? undefined : startMessageSeenSweep()
+  if (!webOnly) logger.info('Message-seen sweep started (60s poll)')
 
   const midTurnCommandInterval = webOnly ? undefined : startMidTurnCommandWatcher()
   if (!webOnly) logger.info('Mid-turn command watcher started (3s poll)')
@@ -680,10 +702,12 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   }, 60 * 60 * 1000)
 
   const tokenCollectInterval = webOnly ? undefined : setInterval(() => {
-    collectTokenUsage().catch(err => logger.warn({ err }, 'Periodic token usage collection failed'))
+    collectTokenUsageAndCheckBudgets(collectTokenUsage, checkAgentBudgets)
+      .catch(err => logger.warn({ err }, 'Periodic token usage collection failed'))
   }, 60 * 60 * 1000)
   if (!webOnly) {
-    collectTokenUsage().catch(err => logger.warn({ err }, 'Startup token usage collection failed'))
+    collectTokenUsageAndCheckBudgets(collectTokenUsage, checkAgentBudgets)
+      .catch(err => logger.warn({ err }, 'Startup token usage collection failed'))
     logger.info('Token usage auto-collect started (1h poll + startup)')
   }
 
@@ -733,6 +757,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensureLanguageSection(MAIN_AGENT_ID)
     ensureMemorySaveSection(MAIN_AGENT_ID)
     ensureDailyLogSection(MAIN_AGENT_ID)
+    ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
   }
 
   // Owner slash commands (CMD920, spec D-4): the registry the main session's
@@ -788,7 +813,9 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
       const sharedMemoryInjectPatched: string[] = []
       const rootPatched: string[] = []
       const destructiveGatePatched: string[] = []
+      const dbWriteGatePatched: string[] = []
       const envelopePatched: string[] = []
+      const extraHooksPatched: string[] = []
       const pruned: string[] = []
       // Include the main agent (MAIN_AGENT_ID) so the voice hook is also seeded
       // into ~/.claude/settings.json alongside existing hooks (e.g. telegram_progress.py).
@@ -799,7 +826,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
       // digest-provenance-gate included), and heartbeat-worker froze at the
       // partial set from its last pre-hiding seed. Hidden technical workers
       // need the guard hooks MORE than visible agents, not less.
-      for (const agentName of [MAIN_AGENT_ID, ...listAllAgentNames()]) {
+      forEachAgentIsolated([MAIN_AGENT_ID, ...listAllAgentNames()], (agentName) => {
         // Self-heal FIRST: drop entries this app previously wrote whose script
         // file no longer exists (e.g. a deleted worktree instance's paths), so
         // the re-registration below lands on a clean, unblocked settings file.
@@ -838,9 +865,13 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
         // same reasoning as agent-scaffold.ts's injection call site.
         if (ensureGovernanceGateCommands(agentName)) govPatched.push(agentName)
         if (ensureDestructiveGate(agentName)) destructiveGatePatched.push(agentName)
+        if (ensureDbWriteGate(agentName)) dbWriteGatePatched.push(agentName)
         if (ensureWebSearchEnvelope(agentName)) envelopePatched.push(agentName)
+        // Install-local extras (store/extra-hooks.json) LAST: after every
+        // built-in backfill above, so they stay behind the built-in gates.
+        if (ensureExtraHookEntries(agentName)) extraHooksPatched.push(agentName)
         ensureQuarantineReader(agentName)
-      }
+      }, (agentName, err) => logger.warn({ err, agent: agentName }, 'Agent hook backfill failed for one agent; the others continue (ROSTERALIAS1026)'))
       // EGRESSRENDER824: a grant added to store/egress-allowlist.json must
       // reach the reader PROMPT copies without waiting for the next boot --
       // the egress-gate hook reads the JSON live, the prompt copies do not.
@@ -883,7 +914,9 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
         'Bash egress deny NOT applied to the main agent: it runs on the shared user config root, which is also the operator\'s own shell. Give it a config dir of its own (MAIN_AGENT_ISOLATED_CONFIG / MAIN_AGENT_CONFIG_DIR) to cover it without covering the operator.')
       if (govPatched.length) logger.info({ patched: govPatched }, 'governance gate hook commands upgraded to absolute node path in agent settings.json')
       if (destructiveGatePatched.length) logger.info({ patched: destructiveGatePatched }, 'destructive gate backfilled into agent settings.json')
+      if (dbWriteGatePatched.length) logger.info({ patched: dbWriteGatePatched }, 'db-write gate backfilled into agent settings.json')
       if (envelopePatched.length) logger.info({ patched: envelopePatched }, 'WebSearch untrusted-content envelope wired as PostToolUse in agent settings.json (MARVEENGAPS1020)')
+      if (extraHooksPatched.length) logger.info({ patched: extraHooksPatched }, 'install-local extra hook entries (store/extra-hooks.json) synced into agent settings.json')
     } catch (err) {
       logger.warn({ err }, 'Agent hook backfill skipped')
     }
@@ -927,8 +960,10 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     clearInterval(channelHealthInterval)
     if (utilizationSamplerInterval) clearInterval(utilizationSamplerInterval)
     if (channelIntakeInterval) clearInterval(channelIntakeInterval)
+    if (teamsCredentialInterval) clearInterval(teamsCredentialInterval)
     if (costsSyncInterval) clearInterval(costsSyncInterval)
     clearInterval(stuckInputInterval)
+    if (messageSeenInterval) clearInterval(messageSeenInterval)
     if (midTurnCommandInterval) clearInterval(midTurnCommandInterval)
     clearInterval(stuckToolCallInterval)
     if (inboxNudgeInterval) clearInterval(inboxNudgeInterval)

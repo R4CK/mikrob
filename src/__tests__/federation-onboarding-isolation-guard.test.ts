@@ -30,6 +30,7 @@ const EXCLUDED: Record<string, string> = {
     'ensureFederationClaudeMdSection (checked: federation.ts lines 481-493)',
   'federation-directory.test.ts': 'only exercises read-only directory/catalog routes',
   'federation-inbox.test.ts': 'only exercises POST /api/federation/inbox (message receipt), not a peers/enabled/routing-mode/remove mutation',
+  'federation-completion-receipt.test.ts': 'imports tryHandleFederation for _resetInboxDedupForTest and one describe block, but the only calls it makes are POST /api/federation/inbox (remote_ref storage, upstream #1969) -- same exempt route as federation-inbox.test.ts above, verified by reading every tryHandleFederation( call site in the file',
 }
 
 const ISOLATION_RX = /vi\.mock\(\s*['"]\.\.\/web\/federation\/onboarding\.js['"]|vi\.mock\(\s*['"]\.\.\/config\.js['"]/

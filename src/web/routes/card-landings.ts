@@ -37,7 +37,7 @@ export async function tryHandleCardLandings(ctx: RouteContext): Promise<boolean>
       json(res, { error: 'invalid JSON body' }, 400)
       return true
     }
-    const { card_id, work_sha, merge_sha, repo, landed_by } = parsed as Record<string, unknown>
+    const { card_id, work_sha, merge_sha, repo, landed_by, card_mode } = parsed as Record<string, unknown>
     if (
       typeof card_id !== 'string' || !card_id ||
       typeof work_sha !== 'string' || !work_sha ||
@@ -46,6 +46,12 @@ export async function tryHandleCardLandings(ctx: RouteContext): Promise<boolean>
       typeof landed_by !== 'string' || !landed_by
     ) {
       json(res, { error: 'card_id, work_sha, merge_sha, repo, landed_by are all required strings' }, 400)
+      return true
+    }
+    // Card da11fbb3 (F8 prep): optional, defaults to false -- existing callers that never send it
+    // (not yet updated marveen-land.sh/mopsion-land.sh copies) are unaffected.
+    if (card_mode !== undefined && typeof card_mode !== 'boolean') {
+      json(res, { error: 'card_mode must be a boolean when present' }, 400)
       return true
     }
     if (!CARD_ID_RE.test(card_id)) {
@@ -64,6 +70,7 @@ export async function tryHandleCardLandings(ctx: RouteContext): Promise<boolean>
         merge_sha: verdict.mergeSha,
         repo,
         landed_by,
+        card_mode: card_mode === true,
       })
       json(res, { ok: true, inserted })
     } catch (err) {

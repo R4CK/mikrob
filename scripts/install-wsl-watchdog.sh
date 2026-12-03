@@ -41,6 +41,34 @@ classify_task_state() { # $1 = query exit code, stdin = query output (XML or emp
     echo "ready"
     return
   fi
+  # Card cd872e72 (blocks d97659cb live install, backend3 msg 25088): Task
+  # Scheduler's schema default for Settings/Enabled is true, and Windows
+  # OMITS the element entirely when it was never explicitly toggled --
+  # measured live on the real MikroB-WSL-Watchdog task, whose /Query /XML
+  # has no <Enabled> tag at all. Treat an ABSENT <Enabled> as "ready", but
+  # ONLY when the rest of the document is demonstrably well-formed (a
+  # closed <Settings> block inside a closed root <Task> element) -- this is
+  # what tells "the tag just wasn't written" apart from "the query
+  # truncated or errored mid-stream", which must stay "unknown" exactly as
+  # before.
+  #
+  # CYBERSEC L-1 (gate round 2, msg 25151): "absent" means the WORD Enabled
+  # does not occur anywhere in the output, in ANY spelling -- not just the
+  # one literal substring <Enabled>. A differently-spelled tag (a space
+  # before the closing bracket, self-closing, namespaced, carrying an
+  # attribute) still mentions the word and must stay unknown, never fall
+  # through to ready: ready -> /Create would re-enable a disabled task if
+  # Windows ever serialized a disabled flag that way, the one thing
+  # 58badae1 H1 forbids.
+  if [ "$rc" -eq 0 ] \
+     && ! printf '%s' "$out" | grep -qi 'Enabled' \
+     && printf '%s' "$out" | grep -qi '<Settings>' \
+     && printf '%s' "$out" | grep -qi '</Settings>' \
+     && printf '%s' "$out" | grep -qi '<Task' \
+     && printf '%s' "$out" | grep -qi '</Task>'; then
+    echo "ready"
+    return
+  fi
   echo "unknown"
 }
 
@@ -194,6 +222,9 @@ cat > "$WATCHDOG_WSL" <<PS1EOF
 \$WslUser     = "$WSL_USER"
 \$Probe       = "$INSTALL_DIR/scripts/wsl-liveness-probe.sh"
 \$RollbackCmd = "$INSTALL_DIR/scripts/wsl-watchdog-rollback-notify.sh"
+\$UnplannedRestartNotifyCmd = "$INSTALL_DIR/scripts/wsl-watchdog-unplanned-restart-notify.sh"
+\$HolderEnsureCmd = "$INSTALL_DIR/scripts/wsl-watchdog-holder-ensure.sh"
+\$HolderCapNotifyCmd = "$INSTALL_DIR/scripts/wsl-watchdog-holder-cap-notify.sh"
 # Card b736f51a (incident 2026-11-25, 15:07-19:11): the VM-level wedge made
 # EVERY wsl.exe call fail with Wsl/Service/CreateInstance/0x800705b4 (timeout)
 # from 15:43 onward -- 'wsl --terminate' cannot free a host-side vCPU wedge,
@@ -202,7 +233,12 @@ cat > "$WATCHDOG_WSL" <<PS1EOF
 # so the out-of-VM alert still works even when the VM cannot be entered at all
 # -- the exact condition that left Peti with no alert for 4h.
 \$TelegramConfigFile = "\$env:LOCALAPPDATA\\MikroB\\telegram-windows-alert.json"
-\$MaxFails    = 3   # consecutive fails (~15 min @ 5-min cadence) before a restart
+# Card d97659cb: tick cadence dropped 5-min -> 1-min (see the schtasks
+# registration below), so MaxFails is re-expressed at the new cadence to
+# keep the SAME ~15-minute wall-clock restart threshold (15 ticks @ 1-min,
+# was 3 ticks @ 5-min) -- Peti's "sustained wedge" bar did not change, only
+# how finely it is sampled.
+\$MaxFails    = 15   # consecutive fails (~15 min @ 1-min cadence) before a restart
 # Peti 2026-08-05: "if you can't start on the first try, try 2 more times, then
 # restore yourself to the last working backup -- I shouldn't have to start WSL
 # myself." MaxRestarts bounds how many times this watchdog will blindly
@@ -219,14 +255,50 @@ cat > "$WATCHDOG_WSL" <<PS1EOF
 # the PID1-age clock (M1) resets to near-zero on every watchdog-issued
 # restart, so a genuine boot-loop (the distro dying and restarting faster
 # than the grace window) would otherwise skip forever and never reach
-# MaxFails. After MaxFreshSkips consecutive skips (~50 min @ 5-min cadence),
-# this read counts toward \$fails like any other, instead of being skipped.
-\$MaxFreshSkips = 10
+# MaxFails. After MaxFreshSkips consecutive skips (~50 min @ 1-min cadence,
+# re-expressed from the old 5-min cadence by card d97659cb to keep the same
+# wall-clock boundary: 50 ticks @ 1-min, was 10 ticks @ 5-min), this read
+# counts toward \$fails like any other, instead of being skipped.
+\$MaxFreshSkips = 50
 \$StateDir    = "\$env:LOCALAPPDATA\\MikroB"
 \$StateFile   = "\$StateDir\\wsl-watchdog-fails.txt"
 \$RestartCountFile = "\$StateDir\\wsl-watchdog-restart-count.txt"
 \$FreshSkipCountFile = "\$StateDir\\wsl-watchdog-freshskip-count.txt"
 \$EscalationTierFile = "\$StateDir\\wsl-watchdog-escalation-tier.txt"
+# card 6325600d-fix-round / CYBERSEC NO-GO 41640 F-4: a timestamp of the last
+# escalation ACTION (shutdown/service-restart issued), so the next tick can
+# enforce a minimum cool-down before advancing to a MORE destructive tier --
+# without this, a tick right after 'wsl --shutdown' that still sees a
+# boot-time error escalates straight to a WslService restart, tearing down
+# every WSL VM on the host, not just the wedged one.
+\$EscalationActionTimeFile = "\$StateDir\\wsl-watchdog-escalation-action-time.txt"
+\$EscalationCooldownSec = 120
+# F-3: latch the GIVE-UP alert to once per incident (not once per tick) --
+# reset only on a healthy read, alongside every other per-incident counter.
+\$GiveUpAlertedFile = "\$StateDir\\wsl-watchdog-giveup-alerted.txt"
+\$LastUptimeFile = "\$StateDir\\wsl-watchdog-last-uptime.txt"
+# CYBERSEC NO-GO F-2 / QA FAIL (card 3f6bb903): cap holder relaunches per
+# rolling window so a misfiring check (or a holder that keeps dying right
+# after being launched) cannot pile up hidden wsl.exe+sleep processes
+# forever. Counted per HOLDER PROCESS launched, not per tick (card
+# d97659cb: a single tick can now launch up to 2 at once, from zero
+# holders, so counting ticks would silently double the real cap).
+# \$MaxHolderRelaunchesPerWindow=30 in a \$HolderRelaunchWindowSec=3600 window
+# is roughly half the 60 ticks/hour the 1-min cadence allows (was 6 of 12
+# ticks/hour at the old 5-min cadence, same ~50% ratio) -- generous enough
+# for a real, repeated recovery, tight enough to catch a genuine loop well
+# before it accumulates double-digit processes.
+\$HolderRelaunchCountFile = "\$StateDir\\wsl-watchdog-holder-relaunch-count.txt"
+\$HolderRelaunchWindowStartFile = "\$StateDir\\wsl-watchdog-holder-relaunch-window-start.txt"
+\$MaxHolderRelaunchesPerWindow = 30
+\$HolderRelaunchWindowSec = 3600
+# CYBERSEC GO 39120 L-2 / CYBERED GO 39119 F-2 (d97659cb): at the 1-min
+# cadence the cap-reached branch would otherwise notify on EVERY tick for
+# the rest of the window once the cap is hit (up to ~45 messages/hour, was
+# ~6/hour at the old 5-min cadence) -- throttle to at most ONE notify per
+# relaunch window (keyed on the same window-start value the cap itself
+# uses), logging every tick regardless so the state is still visible on disk.
+\$HolderCapNotifiedWindowFile = "\$StateDir\\wsl-watchdog-holder-cap-notified-window.txt"
 \$LogFile     = "\$StateDir\\wsl-watchdog.log"
 New-Item -ItemType Directory -Force -Path \$StateDir | Out-Null
 function Log(\$m){ "\$(Get-Date -Format o) \$m" | Out-File -Append -Encoding utf8 \$LogFile }
@@ -270,6 +342,132 @@ function Send-WindowsTelegramAlert(\$text) {
 # check agree with that contract directly instead of relying on probeExit
 # alone to compensate for a loose string match.
 \$healthy = (\$probeExit -eq 0) -and (\$out -cmatch '^OK')
+
+# Card 3f6bb903: ensure exactly one keepalive holder exists on EVERY tick, not
+# only right after a watchdog-issued restart. The restart branch further below
+# already launches one, but if that holder process dies later for an unrelated
+# reason (measured: 2026-11-25 21:56, cause unknown), nothing re-launched it
+# until the NEXT restart -- and both the \$healthy early-exit above and the
+# fresh-boot-grace skip below return before ever reaching that branch, so the
+# distro silently lost its only anti-idle-termination client and powered off
+# ~14 min later with no watchdog action at all.
+#
+# CYBERED NO-GO (comment 38947, F-1/F-2): calling 'pgrep -f "sleep infinity"'
+# directly through wsl.exe's '--' hop (the prior form of this check) is
+# unproven and measured both ways -- a self-matching parent shell makes it
+# never relaunch, or lost quoting on the way in makes it relaunch on EVERY
+# tick unboundedly. \$HolderEnsureCmd is a dedicated, named, Linux-testable
+# script invoked the SAME way the rollback/notify scripts already are
+# (bash -lc on a plain path, nothing left for wsl.exe to mis-quote), and it
+# reports a precise exit code rather than an ambiguous LASTEXITCODE: 0 =
+# TARGET_HOLDERS present, 1 = fewer (relaunch the \`need=<n>\` from the
+# HOLDER_MISSING line), 2 = more than target / ambiguous/error (do NOT
+# relaunch, to avoid piling up duplicates on top of an already-odd state --
+# the F-2 fix). Checking the HOLDER_MISSING marker in addition to exit=1
+# guards against a wsl.exe-level failure (VM wedge) coincidentally also
+# returning 1 and being mistaken for a clean "fewer than target" answer.
+\$holderOut = & wsl.exe -d \$Distro -u \$WslUser -e bash -lc \$HolderEnsureCmd 2>\$null
+\$holderCheckExit = \$LASTEXITCODE
+# Card d97659cb: the target is now 2 holders, so a missing-holder tick can
+# need to launch 1 OR 2, never guessed -- parsed straight from the script's
+# own \`need=<n>\` field (the single source of truth already enforced by
+# wsl-watchdog-holder-ensure.sh's TARGET_HOLDERS). An unparseable need=
+# (should be impossible given the contract) is treated as 0 -- fail-closed,
+# never launch on a reading we cannot trust.
+#
+# CYBERED GO 39119 F-1 / CYBERSEC GO 39120 L-5: wsl.exe -e bash -lc can print
+# MORE THAN ONE stdout line (a login-profile banner), which makes \$holderOut
+# a PowerShell ARRAY -- \`-match\` against an array returns the matching
+# elements but does NOT populate \$matches, so the regex group below would
+# silently read nothing and \$holderNeeded would stay 0 even though the
+# single real line DOES contain need=<n>. Join to one string first so the
+# match always runs against a plain string, array or not.
+\$holderNeeded = 0
+\$holderOutJoined = (\$holderOut -join ' ')
+if (\$holderOutJoined -match 'need=([0-9]+)') { \$holderNeeded = [int]\$matches[1] }
+if (\$holderCheckExit -eq 1 -and (\$holderOut -cmatch '^HOLDER_MISSING') -and \$holderNeeded -gt 0) {
+  # CYBERSEC NO-GO F-2 / QA FAIL: a relaunch decision is capped per rolling
+  # window BEFORE acting on it -- a holder that keeps dying right after
+  # launch (or a persistently misfiring check) must give up and alert
+  # instead of piling up hidden processes every tick forever. The cap is
+  # charged by HOLDER PROCESS, not by tick: a tick that needs 2 charges 2.
+  \$holderRelaunchWindowStart = 0
+  if (Test-Path \$HolderRelaunchWindowStartFile) { \$holderRelaunchWindowStart = [long](Get-Content \$HolderRelaunchWindowStartFile -ErrorAction SilentlyContinue) }
+  \$nowEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  if (\$holderRelaunchWindowStart -eq 0 -or (\$nowEpoch - \$holderRelaunchWindowStart) -gt \$HolderRelaunchWindowSec) {
+    \$holderRelaunchWindowStart = \$nowEpoch
+    Set-Content -Path \$HolderRelaunchWindowStartFile -Value "\$holderRelaunchWindowStart"
+    Set-Content -Path \$HolderRelaunchCountFile -Value "0"
+  }
+  \$holderRelaunchCount = 0
+  if (Test-Path \$HolderRelaunchCountFile) { \$holderRelaunchCount = [int](Get-Content \$HolderRelaunchCountFile -ErrorAction SilentlyContinue) }
+
+  if ((\$holderRelaunchCount + \$holderNeeded) -gt \$MaxHolderRelaunchesPerWindow) {
+    # Fail-closed: a tick needing 2 but with only 1 left in the budget does
+    # NOT launch a partial 1 -- a half-satisfied need is indistinguishable
+    # from a slow recovery and would mask the cap being hit.
+    Log "holder-ensure: relaunch cap would be exceeded (\$holderRelaunchCount + need \$holderNeeded > \$MaxHolderRelaunchesPerWindow in the current \${HolderRelaunchWindowSec}s window) -- NOT relaunching, alerting instead"
+    # L-2/F-2 throttle: notify at most once per window, logging every tick
+    # regardless -- the window's own start value is the dedupe key.
+    \$lastNotifiedWindow = 0
+    if (Test-Path \$HolderCapNotifiedWindowFile) { \$lastNotifiedWindow = [long](Get-Content \$HolderCapNotifiedWindowFile -ErrorAction SilentlyContinue) }
+    if (\$lastNotifiedWindow -ne \$holderRelaunchWindowStart) {
+      & wsl.exe -d \$Distro -u \$WslUser -e bash -lc \$HolderCapNotifyCmd 2>\$null
+      Set-Content -Path \$HolderCapNotifiedWindowFile -Value "\$holderRelaunchWindowStart"
+    }
+  } else {
+    \$holderRelaunchCount += \$holderNeeded
+    Set-Content -Path \$HolderRelaunchCountFile -Value "\$holderRelaunchCount"
+    Log "fewer than target keepalive holders on this tick (out='\$holderOut') -- launching \$holderNeeded (\$holderRelaunchCount/\$MaxHolderRelaunchesPerWindow this window)"
+    for (\$i = 0; \$i -lt \$holderNeeded; \$i++) {
+      Start-Process -WindowStyle Hidden -FilePath "wsl.exe" -ArgumentList @("-d", \$Distro, "--exec", "/bin/sleep", "infinity")
+    }
+  }
+} elseif (\$holderCheckExit -eq 0) {
+  # A holder is confirmed present -- reset the relaunch cap so a PAST
+  # incident does not leave a near-exhausted counter sitting around for the
+  # NEXT time a holder genuinely goes missing.
+  Set-Content -Path \$HolderRelaunchCountFile -Value "0"
+} else {
+  Log "holder-ensure check inconclusive (exit=\$holderCheckExit out='\$holderOut') -- NOT relaunching (fail-closed; avoids an unbounded relaunch flood on a VM/probe failure or an ambiguous multi-holder state)"
+}
+
+# Read the DISTRO's PID 1 age INSIDE wsl (a separate call -- the liveness
+# probe's own exit code/output must stay UNHEALTHY-or-OK only, this is a
+# second, independent signal), unconditionally on every tick now (card
+# 3f6bb903: the fresh-boot-grace check below used to be the only reader, which
+# meant a healthy read, or a tick that exits early right above, never looked
+# at uptime at all -- so a silent idle-restart that happened to come back
+# healthy by the next tick would never be detected or alerted on).
+# WhiteHat2 NO-GO M1 (card 58badae1, comment 17766): /proc/uptime is the WSL2
+# VM's lifetime, not the distro's -- measured live, /proc/uptime read 10887s
+# (3h) while the distro's own PID 1 was only 1703s old, because
+# vmIdleTimeout=-1 keeps the VM up across this watchdog's own
+# terminate+relaunch. 'ps -o etimes= -p 1' is the distro instance's own clock.
+# A failed read (wedged VM) falls through as uptimeSec=0, both "not fresh" for
+# the grace window below and "unknown" for the unplanned-restart check (never
+# alerts on a read it could not take).
+\$uptimeOut = & wsl.exe -d \$Distro -u \$WslUser -- ps -o etimes= -p 1 2>\$null
+\$uptimeSec = 0
+# cybered N10 (comment 17782): an unanchored match takes the first digit
+# sequence ANYWHERE in the output, including inside an unrelated warning
+# string on a 0-exit run -- anchor to "the whole trimmed line is a number".
+if (\$LASTEXITCODE -eq 0 -and \$uptimeOut -match '^\s*([0-9]+)\s*$') { \$uptimeSec = [double]\$matches[1] }
+
+# Card 3f6bb903 (unplanned-restart alert): a drop in PID 1 age between two
+# ticks means the distro restarted since the last tick. The restart branch
+# further below zeroes \$LastUptimeFile itself right after issuing a restart,
+# so a drop caused BY this watchdog never reaches here as a surprise -- only a
+# restart this watchdog did not cause (holder death, manual Windows action,
+# crash) produces a drop against the stored baseline, and that is exactly
+# what gets alerted.
+\$lastUptime = 0
+if (Test-Path \$LastUptimeFile) { \$lastUptime = [double](Get-Content \$LastUptimeFile -ErrorAction SilentlyContinue) }
+if (\$uptimeSec -gt 0 -and \$lastUptime -gt 0 -and \$uptimeSec -lt \$lastUptime) {
+  Log "distro uptime reset (\${lastUptime}s -> \${uptimeSec}s) without this watchdog issuing a restart -- alerting"
+  & wsl.exe -d \$Distro -u \$WslUser -e bash -lc \$UnplannedRestartNotifyCmd 2>\$null
+}
+if (\$uptimeSec -gt 0) { Set-Content -Path \$LastUptimeFile -Value "\$uptimeSec" }
 
 if (\$healthy) {
   Set-Content -Path \$StateFile -Value "0"
@@ -317,23 +515,6 @@ if (\$createInstanceTimeout) {
   exit 0
 }
 
-# Fresh-boot grace: read the DISTRO's PID 1 age INSIDE wsl (a separate call --
-# the liveness probe's own exit code/output must stay UNHEALTHY-or-OK only,
-# this is a second, independent signal). WhiteHat2 NO-GO M1 (card 58badae1,
-# comment 17766): /proc/uptime is the WSL2 VM's lifetime, not the distro's --
-# measured live, /proc/uptime read 10887s (3h) while the distro's own PID 1
-# was only 1703s old, because vmIdleTimeout=-1 keeps the VM up across this
-# watchdog's own terminate+relaunch. Using VM uptime meant the grace window
-# never covered the one case it exists for: a distro this watchdog itself
-# just restarted. 'ps -o etimes= -p 1' is the distro instance's own clock. A
-# failed read (wedged VM) falls through as "not fresh" so a genuine total
-# wedge is never masked by the grace window.
-\$uptimeOut = & wsl.exe -d \$Distro -u \$WslUser -- ps -o etimes= -p 1 2>\$null
-\$uptimeSec = 0
-# cybered N10 (comment 17782): an unanchored match takes the first digit
-# sequence ANYWHERE in the output, including inside an unrelated warning
-# string on a 0-exit run -- anchor to "the whole trimmed line is a number".
-if (\$LASTEXITCODE -eq 0 -and \$uptimeOut -match '^\s*([0-9]+)\s*$') { \$uptimeSec = [double]\$matches[1] }
 if (\$uptimeSec -gt 0 -and \$uptimeSec -lt \$FreshBootGraceSec) {
   \$freshSkips = 0
   if (Test-Path \$FreshSkipCountFile) { \$freshSkips = [int](Get-Content \$FreshSkipCountFile -ErrorAction SilentlyContinue) }
@@ -381,6 +562,10 @@ if (\$fails -ge \$MaxFails) {
     Start-Process -WindowStyle Hidden -FilePath "wsl.exe" -ArgumentList @("-d", \$Distro, "--exec", "/bin/sleep", "infinity")
     Set-Content -Path \$RestartCountFile -Value "\$restarts"
     Set-Content -Path \$StateFile -Value "0"
+    # Card 3f6bb903: this restart is EXPECTED to reset the distro's PID 1 age --
+    # zero the stored baseline ourselves so the next tick's unplanned-restart
+    # check does not mistake our own action for a surprise.
+    Set-Content -Path \$LastUptimeFile -Value "0"
     Log "WSL restart issued (holding process launched via Start-Process)"
   } else {
     # Card b736f51a: 'wsl --terminate' exhausting \$MaxRestarts without the
@@ -446,8 +631,13 @@ VBSEOF
 echo "Rendered hidden VBS launcher -> $LAUNCHER_WIN"
 
 # ----------------------------------------------------------------------------
-# 2) Register the Scheduled Task via schtasks.exe. Runs every 5 min as the
-#    interactive user (matches the working MikroB Autostart pattern, reliable
+# 2) Register the Scheduled Task via schtasks.exe. Runs every 1 min as the
+#    interactive user (card d97659cb: dropped from 5 min so the holder-ensure
+#    gap measured on 3f6bb903 -- a dead sole holder outliving WSL's own idle
+#    timeout before the next relaunch tick -- narrows to a 1-min window;
+#    `schtasks /SC MINUTE /MO 1` verified accepted on this Windows build with
+#    a throwaway probe task, per the card's own "verify, do not assume").
+#    Matches the working MikroB Autostart pattern otherwise, reliable
 #    per-user wsl.exe control). Notes: (a) schtasks is used instead of
 #    PowerShell's Register-ScheduledTask because the latter's
 #    RepetitionDuration=MaxValue emits out-of-range TaskXML that Task Scheduler
@@ -500,10 +690,10 @@ elif [ "$DRY_RUN" = "1" ]; then
   # Card 58badae1 incident: schtasks.exe is NEVER invoked in dry-run, not even
   # a stubbed one on PATH -- the real binary is called by its hardcoded
   # absolute path below, so faking PATH alone cannot intercept it.
-  echo "DRY-RUN: would register Scheduled Task '$TASK_NAME': schtasks /Create /TN \"$TASK_NAME\" /TR \"$TR\" /SC MINUTE /MO 5 /F"
-elif "$SCHTASKS" /Create /TN "$TASK_NAME" /TR "$TR" /SC MINUTE /MO 5 /F >/dev/null 2>&1; then
-  echo "Scheduled Task '$TASK_NAME' registered (every 5 min, as $WSL_USER)."
+  echo "DRY-RUN: would register Scheduled Task '$TASK_NAME': schtasks /Create /TN \"$TASK_NAME\" /TR \"$TR\" /SC MINUTE /MO 1 /F"
+elif "$SCHTASKS" /Create /TN "$TASK_NAME" /TR "$TR" /SC MINUTE /MO 1 /F >/dev/null 2>&1; then
+  echo "Scheduled Task '$TASK_NAME' registered (every 1 min, as $WSL_USER)."
 else
   echo "warn: schtasks registration failed. Register manually in a cmd/PowerShell:"
-  echo "  schtasks /Create /TN \"$TASK_NAME\" /TR \"$TR\" /SC MINUTE /MO 5 /F"
+  echo "  schtasks /Create /TN \"$TASK_NAME\" /TR \"$TR\" /SC MINUTE /MO 1 /F"
 fi

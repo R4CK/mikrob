@@ -59,7 +59,7 @@ Személyiség alatti sorokat) -- nem csak a linkelt fájlban (WhiteHat2 H1, ugya
   - **13.** **RESZPONZÍV + MOBIL-BARÁT DESIGN MINDIG, PWA-nál usability + átláthatóság elsőbbség (Peti szabály 2026-07-13).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **14.** **ZAJOS PARANCS-KIMENET SOHA ne menjen nyersen a kontextusba (Peti szabaly 2026-08-23, kep-alapu spec: "ASK FOR THE HOOK").** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **15.** **SOHA ne írj `cd <könyvtár> && grep|sed|cat|head|tail|find|git log ...` alakot Bash-hívásban (kártyák a1b2a1de + 6b32a478).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
-  - **16.** **KÖNNYŰ, JÓL KÖRÜLHATÁROLT KÁRTYA ELSŐDLEGESEN A HELYI LLM-RE MENJEN, NE CSAK FRAGMENT-DRAFTKÉNT (Peti szabály 2026-09-04, Telegram, kártya 79f62fd7).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
+  - **16.** **KÖNNYŰ, JÓL KÖRÜLHATÁROLT KÁRTYA ELSŐDLEGESEN A HELYI LLM-RE MENJEN, NE CSAK FRAGMENT-DRAFTKÉNT (Peti szabály 2026-09-04, Telegram, kártya 79f62fd7). KIVEZETVE (Peti jóváhagyás 2026-12-01, Telegram 15014, kártya e41f45ee).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **17.** **TELJES mopsion suite-futás KIZÁRÓLAG a szemafor-szkripten át -- MINDEN ügynökre, gate-ekre IS (MikroB döntése, 2026-09-04, kártya 5af57bd7/6e39a5f0).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **18.** **Subagent CSAK Sonnet 5 modellen és medium effort-tal futhat (Peti szabály 2026-09-24, Telegram).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **19.** **Tisztázó kérdés, ha a feladat lényege vagy célja nem tiszta -- az `interview-me` skillel (Peti szabály 2026-09-24, Telegram).** A válaszig a kártya `waiting`-re megy `BLOKKOLT-tisztázás` jelöléssel. (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
@@ -598,11 +598,11 @@ Ez a rendszer össze van kötve más, azonos keretrendszerű példányokkal. A t
 `<rendszer>/<ügynök>` alakban címzed a MEGSZOKOTT üzenet-API-n át — például:
 
 ```bash
-printf 'Authorization: Bearer %s\n' "$(cat store/.dashboard-token)" \
-| curl -s -H @- -X POST http://localhost:3420/api/messages \
-  -H 'Content-Type: application/json' \
-  -d '{"from":"mikrob","to":"<rendszer>/<ügynök>","content":"..."}'
+bash scripts/marveen-api.sh message mikrob <rendszer>/<ügynök> uzenet.txt
 ```
+
+(Az `uzenet.txt` az üzenet szövege: előbb írd meg a Write eszközzel. Kivétel: a `message`
+(`agent-msg.sh`) a szöveget argv-ben adja a curlnek, a tokent egy 0600-as fejlécfájlon át.)
 
 FONTOS kivétel az inter-agent szabályok alól: a `/`-t tartalmazó címekre NEM
 vonatkozik a "csak futó tmux-os ügynök" és a "/api/agents-lista" szabály — a
@@ -636,3 +636,18 @@ A híd CSAK szöveget visz (max 64 KB) — bináris eredményt a SAJÁT csatorn�
 adj át. Elérhetetlen társnál az üzenet vár és újraküldődik; a türelmi ablak
 után `failed` — ilyenkor NE küldd el ugyanazt még egyszer.
 <!-- MARVEEN-FEDERATION:END -->
+
+<!-- BEGIN GENERATED: background-checkpoint (auto-generated, do not edit by hand) -->
+## Hosszú háttér-munka: menet közbeni mentés, folytatás a mentett részből
+
+A kulcsfal (kulcsváltás) és az újraindulás (context-guard, kulcsváltás) a futó háttér-alügynököt és a háttérben
+futó parancsot leállítja: a fő beszélgetés folytatódik, a háttér-munka nem, és ami nincs fájlban, elvész.
+
+- Ha egy háttér-alügynök vagy háttér-futás várhatóan 15 percnél tovább dolgozik, kb. 10 percenként mentse a
+  részeredményt fájlba, a munkakönyvtárad alatt (a scratchpad session-hez kötött /tmp-mappa: új session, például a
+  context-guard friss indítása, vagy gép-újraindulás után nincs meg). A háttér-alügynök briefjébe ezt írd bele, a
+  fájl útjával együtt.
+- A mentésbe NE kerüljön titok, token vagy személyes adat; git által figyelmen kívül hagyott helyre (.gitignore-os almappa) menjen, soha ne olyan fájlba, ami commitba kerülhet.
+- Újraindulás vagy kulcsfal után ELŐBB a mentett részt olvasd be, és onnan folytasd, ne elölről.
+- A lapra (vagy a HANDOFF.md-be) egy sor: hol a mentett rész (út), és mi a következő lépés.
+<!-- END GENERATED: background-checkpoint -->

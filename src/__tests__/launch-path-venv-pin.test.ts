@@ -36,6 +36,7 @@ const PINS: Record<string, Pin> = {
   'install-macos.sh': { venv: 0, exempt: 3, why: "the installer's own PATH while installing bun/node" },
   'install-linux.sh': { venv: 0, exempt: 7, why: "the installer's own PATH, and the lines it appends to the user's shell rc" },
   'install-lang.sh': { venv: 0, exempt: 2, why: "the installer's own PATH, and the line it appends to the user's shell rc" },
+  'scripts/install-guard-timers.sh': { venv: 0, exempt: 1, why: "the --selftest harness's own PATH override to prepend its FAKE_BIN sandbox (stubbed systemctl/pidof) -- no claude launch, card 77f70f8f" },
 }
 
 const EXTS = new Set(['.sh', '.ts', '.mjs', '.js', '.cjs', '.py', '.ps1'])

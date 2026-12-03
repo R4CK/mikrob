@@ -51,13 +51,14 @@
 // card for the explicit follow-up question.
 import { createHash } from 'node:crypto'
 import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync,
+  existsSync, mkdirSync, writeFileSync, appendFileSync,
   watchFile, unwatchFile, watch as fsWatch,
 } from 'node:fs'
 import { join, basename as pathBasename } from 'node:path'
 import { MAIN_AGENT_ID } from '../config.js'
 import { createAgentMessage } from '../db.js'
 import { logger } from '../logger.js'
+import { checkAllowlistTrust, readTrustedAllowlistFile, getDefaultEgressLockSwitchPath } from './egress-allowlist-trust.js'
 
 export const HISTORY_DIRNAME = 'egress-allowlist.history'
 const MISSING = 'missing'
@@ -96,25 +97,42 @@ function sha256(buf: Buffer): string {
 // quiet" test) -- never for a read/parse failure on an EXISTING history dir, which signals
 // 'corrupt' instead so the caller treats it as an UNKNOWN prior (never throws, never silently
 // adopts the current bytes as if nothing happened).
-function readLastHistoryEntry(historyDir: string): { sha: string; name: string } | 'corrupt' | null {
+// Exported for the round-3 trust-check pins (CYBERED NO-GO 40728 B-3): the top-level
+// checkEgressAllowlistBaseline test only exercises the MAIN allowlist file's trust check; these
+// two have their own, separate fd-based checks and need their own direct pin so a future removal
+// of either is caught here, not just by the harder-to-set-up boot-time integration path.
+export function readLastHistoryEntry(
+  historyDir: string,
+  switchPath: string = getDefaultEgressLockSwitchPath(),
+): { sha: string; name: string } | 'corrupt' | null {
   if (!existsSync(historyDir)) return null
+  // Card 4d923262 Fix-Direction item 3: once the OS-level lock is active, a history dir that
+  // fails the trust check (symlink, not root-owned) is exactly as unusable as a poisoned one --
+  // fold it into the same 'corrupt' path the S1/S2/S4/S5 cases below already handle.
+  if (!checkAllowlistTrust(historyDir, 'dir', switchPath).trusted) return 'corrupt'
+  // Round 3 item 1: history.log itself is read through the SAME open-fd-then-read path as the
+  // main allowlist file (readTrustedAllowlistFile), not a separate trust-check-then-reopen -- the
+  // historyDir check above only proves the DIRECTORY was trustworthy at that instant, the log
+  // FILE's own fd-based check is what actually protects the bytes read below.
   const logFile = join(historyDir, 'history.log')
-  try {
-    if (!existsSync(logFile)) return 'corrupt' // history dir exists, log missing -- deleted (S2)
-    const lines = readFileSync(logFile, 'utf-8').split('\n').filter((l) => l.trim().length > 0)
-    if (lines.length === 0) return 'corrupt'
-    const parts = lines[lines.length - 1].split(' ')
-    if (parts.length < 4) return 'corrupt' // malformed last line (S1)
-    return { sha: parts[1], name: parts[3] }
-  } catch {
-    return 'corrupt' // directory in its place (S4, EISDIR) or unreadable (S5, EACCES)
-  }
+  const read = readTrustedAllowlistFile(logFile, switchPath)
+  if (!read.trusted) return 'corrupt'
+  if (read.content === null) return 'corrupt' // history dir exists, log missing -- deleted (S2)
+  const lines = read.content.split('\n').filter((l) => l.trim().length > 0)
+  if (lines.length === 0) return 'corrupt'
+  const parts = lines[lines.length - 1].split(' ')
+  if (parts.length < 4) return 'corrupt' // malformed last line (S1)
+  return { sha: parts[1], name: parts[3] }
 }
 
-function readHistoryEntryBytes(historyDir: string, name: string): string | null {
+export function readHistoryEntryBytes(
+  historyDir: string,
+  name: string,
+  switchPath: string = getDefaultEgressLockSwitchPath(),
+): string | null {
   const p = join(historyDir, name)
-  if (!existsSync(p)) return null
-  try { return readFileSync(p, 'utf-8') } catch { return null }
+  const read = readTrustedAllowlistFile(p, switchPath)
+  return read.trusted ? read.content : null
 }
 
 type Lists = Record<string, string[] | string>
@@ -170,19 +188,34 @@ export function checkEgressAllowlistBaseline(
   storeDir: string,
   notify: (report: string) => void,
   now: Date = new Date(),
+  switchPath: string = getDefaultEgressLockSwitchPath(),
 ): BaselineResult {
   const file = join(storeDir, ALLOWLIST_FILENAME)
   const historyDir = join(storeDir, HISTORY_DIRNAME)
-  const bytes = existsSync(file) ? readFileSync(file) : null
-  const sha = bytes ? sha256(bytes) : MISSING
   const prev = approved.get(storeDir) ?? null
+  // Card 4d923262 Fix-Direction item 3: the OS-level lock protects the two inodes once applied,
+  // but not the path to them -- an agent-owned store/ can still be renamed away and recreated
+  // with a replacement. Round 3 item 1: the trust check and the content read now share ONE open
+  // file descriptor (readTrustedAllowlistFile) instead of a separate check-then-reopen-by-path --
+  // see egress-allowlist-trust.ts's header for the measured race that closes.
+  const fileRead = readTrustedAllowlistFile(file, switchPath)
+  if (!fileRead.trusted) {
+    const report =
+      `[EGRESS-ALLOWLIST] store/egress-allowlist.json FAILED THE OS-LOCK TRUST CHECK: ${fileRead.reason}. ` +
+      'Treating as untrusted (not read) until this is fixed -- this is exactly the ancestor-directory-swap/' +
+      'symlink class the OS-level lock (card 4d923262) does not cover on its own.'
+    try { notify(report) } catch { /* best effort */ }
+    return { sha: MISSING, previous: prev?.sha ?? null, recorded: false, report }
+  }
+  const bytes = fileRead.content === null ? null : Buffer.from(fileRead.content, 'utf-8')
+  const sha = bytes ? sha256(bytes) : MISSING
   if (prev && prev.sha === sha) return { sha, previous: prev.sha, recorded: false, report: null }
 
   // Card 0e5bbc65 F1: this is the FIRST check this process has ever done for this store dir --
   // read what a PRIOR process last recorded, before we write our own entry below, so a change
   // made while nothing was running is still reported instead of silently adopted as the new
   // baseline.
-  const bootPrior = prev ? null : readLastHistoryEntry(historyDir)
+  const bootPrior = prev ? null : readLastHistoryEntry(historyDir, switchPath)
 
   const name = `${stamp(now)}-${sha.slice(0, 12)}${bytes ? '.json' : '.missing'}`
   // Card 0e5bbc65 CYBERED NO-GO (28194, S4/S5): history.log itself can be poisoned (replaced by
@@ -210,7 +243,7 @@ export function checkEgressAllowlistBaseline(
       return { sha, previous: null, recorded: true, report }
     }
     if (bootPrior && bootPrior.sha !== sha) {
-      const before = bootPrior.sha === MISSING ? null : readHistoryEntryBytes(historyDir, bootPrior.name)
+      const before = bootPrior.sha === MISSING ? null : readHistoryEntryBytes(historyDir, bootPrior.name, switchPath)
       const report =
         `[EGRESS-ALLOWLIST] store/egress-allowlist.json CHANGED WHILE NOTHING WAS RUNNING (BOOT-TIME check; ${describeAllowlistChange(before, bytes ? bytes.toString('utf-8') : null)}). ` +
         `sha ${bootPrior.sha.slice(0, 12)} -> ${sha.slice(0, 12)}. Previous version: store/${HISTORY_DIRNAME}/${bootPrior.name}. ` +

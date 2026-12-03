@@ -878,7 +878,8 @@ export const ACKNOWLEDGED_CONFLICTS = {
     " Re-decided 2026-10-15 (backend3, card f3dd0c65, Köteg 16, a095087b..6f2d2619): two conflict hunks, both resolved per this entry's standing STUB-scaffold policy WITHOUT a line-by-line audit (18,439 deleted / 478 inserted lines across the two hunks combined -- an order of magnitude past what a single merge card can hand-audit; every prior round on this entry explicitly treats the full slice-by-slice pass as its own separate undertaking, not something owed by each merge). Hunk 1 (the kanban-section region) is pre-flagged by this fork's OWN comment sitting immediately above it in app.js ('Upstream batch 8 re-introduces the full, un-modularised kanban section inline here -- not adopted structurally... flagged to MikroB/Fron Ted'), so resolving it as STUB (ours) is simply honouring that standing flag, not a fresh judgement call. Hunk 2 (the Updates-page region) is the same pattern one level down: upstream's inline content includes a migration-scan UI (loadMigrateAgents/migrateScanBtn and siblings) with no corresponding fork slice evaluated here; kept as STUB (ours), renderUpdatesVersion (the one function this entry's own comment says deliberately stays unmodularised, pinned by fork-overlay-seam.test.ts) sits immediately after hunk 2's end marker in both branches, confirmed unaffected by either resolution. No new adoption decision made in this round; if either upstream hunk carries a genuinely new, not-yet-flagged capability, it is not called out here and remains for the dedicated full-parity audit this entry has deferred since 2026-08-17. Resolution policy unchanged; blob bumped." +
     " Re-decided 2026-10-20 (backend3, card bd32ad68, Köteg 22, 24ba58622..e2199840): five conflict hunks this round. CORRECTED on first re-read: one adoption decision WAS made here, reversing the first pass's blanket STUB verdict for ALL five. The language-toggle hunk and three of the remaining four (reaching the kanban/updates STUB boundaries this entry already names) are kept as STUB (ours), same standing policy, not re-audited line by line. The fifth -- a 'Team notes (Jegyzetek)' feature (notesLocalToday/notesFmtTs/notesAssigneeLabel/loadNotesAssignees/loadNotesPage/wireNotesPage) -- was ADOPTED, not stubbed: it ships with its own dedicated test suites (team-notes-page.test.ts, team-notes-escape.test.ts, both new this batch) covering the assignee picker, the owner-attribution wiring and XSS-escaping of every stored field, the same 'validation suite present = satisfies the gate' reasoning applied to the usage-limit-gate and token-usage.ts adoptions this same round. Inserted after escSnippet() (not adjacent to loadIdeasPage, which lives in app-ideas.js here, not app.js); wired into app-page-switch.js's switchPage dispatch (`pageId === 'notes'`) alongside the other page loaders, matching web/style.css's already-adopted .notes-* rules and web/index.html's pre-existing nav link + page container (both already in this fork, untouched by this round). If a genuinely new, not-yet-flagged capability sits in any of the four still-STUB hunks, it is not called out here and remains for the dedicated audit. Resolution policy on those four unchanged; blob bumped." +
     " Re-decided 2026-11-18 (backend3, card 5dd0842a, Köteg 25, f0cfd842b..66d38ee45): one conflict hunk this round (the settings/auth/kanban/updates region, ~2800 lines), kept as STUB (ours) per this entry's standing policy -- same un-audited-line-by-line treatment every prior round has given this region. Confirmed before resolving (not assumed): the three named moved-out symbol groups (fetchAuthStatus/renderAuthCard/renderBridgeEnrollSection et al.) are genuinely present in web/app-settings-auth.js, and the fork's own next STUB section (Token Usage Monitor, app-token-usage.js) sits immediately after upstream's hunk ends in both branches, confirming the span resolved matches this entry's description exactly. No new adoption decision made; if either upstream hunk carries a genuinely new, not-yet-flagged capability, it is not called out here and remains for the dedicated full-parity audit. Resolution policy unchanged; blob bumped." +
-    " Re-decided 2026-11-18 (backend3, card 51c68eeb, Köteg 26, 66d38ee45..a4545a8a0): resolved whole-file STUB (ours) per this entry's standing policy, byte-identical to pre-merge HEAD -- app.js and its allowlist fixture carried no diff at all in the merge commit (22 other conflicted files resolved around it). Two regions named, not line-audited. (1) Upstream's fleet-freeze frontend wiring (wireFleetFreeze/renderFleetFreeze) sat inside the discarded content; style.css's additive .fleet-freeze-* rules landed (harmless, currently unused dead CSS) but have no JS half until someone ports it -- new, no existing card, flagged for a follow-up rather than built here (scope). (2) Upstream commit 4540f195f (SETUPTOKENWIZ1022) grew the Claude Plans panel further -- a 'log in' mode (buildClaudePlanLoginStartBody, showClaudePlanLoginStep, copyClaudePlanLoginUrl, startClaudePlanLogin/submitClaudePlanLoginCode/cancelClaudePlanLogin/resumeClaudePlanLogin, settings.claude_plans.login.* keys) running `claude setup-token` through a PTY relay. CORRECTION, same round, caught before closing: card 1c810029 is DONE (2026-11-07) -- the first-pass verdict here, copied from the 2026-10-14 entry's 'renderClaudePlansPanel still does not exist', is WRONG about the panel's existence. It exists, ported into web/app-claude-plans.js by card c6e8a919, but that port carried only the panel as it stood at upstream Köteg 3 (bare id/label/configDir/type/channelsAllowed form) -- none of the mode-selector/token-auth-mode/edit-flow growth the 2026-09-15, 2026-09-26, 2026-10-14 notes above describe landed with it, and the login feature's app.js diff is written against THAT richer, mode-selector-having panel (it edits an existing `<select id=\"cpFormMode\">`). So the real gap is narrower than 'the panel is absent' but the conclusion is the same: no mode-selector scaffolding exists in app-claude-plans.js to attach login mode to, same as app.js had none. c6e8a919 itself never updated this entry to say the panel had moved -- flagged here so the next reader does not rediscover this by re-measuring. Growth (ALL of it: token-mode, edit, readiness banner, switch button, and now login) stays tracked under 1c810029's own follow-up, now against app-claude-plans.js rather than app.js. Unlike the pure-UI readiness-banner case, THIS commit's backend half is real and merged clean (src/web/routes/claude-plans-login.ts, src/web/setup-token-login.ts, the web.ts dispatch ahead of tryHandleClaudePlans, plus commitNewPlan in claude-plans.ts) -- not dead-on-arrival, just frontend-less until the mode-selector growth ships; its own test, src/__tests__/claude-plans-login-ui.test.ts, came in with three app.js-dependent describe blocks skipped (describe.skip, dated note pointing back here, corrected to name app-claude-plans.js and the real missing scaffolding) and one real describe ('server wiring') left running, since that one asserts the backend wiring that already exists. claude-plans-readiness-ui.test.ts (card d7e1d611) carries the SAME now-stale 'panel does not exist' premise in its own header comment -- not fixed here (unrelated file, surgical-changes), flagged for whoever picks up the growth port. Re-enable the skipped describes here once that growth lands. Resolution otherwise unchanged; blob bumped.",
+    " Re-decided 2026-11-18 (backend3, card 51c68eeb, Köteg 26, 66d38ee45..a4545a8a0): resolved whole-file STUB (ours) per this entry's standing policy, byte-identical to pre-merge HEAD -- app.js and its allowlist fixture carried no diff at all in the merge commit (22 other conflicted files resolved around it). Two regions named, not line-audited. (1) Upstream's fleet-freeze frontend wiring (wireFleetFreeze/renderFleetFreeze) sat inside the discarded content; style.css's additive .fleet-freeze-* rules landed (harmless, currently unused dead CSS) but have no JS half until someone ports it -- new, no existing card, flagged for a follow-up rather than built here (scope). (2) Upstream commit 4540f195f (SETUPTOKENWIZ1022) grew the Claude Plans panel further -- a 'log in' mode (buildClaudePlanLoginStartBody, showClaudePlanLoginStep, copyClaudePlanLoginUrl, startClaudePlanLogin/submitClaudePlanLoginCode/cancelClaudePlanLogin/resumeClaudePlanLogin, settings.claude_plans.login.* keys) running `claude setup-token` through a PTY relay. CORRECTION, same round, caught before closing: card 1c810029 is DONE (2026-11-07) -- the first-pass verdict here, copied from the 2026-10-14 entry's 'renderClaudePlansPanel still does not exist', is WRONG about the panel's existence. It exists, ported into web/app-claude-plans.js by card c6e8a919, but that port carried only the panel as it stood at upstream Köteg 3 (bare id/label/configDir/type/channelsAllowed form) -- none of the mode-selector/token-auth-mode/edit-flow growth the 2026-09-15, 2026-09-26, 2026-10-14 notes above describe landed with it, and the login feature's app.js diff is written against THAT richer, mode-selector-having panel (it edits an existing `<select id=\"cpFormMode\">`). So the real gap is narrower than 'the panel is absent' but the conclusion is the same: no mode-selector scaffolding exists in app-claude-plans.js to attach login mode to, same as app.js had none. c6e8a919 itself never updated this entry to say the panel had moved -- flagged here so the next reader does not rediscover this by re-measuring. Growth (ALL of it: token-mode, edit, readiness banner, switch button, and now login) stays tracked under 1c810029's own follow-up, now against app-claude-plans.js rather than app.js. Unlike the pure-UI readiness-banner case, THIS commit's backend half is real and merged clean (src/web/routes/claude-plans-login.ts, src/web/setup-token-login.ts, the web.ts dispatch ahead of tryHandleClaudePlans, plus commitNewPlan in claude-plans.ts) -- not dead-on-arrival, just frontend-less until the mode-selector growth ships; its own test, src/__tests__/claude-plans-login-ui.test.ts, came in with three app.js-dependent describe blocks skipped (describe.skip, dated note pointing back here, corrected to name app-claude-plans.js and the real missing scaffolding) and one real describe ('server wiring') left running, since that one asserts the backend wiring that already exists. claude-plans-readiness-ui.test.ts (card d7e1d611) carries the SAME now-stale 'panel does not exist' premise in its own header comment -- not fixed here (unrelated file, surgical-changes), flagged for whoever picks up the growth port. Re-enable the skipped describes here once that growth lands. Resolution otherwise unchanged; blob bumped." +
+    " Re-decided 2026-11-19 (backend3, card 1124f53f, Köteg 27, a4545a8a0..6b457343): two conflict hunks this round (the kanban-section region and the settings/auth/kanban/updates region, ~6000 + ~3000 lines combined), both resolved whole-file STUB (ours) per this entry's standing policy, same un-audited-line-by-line treatment every prior round has given these regions -- the kanban-section hunk is pre-flagged by this fork's OWN comment sitting immediately above it in app.js (same 'not adopted structurally... flagged to MikroB/Fron Ted' wording the 2026-10-15 entry already quotes). The allowlist fixture (src/__tests__/fixtures/app-js-html-allowlist.json) conflicted this round (unlike Köteg 26's byte-identical no-op) but resolved the same way -- kept ours entirely, since app.js's actual innerHTML call sites did not change under the STUB resolution. No new adoption decision made; if either upstream hunk carries a genuinely new, not-yet-flagged capability, it is not called out here and remains for the dedicated full-parity audit. Resolution policy unchanged; blob bumped.",
   // Two independent additive hunks with no behavioral overlap. Fork adds: HEARTBEAT.md ignore,
   // Ingatlan/ runtime data exclusions, and per-extension keep-tracked exceptions for operational
   // scripts (store/*.sh, store/*.py, store/stitch-tools/gen.mjs) by switching store/ → store/*
@@ -1460,7 +1461,42 @@ export const ACKNOWLEDGED_CONFLICTS = {
     "file's history (RESENDGATE826 etc.), unrelated to and does not touch the TECHNICAL/NAME_MASK " +
     "apparatus Round 17 is about; outgoing-copy-gate.selftest.py full suite re-run green after it. " +
     "Escalated to MikroB alongside this round's channel-poller-reap.ts finding, recommending both get " +
-    "the same dedicated plan-grilling + WhiteHat pass rather than either being decided solo.",
+    "the same dedicated plan-grilling + WhiteHat pass rather than either being decided solo." +
+    " Round 18 (2026-11-29, backend2, card a9417631, upstream wave 29-31/1, old-pin..2b33c4107): THREE " +
+    "hunks this round. (1) MAILGATESCRIPT1027 (script-file mail sends, ~400 new lines: " +
+    "script_run_sends/_head_runs_sender_script/_file_sends/_judge_candidates and friends) -- pure " +
+    "addition, HEAD side empty, fail-closed by construction, and already a hard dependency: " +
+    "scripts/hooks/email-approval-gate.py already calls outgoing-copy-gate.script_run_sends (its own " +
+    "_load_script_run_sends()) on a clean, non-conflicting merge, so without this function that " +
+    "already-merged call site would ImportError/AttributeError. ADOPTED in full, verbatim. (2) " +
+    "TECHNICAL/_TECH_SUFFIXED hyphenated-identifier branch (FLAGDASH1030) -- this is EXACTLY the class " +
+    "Round 17 escalated and explicitly left undecided ('this file should keep reporting as needing " +
+    "attention'). NOT adopted again this round, consistent with that standing instruction: kept " +
+    "TECHNICAL = re.compile(_TECH_COMMON) only. Upstream's own NEW test for this feature " +
+    "(scripts/__tests__/outgoing-copy-gate-flagdash1030.test.py) arrived as a non-conflicting file add " +
+    "and was REMOVED from this merge (git rm) rather than left in the tree failing red -- it asserts " +
+    "the rejected branch exists (S0/S1) and that two KONTROLL cases newly pass without it, so keeping " +
+    "it here would be a permanently-red test for a feature this fork deliberately does not have, not a " +
+    "real regression signal. (3) A packaging bug, not a content conflict: the merge's own conflict " +
+    "boundary split audit()/channel_gate()/collect_channel_body()/MANAGE_EMAIL_OUTBOUND_OPS/" +
+    "EMAIL_TOOL_RE/_AUDITED_MAIL_KINDS into TWO copies -- an upstream-positioned one inside this hunk " +
+    "(HEAD side empty) and the fork's own, already-evolved one ~800 lines further down (python's " +
+    "last-def-wins would have silently made the first copy dead code). Diffed the two directly rather " +
+    "than trusting the conflict-marker boundary (same lesson Round 17 already names for this file): " +
+    "the dead upstream copy called `except MixedScriptUnavailable` (not defined/imported anywhere in " +
+    "this fork -- would NameError the moment mixed_script_words ever actually raised) and `BAD_NAME." +
+    "search()` directly instead of the fork's ReDoS-budgeted `_name_search()`, so taking it wholesale " +
+    "would have been a real regression on two axes. But it ALSO had a live ENDASHGATE1030 call " +
+    "(`ed = spaced_en_dashes(prose)`) that the fork's later copy is MISSING entirely, even though " +
+    "spaced_en_dashes() itself is defined and has its own dedicated test (outgoing-copy-gate-" +
+    "endash1030.test.py), which failed end-to-end (B1-B9 red) before this fix, confirming it is a real " +
+    "gap, not an intentional removal. Resolution: deleted the whole duplicate upstream-positioned copy " +
+    "(dead code either way), then grafted ONLY the ENDASHGATE1030 call+comment into the fork's real, " +
+    "surviving audit(). Verified: full outgoing-copy-gate*.test.py set (9 files) + outgoing-copy-gate." +
+    "selftest.py all green after; endash1030.test.py specifically green (was erroring on the stray " +
+    "conflict markers, then would have been silently dead without the graft). Resolution at Round " +
+    "17's TECHNICAL/_TECH_SUFFIXED escalation UNCHANGED (still undecided, pin still not bumped to " +
+    "full current upstream for that reason).",
   // New conflict surfaced 2026-08-26 (card 72f5f13b F4 gate, NOTIFYVAK826, upstream advanced
   // past the merge point mid-integration): fork changed the message-body curl call to
   // --data-urlencode (card b43d6dfd security fix -- an `&` in the message must not start a
@@ -2492,7 +2528,8 @@ export const ACKNOWLEDGED_CONFLICTS = {
   // nonexistent tool name both left the old "script set only" test green). Losing that test
   // would silently reopen exactly the blind spot it was written to close.
   'src/__tests__/project-settings-hook-anchor.test.ts':
-    "KEEP the fork's test file WHOLESALE -- it accurately pins the fork's live .claude/settings.json (verified: 19 PreToolUse entries match today, consistent with that file's own c2aeefa5 decision that upstream's multi-channel additions are NOT adopted here). Do NOT adopt upstream's version: it would misdescribe the actual settings.json AND drop the Cybersec F1 (script,matcher)-pair test (card c00d5429) that closes a real measured blind spot (a narrowed matcher or a matcher on a nonexistent tool name both left the old test green). RE-VERIFIED 2026-10-17 (card 4aa87fdf): upstream's current blob still carries the same Slack/Discord multi-channel hooks (slack_progress.py, marveen-commands.py, memory-lookup-nudge.py, memory-frontmatter-gate.py, PostToolUseFailure) and still has no HookPair/preToolUsePairs mechanism -- reasoning unchanged. This fork's own test is confirmed currently green against the live settings.json (full fleet-test.sh run, 2026-10-17, exit 0). Blob re-pinned.",
+    "KEEP the fork's test file WHOLESALE -- it accurately pins the fork's live .claude/settings.json (verified: 19 PreToolUse entries match today, consistent with that file's own c2aeefa5 decision that upstream's multi-channel additions are NOT adopted here). Do NOT adopt upstream's version: it would misdescribe the actual settings.json AND drop the Cybersec F1 (script,matcher)-pair test (card c00d5429) that closes a real measured blind spot (a narrowed matcher or a matcher on a nonexistent tool name both left the old test green). RE-VERIFIED 2026-10-17 (card 4aa87fdf): upstream's current blob still carries the same Slack/Discord multi-channel hooks (slack_progress.py, marveen-commands.py, memory-lookup-nudge.py, memory-frontmatter-gate.py, PostToolUseFailure) and still has no HookPair/preToolUsePairs mechanism -- reasoning unchanged. This fork's own test is confirmed currently green against the live settings.json (full fleet-test.sh run, 2026-10-17, exit 0). Blob re-pinned." +
+    " AMENDED 2026-11-29 (backend2, card a9417631): this round's hunk is DIFFERENT in kind -- upstream's db-write-gate.mjs (APPROVALDBGATE1030, #2364) is actually wired into the live .claude/settings.json (verified line 96, same Bash|Write|Edit|MultiEdit|NotebookEdit matcher), unlike the Slack/Discord hooks the 'wholesale KEEP FORK' text above refers to. Added it to the fork's PreToolUse list (one line), kept everything else fork-side. 'Wholesale' in the text above describes the STANDING pattern (don't swap in upstream's whole list), not a ban on a single genuinely-adopted addition.",
 
   // New file, no fork-side predecessor. Describes a real, well-documented incident (inter-agent
   // messages to the main agent stayed pending because the router fired sendPromptToSession with
@@ -2519,6 +2556,35 @@ export const ACKNOWLEDGED_CONFLICTS = {
   // fork's own runMessageRouterTick still needs.
   'src/__tests__/router-no-silent-reinject.test.ts':
     "KEEP the fork's test file WHOLESALE -- upstream's version drops the fork-required getKanbanCardStateByIdPrefix/closeOtelSpanIfOpen db.js mocks (this fork's runMessageRouterTick still calls both) in favour of a getMessageStatus mock for a production function that does not exist here (grep-verified). The vi.fn() typed-generic-vs-untyped stylistic difference is not worth taking piecemeal.",
+
+  // Card a9417631 (2026-11-29, backend2). Upstream's #2246/#2248 additions ran into the SAME shape
+  // of gap as router-main-agent-wakeup.test.ts above: the test pins a production behaviour the
+  // fork has not built, measured by actually running it (26 real failures first pass), not assumed
+  // from the diff text. Two genuinely separate gaps, both NOT ADOPTED, both flagged as follow-ups:
+  // (1) #2246's channel-page confirmDialog pins (remove/revoke/disconnect) -- verified
+  // web/app-auth-channel.js still calls native confirm() for all three (grep + read); the i18n
+  // strings for them landed separately (web/lang/{hu,en}.js) but the UI wiring did not. (2) #2248's
+  // README.md/docs "no alfeladat" pin -- the fork's OWN README "Fleet-workflow" bullet uses
+  // "alfeladat" as the fleet's PROCESS terminology (same word as CLAUDE.md's Fázis/Feladat/
+  // alfeladat/al-alfeladat breakdown, a different layer than the kanban UI label
+  // kanban.modal.subtasks_title etc., which already says "részfeladat" from a prior round and is
+  // unaffected/kept). Renaming the fleet's own process vocabulary is a real, fleet-wide naming
+  // decision, not a merge side effect -- docs/kanban.md and docs/ideabox.md already say neither
+  // word, so only README.md's one bullet is affected; left as-is, pin narrowed to the two docs.
+  'src/__tests__/confirm-dialog.test.ts':
+    "MERGE, with two NOT-ADOPTED sub-decisions. Kept the fork's own file-split structure " +
+    "(web/app-modals.js / app-agent-detail.js / app-auth-channel.js, not a single monolithic APP) " +
+    "and re-homed the '\"no\" stops the action' describe's agent-stop/agent-delete cases onto " +
+    "app-agent-detail.js with the fork's actual ok/if(!ok) naming (upstream assumed " +
+    "confirmed/if(!confirmed)). Dropped that describe's three channel cases and the sibling " +
+    "'the agent actions use it' REMOVE/REVOKE/DISCONNECT behavioral pins -- NOT ADOPTED, " +
+    "app-auth-channel.js still uses native confirm() there, verified by reading the file, not by " +
+    "the test passing. Narrowed the '%s does not say \"alfeladat\"' pin to docs/kanban.md and " +
+    "docs/ideabox.md only -- NOT ADOPTED for README.md, see the comment above for why that one " +
+    "collides with the fleet's own process vocabulary. Everything else (i18n-key-exists checks, " +
+    "the unsaved-input-guard/kanban/skill/connector describes further down) is untouched and " +
+    "depends on web/app.js + web/index.html + web/lang/*.js, which this card resolves separately " +
+    "-- re-run this file once those land, do not treat it as fully green from this entry alone.",
 
   // Pure comment reformatting (line-wrap only) -- diffed byte-for-byte against the substance,
   // zero functional change, verified green after taking upstream's wrapping wholesale.
@@ -3404,6 +3470,32 @@ export const ACKNOWLEDGED_CONFLICTS = {
     'NOT ADOPTED -- same premise as bash-egress-parser.test.ts above: tests ' +
     "ensureMainScopeBashEgressParser/bashEgressHostAllowEnabled/bashEgressParserCovers, which this " +
     "koteg stripped from agent-scaffold.ts (duplicate-wire hazard, card 965b0b2b).",
+  // bash-egress-measure.test.ts (upstream #2259, EGRESSMEASURE1025, part of the Hullam 29-31 batch,
+  // card a9417631): adds a measure-only host class (anonymous GET/HEAD header reads against one
+  // named product host, no body/header/cookie) to the SAME scripts/hooks/bash-egress-parser.mjs
+  // module this file already records as NOT ADOPTED. The import line
+  // (`from '../../scripts/hooks/bash-egress-parser.mjs'`) alone makes this un-adoptable without
+  // first adopting the hook it tests, which the entries above already decided against.
+  'src/__tests__/bash-egress-measure.test.ts':
+    'NOT ADOPTED -- same premise as bash-egress-parser.test.ts above: it imports measureOnly/' +
+    "loadMeasureHosts/classify directly from scripts/hooks/bash-egress-parser.mjs, the hook this " +
+    "file already records as un-adopted. The fork's bash-egress-guard.py has no equivalent " +
+    "measure-only host class; porting just that feature to the allowlist hook (if ever wanted) is " +
+    "a separate, deliberate feature card, not a merge obligation.",
+  // connector-install-scripts.test.ts (upstream #1877, card a9417631): the TEST for
+  // tryHandleConnectors()'s GitHub-connector npm-install step (skip lifecycle scripts by default,
+  // opt-in runScripts, ignore the repo's own .npmrc). This fork's connectors.ts has NO npm-install
+  // call at all -- confirmed by grep, zero hits for 'npm install'/'ignore-scripts' in
+  // src/web/routes/connectors.ts. The underlying vulnerability upstream is patching (arbitrary
+  // lifecycle-script execution on an unreviewed cloned repo) does not exist here: card 3f576e55
+  // (Cybersec NO-GO cm#6148) already removed automatic `npm install` for GitHub connector repos
+  // entirely (src/web/dashboard-settings.ts only DETECTS/REPORTS pending deps, never installs) --
+  // a stronger fix than upstream's skip-scripts-by-default, applied earlier. Nothing to port.
+  'src/__tests__/connector-install-scripts.test.ts':
+    'NOT ADOPTED -- tests tryHandleConnectors() npm-install-scripts-skip behavior for a code path ' +
+    "that does not exist in this fork: connectors.ts has no npm install call at all. Card 3f576e55 " +
+    "already closed the underlying vulnerability with a stronger fix (dashboard-settings.ts never " +
+    "auto-installs, only detects/reports pending deps). Nothing to port.",
   // hook-fail-closed.test.ts: fork's current file already asserts security.length === 17 (vs
   // upstream's 15) because Köteg 17 ported Discord reply|edit_message plus a broader gmail regex
   // and draft_email ALONGSIDE the fork's existing narrower patterns (union, not replacement, per
@@ -3565,15 +3657,21 @@ export const ACKNOWLEDGED_CONFLICTS = {
     'deliberately does not call stays un-adopted too.',
 
   // GROUP B -- both sides have the file, content differs.
+  // STALE PREMISE, CORRECTED 2026-11-29 (backend2, card a9417631, Hullam 29-31 part 1): the
+  // original note below assumed OSS_INVENTORY_*/AGENT_TOKENS were upstream-only, unbuilt features.
+  // That is no longer true -- THIS merge batch adopts both (scripts/opensource-inventory.py,
+  // src/web/agent-tokens.ts + src/__tests__/agent-tokens-scope.test.ts are staged elsewhere in it),
+  // plus MEMORY_CONTENT_FILTER_STRICT_COMMANDS. The conflict hunk in THIS round documented exactly
+  // those three rows, fork side empty -- adopted wholesale, not re-refused on the stale premise.
+  // Reason (b) below (the insecure curl recipe) was in a DIFFERENT hunk of this same file from an
+  // earlier round and is untouched by this round's conflict; re-check it directly before ever
+  // reusing this key's old text for a future round instead of assuming it still applies.
   'docs/config-reference.md':
-    'NOT ADOPTED -- two reasons: (a) most of the diff documents upstream-only features the ' +
-    'fork has not built (extra-hooks.json, OSS_INVENTORY_* settings, AGENT_TOKENS, agent-config ' +
-    'profileId rename from securityProfile, PERMISSION_ALERT_MARKS, daily-log memory mirror) -- ' +
-    'adopting the docs without the features would describe nonexistent functionality; (b) the ' +
-    'GET/POST /api/settings curl recipe hunk reverts the fork\'s own piped-bearer-token idiom ' +
-    "(printf ... | curl -H @-) to the insecure inline-argv form (curl -H \"Authorization: " +
-    'Bearer $(cat ...)\"), the exact anti-pattern this file\'s own existing entry requires ' +
-    'rewriting OUT of adopted upstream content, not into it. Pure docs, no anchor possible.',
+    'ADOPTED (2026-11-29 round only, OSS_INVENTORY_*/MEMORY_CONTENT_FILTER_STRICT_COMMANDS/' +
+    'AGENT_TOKENS rows) -- all three features are built in this same merge batch; fork side of ' +
+    'the hunk was empty. See the superseded-premise note above for the EARLIER NOT-ADOPTED text ' +
+    'this key used to carry (profileId rename, PERMISSION_ALERT_MARKS, daily-log mirror, and the ' +
+    'insecure curl-recipe hunk) -- those were a DIFFERENT hunk/round and were not re-examined now.',
   'scripts/channel-outage-alarm.sh':
     "NOT ADOPTED (deferred, card 363339b4, LOW) -- upstream adds a real small hardening on top " +
     "of the same safe piped-curl idiom the fork already uses: rejects a bot token containing a " +
@@ -3780,7 +3878,12 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'src/web/context-restart-gate-runner.ts': '588c35241193764152514a9ecdd196622b2fd377',
   'src/web.ts': 'cc00ef2535cb6d21698207cb2169b855e6457173',
   'src/web/keychain.ts': '1e1730ee0d8f6b1d4b51c5c254f3fab56acfa376',
-  'scripts/hooks/bash-egress-parser.mjs': 'd49a230d1baf6fc45a1e612a3534a84a4052e8d9',
+  // Re-measured 2026-11-29 (backend2, card a9417631, Hullam 29-31 part 1): upstream added the
+  // measure-only host class (EGRESSMEASURE1025, #2259) on top. NOT ADOPTED decision unchanged
+  // (see ACKNOWLEDGED_CONFLICTS entry above); blob bumped to track it.
+  'scripts/hooks/bash-egress-parser.mjs': 'a8e35d820f787852f6c5f982150545984c575b0a',
+  'src/__tests__/bash-egress-measure.test.ts': '37b52fc3f97c4ab252be48b6badcf20d21f555e9',
+  'src/__tests__/connector-install-scripts.test.ts': 'a20eba1b0d727a8f0e7e5b8d26d540f08c94f37d',
   'src/web/agent-scaffold.ts': '351cb47f5c60aa7e7cd41f6f1c3aca937a771a7b',
   'src/db.ts': 'a0e29d89865e34ed4b7a1c8c13027dd00d71faae',
   'src/memory.ts': 'af9f66316bd85499a8bafe47444a9b9e0ab779bd',
@@ -3874,7 +3977,7 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   // was NOT dropped with it: it is asserted directly in the adopted unit test, and that assertion
   // was measured to fail when the call site is reverted. Revisit if the fleet gate grows a
   // playwright stage.
-  'web/app.js': '76ea97a7dc93027e2690a7f358fe332231f3115e',
+  'web/app.js': '47729c4640fafee47f63b8481a3b042908e60494',
   'web/style.css': 'd102534e9b0e259791b623e0ff020c2066d37679',
   'src/web/agent-taskstate.ts': '625d03282bb75b554ce23822f67cc4e51b0706c1',
   'src/__tests__/agent-taskstate.test.ts': '82dc411aa813d66c0800e7f8007dfdcd2a42e43f',
@@ -4029,13 +4132,18 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   // Card 368b77f7, 2026-09-04.
   'src/__tests__/bridge-pairing-i18n.test.ts': '5da8970e4ff27f4d9b1fef46b179ed26e9063ea0',
   'src/config.ts': '02c6ff722fe731e1ea6c1e4180b82f379ce8e622',
-  'web/lang/en.js': '3e5c2a4f46899ef3437d5ef4421ef4512e53f75d',
-  'web/lang/hu.js': 'e426b177f006e38cfb2d11bf7cc5027ccfd9f821',
+  'web/lang/en.js': '5aba99f4a387efd14378e3b11a582b520e925843',
+  'web/lang/hu.js': '689682fe76de7d12ce9c42463b1b73d1f938e810',
   // Card 272361eb, 2026-09-04 (B-wave 3/6).
   'src/web/claude-plans.ts': '548f996dbe82ae1062e94ced4acb5a670bfd2bf9',
   'src/__tests__/channel-monitor-resume-recovery.test.ts': 'e7850cae42ac213af8bcb18dfc9d8c72acae9370',
   // Card 39b32ac6, 2026-09-04 (B-wave 2/6): both sides appended a SEEDREFRESH826 block at the tail.
-  'src/__tests__/seed-refresh-untouched-only.test.ts': 'db592152fd319865336fe07aa0ee184d1790a192',
+  'src/__tests__/confirm-dialog.test.ts': '05e2e906a2097b0eabd0f945bdb15b0da28a26db',
+  // Re-measured 2026-11-29 (backend2, card a9417631): FUNCS array conflict only this round --
+  // upstream's render_seeded_task_config/render_seed_stream added to the union alongside the
+  // fork's prune_seedbaks/seed_copy_try_merge; both pairs confirmed present in update.sh. Decision
+  // unchanged, blob bumped.
+  'src/__tests__/seed-refresh-untouched-only.test.ts': '79f11c13fcbade6c1d1c47d4a287cc2078aea525',
   // NEW 2026-09-09 (card 9812ee33 upstream re-pin):
   'mcp-catalog.json': 'de20a2adfdc4801dab7b6b177a40825ee288868f',
   'src/__tests__/context-guard.test.ts': 'eb72d23420fda9f45deb49af3a0394c238c693d7',
@@ -4047,7 +4155,9 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'web/index.html': '0b5d14a391cc65689c62dffbf61a3ec1d21a7677',
   // Six new pins, card 3602c2ae (backend3, 2026-09-15) -- see the matching ACKNOWLEDGED_CONFLICTS
   // entries above for the reasoning each was read against.
-  'README.md': '27eccf3fd2869e59360e3a7e3230546ecd61b4c3',
+  // Re-measured 2026-11-29 (backend2, card a9417631): same "Funkciók" section decision as above,
+  // upstream moved its generic feature list again -- resolution unchanged, blob bumped.
+  'README.md': '6b3d044f73c4c3beccdb7d19b2f6c30ec8455d4f',
   // Merge of card/bb562959 into origin/develop (2026-11-06), corrected (MikroB 16683): this map
   // pins each file to its UPSTREAM blob (the module's own header: "ACKNOWLEDGED_UPSTREAM_BLOBS
   // pins each rule to an UPSTREAM blob, so a re-measure round bumps the pin whenever UPSTREAM
@@ -4077,7 +4187,10 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   // tesztek 2/2" -- see the matching ACKNOWLEDGED_CONFLICTS entries above for the reasoning.
   'src/__tests__/memory-search-tier-goes-into-the-query.test.ts': 'a72bb28deed866a7c9224f90583fc423990762ea',
   'src/__tests__/model-suggest.test.ts': 'b0014b2840c6239182369492038e1ec6dda2fbb9',
-  'src/__tests__/project-settings-hook-anchor.test.ts': '6699cfff5a6b0d09e57c921a57f21af39d4238e3',
+  // Re-measured 2026-11-29 (backend2, card a9417631): upstream added db-write-gate.mjs
+  // (APPROVALDBGATE1030, #2364) -- adopted this round (wired in the live settings.json), merged
+  // into the fork's PreToolUse list rather than re-refused wholesale. Blob bumped.
+  'src/__tests__/project-settings-hook-anchor.test.ts': 'c10b963c96273e0bb61d15243d9f8a9aaf9e055a',
   'src/__tests__/router-main-agent-wakeup.test.ts': '712ace38d04fddc564e4b8a416549af297be5ca9',
   'src/__tests__/router-no-silent-reinject.test.ts': 'cc8b2834a0462164d0ee3fbcb0df995fe659406a',
   'src/__tests__/token-prune-lag.test.ts': '2291117eb61bbc973d7796b45d0c1c481740e911',
@@ -4151,7 +4264,8 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'src/__tests__/email-gate-matcher-drift.test.ts': '9874aa64605991a42a2416af87e9ac87775c4d3e',
   'src/web/routes/fleet.ts': 'e2a89a8fd215b77c16a9c5c5fe8dd2e1990e24fa',
   'src/__tests__/fixtures/app-js-html-allowlist.json': 'b4083ea9bf35f9b93516a8f334b4df6f17bb20f2',
-  'src/__tests__/bash-egress-parser.test.ts': 'a99286a6fece459f6ade51dffb97cfa5cddfb360',
+  // Re-measured 2026-11-29 (backend2, card a9417631): bumped alongside the .mjs hook's own blob.
+  'src/__tests__/bash-egress-parser.test.ts': '73bfec2ab10467163394143c0a911683f60eacb0',
   'src/__tests__/bash-egress-host-allow.test.ts': 'bc9a00b4f9354d8628919c2a439c047c79b4e599',
   'src/__tests__/hook-fail-closed.test.ts': '71f2eed6b8bf16a9b97fd308819496a7b46cdda4',
   'src/__tests__/egress-allowlist-selfedit.test.ts': '4729d8baf78a6fb10084078338a674769e0e8e5f',
@@ -5468,17 +5582,23 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
       "is added back to this array, the door is open again.",
   },
   'src/web/fleet-transfer.ts': {
-    needle: "isReservedSenderId(String(agent.name ?? ''))",
+    needle: 'RESERVED_AGENT_IDS.includes(String(agent.name ?? \'\'))',
     file: 'src/web/fleet-transfer.ts',
     expect: 'present',
     because:
-      "isReservedSenderId (the 'fourth door', card b46a4b7e) is the fork's own self-escalation " +
-      "closure upstream names differently (RESERVED_AGENT_IDS/VOICECHANNELID1022) -- it refuses an " +
+      "RE-DECIDED (card 1535f7f9, Koteg 28 upstream sync, FLEETRESERVEDNAME1021/VOICECHANNELID1022): " +
+      "the 'fourth door' (card b46a4b7e) now closes on RESERVED_AGENT_IDS.includes() instead of the " +
+      "narrower isReservedSenderId ({'system','system-directive'} only). RESERVED_AGENT_IDS is a " +
+      "strict superset (sanitize.ts's FIXED_RESERVED_AGENT_IDS -- 'system', SYSTEM_DIRECTIVE_SENDER, " +
+      "'heartbeat', 'telegram-coordinator', 'channel-coordinator' -- plus the voice-channel id in " +
+      "effect), and FIXED_RESERVED_AGENT_IDS was fixed (Koteg 24, card 57044a66) to still carry " +
+      "SYSTEM_DIRECTIVE_SENDER, so this widening does not narrow the door back down. It refuses an " +
       'imported/created agent whose name collides with a reserved system sender id. If this call is ' +
-      "dropped from agent creation/import validation, the fourth door reopens. (Residual name-" +
-      "collision hygiene gap for VOICE_CHANNEL_AGENT_ID = 'hanna', traced NOT privilege-escalating " +
-      "by WhiteHat comment 26763, tracked separately by card 13999f11 -- not a reason to touch this " +
-      "call.)",
+      "dropped from agent creation/import validation (or narrowed back to isReservedSenderId without " +
+      "re-confirming FIXED_RESERVED_AGENT_IDS still carries SYSTEM_DIRECTIVE_SENDER), the fourth door " +
+      "reopens. (Residual name-collision hygiene gap for VOICE_CHANNEL_AGENT_ID = 'hanna', traced NOT " +
+      "privilege-escalating by WhiteHat comment 26763, tracked separately by card 13999f11 -- not a " +
+      "reason to touch this call.)",
   },
   'src/web/routes/fleet.ts': {
     needle: "const FLEET_IMPORT_APPROVAL_CATEGORY = 'fleet_import_apply'",
@@ -5611,24 +5731,22 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
       "block every Bash call of the main agent (measured: ImportError, rc=1). If _is_mcp_send " +
       "disappears, someone merged upstream's version over this fork's adaptation.",
   },
-  // Card 7f0efce3 (fullstack/DevO, 2026-10-31): agent-bundle.ts's entry above KEEPS FORK because
-  // this fork's isReservedSenderId (system-directive-id.ts) blocks system/system-directive
-  // impersonation, while upstream's competing check (RESERVED_AGENT_IDS = FIXED_RESERVED_AGENT_IDS
-  // from sanitize.ts) is a wider list this fork does not have. Adoption needs config.ts +
-  // sanitize.ts additions and a review of every name-validation site -- too large for a drift
-  // round. If FIXED_RESERVED_AGENT_IDS appears in sanitize.ts, the adoption was attempted and
-  // this refusal needs re-reading (is isReservedSenderId still the single authority?).
-  // Verified absent before writing (grep -c FIXED_RESERVED_AGENT_IDS src/web/sanitize.ts = 0).
+  // Card 7f0efce3 (fullstack/DevO, 2026-10-31) deferred this adoption; card 1535f7f9 (Koteg 28
+  // upstream sync, FLEETRESERVEDNAME1021/VOICECHANNELID1022) RE-DECIDED and completed it: both
+  // agent-bundle.ts (lines ~409-414, ~622) and fleet-transfer.ts now check
+  // RESERVED_AGENT_IDS.includes(name) instead of the narrower isReservedSenderId, safe because
+  // sanitize.ts's FIXED_RESERVED_AGENT_IDS was fixed (Koteg 24, card 57044a66) to still carry
+  // SYSTEM_DIRECTIVE_SENDER. See the matching 'src/web/fleet-transfer.ts' entry above.
   'src/web/agent-bundle.ts': {
-    needle: 'FIXED_RESERVED_AGENT_IDS',
-    file: 'src/web/sanitize.ts',
-    expect: 'absent',
+    needle: 'RESERVED_AGENT_IDS.includes(name)',
+    file: 'src/web/agent-bundle.ts',
+    expect: 'present',
     because:
-      "upstream's RESERVED_AGENT_IDS = FIXED_RESERVED_AGENT_IDS (sanitize.ts) widens " +
-      "the reserved-name check beyond this fork's isReservedSenderId; adoption was deferred " +
-      "(card 7f0efce3) because it needs config.ts + sanitize.ts additions, not just this file. " +
-      "If FIXED_RESERVED_AGENT_IDS appears in sanitize.ts, the adoption was started and the " +
-      "agent-bundle.ts refusal needs re-reading.",
+      "RESERVED_AGENT_IDS (config.ts, built from sanitize.ts's FIXED_RESERVED_AGENT_IDS plus the " +
+      "voice-channel id in effect) is the fork's reserved-sender-name closure here, replacing the " +
+      "narrower isReservedSenderId ({'system','system-directive'} only) as of card 1535f7f9. If " +
+      "this call is dropped from agent creation/import validation, a created or imported agent can " +
+      "mint a reserved system sender id.",
   },
 }
 

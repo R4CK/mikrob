@@ -354,6 +354,166 @@ describe('verifyCardLanding (real git, no mocks)', () => {
     expect(realVerdict.ok).toBe(true)
   })
 
+  // --- CYBERED GO 37571 (F-1 MEDIUM), card c9404974 -----------------------------------------------
+
+  it('CYBERED F-1 repro: a forged INNER merge commit nested inside a legitimately landed branch cannot land an unrelated card', async () => {
+    // Attacker builds their own real card branch (c1111111), but nests an extra merge commit
+    // INSIDE it before landing -- a "side" branch merged into the card branch, with a commit
+    // message naming an unrelated victim card (eeeeeeee) that never did any real work. Once
+    // c1111111's branch lands normally into develop, that inner merge becomes a real, pushed
+    // ancestor of origin/develop: it is a genuine merge commit, its second parent is a real,
+    // reachable commit, and its own message names eeeeeeee -- every check verifyCardLanding ran
+    // before this fix passes. The fix must reject it anyway: the inner merge was never on
+    // origin/develop's own first-parent line (only the OUTER merge the land script itself made
+    // is), unlike every real land-script landing in the suite above.
+    process.env.MARVEEN_MAIN = workPath
+    const { verifyCardLanding } = await importFresh()
+
+    git(workPath, ['checkout', '-q', '-b', 'card/c1111111'])
+    git(workPath, ['checkout', '-q', '-b', 'side-branch'])
+    const sideTip = commitFile(workPath, 'side.txt', 'side', 'side work, nothing to do with eeeeeeee')
+    git(workPath, ['checkout', '-q', 'card/c1111111'])
+    git(workPath, ['merge', '-q', '--no-ff', 'side-branch', '-m', 'merge: forged inner merge naming eeeeeeee'])
+    const innerMerge = git(workPath, ['rev-parse', 'HEAD'])
+    git(workPath, ['checkout', '-q', 'develop'])
+    git(workPath, ['merge', '-q', '--no-ff', 'card/c1111111', '-m', 'merge: card/c1111111'])
+    git(workPath, ['push', '-q', 'origin', 'develop'])
+
+    // Sanity: the inner merge really is a pushed ancestor of origin/develop, a real merge commit,
+    // with a real second parent, naming the victim card -- i.e. every pre-fix check would pass.
+    git(workPath, ['fetch', '-q', 'origin', 'develop'])
+    expect(() => git(workPath, ['merge-base', '--is-ancestor', innerMerge, 'origin/develop'])).not.toThrow()
+    expect(git(workPath, ['rev-parse', `${innerMerge}^2`]).toLowerCase()).toBe(sideTip.toLowerCase())
+    expect(git(workPath, ['log', '-1', '--format=%B', innerMerge]).toLowerCase()).toContain('eeeeeeee')
+
+    const verdict = await verifyCardLanding('marveen', 'eeeeeeee', sideTip, innerMerge)
+    expect(verdict.ok).toBe(false)
+    if (!verdict.ok) expect(verdict.reason).toMatch(/first-parent/)
+  })
+
+  // --- CYBERSEC NO-GO 40015 / CYBERED NO-GO 40020 (F-1/B-1 MEDIUM, card c9404974) -----------------
+
+  it('B-1 repro: a tag AND a branch named "origin/<branch>", with origin/HEAD deleted, cannot make a forged merge verify', async () => {
+    // The exact H0/H1/H1b probe both gates ran: delete origin/HEAD (defaultBranch() falls back
+    // to the configured name "develop"), then build a merge commit F that was NEVER pushed --
+    // first parent = the real origin/develop tip, second parent = a commit that never reached
+    // origin, message naming a victim card -- and give F's sha a TAG and a local BRANCH both
+    // named literally "origin/develop". Before the fix, isOnFirstParentLine() asked git to
+    // resolve the bare string "origin/develop", and git's own short-name resolution order
+    // (refs/, refs/tags/, refs/heads/, THEN refs/remotes/) hands back the tag/branch, not the
+    // real remote-tracking ref -- so F reads as being ON the real mainline.
+    process.env.MARVEEN_MAIN = workPath
+    const { verifyCardLanding } = await importFresh()
+
+    const realTip = git(workPath, ['rev-parse', 'develop'])
+    // A commit that is real and resolvable, but was never pushed to origin.
+    git(workPath, ['checkout', '-q', '-b', 'never-pushed'])
+    const neverPushed = commitFile(workPath, 'np.txt', 'x', 'never reaches origin')
+    git(workPath, ['checkout', '-q', 'develop'])
+
+    // Build the forged merge F directly (commit-tree, no checkout needed): first parent the
+    // real tip, second parent the never-pushed commit, message naming the victim.
+    const treeSha = git(workPath, ['rev-parse', `${realTip}^{tree}`])
+    const forged = git(workPath, [
+      'commit-tree', treeSha, '-p', realTip, '-p', neverPushed,
+      '-m', 'x eeeeeeee never landed',
+    ])
+
+    // F is genuinely not reachable from origin yet.
+    git(workPath, ['fetch', '-q', 'origin', 'develop'])
+    expect(() => git(workPath, ['merge-base', '--is-ancestor', forged, 'origin/develop'])).toThrow()
+
+    // H1/H1b: delete origin/HEAD, then create BOTH a tag and a local branch named
+    // "origin/develop" pointing at the forgery.
+    git(workPath, ['remote', 'set-head', 'origin', '-d'])
+    git(workPath, ['tag', 'origin/develop', forged])
+    git(workPath, ['branch', 'origin/develop', forged])
+
+    const verdict = await verifyCardLanding('marveen', 'eeeeeeee', neverPushed, forged)
+    expect(verdict.ok).toBe(false)
+
+    git(workPath, ['branch', '-D', 'origin/develop'])
+    git(workPath, ['tag', '-d', 'origin/develop'])
+    git(workPath, ['remote', 'set-head', 'origin', 'develop'])
+  })
+
+  it('B-1/H2 repro: a tag named "origin/<branch>" with origin/HEAD intact must not wedge a LEGITIMATE landing', async () => {
+    // Cybered's H2: `symbolic-ref --short refs/remotes/origin/HEAD` returns the SHORTEST
+    // unambiguous name -- once a tag also exists called "origin/develop", "origin/develop" is no
+    // longer unique, so git lengthens the short form (e.g. "remotes/origin/develop") to stay
+    // unambiguous. The old `.replace(/^origin\//, '')` then does not match, "branch" becomes the
+    // garbage ref name itself, and `git fetch origin remotes/origin/develop` fails for every
+    // landing, forging or not -- a board-wide denial of service from one local tag.
+    process.env.MARVEEN_MAIN = workPath
+    git(workPath, ['tag', 'origin/develop', 'develop'])
+    const { verifyCardLanding } = await importFresh()
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const verdict = await verifyCardLanding('marveen', 'c1111111', workSha, mergeSha)
+    expect(verdict.ok).toBe(true)
+    git(workPath, ['tag', '-d', 'origin/develop'])
+  })
+
+  it('F-4/Cybered LOW-1 pin: defaultBranch() must read the REAL origin/HEAD target, not just happen to agree with the fallback name', async () => {
+    // Cybered 40056 LOW-1 (card 5b180589 follow-up): the H2 test above cannot tell a correct
+    // defaultBranch() apart from a reverted `symbolic-ref --short` mutant, because in every case
+    // above the real default branch IS "develop" -- the same string as repoConfig's own
+    // fallbackBranch. A `--short` mutant that fails to parse the (shortened) output falls back to
+    // "develop" and happens to land on the right answer anyway by sheer coincidence, every time.
+    // This probe repoints origin/HEAD (via `git remote set-head`, a plain local tracking-ref
+    // change, no server-side rename) at a DIFFERENT real branch ("release"), while "develop" is
+    // left in place as a real but STALE branch that does not contain the landing. The fallback
+    // name is now actively WRONG: only a defaultBranch() that genuinely parses the full,
+    // unabbreviated symbolic-ref target resolves to "release" and verifies; a `--short`
+    // regression falls back to "develop" and the ancestry check fails against the stale branch.
+    process.env.MARVEEN_MAIN = workPath
+    git(workPath, ['checkout', '-q', '-b', 'release', 'develop'])
+    git(workPath, ['push', '-q', 'origin', 'release'])
+    git(workPath, ['remote', 'set-head', 'origin', 'release'])
+    git(workPath, ['checkout', '-q', 'release'])
+
+    git(workPath, ['checkout', '-q', '-b', 'card/d2222222'])
+    const workSha = commitFile(workPath, 'rel.txt', 'release content', 'fix(d2222222): do the thing')
+    git(workPath, ['checkout', '-q', 'release'])
+    git(workPath, ['merge', '-q', '--no-ff', 'card/d2222222', '-m', 'merge: card/d2222222'])
+    const mergeSha = git(workPath, ['rev-parse', 'HEAD'])
+    git(workPath, ['push', '-q', 'origin', 'release'])
+
+    const { verifyCardLanding } = await importFresh()
+    const verdict = await verifyCardLanding('marveen', 'd2222222', workSha, mergeSha)
+    expect(verdict.ok).toBe(true)
+  })
+
+  // --- CYBERSEC NO-GO 40015 (F-3) / CYBERED NO-GO 40020 (LOW-1): rev-list output cap ------------
+
+  it('F-3 repro: a first-parent chain long enough to exceed the default 1 MiB execFile cap still verifies a legit landing', async () => {
+    // Built with `git fast-import`, not one `git commit-tree` call per commit -- 27000 commits
+    // one at a time would make this single test take the better part of a minute; fast-import
+    // does the same real objects in well under two seconds.
+    process.env.MARVEEN_MAIN = workPath
+    const N = 27000
+    const currentTip = git(workPath, ['rev-parse', 'develop'])
+    const lines: string[] = ['blob', 'mark :1', 'data 2', 'x']
+    for (let i = 0; i < N; i++) {
+      lines.push('commit refs/heads/develop')
+      lines.push(`mark :${i + 2}`)
+      lines.push('committer t <t@e.com> 0 +0000')
+      const msg = `pad ${i}`
+      lines.push(`data ${msg.length}`)
+      lines.push(msg)
+      lines.push(i === 0 ? `from ${currentTip}` : `from :${i + 1}`)
+      if (i === 0) lines.push('M 100644 :1 pad.txt')
+    }
+    execFileSync('git', ['-C', workPath, 'fast-import', '--quiet'], { input: lines.join('\n') + '\n' })
+    git(workPath, ['checkout', '-q', 'develop'])
+    git(workPath, ['reset', '-q', '--hard', 'develop'])
+    git(workPath, ['push', '-q', 'origin', 'develop'])
+
+    const { verifyCardLanding } = await importFresh()
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const verdict = await verifyCardLanding('marveen', 'c1111111', workSha, mergeSha)
+    expect(verdict.ok).toBe(true)
+  }, 30_000)
+
   it('CYBERSEC2 F7: an agent-mode merge carrying a "Cards:" trailer is bound by it (marveen-land.sh agent-mode shape)', async () => {
     // Agent-mode branches ("agent/<agent>/work") carry no card id in the branch name itself --
     // the F7 fix has marveen-land.sh write a "Cards: <id> <id>" trailer into the merge message it
@@ -476,5 +636,49 @@ describe('POST /api/card-landings (route-level, real git)', () => {
     expect(await tryHandleCardLandings(ctx)).toBe(true)
     expect(out.status).toBe(422)
     expect(listCardLandings('c1111111')).toHaveLength(0)
+  })
+
+  // --- Card da11fbb3 (F8 prep): card_mode passthrough --------------------------------------------
+
+  it('card da11fbb3: card_mode omitted (existing callers, not yet updated) records card_mode: false', async () => {
+    process.env.MARVEEN_MAIN = workPath
+    const { initDatabase, createKanbanCard, listCardLandings } = await import('../db.js')
+    initDatabase(':memory:')
+    createKanbanCard({ id: 'c1111111', title: 'card one' })
+    const { tryHandleCardLandings } = await import('../web/routes/card-landings.js')
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const { ctx, out } = fakeCtx({ card_id: 'c1111111', work_sha: workSha, merge_sha: mergeSha, repo: 'marveen', landed_by: 'backend3' })
+    expect(await tryHandleCardLandings(ctx)).toBe(true)
+    expect(out.status).toBe(200)
+    const rows = listCardLandings('c1111111')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].card_mode).toBe(false)
+  })
+
+  it('card da11fbb3: card_mode: true (marveen-land.sh --card/--batch landing) is recorded as true', async () => {
+    process.env.MARVEEN_MAIN = workPath
+    const { initDatabase, createKanbanCard, listCardLandings } = await import('../db.js')
+    initDatabase(':memory:')
+    createKanbanCard({ id: 'c1111111', title: 'card one' })
+    const { tryHandleCardLandings } = await import('../web/routes/card-landings.js')
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const { ctx, out } = fakeCtx({ card_id: 'c1111111', work_sha: workSha, merge_sha: mergeSha, repo: 'marveen', landed_by: 'backend3', card_mode: true })
+    expect(await tryHandleCardLandings(ctx)).toBe(true)
+    expect(out.status).toBe(200)
+    const rows = listCardLandings('c1111111')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].card_mode).toBe(true)
+  })
+
+  it('card da11fbb3: a non-boolean card_mode is a 400, not silently coerced', async () => {
+    process.env.MARVEEN_MAIN = workPath
+    const { initDatabase, createKanbanCard } = await import('../db.js')
+    initDatabase(':memory:')
+    createKanbanCard({ id: 'c1111111', title: 'card one' })
+    const { tryHandleCardLandings } = await import('../web/routes/card-landings.js')
+    const { workSha, mergeSha } = buildAndPushLanding('c1111111', 'a.txt')
+    const { ctx, out } = fakeCtx({ card_id: 'c1111111', work_sha: workSha, merge_sha: mergeSha, repo: 'marveen', landed_by: 'backend3', card_mode: 'yes' })
+    expect(await tryHandleCardLandings(ctx)).toBe(true)
+    expect(out.status).toBe(400)
   })
 })

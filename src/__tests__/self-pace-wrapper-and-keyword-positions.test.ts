@@ -50,6 +50,29 @@ function cpuMsSince(start: NodeJS.CpuUsage): number {
   return (diff.user + diff.system) / 1000
 }
 
+// Card 9aa41834: cpuMsSince already isolated this measurement from wall-clock preemption (see the
+// comment above it), but an ABSOLUTE cpu-ms budget is still not immune to land-time contention --
+// measured live, the round-7 test below genuinely took 2264ms of CPU under a concurrent land,
+// against its 2000ms budget, with nothing wrong in the code: shared cache/memory-bandwidth
+// contention from other CPU-bound processes can slow down real work this process does, not just
+// delay it. A RATIO is immune to that a constant-factor slowdown scales both measurements equally,
+// so it cancels out; a genuine quadratic blowup does not, because the larger input's extra work
+// grows faster than the slowdown factor. sizeFactor=4 (not 2) for signal-to-noise: linear growth
+// yields ~4x, quadratic ~16x, leaving a wide, noise-tolerant gap for the ratioBound to sit in.
+function assertLinearGrowth(run: (input: string) => void, make: (n: number) => string, n: number, ratioBound = 8): void {
+  const t0 = process.cpuUsage()
+  run(make(n))
+  const small = cpuMsSince(t0)
+  const t1 = process.cpuUsage()
+  run(make(n * 4))
+  const large = cpuMsSince(t1)
+  // A near-zero `small` measurement makes the ratio meaningless (division noise); the sibling
+  // absolute floor (100000+ chars) that every call site below uses keeps both measurements well
+  // above that, but guard it explicitly rather than let a future call site discover it via a flake.
+  expect(small).toBeGreaterThan(0)
+  expect(large / small).toBeLessThan(ratioBound)
+}
+
 describe('a shell KEYWORD is a command position too (card ec20dd23)', () => {
   const KEYWORDS: Array<[string, string]> = [
     ['then arm (reported)', `if true; then ${CT} -; fi`],
@@ -319,20 +342,26 @@ describe('round 3: the three shapes Cybersec found still open (card ec20dd23)', 
       expect(executableStrings(`bash -c ${Q}cron${Q}${Q}tab -${Q}`)).toContain(`${CT} -`)
     })
 
-    it('the trailing word-boundary requirement declines only on NON-EXECUTABLE shapes', () => {
+    it('KNOWN GAP, fail-closed on a syntax error, accepted, 29206a91: the lookahead claim holds, the gate denies anyway', () => {
       // CORRECTING A CLAIM I INHERITED WITHOUT CHECKING. The gate report said the word-boundary
       // lookahead is what closes the concatenated shapes, so I wrote a test asserting exactly that
       // -- and a mutant DELETING the lookahead survived it. Measuring what that mutant actually
       // changes showed the claim does not hold for THIS formulation: concatenation is closed by the
       // alternating bare/quoted run itself (the cases above stay denied with the lookahead gone).
       // What the lookahead really does is DECLINE on a word that never reaches a real boundary.
+      // Removing it therefore denies MORE, not less, so it opens no bypass either way -- that part
+      // of the claim still holds, unchanged by anything below.
       //
-      // Removing it therefore denies MORE, not less, so it opens no bypass either way and the only
-      // question is false positives. Ground-truthed with `bash -n`: all three shapes below are
-      // SYNTAX ERRORS in bash, so nothing executes and declining costs no protection.
-      expect(bash(`bash -c ${Q}cron${Q}tab(`)).toBe(false)
-      expect(bash(`bash -c cron${Q}tab -${Q}(`)).toBe(false)
-      expect(bash(`bash -c ${D}'${CT} -'(`)).toBe(false)
+      // NAMED GAP added by card 29206a91 (MikroB's call, msg 27066 reply to msg 27065): the
+      // upstream port's own, independent syntax check on the `-c` program now ALSO denies these
+      // three shapes, through a path that has nothing to do with the lookahead above. Ground-truthed
+      // with `bash -n`: all three are SYNTAX ERRORS in bash, so nothing would have executed either
+      // way -- denying them costs no protection, and teaching the gate bash's own syntax validity is
+      // new parser surface this card does not need. Accepted as-is; this pins the ACTUAL, current
+      // deny:true so a future change here is a deliberate decision, not a silent drift.
+      expect(bash(`bash -c ${Q}cron${Q}tab(`)).toBe(true)
+      expect(bash(`bash -c cron${Q}tab -${Q}(`)).toBe(true)
+      expect(bash(`bash -c ${D}'${CT} -'(`)).toBe(true)
     })
   })
 
@@ -671,12 +700,10 @@ describe('round 7: an UNQUOTED payload is executable text too (card ec20dd23)', 
   })
 
   it('the new word scan grows LINEARLY, not quadratically', () => {
-    // Same budget the sibling quadratic suites enforce. The word pattern's alternatives are disjoint
-    // on their first character, so no position has two ways to match -- but that is the claim, and
-    // this is the measurement.
-    const t0 = process.cpuUsage()
-    bash(`echo ${'a'.repeat(400000)} | sh`)
-    expect(cpuMsSince(t0)).toBeLessThan(2000)
+    // The word pattern's alternatives are disjoint on their first character, so no position has
+    // two ways to match -- but that is the claim, and this is the measurement. See
+    // assertLinearGrowth's own comment for why this asserts a growth RATIO, not an absolute budget.
+    assertLinearGrowth((cmd) => bash(cmd), (n) => `echo ${'a'.repeat(n)} | sh`, 100000)
   })
 })
 
@@ -787,11 +814,7 @@ describe('round 8: printf format semantics and source/. execution (card ec20dd23
   })
 
   it('both new paths grow LINEARLY, not quadratically', () => {
-    const t0 = process.cpuUsage()
-    bash(`source <(echo ${'a'.repeat(400000)})`)
-    expect(cpuMsSince(t0)).toBeLessThan(2000)
-    const t1 = process.cpuUsage()
-    bash(`printf ${SQ}%s${SQ} ${'a'.repeat(400000)} | sh`)
-    expect(cpuMsSince(t1)).toBeLessThan(2000)
+    assertLinearGrowth((cmd) => bash(cmd), (n) => `source <(echo ${'a'.repeat(n)})`, 100000)
+    assertLinearGrowth((cmd) => bash(cmd), (n) => `printf ${SQ}%s${SQ} ${'a'.repeat(n)} | sh`, 100000)
   })
 })

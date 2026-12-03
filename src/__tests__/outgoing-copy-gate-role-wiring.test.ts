@@ -24,6 +24,7 @@ import {
   ensureOutgoingCopyGate,
   injectEmailSendGate,
   injectSelfPaceGate,
+  injectDbWriteGate,
   OUTGOING_COPY_GATE_FLAG,
 } from '../web/agent-scaffold.js'
 import { KNOWN_HOOK_SCRIPTS } from '../web/hook-registration-guard.js'
@@ -157,11 +158,15 @@ describe('ensureGovernanceGateCommands acts on the switch in BOTH directions', (
 
   function seed(): void {
     mkdirSync(join(testAgentDir, '.claude'), { recursive: true })
-    // Seeded with the two gates already current, so the ONLY thing the repair pass can have
-    // left to do is this card's -- otherwise a `true` return would prove nothing.
+    // Seeded with the OTHER gates already current, so the ONLY thing the repair pass can have
+    // left to do is this card's -- otherwise a `true` return would prove nothing. Card 29206a91
+    // round 3 added db-write-gate to the same repair sweep (needDbGate), so it must be seeded
+    // current too, or this fixture's "otherwise-current agent" is no longer true and the
+    // switch-OFF case spuriously wires db-write-gate as a side effect unrelated to this test.
     const settings: Record<string, unknown> = {}
     injectEmailSendGate(settings)
     injectSelfPaceGate(settings)
+    injectDbWriteGate(settings)
     writeFileSync(settingsPath, JSON.stringify(settings, null, 2))
   }
   const wiredNow = (): boolean =>

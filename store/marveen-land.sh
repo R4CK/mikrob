@@ -106,6 +106,9 @@
 set -uo pipefail
 
 MAIN="${MARVEEN_MAIN:-/home/neon/marveen}"
+# card 9918f78d: all disposable land/gate worktrees go here, never scattered under /home/neon/.
+# Override with MARVEEN_SCRATCH_DIR env var (tests use a subdir of their own tmpdir).
+MARVEEN_SCRATCH_DIR="${MARVEEN_SCRATCH_DIR:-/home/neon/marveen-scratch-worktrees}"
 say() { echo "  $*"; }
 die() { echo "REFUSED: $2" >&2; exit "$1"; }
 
@@ -1896,7 +1899,8 @@ Megkaptam a landolasi zart $(( ( $(date +%s) - land_lock_started ) / 60 )) perc 
     # call moves to after the push is independently confirmed on origin/$DEFAULT_BRANCH.
   fi
 
-  local wt="/home/neon/marveen-land-${agent}-$$"
+  mkdir -p "$MARVEEN_SCRATCH_DIR"
+  local wt="${MARVEEN_SCRATCH_DIR}/marveen-land-${agent}-$$"
   rm -rf "$wt"
   g worktree add --detach -q "$wt" "origin/$DEFAULT_BRANCH" || die 3 "could not create the landing worktree for $agent"
   # `${wt:-}` and the explicit success, both deliberate (card 65657bad, caught by its own test): the
@@ -2350,7 +2354,7 @@ Cards: $merge_cards"
     # child, so passing $merge_sha here made every normal landing's record_card_landing call 422,
     # silently swallowed by the caller's best-effort curl.
     if [ -n "$LAND_CARD" ]; then
-      record_card_landing "$LAND_CARD" "$work_sha" "$gate_sha" marveen "$agent"
+      record_card_landing "$LAND_CARD" "$work_sha" "$gate_sha" marveen "$agent" "$CARD_BRANCH_MODE"
       if [ -n "$GATE_SHA_TIP_CARRY_FORWARD_DETAIL" ]; then
         # Cybered NO-GO 38261 F-5: posted HERE, after push+fetch+ancestor-check all confirmed the
         # merge is actually on origin/$DEFAULT_BRANCH -- never before, so a refusal anywhere in
@@ -2373,7 +2377,7 @@ No new gate verdict was requested; the designated gates' latest verdicts on $GAT
     else
       local _lc
       for _lc in $(printf '%s\n' "$down_log" | distinct_cards); do
-        record_card_landing "$_lc" "$work_sha" "$gate_sha" marveen "$agent"
+        record_card_landing "$_lc" "$work_sha" "$gate_sha" marveen "$agent" "$CARD_BRANCH_MODE"
       done
     fi
     # Card 0711c19b, reported three times before it got a card. This line used to print ONLY the
@@ -2719,7 +2723,8 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
 
   g fetch -q origin "$DEFAULT_BRANCH" || die 3 "could not fetch origin/$DEFAULT_BRANCH"
   local base_sha; base_sha="$(g rev-parse "origin/$DEFAULT_BRANCH")"
-  local wt="/home/neon/marveen-land-${batch_tag}"
+  local wt="${MARVEEN_SCRATCH_DIR}/marveen-land-${batch_tag}"
+  mkdir -p "$MARVEEN_SCRATCH_DIR"
   rm -rf "$wt"
   g worktree add --detach -q "$wt" "origin/$DEFAULT_BRANCH" || die 3 "could not create the batch landing worktree"
   cleanup() {
@@ -2998,8 +3003,8 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
     if [ -n "$tf" ] && [ -f "$tf" ]; then
       local rpayload; rpayload="$(python3 -c '
 import json,sys
-print(json.dumps({"card_id":sys.argv[1],"work_sha":sys.argv[2],"merge_sha":sys.argv[3],"repo":"marveen","landed_by":sys.argv[4]}))' \
-        "$card" "${surv_work_sha[$card]}" "${surv_gate_sha[$card]}" "${surv_agent[$card]}" 2>/dev/null)"
+print(json.dumps({"card_id":sys.argv[1],"work_sha":sys.argv[2],"merge_sha":sys.argv[3],"repo":"marveen","landed_by":sys.argv[4],"card_mode":sys.argv[5] == "1"}))' \
+        "$card" "${surv_work_sha[$card]}" "${surv_gate_sha[$card]}" "${surv_agent[$card]}" "$CARD_BRANCH_MODE" 2>/dev/null)"
       rec_code="$(printf 'Authorization: Bearer %s\n' "$(cat "$tf")" \
         | curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H @- \
           -X POST "$KANBAN_COMMENT_API/api/card-landings" -H 'Content-Type: application/json' \
@@ -3122,9 +3127,9 @@ if [ "${1:-}" = "--selftest-land-lock-release-inner" ]; then
   # F2 fix (Cybered NO-GO 29382): use the EXACT path -- marveen-land-fixture-b-$$ -- not a glob.
   # A glob matches every concurrent run's fixture worktree: 8-parallel test measured 1/8 false FAILs
   # and rm -rf on the glob deletes another run's live worktree mid-run.
-  if ls -d "/home/neon/marveen-land-fixture-b-$$" >/dev/null 2>&1; then
+  if ls -d "${MARVEEN_SCRATCH_DIR}/marveen-land-fixture-b-$$" >/dev/null 2>&1; then
     echo "  FAIL case B: the disposable landing worktree was not removed"; fail=1
-    rm -rf "/home/neon/marveen-land-fixture-b-$$" 2>/dev/null
+    rm -rf "${MARVEEN_SCRATCH_DIR}/marveen-land-fixture-b-$$" 2>/dev/null
   else
     echo "  ok   case B: the disposable landing worktree was removed (second cleanup() ran)"
   fi
@@ -3761,7 +3766,7 @@ EOF
     ( trap - INT HUP TERM; exec bash "$0" --selftest-land-batch-case-j-run "$MAIN" "$LBTMP/stub-sleep-${_sig}.sh" "j1" "$LBTMP/caseJ${_sig}-count" ) \
       >"$LBTMP/out-j${_sig}.txt" 2>&1 &
     lb_pid=$!
-    worktree_path="/home/neon/marveen-land-batch-${lb_pid}"
+    worktree_path="${MARVEEN_SCRATCH_DIR}/marveen-land-batch-${lb_pid}"
     for _i in $(seq 1 100); do
       [ -s "$_sleep_pid_file" ] && [ -d "$worktree_path" ] && break
       sleep 0.1

@@ -15,6 +15,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CURRENT="$HERE/gpu-driver-install-setup.ps1"
+LAUNCHER="$HERE/gpu-driver-install-launcher.ps1"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
@@ -341,6 +342,7 @@ strip_comments() { sed -E 's/#.*$//' "$1"; }
 CURRENT_NOCOMMENT="$(strip_comments "$CURRENT")"
 OLD_NOCOMMENT="$(strip_comments "$OLD")"
 PRENOGO_NOCOMMENT="$(strip_comments "$PRENOGO")"
+LAUNCHER_NOCOMMENT="$(strip_comments "$LAUNCHER")"
 
 check_stripped() {
   local label="$1" src_nocomment="$2" needle="$3" mode="$4"
@@ -530,6 +532,123 @@ check_stripped "F4 old count-only divergence condition is gone (comment-stripped
   "$CURRENT_NOCOMMENT" 'freshAceCount -ne $recordedState.aceCount' absent
 check "F4 old count-only divergence condition present in pre-fix fixture" \
   "$PRENOGO" 'freshAceCount -ne $recordedState.aceCount' present
+
+# ==================================================================================================
+# Card 3758d895/e19fd078 (standing condition 3 of cybersec's CYBERSEC GO on b08446198, comment
+# 31382): pin each guard PER CALL SITE named in that comment's own 22-mutant run, so each one turns
+# the selftest red. The old needle-presence checks above pass as long as a pattern appears SOMEWHERE
+# >0 times -- most of these 22 survivors are not about a pattern vanishing, they are about the SAME
+# words staying in the file while the guard behind them stops doing anything (a removed exit 1, an
+# inverted operator, a tautological assignment, a wrong source file). Anchored to the actual
+# guard block (grep -A<n> on its own condition/assignment line, same technique as B3/N2/R2b above)
+# or to a verbatim unique line, never to a bare word count. Every one of these 20 was run through
+# this selftest as a real textual mutation (not reasoned about) and confirmed red before being
+# written; see the REVIEW for the before/after counts.
+# ==================================================================================================
+
+echo "== M1: the launcher-hash pre-check's own assignment must run straight into its try{} -- nothing (e.g. a dot-source of the launcher) may be inserted between them =="
+check_stripped "M1 InlineCheck assignment runs directly into its try block, nothing injected between (comment-stripped)" \
+  "$CURRENT_NOCOMMENT" "\$p='\$LauncherPath';try{" present
+
+echo "== M2: the task action must execute powershell.exe, not any other interpreter =="
+check "M2 task action executes powershell.exe" "$CURRENT" "Execute 'powershell.exe'" present
+
+echo "== M3/M4: Get-ScheduledTask / Set-ScheduledTask failures must each fail closed in their OWN catch block =="
+M3_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A1 -F 'Write-Log "FAIL: Get-ScheduledTask')"
+if printf '%s\n' "$M3_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M4 Get-ScheduledTask failure exits in its own block"
+else
+  echo "  FAIL M4 Get-ScheduledTask failure catch block missing its own exit 1"; fail=1
+fi
+M4_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A1 -F 'Write-Log "FAIL: Set-ScheduledTask')"
+if printf '%s\n' "$M4_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M3 Set-ScheduledTask failure exits in its own block"
+else
+  echo "  FAIL M3 Set-ScheduledTask failure catch block missing its own exit 1"; fail=1
+fi
+
+echo "== M5: the task-action read-back must use -notmatch (fail when the hash is MISSING), not -match =="
+check_stripped "M5 read-back launcher-hash check uses -notmatch (comment-stripped)" \
+  "$CURRENT_NOCOMMENT" '$verifyArgument -notmatch [regex]::Escape($launcherHash)' present
+check_stripped "M5 read-back launcher-hash check does not use -match instead (comment-stripped)" \
+  "$CURRENT_NOCOMMENT" '$verifyArgument -match [regex]::Escape($launcherHash)' absent
+
+echo "== M6: the pinned hash must be computed over the COPY inside TargetDir, not the neon-writable source =="
+check "M6 main-script hash computed from the copy in TargetDir" "$CURRENT" "\$mainScript = Join-Path \$TargetDir 'gpu-driver-install.ps1'" present
+check "M6 main-script hash NOT computed from SrcDir (the repo source)" "$CURRENT" "\$mainScript = Join-Path \$SrcDir 'gpu-driver-install.ps1'" absent
+
+echo "== M7/M8: the ACE snapshot must carry FileSystemRights AND AccessControlType, not just SID+inherited =="
+check "M7 ACE snapshot line includes FileSystemRights" "$CURRENT" '$ace.FileSystemRights' present
+check "M8 ACE snapshot line includes AccessControlType" "$CURRENT" '$ace.AccessControlType' present
+
+echo "== M9: Phase 2's fresh ACE snapshot must be RE-MEASURED (Get-AceSnapshot), never assigned from the recorded state itself (a tautology that always matches) =="
+check "M9 fresh ACE snapshot is re-measured via Get-AceSnapshot" "$CURRENT" '$freshAceSnapshot = Get-AceSnapshot $freshAcl' present
+
+echo "== M11: Test-TrustedOwner must compare the REAL read-back SID against admin/system, never return a constant =="
+check "M11 Test-TrustedOwner's own return line compares against both trusted SIDs" \
+  "$CURRENT" 'return ($ownerSid -eq $adminSid.Value) -or ($ownerSid -eq $systemSid.Value)' present
+
+echo "== M12/M13/M14: EVERY reparse-point check site (Phase 1 TargetDir, Phase 2 TargetDir, Phase 2 children) must fail closed in its OWN block =="
+M12_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A2 -F 'if ($existingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)')"
+if printf '%s\n' "$M12_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M12 Phase 1 TargetDir-itself reparse check exits in its own block"
+else
+  echo "  FAIL M12 Phase 1 TargetDir-itself reparse check missing its own exit 1"; fail=1
+fi
+M13_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A2 -F 'if ($targetItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)')"
+if printf '%s\n' "$M13_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M13 Phase 2 TargetDir-itself reparse check exits in its own block"
+else
+  echo "  FAIL M13 Phase 2 TargetDir-itself reparse check missing its own exit 1"; fail=1
+fi
+M14_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A2 -F 'if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)')"
+if printf '%s\n' "$M14_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M14 Phase 2 children-loop reparse check exits in its own block"
+else
+  echo "  FAIL M14 Phase 2 children-loop reparse check missing its own exit 1"; fail=1
+fi
+
+echo "== M15: an unexpected (non-allowlisted) entry name in TargetDir must fail closed in its own block =="
+M15_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A2 -F 'if ($expectedNames -notcontains $item.Name)')"
+if printf '%s\n' "$M15_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M15 unexpected-entry rejection exits in its own block"
+else
+  echo "  FAIL M15 unexpected-entry rejection missing its own exit 1"; fail=1
+fi
+
+echo "== M16/M17: Phase 1's ACL read-back (ACE count, inherited count) must each fail closed in their own block =="
+M16_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A2 -F 'if ($aceCount -ne 2)')"
+if printf '%s\n' "$M16_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M16 ACE-count check exits in its own block"
+else
+  echo "  FAIL M16 ACE-count check missing its own exit 1"; fail=1
+fi
+M17_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A2 -F 'if ($inherited -ne 0)')"
+if printf '%s\n' "$M17_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M17 inherited-ACE check exits in its own block"
+else
+  echo "  FAIL M17 inherited-ACE check missing its own exit 1"; fail=1
+fi
+
+echo "== M18: Phase 1's owner-SID read-back must be a REAL read (GetOwner), never a hardcoded/tautological value =="
+check "M18 owner-SID is read back from the ACL, not assigned a constant" \
+  "$CURRENT" '$ownerSid = $chk.GetOwner([System.Security.Principal.SecurityIdentifier]).Value' present
+
+echo "== M19: the neon-can-write probe's own refusal must fail closed in its own block =="
+M19_BLOCK="$(printf '%s\n' "$CURRENT_NOCOMMENT" | grep -A3 -F "if (\$out -eq 'WROTE')")"
+if printf '%s\n' "$M19_BLOCK" | grep -qF 'exit 1'; then
+  echo "  ok   M19 neon-can-write refusal exits in its own block"
+else
+  echo "  FAIL M19 neon-can-write refusal missing its own exit 1"; fail=1
+fi
+
+echo "== M20/M21: the LAUNCHER itself (gpu-driver-install-launcher.ps1, zero prior coverage in this selftest) must fail closed on a hash mismatch and on any terminating error =="
+check_stripped "M20 launcher compares with -ne (fail on mismatch), not -eq (comment-stripped)" \
+  "$LAUNCHER_NOCOMMENT" 'if ($actualHash -ne $expectedHash) {' present
+check_stripped "M20 launcher inverted -eq form is absent (comment-stripped)" \
+  "$LAUNCHER_NOCOMMENT" 'if ($actualHash -eq $expectedHash) {' absent
+check "M21 launcher sets ErrorActionPreference to Stop (terminating errors fail closed)" \
+  "$LAUNCHER" "\$ErrorActionPreference = 'Stop'" present
 
 if [ "$fail" -eq 0 ]; then
   echo "selftest: PASS"

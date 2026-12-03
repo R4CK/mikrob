@@ -49,9 +49,18 @@ import {
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DEAD_LAND_SELFTEST_ENV as DEAD_SELFTEST_ENV } from './setup/isolate-land-selftest-state.js'
+import { loadQuarantineEntries, runQuarantined, AlwaysFatalSelftestError } from '../selftest-quarantine.js'
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..')
 const STORE = join(REPO_ROOT, 'store')
+
+// Card 1ce518d9: a selftest named here is still run and its failure is still printed below, but
+// does not fail THIS suite -- so a known slow/flaky one cannot block every land behind it the way
+// wsl-cleanup did (card a1c38d36). Loading throws on a malformed file (missing card/owner/expiry,
+// a 4th entry, a bad date range, a non-hex card id, a duplicate selftest name, an added_at/expiry
+// that out-runs the real clock) -- see src/selftest-quarantine.ts -- so a bad entry fails the
+// suite loudly instead of silently either blocking or silently not-blocking.
+const QUARANTINE_ENTRIES = loadQuarantineEntries(join(STORE, 'selftest-quarantine.json'))
 
 // Card 1634bf55 (backend report msg 23386 + MikroB comment 37609; CYBERED NO-GO 37616
 // F-3: a locally-redefined copy here could drift from the global one and nobody would
@@ -131,10 +140,34 @@ function execWithKillRetry(runner: string, args: readonly string[], file: string
     return execFileSync(runner, args, { encoding: 'utf-8', timeout: 180_000, env })
   } catch (e) {
     const err = e as { signal?: string | null; status?: number | null }
-    if (err.signal !== 'SIGKILL') throw e
+    if (err.signal !== 'SIGKILL') throw withCapturedOutput(e, file)
     console.error(`${file}: killed (SIGKILL) on first attempt, likely host-level memory contention -- retrying once`)
-    return execFileSync(runner, args, { encoding: 'utf-8', timeout: 180_000, env })
+    try {
+      return execFileSync(runner, args, { encoding: 'utf-8', timeout: 180_000, env })
+    } catch (e2) {
+      throw withCapturedOutput(e2, file)
+    }
   }
+}
+
+// Card 2f282a31 (fleet-test log persistence investigation): execFileSync's thrown error on a
+// non-zero exit already carries .stdout/.stderr as PROPERTIES of the error object, but Node's
+// default .message only folds in STDERR ("Command failed: <cmd>\n<stderr>") -- every OK_SHAPES
+// style above prints its [ok]/[FAIL] trace to STDOUT, so that trace was silently absent from the
+// thrown error's own message. Nothing downstream of this function ever reads .stdout/.stderr off
+// the error object (vitest's failure report prints .message, and fleet-test.sh's `tee` only ever
+// sees what got printed), so a selftest failing inside a full fleet-test run left only vitest's
+// own one-line summary in the persisted log -- the selftest's actual [FAIL] line was lost, even
+// though it was captured in memory the whole time. Bounded (last 4000 chars each) so one runaway
+// selftest's output cannot blow up a single test failure message.
+function withCapturedOutput(e: unknown, file: string): Error {
+  const err = e as { message?: string; stdout?: string; stderr?: string }
+  const tail = (s: string | undefined) => (s ?? '(none)').slice(-4000)
+  return new Error(
+    `${file} failed: ${err.message ?? String(e)}\n` +
+      `--- stdout (tail) ---\n${tail(err.stdout)}\n` +
+      `--- stderr (tail) ---\n${tail(err.stderr)}`,
+  )
 }
 
 // Card a88ebef5 reopened (MikroB, msg 22525): the dirt-check names WHICH selftest was running
@@ -163,7 +196,9 @@ function runGuardedSelftest(repoRoot: string, runner: string, file: string, args
       .map((line) => line.slice(3).trim())
       .map((path) => `--- diff head for ${path} ---\n${diffHead(repoRoot, path)}`)
       .join('\n')
-    throw new Error(
+    // CYBERSEC NO-GO 39413 F-3: AlwaysFatalSelftestError, not a plain Error -- this guard must
+    // never be swallowed by quarantine (card 1ce518d9), even for an actively-quarantined selftest.
+    throw new AlwaysFatalSelftestError(
       `${file} left the shared tracked tree dirty (card 99a4a2d4): ${dirtied.join(', ')}. ` +
         `A selftest may read the shared tree freely, but must not modify or delete a tracked ` +
         `file in it -- write to a disposable copy/mktemp sandbox instead.\n${diffs}`,
@@ -425,6 +460,18 @@ describe('every store/*.selftest.{sh,py} actually runs (cards 711a7e57, 2003e04b
     }
   })
 
+  it('every quarantine entry names a real, currently-discovered selftest (card 1ce518d9)', () => {
+    // Same shape as the mode-selftest/exclusion existence controls above: a typo'd or stale
+    // `selftest` name in the quarantine file would silently quarantine nothing, while reading as
+    // a live decision that something is shielded.
+    const names = ALL.map((s) => s.name)
+    for (const e of QUARANTINE_ENTRIES) {
+      expect(names, `quarantine entry "${e.selftest}" (card ${e.card}) does not match any discovered selftest`).toContain(
+        e.selftest,
+      )
+    }
+  })
+
   // PORT OWNERSHIP ACROSS SELFTESTS (card 0ebeff55's own consequence, found 2026-09-11).
   //
   // Wiring the never-run selftests into this file made two of them RUN TOGETHER for the first
@@ -479,7 +526,19 @@ describe('every store/*.selftest.{sh,py} actually runs (cards 711a7e57, 2003e04b
       // around the SAME execFileSync this test needs to make anyway -- no separate invocation, so a
       // selftest that leaves tracked files dirty cannot slip through in the gap. It throws on its
       // own if the tree came out dirty; this is the ONLY place that decides pass/fail for that part.
-      const out = runGuardedSelftest(REPO_ROOT, script.runner, script.file, script.args)
+      // Card 1ce518d9, narrowed per CYBERSEC NO-GO 39413 F-3: runQuarantined only ever swallows
+      // the selftest's OWN exec failure (quarantine, active entry only -- an expired one throws
+      // exactly as before, which is what makes it "block again automatically"). The dirty-tree
+      // guard (AlwaysFatalSelftestError above) and the OK_SHAPES check below are never swallowed,
+      // quarantined or not.
+      const out = runQuarantined(
+        script.name,
+        QUARANTINE_ENTRIES,
+        new Date(),
+        () => runGuardedSelftest(REPO_ROOT, script.runner, script.file, script.args),
+        (message) => console.warn(message),
+      )
+      if (out === undefined) return // swallowed: an actively-quarantined selftest's own failure
       const matched = OK_SHAPES.some((re) => re.test(out))
       expect(
         matched,
@@ -614,6 +673,59 @@ describe('the shared-tracked-tree guard is name-independent (card 99a4a2d4)', ()
       writeFileSync(probe, `#!/bin/sh\necho "boom" >&2\nexit 1\n`)
       chmodSync(probe, 0o755)
       expect(() => runGuardedSelftest(repo, 'sh', 'probe.sh', [])).toThrow()
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  // Card 2f282a31: every OK_SHAPES style prints its per-case [ok]/[FAIL] trace to STDOUT, not
+  // stderr -- Node's default execFileSync error message only folds in stderr ("Command failed:
+  // <cmd>\n<stderr>"), so that trace used to vanish from the thrown error entirely, and with it
+  // from vitest's own failure report and anything (like fleet-test.sh's `tee`) that only ever
+  // sees what got printed. The thrown error's message must carry the selftest's own stdout.
+  it('a failing selftest\'s own STDOUT trace survives into the thrown error (card 2f282a31)', () => {
+    const repo = makeFixtureRepo()
+    try {
+      const probe = join(repo, 'store', 'probe.sh')
+      writeFileSync(
+        probe,
+        `#!/bin/sh\necho "  ok   first case"\necho "  FAIL second case: DISTINCTIVE-STDOUT-TRACE"\nexit 1\n`,
+      )
+      chmodSync(probe, 0o755)
+      let caught: unknown
+      try {
+        runGuardedSelftest(repo, 'sh', 'probe.sh', [])
+      } catch (e) {
+        caught = e
+      }
+      expect(caught, 'expected the probe to throw').toBeInstanceOf(Error)
+      expect((caught as Error).message).toContain('DISTINCTIVE-STDOUT-TRACE')
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  // Mutation check (guards-that-pin-behaviour point 7): the fix is withCapturedOutput wrapping
+  // the thrown error -- removing that wrapping (rethrowing the raw execFileSync error, as the
+  // code did before this card) must turn the case above red. Proven by calling execFileSync the
+  // SAME way the pre-fix code did, directly, rather than reasoning about the diff.
+  it('without the fix, the raw execFileSync error would have dropped the stdout trace (mutant)', () => {
+    const repo = makeFixtureRepo()
+    try {
+      const probe = join(repo, 'store', 'probe.sh')
+      writeFileSync(probe, `#!/bin/sh\necho "DISTINCTIVE-STDOUT-TRACE-MUTANT"\nexit 1\n`)
+      chmodSync(probe, 0o755)
+      let rawMessage = ''
+      try {
+        execFileSync('sh', [probe], { encoding: 'utf-8' })
+      } catch (e) {
+        rawMessage = (e as Error).message
+      }
+      expect(
+        rawMessage,
+        'this pins the PRE-FIX behaviour as a control: if the raw error message now also ' +
+          'contains stdout, the fix in withCapturedOutput is redundant and this control is stale',
+      ).not.toContain('DISTINCTIVE-STDOUT-TRACE-MUTANT')
     } finally {
       rmSync(repo, { recursive: true, force: true })
     }

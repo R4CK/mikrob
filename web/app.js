@@ -80,6 +80,30 @@
   }
 })()
 
+// The agent card and the detail header ask about the agent's OWN channel
+// (agent-config.json channelProvider, carried on the /api/agents summary).
+// An unset or unknown value falls back to agentIsConnected() (defined in
+// app-auth-channel.js, slice 21 -- loaded right after this file, already
+// global by the time any render/click handler calls this), i.e. to the
+// dashboard-wide provider. The Channel tab keeps agentIsConnected(): it
+// follows its own provider dropdown, not this per-agent override.
+const AGENT_CHANNEL_FLAG = {
+  telegram: 'hasTelegram',
+  discord: 'hasDiscord',
+  slack: 'hasSlack',
+  teams: 'hasTeams',
+  googlechat: 'hasGooglechat',
+}
+
+function agentOwnChannelConnected(agent) {
+  if (!agent) return false
+  const own = agent.channelProvider
+  if (typeof own === 'string' && Object.prototype.hasOwnProperty.call(AGENT_CHANNEL_FLAG, own)) {
+    return !!agent[AGENT_CHANNEL_FLAG[own]]
+  }
+  return agentIsConnected(agent)
+}
+
 // === Dashboard auth bootstrap -- see web/app-auth-bootstrap.js ===
 // (mainAgentId, activeSubagents, refreshSubagents moved to app-auth-bootstrap.js, slice 43.
 //  Card 62631948/8ca8576: the auth IIFE below still handles ?token= URL handling and the
@@ -325,12 +349,13 @@
 //  loadKanban() is called from switchPage and startKanbanRefresh() in app.js.
 //  app-kanban.js is loaded AFTER this file in index.html.)
 //
-// Upstream batch 8 (94765127), batch 21 (24ba58622) AND koteg 24 (f0cfd842b) all re-introduce
-// the full, un-modularised kanban section inline here (thousands of lines, also carrying the
-// skill-import UI this fork modularised separately) -- not adopted structurally: this fork's
-// app-kanban.js module split (slice 30) stands. Any genuinely NEW upstream kanban-UI behaviour
-// from that block is a separate, frontend-owned review (not attempted line-by-line in this
-// backend merge card) -- flagged to MikroB/Fron Ted rather than guessed at (card 57044a66).
+// Upstream batch 8 (94765127), batch 21 (24ba58622), koteg 24 (f0cfd842b) AND upstream wave 29-31
+// (2b33c4107) all re-introduce the full, un-modularised kanban section inline here (thousands of
+// lines, also carrying the skill-import UI this fork modularised separately) -- not adopted
+// structurally: this fork's app-kanban.js module split (slice 30) stands. Any genuinely NEW
+// upstream kanban-UI behaviour from that block is a separate, frontend-owned review (not attempted
+// line-by-line in this backend merge card) -- flagged to MikroB/Fron Ted rather than guessed at
+// (card 57044a66, card a9417631).
 /* STUB -- content removed */
 
 // ============================================================
@@ -1192,3 +1217,14 @@ document.getElementById('deepseekConfigLink')?.addEventListener('click', (e) => 
 // (Moved to app-archive-timeline.js as part of modularisation, slice 15/N.
 //  app-archive-timeline.js is loaded AFTER this file in index.html.)
 /* STUB -- content removed */
+
+// VIDEOREVIEW1002: reveal the sidebar link to the review page only when the
+// install has a video root configured. Failure-proof like the other optional
+// badges: an older backend (404) or an error just leaves the link hidden.
+fetch('/api/video-review/config')
+  .then((r) => (r.ok ? r.json() : null))
+  .then((cfg) => {
+    const link = document.getElementById('sbVideoReview')
+    if (link && cfg && cfg.enabled) link.hidden = false
+  })
+  .catch(() => {})
