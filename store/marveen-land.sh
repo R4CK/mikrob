@@ -4409,6 +4409,94 @@ print(json.dumps({
     fi
   fi
 
+  # --- case U (card f6a62b70): land_one's own DECISIONS.md auto-union path, end-to-end through
+  # a REAL --card land (not land_batch) -- the shape every real serial --card landing hits (the
+  # same one 595c8f7c/a9417631/55c40908/0c9727f0/5c44d8cf measured live: card f6a62b70's Kész-ha
+  # item 1, "a scripted two-card race (both append) lands without manual re-merge"). land_batch's
+  # own cases above all call land_batch; nothing anywhere exercised land_one's identical wiring
+  # (line ~2055) against a REAL conflicting merge -- the main --selftest block's fixturecard runs
+  # are all --dry-run, which never reach an actual git merge. Reuses THIS block's fixture/env
+  # (dead-port API overrides, throwaway journal) instead of building a second harness for the same
+  # shape land_batch's cases already set up.
+  n=$((n+1))
+  MAIN="$(_lb_mkmain caseU)"
+  printf '# DECISIONS\n\n## 2026-01-01 -- old entry\n\nBase decision.\n' >"$MAIN/DECISIONS.md"
+  git -C "$MAIN" add DECISIONS.md
+  git -C "$MAIN" -c user.email=t@t -c user.name=t commit -q -m "seed DECISIONS.md"
+  git -C "$MAIN" push -q origin develop
+  # s1 and s2 both branch off the SAME develop tip, before either lands -- the real race shape.
+  git -C "$MAIN" checkout -q -b card/u1 develop
+  printf '\n## 2026-02-01 -- s1 entry\n\nFirst card appended.\n' >>"$MAIN/DECISIONS.md"
+  git -C "$MAIN" add DECISIONS.md
+  git -C "$MAIN" -c user.email=t@t -c user.name=t commit -q -m "card s1 decisions"
+  git -C "$MAIN" checkout -q develop
+  git -C "$MAIN" checkout -q -b card/u2 develop
+  printf '\n## 2026-02-02 -- s2 entry\n\nSecond card appended.\n' >>"$MAIN/DECISIONS.md"
+  git -C "$MAIN" add DECISIONS.md
+  git -C "$MAIN" -c user.email=t@t -c user.name=t commit -q -m "card s2 decisions"
+  git -C "$MAIN" checkout -q develop
+  export STUB_COUNTER_FILE="$LBTMP/caseU-count"
+  LAND_CARD="u1" ALLOW_STACKED="" ALLOW_ARCHIVE=0 CARD_ALLOW_UNGATED=0 TEST_CMD="$LBTMP/stub-ok.sh" \
+    land_one "fixture" 0 "card/u1" >"$LBTMP/out-u1.txt" 2>&1
+  u1_rc=$?
+  LAND_CARD="u2" ALLOW_STACKED="" ALLOW_ARCHIVE=0 CARD_ALLOW_UNGATED=0 TEST_CMD="$LBTMP/stub-ok.sh" \
+    land_one "fixture" 0 "card/u2" >"$LBTMP/out-u2.txt" 2>&1
+  u2_rc=$?
+  out_u2="$(cat "$LBTMP/out-u2.txt")"
+  final_decisions="$(git -C "$MAIN" show origin/develop:DECISIONS.md 2>/dev/null)"
+  if [ "$u1_rc" -eq 0 ] && [ "$u2_rc" -eq 0 ] \
+     && printf '%s' "$out_u2" | grep -q "both sides purely appended -- auto-unioned" \
+     && printf '%s' "$final_decisions" | grep -q "s1 entry" \
+     && printf '%s' "$final_decisions" | grep -q "s2 entry" \
+     && git -C "$MAIN" merge-base --is-ancestor "card/u1" "origin/develop" \
+     && git -C "$MAIN" merge-base --is-ancestor "card/u2" "origin/develop"; then
+    echo "  ok   case U (f6a62b70): land_one auto-unions a real two-card DECISIONS.md append race end-to-end, no manual re-merge"
+  else
+    echo "  FAIL case U: u1_rc=$u1_rc u2_rc=$u2_rc; s1 landed=$(git -C "$MAIN" merge-base --is-ancestor "card/u1" "origin/develop" 2>/dev/null && echo yes || echo no), s2 landed=$(git -C "$MAIN" merge-base --is-ancestor "card/u2" "origin/develop" 2>/dev/null && echo yes || echo no); decisions=[$final_decisions]; out-s2:"; echo "$out_u2" | sed 's/^/    /'; fail=1
+  fi
+
+  # --- case V (card f6a62b70): a card that EDITS an existing DECISIONS.md entry (not a pure
+  # append) still REFUSES through land_one end-to-end -- card f6a62b70's Kész-ha item 2 pin.
+  # t1 appends cleanly and lands first (develop moves forward); t2, branched off the SAME original
+  # develop tip, rewrites the pre-existing entry's own body instead of appending. This actually
+  # exercises the EARLIER pre-check (decisions_tail_append_ok on t2's branch alone, line ~1923),
+  # not the two-sided try_append_union merge path case S exercises -- t2's tip is not a tail
+  # append of its own merge-base at all, so land_one refuses before ever attempting the merge.
+  # Both are real "edit still refuses" paths a landing can take; this pins the one case S's
+  # append-only shape does not reach.
+  n=$((n+1))
+  MAIN="$(_lb_mkmain caseV)"
+  printf '# DECISIONS\n\n## 2026-01-01 -- old entry\n\nBase decision.\n' >"$MAIN/DECISIONS.md"
+  git -C "$MAIN" add DECISIONS.md
+  git -C "$MAIN" -c user.email=t@t -c user.name=t commit -q -m "seed DECISIONS.md"
+  git -C "$MAIN" push -q origin develop
+  git -C "$MAIN" checkout -q -b card/v1 develop
+  printf '\n## 2026-02-01 -- t1 entry\n\nAppended cleanly.\n' >>"$MAIN/DECISIONS.md"
+  git -C "$MAIN" add DECISIONS.md
+  git -C "$MAIN" -c user.email=t@t -c user.name=t commit -q -m "card t1 decisions"
+  git -C "$MAIN" checkout -q develop
+  git -C "$MAIN" checkout -q -b card/v2 develop
+  sed -i 's/Base decision\./Base decision, REWRITTEN by t2./' "$MAIN/DECISIONS.md"
+  git -C "$MAIN" add DECISIONS.md
+  git -C "$MAIN" -c user.email=t@t -c user.name=t commit -q -m "card t2 decisions (edit, not append)"
+  git -C "$MAIN" checkout -q develop
+  export STUB_COUNTER_FILE="$LBTMP/caseV-count"
+  LAND_CARD="v1" ALLOW_STACKED="" ALLOW_ARCHIVE=0 CARD_ALLOW_UNGATED=0 TEST_CMD="$LBTMP/stub-ok.sh" \
+    land_one "fixture" 0 "card/v1" >"$LBTMP/out-v1.txt" 2>&1
+  v1_rc=$?
+  LAND_CARD="v2" ALLOW_STACKED="" ALLOW_ARCHIVE=0 CARD_ALLOW_UNGATED=0 TEST_CMD="$LBTMP/stub-ok.sh" \
+    land_one "fixture" 0 "card/v2" >"$LBTMP/out-v2.txt" 2>&1
+  v2_rc=$?
+  out_v2="$(cat "$LBTMP/out-v2.txt")"
+  if [ "$v1_rc" -eq 0 ] && [ "$v2_rc" -eq 4 ] \
+     && printf '%s' "$out_v2" | grep -qi "not a pure tail append" \
+     && git -C "$MAIN" merge-base --is-ancestor "card/v1" "origin/develop" \
+     && ! git -C "$MAIN" merge-base --is-ancestor "card/v2" "origin/develop"; then
+    echo "  ok   case V (f6a62b70): an edit (not append) to an existing DECISIONS.md entry still REFUSES through land_one, no silent bad merge"
+  else
+    echo "  FAIL case V: v1_rc=$v1_rc v2_rc=$v2_rc; t1 landed=$(git -C "$MAIN" merge-base --is-ancestor "card/v1" "origin/develop" 2>/dev/null && echo yes || echo no), t2 landed=$(git -C "$MAIN" merge-base --is-ancestor "card/v2" "origin/develop" 2>/dev/null && echo yes || echo no); out-t2:"; echo "$out_v2" | sed 's/^/    /'; fail=1
+  fi
+
   # Re-assert the LBTMP cleanup trap (MikroB 18453/18480, 2026-11-14 follow-up): land_one/
   # land_batch install their OWN 'trap ... EXIT' (lines ~1874/1940) and clear it with a bare
   # 'trap - TERM HUP INT EXIT' on return (lines ~2184 onward) -- traps are process-global, not
