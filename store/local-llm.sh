@@ -620,11 +620,26 @@ fi
 SETTINGS_API="${LOCAL_LLM_SETTINGS_API:-http://127.0.0.1:${WEB_PORT:-3420}/api/settings}"
 OWNER_PII_GATE="${LOCAL_LLM_OWNER_PII_GATE:-$HERE/owner-pii-gate.py}"
 
-# Fail-closed: no readable dashboard token, an unreachable dashboard, or a response that does not
-# parse as "the FREELLM_FIRST_SUMMARIES_ENABLED entry's value is exactly '1'" all mean OFF. Same
-# header-file-not-argv pattern as the existing QUEUE_HDR_FILE block above (the token must never be
-# visible via /proc/<pid>/cmdline).
+# CYBERSEC NO-GO 41558 F-3: LOCAL_LLM_SETTINGS_API let a caller point the settings lookup (and
+# the dashboard Bearer token sent with it) at an arbitrary URL. Only a loopback host may receive
+# the token; anything else fails closed (same as every other check in this function) and the
+# token file is never even opened for a non-loopback target.
+freellm_first_settings_api_is_loopback() {
+  SETTINGS_API="$SETTINGS_API" python3 -I -c '
+import os, sys
+from urllib.parse import urlparse
+u = urlparse(os.environ["SETTINGS_API"])
+host = (u.hostname or "").lower()
+sys.exit(0 if host in ("127.0.0.1", "localhost", "::1") else 1)
+' 2>/dev/null
+}
+
+# Fail-closed: no readable dashboard token, a non-loopback settings URL, an unreachable dashboard,
+# or a response that does not parse as "the FREELLM_FIRST_SUMMARIES_ENABLED entry's value is
+# exactly '1'" all mean OFF. Same header-file-not-argv pattern as the existing QUEUE_HDR_FILE block
+# above (the token must never be visible via /proc/<pid>/cmdline).
 freellm_first_summaries_enabled() {
+  freellm_first_settings_api_is_loopback || return 1
   [[ -r "$DASH_TOKEN_FILE" ]] || return 1
   local hdr
   hdr="$(mktemp)" && chmod 600 "$hdr" || return 1
@@ -652,9 +667,16 @@ sys.exit(1)
 # would -- only a genuinely UNSET var gets the default.
 FREELLM_FIRST_TASKS="${LOCAL_LLM_FREELLM_FIRST_TASKS-board-reconcile log-summary}"
 FREELLM_CALL_SCRIPT="${LOCAL_LLM_FREELLM_CALL:-$HERE/freellm-call.sh}"
+# CYBERSEC NO-GO 41558 F-1: LOCAL_LLM_FREELLM_FIRST_TASKS fully REPLACES the allowlist above, so
+# an operator (or anyone who can set the agent's env) could re-add morning-brief/daily-log through
+# it -- MikroB's decision 41559 requires the exclusion to hold with NO env var or config able to
+# lift it. This deny check is hardcoded, reads no env var, and runs before the (overridable) allow
+# check, so no value of FREELLM_FIRST_TASKS can route either task through freellm.
+FREELLM_FIRST_HARD_DENY="morning-brief daily-log"
 freellm_first_eligible() {
   local t="$1" x
   [[ -z "$t" ]] && return 1
+  for x in $FREELLM_FIRST_HARD_DENY; do [[ "$x" == "$t" ]] && return 1; done
   for x in $FREELLM_FIRST_TASKS; do [[ "$x" == "$t" ]] && return 0; done
   return 1
 }

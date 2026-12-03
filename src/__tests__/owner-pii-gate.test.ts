@@ -74,6 +74,58 @@ describe('owner-pii-gate.py (real script, not a stub)', () => {
     })
   })
 
+  describe('DENY: the 10 realistic variants CYBERSEC NO-GO 41558 F-2 measured as NOT refused', () => {
+    it('English dentist appointment + street address', () => {
+      const { ok } = runGate('Dentist appointment tomorrow at 221B Baker Street for a cleaning.')
+      expect(ok).toBe(false)
+    })
+
+    it('English divorce lawyer / custody text', () => {
+      const { ok } = runGate('Meeting with my divorce lawyer about the custody arrangement next week.')
+      expect(ok).toBe(false)
+    })
+
+    it('English oncology visit', () => {
+      const { ok } = runGate('Follow-up oncology visit scheduled for Thursday afternoon.')
+      expect(ok).toBe(false)
+    })
+
+    it('English wife and son, family-only context', () => {
+      const { ok } = runGate('My wife and son are visiting grandma this weekend.')
+      expect(ok).toBe(false)
+    })
+
+    it('English home street address', () => {
+      const { ok } = runGate('Please send the package to 42 Elm Avenue, apartment 3.')
+      expect(ok).toBe(false)
+    })
+
+    it('an unlabelled telegram id (word "telegram" near a bare digit run, no "id" suffix)', () => {
+      const { ok } = runGate('Forward this to telegram 7929620734 right away.')
+      expect(ok).toBe(false)
+    })
+
+    it('a from_id JSON field', () => {
+      const { ok } = runGate('log entry: payload had field from_id=7929620734 in the record.')
+      expect(ok).toBe(false)
+    })
+
+    it('names only, no address/health/legal/family term, in a calendar context', () => {
+      const { ok } = runGate('Lunch with Kovacs Anna and Nagy Peter at noon tomorrow.')
+      expect(ok).toBe(false)
+    })
+
+    it('Hungarian inflected health terms outside the original word list', () => {
+      const { ok } = runGate('Holnap reggel injekciot kell kapnia, delutan pedig szakorvosi kontroll van.')
+      expect(ok).toBe(false)
+    })
+
+    it('a Hungarian place name with no street-type word, in a travel context', () => {
+      const { ok } = runGate('Jovo heten Siofokra utazik a hetvegere, a szallast mar lefoglalta.')
+      expect(ok).toBe(false)
+    })
+  })
+
   describe('ALLOW: the fleet-technical text the route exists to carry', () => {
     it('J-shape: kanban board/card/verdict text only', () => {
       const { ok } = runGate(

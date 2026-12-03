@@ -81,13 +81,19 @@ class H(BaseHTTPRequestHandler):
         else:
             self.send_response(404); self.end_headers()
     def log_message(self, *a): pass
-HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
+HTTPServer((sys.argv[3] if len(sys.argv) > 3 else '127.0.0.1', int(sys.argv[1])), H).serve_forever()
 PYEOF
 start_settings_stub() { # $1 = mode -> prints "host port pid"
   local port=$((26000 + RANDOM % 5000))
   python3 "$SETTINGS_STUB_PY" "$port" "$1" & local pid=$!
   for _ in $(seq 1 30); do curl -fsS -m1 "http://127.0.0.1:$port/api/settings" >/dev/null 2>&1 && break; sleep 0.1; done
   echo "http://127.0.0.1:$port/api/settings $pid"
+}
+start_settings_stub_on() { # $1 = mode, $2 = bind host -> prints "url pid"
+  local port=$((26000 + RANDOM % 5000))
+  python3 "$SETTINGS_STUB_PY" "$port" "$1" "$2" & local pid=$!
+  for _ in $(seq 1 30); do curl -fsS -m1 "http://$2:$port/api/settings" >/dev/null 2>&1 && break; sleep 0.1; done
+  echo "http://$2:$port/api/settings $pid"
 }
 
 # PID FILE, not a bash array: every settings-stub is started inside run_llm(), which several
@@ -248,6 +254,57 @@ if [[ ! -f "$MARK10" && "$RC10" -eq 3 ]] && printf '%s' "$ERR10" | grep -q "owne
   ok "missing owner-pii-gate.py fails CLOSED (skips freellm), names the problem"
 else
   bad "missing owner-pii-gate must fail closed" "rc=$RC10 marker=$([[ -f "$MARK10" ]] && echo yes || echo no) err=$ERR10"
+fi
+
+# --- 11. CYBERSEC NO-GO 41558 F-1: env var CANNOT re-add morning-brief/daily-log ------------------
+for task in morning-brief daily-log; do
+  MARK="$TMPDIR/called-11-$task"; STUB="$(gen_freellm_stub 0 "$MARK")"
+  settings_url11=""; settings_pid11=""
+  read -r settings_url11 settings_pid11 < <(start_settings_stub 1)
+  echo "$settings_pid11" >> "$PIDFILE"
+  ERR="$(OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \
+    LOCAL_LLM_FREELLM_CALL="$STUB" LOCAL_LLM_SETTINGS_API="$settings_url11" \
+    LOCAL_LLM_DASH_TOKEN_FILE="$DASH_TOKEN" \
+    LOCAL_LLM_FREELLM_FIRST_TASKS="board-reconcile log-summary $task" \
+    bash "$SCRIPT" --model "$FAKE_MODEL" --task "$task" "email: teszt" 2>&1)"
+  RC=$?
+  if [[ ! -f "$MARK" && "$RC" -eq 3 ]]; then
+    ok "$task: LOCAL_LLM_FREELLM_FIRST_TASKS explicitly re-adding it still REFUSED (hardcoded deny)"
+  else
+    bad "$task must stay excluded even when the env allowlist re-adds it" "rc=$RC marker=$([[ -f "$MARK" ]] && echo yes || echo no) err=$ERR"
+  fi
+done
+
+# --- 12. CYBERSEC NO-GO 41558 F-3: a non-loopback LOCAL_LLM_SETTINGS_API fails CLOSED, no token sent
+# Uses an UNREACHABLE host (example.invalid) so a weak test could pass for the wrong reason (DNS
+# failure, not the loopback check) -- the REAL proof is case 12b below, a host that IS reachable
+# but is not in the exact allowed set, so only the loopback check -- not connectivity -- blocks it.
+MARK12="$TMPDIR/called-12"; STUB12="$(gen_freellm_stub 0 "$MARK12")"
+ERR12="$(OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \
+  LOCAL_LLM_FREELLM_CALL="$STUB12" LOCAL_LLM_SETTINGS_API="http://example.invalid:9999/api/settings" \
+  LOCAL_LLM_DASH_TOKEN_FILE="$DASH_TOKEN" \
+  bash "$SCRIPT" --model "$FAKE_MODEL" --task board-reconcile "$CLEAN_KANBAN_TEXT" 2>&1)"
+RC12=$?
+if [[ ! -f "$MARK12" && "$RC12" -eq 3 ]]; then
+  ok "non-loopback LOCAL_LLM_SETTINGS_API fails CLOSED (treated as OFF), freellm never attempted"
+else
+  bad "non-loopback settings API must fail closed" "rc=$RC12 marker=$([[ -f "$MARK12" ]] && echo yes || echo no) err=$ERR12"
+fi
+
+# --- 12b. a REACHABLE loopback-range address that is not exactly 127.0.0.1/localhost/::1 is still
+# refused -- proves the block is the hostname check, not a DNS/connect failure (mutation-proof).
+MARK12B="$TMPDIR/called-12b"; STUB12B="$(gen_freellm_stub 0 "$MARK12B")"
+read -r settings_url12b settings_pid12b < <(start_settings_stub_on 1 127.0.0.2)
+echo "$settings_pid12b" >> "$PIDFILE"
+ERR12B="$(OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \
+  LOCAL_LLM_FREELLM_CALL="$STUB12B" LOCAL_LLM_SETTINGS_API="$settings_url12b" \
+  LOCAL_LLM_DASH_TOKEN_FILE="$DASH_TOKEN" \
+  bash "$SCRIPT" --model "$FAKE_MODEL" --task board-reconcile "$CLEAN_KANBAN_TEXT" 2>&1)"
+RC12B=$?
+if [[ ! -f "$MARK12B" && "$RC12B" -eq 3 ]]; then
+  ok "a reachable but non-allowlisted loopback host (127.0.0.2) is still refused by the hostname check"
+else
+  bad "127.0.0.2 must be refused even though it is reachable" "rc=$RC12B marker=$([[ -f "$MARK12B" ]] && echo yes || echo no) err=$ERR12B"
 fi
 
 echo
