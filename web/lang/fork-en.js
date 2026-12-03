@@ -534,7 +534,7 @@ Object.assign(window._i18n.en, {
   'settings.desc.KG_CAPTURE_ENABLED': 'On (default, Peti\'s decision 2026-11-07, Telegram 13239): closing a card to done (MT-05) queues it for knowledge-graph capture, and the local LLM drafts a solution node from it. Off: card closure behaves byte-identical to having no capture at all -- the queue write never happens.',
   'settings.desc.KG_MAX_SOLUTIONS_PER_CARD': 'A single card\'s capture can create at most this many solution nodes (MODULTERV section 4 limit).',
   'settings.desc.KG_ENABLED': 'Platform-level master switch (MODULTERV section 6). On (default, Peti\'s decision 2026-11-07, Telegram 13239). Off: GET /api/kg/search and /api/kg/for-card return 404, store/kg-search.sh reports it and exits -- no knowledge-graph queries at all.',
-  'settings.desc.KG_INJECT_ENABLED': 'MT-07 (card 1a350f22): on (default, Peti\'s decision 2026-11-07, Telegram 13239), store/kg-for-card-block.sh fetches the /api/kg/for-card bundle and prints the framed block. Off: the script exits BEFORE the call -- no network call, self-advance-pickup.sh output is byte-identical to the state with no KG at all (EK-MT-7).',
+  'settings.desc.KG_INJECT_ENABLED': 'MT-07 (card 1a350f22): off (default, Peti\'s decision 2026-12-01, Telegram 15014, card 0c9727f0 -- retired: 0 used events, 84% empty searches). Off: store/kg-for-card-block.sh exits BEFORE the call -- no network call, self-advance-pickup.sh output is byte-identical to the state with no KG at all (EK-MT-7). The KG database is kept, not deleted; this can be turned back on.',
   'settings.desc.KG_TOPK': 'MT-03/04 (card 34c2d2a2): the default result count (`k`) for /api/kg/search and /api/kg/for-card when the caller does not specify one (MODULTERV section 6).',
   'settings.desc.KG_MIN_SCORE': 'MT-03/04 (card 34c2d2a2): the hybrid search\'s minimum rank score (0..1) -- below this a hit does not make the results array. There is no dedicated float type in the settings registry, so this is stored as a string, validated against a 0..1 decimal format.',
   'settings.desc.KG_EXPAND_HOPS': 'MT-03 (card 34c2d2a2): how many hops the graph expansion walks around the initial hits\' kg_edges neighbors (MODULTERV section 6).',
@@ -1002,4 +1002,13 @@ Object.assign(window._i18n.en, {
   'llmLedger.budget.input_label': 'Daily budget for {agent}',
   'llmLedger.budget.source.platform': '(platform default)',
   'llmLedger.budget.source.override': '(override)',
+
+  // Fork's terser confirm-dialog wording, not upstream's more verbose re-write (card ee132dfc
+  // zero-drift pin; upstream re-wrote the base en.js value non-conflictingly this round; restored
+  // here).
+  'tasks.confirm.task_delete': 'Delete this task?',
+  'skills.confirm.delete': 'Delete skill: {name}?',
+  'skills.pending.confirm_approve': 'Install the {name} skill? Where it goes: {where}.',
+  'skills.pending.confirm_reject': 'Reject the {name} skill? Its files are deleted.',
+  'connectors.confirm.remove': 'Remove: {name}?',
 })

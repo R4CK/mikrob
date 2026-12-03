@@ -1641,6 +1641,25 @@ gate_sha_tip_check() {
 
   local _gsha_verdict; _gsha_verdict="$(card_review_gate_sha "$card")"
   local _gsha_kind="${_gsha_verdict%%|*}" _gsha_detail="${_gsha_verdict#*|}"
+  # Card e4f493c2 round 3 (CYBERSEC NO-GO 40763 F-3 / CYBERSEC NO-GO 40774 F-1): NONE (no REVIEW/
+  # Gate-SHA line at all -- nothing claimed) still skips this check unchanged, but UNREADABLE (the
+  # latest REVIEW's own Gate-SHA line IS present and botched -- a claim was made, it just cannot be
+  # read) must not get the same silent skip. Before this, both kinds printed NONE from the parser
+  # and this single `[ = OK ] || return 0` line let either one through with no comparison at all --
+  # the exact fail-open MikroB's binding Fix-Direction (comment 40745) asked to close. Same
+  # --allow-ungated escape every other refusal in this function already uses.
+  if [ "$_gsha_kind" = "UNREADABLE" ]; then
+    if [ "$allow_ungated" = "1" ]; then
+      say "$agent: Gate-SHA mismatch (card e4f493c2): card $card's latest REVIEW Gate-SHA line could not be read ($_gsha_detail) -- TOLERATED by --allow-ungated"
+      GATE_SHA_TIP_TOLERATED_REASON="latest REVIEW's Gate-SHA line unreadable (card e4f493c2): $_gsha_detail"
+      return 0
+    fi
+    echo "$agent: REFUSED -- card $card's latest REVIEW has a Gate-SHA line, but it could not" >&2
+    echo "$agent: be read ($_gsha_detail). Fails CLOSED (card e4f493c2): an unreadable claim" >&2
+    echo "$agent: cannot be told apart from a stale one. Post a REVIEW naming an unambiguous" >&2
+    echo "$agent: sha, or override with --allow-ungated if this is deliberate." >&2
+    return 4
+  fi
   [ "$_gsha_kind" = "OK" ] || return 0
 
   # rule 4b's multi-commit Gate-SHA line names several commits the card's own work rides on
@@ -2354,7 +2373,7 @@ Cards: $merge_cards"
     # child, so passing $merge_sha here made every normal landing's record_card_landing call 422,
     # silently swallowed by the caller's best-effort curl.
     if [ -n "$LAND_CARD" ]; then
-      record_card_landing "$LAND_CARD" "$work_sha" "$gate_sha" marveen "$agent"
+      record_card_landing "$LAND_CARD" "$work_sha" "$gate_sha" marveen "$agent" "$CARD_BRANCH_MODE"
       if [ -n "$GATE_SHA_TIP_CARRY_FORWARD_DETAIL" ]; then
         # Cybered NO-GO 38261 F-5: posted HERE, after push+fetch+ancestor-check all confirmed the
         # merge is actually on origin/$DEFAULT_BRANCH -- never before, so a refusal anywhere in
@@ -2377,7 +2396,7 @@ No new gate verdict was requested; the designated gates' latest verdicts on $GAT
     else
       local _lc
       for _lc in $(printf '%s\n' "$down_log" | distinct_cards); do
-        record_card_landing "$_lc" "$work_sha" "$gate_sha" marveen "$agent"
+        record_card_landing "$_lc" "$work_sha" "$gate_sha" marveen "$agent" "$CARD_BRANCH_MODE"
       done
     fi
     # Card 0711c19b, reported three times before it got a card. This line used to print ONLY the
@@ -3003,8 +3022,8 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
     if [ -n "$tf" ] && [ -f "$tf" ]; then
       local rpayload; rpayload="$(python3 -c '
 import json,sys
-print(json.dumps({"card_id":sys.argv[1],"work_sha":sys.argv[2],"merge_sha":sys.argv[3],"repo":"marveen","landed_by":sys.argv[4]}))' \
-        "$card" "${surv_work_sha[$card]}" "${surv_gate_sha[$card]}" "${surv_agent[$card]}" 2>/dev/null)"
+print(json.dumps({"card_id":sys.argv[1],"work_sha":sys.argv[2],"merge_sha":sys.argv[3],"repo":"marveen","landed_by":sys.argv[4],"card_mode":sys.argv[5] == "1"}))' \
+        "$card" "${surv_work_sha[$card]}" "${surv_gate_sha[$card]}" "${surv_agent[$card]}" "$CARD_BRANCH_MODE" 2>/dev/null)"
       rec_code="$(printf 'Authorization: Bearer %s\n' "$(cat "$tf")" \
         | curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H @- \
           -X POST "$KANBAN_COMMENT_API/api/card-landings" -H 'Content-Type: application/json' \

@@ -37,7 +37,7 @@
 import { getKanbanCard, getKanbanComments, listCardLandings, addKanbanComment } from '../db.js'
 import { isForceActor } from '../kanban-force-actors.js'
 import { PROJECT_REPOS, NO_REPO_PROJECTS, GENERATED_COMMENT_AUTHORS } from './kanban-landed-guard.js'
-import { GATE_AGENT_NAMES } from './kanban-gate-completeness-guard.js'
+import { GATE_AGENT_NAMES, anchoredGateVerdict } from './kanban-gate-completeness-guard.js'
 import { logger } from '../logger.js'
 
 interface Comment {
@@ -62,19 +62,66 @@ const LANDING_NA_RX = /landing\s*:\s*n\s*\/?\s*a\b/i
  *  local-llm comment) must never be able to override an earlier, real builder REVIEW the gates
  *  already verdicted on. Same exclusion kanban-gate-completeness-guard.ts's own `latestReviewAt`/
  *  `latestReviewGateSha` already apply for the identical reason ("only a non-gate author can open
- *  a new round"), reused here rather than re-derived. */
+ *  a new round"), reused here rather than re-derived.
+ *
+ *  Card 2f9eb805 (7 measured false warns classifying F8/4465c76c's 7-day warn log): a non-gate
+ *  hand-off whose own comment does not start with the literal word "review" (a SEPARATE rule-4c
+ *  violation review-presence-guard already flags, but does not block) used to make this function
+ *  either find nothing, or -- on a multi-round card -- stale-pin to an OLDER compliant round
+ *  instead of the real latest one. Such a non-compliant hand-off's sha is now ALSO accepted, but
+ *  ONLY when a real gate independently confirms the SAME sha with its own PASS/GO verdict
+ *  (gateConfirmedSha below) -- the anti-self-sign-off protection above is untouched: a gate's own
+ *  comment can confirm a candidate a non-gate comment already proposed, it can never BE the
+ *  candidate by itself. */
 function latestGatedSha(comments: readonly Comment[]): { sha: string; comment: Comment } | null {
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i]!
     const author = (c.author ?? '').toLowerCase()
     if (GATE_AGENT_NAMES.has(author) || GENERATED_COMMENT_AUTHORS.has(author)) continue
-    if (!REVIEW_START_RX.test(c.content ?? '')) continue
     const line = GATE_SHA_LINE_RX.exec(c.content ?? '')
     if (!line) continue
     const sha = SHA_RX.exec(line[1] ?? '')
-    if (sha) return { sha: sha[0].toLowerCase(), comment: c }
+    if (!sha) continue
+    const candidate = sha[0].toLowerCase()
+    if (REVIEW_START_RX.test(c.content ?? '') || gateConfirmedSha(comments, candidate)) {
+      return { sha: candidate, comment: c }
+    }
   }
   return null
+}
+
+/** True when the LATEST gate comment (by comment order, not per-agent -- same "latest wins"
+ *  discipline latestGatedSha itself applies across rounds) whose own Gate-SHA line matches `sha`
+ *  opens with a real PASS/GO verdict (anchoredGateVerdict -- the same anchored-first-line parser
+ *  kanban-gate-completeness-guard.ts's own freshness checks use, so a verdict mid-sentence never
+ *  counts). Used only to let a NON-compliant builder hand-off's candidate sha through
+ *  latestGatedSha above -- never to manufacture a candidate on its own.
+ *
+ *  QA FAIL 40792 (card 2f9eb805's own round-1 fix): an earlier `.some()` version counted ANY
+ *  historical PASS/GO on the sha, so a gate correcting itself with a LATER FAIL on the SAME sha
+ *  (no new commit -- a real, recurring shape, see memory "Never chain verdict edit and post with
+ *  semicolons") kept the sha looking gate-confirmed forever. Taking only the single latest
+ *  matching comment overall fixes that: a retraction is itself the new latest, so it wins.
+ *
+ *  CYBERSEC NO-GO 40795 (same card, round 2 regression on a real-board case, cbeeba61): SKIP is not
+ *  a verdict -- it is the gates' own "already gated, nothing new" convention, and it is routinely
+ *  posted carrying a Gate-SHA line AFTER a real PASS/GO on that sha. Letting it become `latest`
+ *  un-confirms a sha a gate already approved. SKIP (and any non-verdict comment, same as before) is
+ *  therefore skipped here exactly like a non-match -- only PASS/FAIL/GO/NO-GO move `latest`. */
+function gateConfirmedSha(comments: readonly Comment[], sha: string): boolean {
+  let latest: ReturnType<typeof anchoredGateVerdict> = null
+  for (const c of comments) {
+    const author = (c.author ?? '').toLowerCase()
+    if (!GATE_AGENT_NAMES.has(author)) continue
+    const line = GATE_SHA_LINE_RX.exec(c.content ?? '')
+    if (!line) continue
+    const gateSha = SHA_RX.exec(line[1] ?? '')
+    if (!gateSha || !shaMatches(sha, gateSha[0])) continue
+    const verdict = anchoredGateVerdict(c.content ?? '')
+    if (!verdict || verdict.outcome === 'SKIP') continue
+    latest = verdict
+  }
+  return latest !== null && (latest.outcome === 'PASS' || latest.outcome === 'GO')
 }
 
 function shaMatches(a: string, b: string | null | undefined): boolean {

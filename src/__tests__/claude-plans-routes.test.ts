@@ -19,7 +19,11 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-claude-plans-routes-test-'))
 // (card 6eca461e) -- auth.ts transitively pulls in auth-gate.ts, which reads STORE_DIR at
 // module scope for the session-cookie config path. APP_TZ (Koteg 25): also required by this
 // round's upstream additions.
-vi.mock('../config.js', () => ({ PROJECT_ROOT: tmpRoot, STORE_DIR: join(tmpRoot, 'store'), MAIN_AGENT_ID: 'agent-a', DEFAULT_AGENT_MODEL: 'claude-opus-5', APP_TZ: 'Europe/Budapest' }))
+// db.js (imported transitively) now also destructures DB_FILENAME/ALLOWED_CHAT_ID/EMBED_* from
+// config.js (upstream #2168/#2124, embedding_model + retract/supersede columns) -- a strict vitest
+// mock throws on an access it cannot satisfy, so those go here too, even though this route never
+// reads them itself.
+vi.mock('../config.js', () => ({ PROJECT_ROOT: tmpRoot, STORE_DIR: join(tmpRoot, 'store'), MAIN_AGENT_ID: 'agent-a', DEFAULT_AGENT_MODEL: 'claude-opus-5', APP_TZ: 'Europe/Budapest', DB_FILENAME: 'claudeclaw.db', ALLOWED_CHAT_ID: '', EMBED_URL: '', EMBED_MODEL: 'nomic-embed-text', EMBED_DIMS: 0 }))
 
 let rotationEnabled = '0'
 let fleetEnabled = false

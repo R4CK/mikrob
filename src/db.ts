@@ -87,6 +87,16 @@ function tightenDbPermissions(dbPath: string): void {
 export const KANBAN_CLAIM_COLUMNS = ['claimed_by TEXT', 'claimed_at INTEGER', 'claim_expires_at INTEGER'] as const
 
 export function ensureKanbanClaimSchema(d: Database.Database): boolean {
+  // ONE immediate transaction for the whole step: two processes starting on the
+  // same file (dashboard + a script) otherwise interleave DROP, DROP, CREATE,
+  // CREATE and the second CREATE fails with "trigger ... already exists", taking
+  // that startup down; the column check-then-ALTER races the same way. The
+  // transaction also closes the window in which a card write would find no
+  // release trigger in place.
+  return d.transaction((): boolean => ensureKanbanClaimSchemaStep(d)).immediate()
+}
+
+function ensureKanbanClaimSchemaStep(d: Database.Database): boolean {
   const present = () => new Set(
     (d.prepare('PRAGMA table_info(kanban_cards)').all() as { name: string }[]).map((c) => c.name),
   )
@@ -153,6 +163,14 @@ export function ensureKanbanClaimSchema(d: Database.Database): boolean {
 type CachedEmbedding = { len: number; vec: Float64Array | null; parsed: unknown; failed: boolean; normSq: number }
 const embeddingCache = new Map<number, CachedEmbedding>()
 const EMBEDDING_CACHE_MAX = 200_000
+// What the embedding_model column records: the model, plus the truncation
+// when EMBED_DIMS is set, so a change of either one marks old vectors as
+// another model's (excluded from search, re-embedded by the backfill).
+// Read at call time, not at import: many tests mock config.js without the
+// EMBED_* settings, and a module-level read fails their import.
+function embedIdentity(): string {
+  return EMBED_DIMS > 0 ? `${EMBED_MODEL}@${EMBED_DIMS}` : EMBED_MODEL
+}
 export function forgetCachedEmbedding(id: number | bigint): void { embeddingCache.delete(Number(id)) }
 /** Exposed for tests only. */
 export function getEmbeddingCacheSize(): number { return embeddingCache.size }
@@ -690,6 +708,22 @@ export function initDatabase(dbPathOverride?: string): void {
     // column already exists
   }
 
+  // Migration: which embedding model wrote the vector. When the column is
+  // added, every vector already stored is stamped with the model configured
+  // now. Assumption: those vectors were written by this model. A model switch
+  // made earlier without re-embedding is misattributed here, as it was before
+  // the column existed; the next switch re-embeds those rows like any other.
+  let addedEmbeddingModel = false
+  try {
+    db.exec('ALTER TABLE memories ADD COLUMN embedding_model TEXT')
+    addedEmbeddingModel = true
+  } catch {
+    // column already exists
+  }
+  if (addedEmbeddingModel) {
+    db.prepare('UPDATE memories SET embedding_model = ? WHERE embedding IS NOT NULL').run(embedIdentity())
+  }
+
   // MEMIRASNYOM915: write-trace columns. Every agent patches memories with
   // read-modify-write (read, append, write the WHOLE text back), so a lost
   // concurrent write is invisible after the fact -- the checker only sees
@@ -723,6 +757,20 @@ export function initDatabase(dbPathOverride?: string): void {
   } catch {
     // column already exists
   }
+  // Withdrawal (retractMemory) and replacement (supersedeMemories). A retracted
+  // row is kept -- who said what, and when they took it back, stays readable by
+  // id -- but no recall, search or listing returns it any more. `supersedes`
+  // records, on the replacing row, the ids it actually retracted.
+  try {
+    db.exec('ALTER TABLE memories ADD COLUMN retracted_at INTEGER')
+  } catch {
+    // column already exists
+  }
+  try {
+    db.exec('ALTER TABLE memories ADD COLUMN supersedes TEXT')
+  } catch {
+    // column already exists
+  }
   // Stamp updated_at on CONTENT-shaped updates only. Maintenance writes
   // (salience decay, accessed_at bumps, embedding backfills) must NOT stamp,
   // or updated_at would degrade into "last decay time". A separate trigger
@@ -749,21 +797,26 @@ export function initDatabase(dbPathOverride?: string): void {
   // identical to what unixepoch() wrote.
   // DROP before CREATE: `CREATE TRIGGER IF NOT EXISTS` is a no-op against the
   // already-installed old body, so an upgrade would keep the broken trigger.
-  db.exec('DROP TRIGGER IF EXISTS memories_touch')
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS memories_touch AFTER UPDATE ON memories
-    WHEN (new.content IS NOT old.content
-          OR new.keywords IS NOT old.keywords
-          OR new.category IS NOT old.category
-          OR new.agent_id IS NOT old.agent_id)
-     AND new.updated_at IS old.updated_at
-    BEGIN
-      UPDATE memories SET
-        updated_at = CAST(strftime('%s','now') AS INTEGER),
-        updated_by = CASE WHEN new.updated_by IS old.updated_by THEN NULL ELSE new.updated_by END
-      WHERE id = new.id;
-    END
-  `)
+  // The drop and the create are one immediate transaction, for the same reason
+  // as kanban_cards_version_bump below: two processes starting together would
+  // otherwise both drop, and an update in between would find no trigger.
+  db.transaction(() => {
+    db.exec('DROP TRIGGER IF EXISTS memories_touch')
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS memories_touch AFTER UPDATE ON memories
+      WHEN (new.content IS NOT old.content
+            OR new.keywords IS NOT old.keywords
+            OR new.category IS NOT old.category
+            OR new.agent_id IS NOT old.agent_id)
+       AND new.updated_at IS old.updated_at
+      BEGIN
+        UPDATE memories SET
+          updated_at = CAST(strftime('%s','now') AS INTEGER),
+          updated_by = CASE WHEN new.updated_by IS old.updated_by THEN NULL ELSE new.updated_by END
+        WHERE id = new.id;
+      END
+    `)
+  }).immediate()
 
   // Memory version history (card 27ab6a18, 2026-09-14).
   //
@@ -893,24 +946,27 @@ export function initDatabase(dbPathOverride?: string): void {
       resolved_at INTEGER
     )
   `)
-  db.exec('DROP TRIGGER IF EXISTS homoglyph_kanban_comments_ai')
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS homoglyph_kanban_comments_ai AFTER INSERT ON kanban_comments
-    WHEN ${triggerLikeClause('NEW.content')}
-    BEGIN
-      INSERT INTO homoglyph_findings (src_table, src_id, sample, found_at)
-      VALUES ('kanban_comments', NEW.id, substr(NEW.content, 1, 120), CAST(strftime('%s','now') AS INTEGER));
-    END
-  `)
-  db.exec('DROP TRIGGER IF EXISTS homoglyph_kanban_cards_ai')
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS homoglyph_kanban_cards_ai AFTER INSERT ON kanban_cards
-    WHEN ${triggerLikeClause('NEW.title')}
-    BEGIN
-      INSERT INTO homoglyph_findings (src_table, src_id, sample, found_at)
-      VALUES ('kanban_cards', NEW.id, substr(NEW.title, 1, 120), CAST(strftime('%s','now') AS INTEGER));
-    END
-  `)
+  // Drop + create as one immediate transaction (see kanban_cards_version_bump).
+  db.transaction(() => {
+    db.exec('DROP TRIGGER IF EXISTS homoglyph_kanban_comments_ai')
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS homoglyph_kanban_comments_ai AFTER INSERT ON kanban_comments
+      WHEN ${triggerLikeClause('NEW.content')}
+      BEGIN
+        INSERT INTO homoglyph_findings (src_table, src_id, sample, found_at)
+        VALUES ('kanban_comments', NEW.id, substr(NEW.content, 1, 120), CAST(strftime('%s','now') AS INTEGER));
+      END
+    `)
+    db.exec('DROP TRIGGER IF EXISTS homoglyph_kanban_cards_ai')
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS homoglyph_kanban_cards_ai AFTER INSERT ON kanban_cards
+      WHEN ${triggerLikeClause('NEW.title')}
+      BEGIN
+        INSERT INTO homoglyph_findings (src_table, src_id, sample, found_at)
+        VALUES ('kanban_cards', NEW.id, substr(NEW.title, 1, 120), CAST(strftime('%s','now') AS INTEGER));
+      END
+    `)
+  }).immediate()
 
   // Status-change audit trail: one row per real status transition so the board
   // can answer "who moved this card, when, from/to status". Written by
@@ -1080,7 +1136,8 @@ export function initDatabase(dbPathOverride?: string): void {
       merge_sha TEXT NOT NULL,
       repo      TEXT NOT NULL,
       landed_at INTEGER NOT NULL CHECK (typeof(landed_at) = 'integer'),
-      landed_by TEXT NOT NULL
+      landed_by TEXT NOT NULL,
+      card_mode INTEGER NOT NULL DEFAULT 0
     )
   `)
   // "Is card X landed" is the question every reader asks (done-guard, gate-closure-check, dashboard).
@@ -1088,6 +1145,16 @@ export function initDatabase(dbPathOverride?: string): void {
   db.exec(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_card_landings_repo_merge_card ON card_landings(repo, merge_sha, card_id)`,
   )
+  // Migration: add card_mode to card_landings for installs created before card da11fbb3 (F8 prep),
+  // whose CREATE TABLE IF NOT EXISTS ran without it. Additive, NOT NULL DEFAULT 0 -- an old row or
+  // an old writer that never names this column keeps working unchanged (rollback path: reverting
+  // the code that SETS card_mode leaves the column harmlessly defaulted, nothing downstream reads
+  // it as a precondition).
+  try {
+    db.exec('ALTER TABLE card_landings ADD COLUMN card_mode INTEGER NOT NULL DEFAULT 0')
+  } catch {
+    // column already exists
+  }
 
   // --- Stuck incidents: the DETECTION as a row, not as prose (card f92671df / ac28bc6e) ---
   //
@@ -1643,6 +1710,9 @@ export function initDatabase(dbPathOverride?: string): void {
   // recipient was seen to have the message, message-seen-sweep.ts) is actually new, added there
   // instead of inline to match that convention.
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_agent_messages_unseen ON agent_messages(delivered_at) WHERE seen_at IS NULL') } catch { /* exists */ }
+  // remote_ref (federated inbound rows: the sending peer's message id, the inbox `ref`) is also
+  // added here instead of inline, same convention as seen_at above -- see
+  // src/schema/agent-messages-ddl.ts's ALTER_COLUMNS array.
 
   // INVARIANT: a row that says 'delivered' must carry a delivered_at.
   //
@@ -2221,6 +2291,14 @@ export function initDatabase(dbPathOverride?: string): void {
   // used it. Rows consumed by the gate leave both NULL.
   try { db.exec('ALTER TABLE approvals ADD COLUMN consumed_by TEXT') } catch { /* already exists */ }
   try { db.exec('ALTER TABLE approvals ADD COLUMN consumed_ref TEXT') } catch { /* already exists */ }
+  // The sub-agent a row is GRANTED to (AGENT_TOKENS). A row the main agent
+  // files (agent_id = main, often born approved via owner_approved_message_id)
+  // may be acted on by a tool that runs under a sub-agent's OWN token; for_agent
+  // names that sub-agent, and only it may consume the row with its token
+  // (auth-gate.ts binding). Set once at creation, by a non-sub-agent principal
+  // only; never updated. NULL (every older row) = no grant: the filer's own
+  // token, and the main token, behave as before.
+  try { db.exec('ALTER TABLE approvals ADD COLUMN for_agent TEXT') } catch { /* already exists */ }
   // Every consume call leaves a row here, the refused ones too: a second send
   // attempt on a used approval is exactly the event worth seeing afterwards.
   // consumed_backfill is for a one-off data fix of rows a past send never
@@ -3224,6 +3302,10 @@ export interface Memory {
   // for a write made with the shared dashboard token (unauthenticated agent_id, see migration
   // above). Optional in callers that select a column subset.
   written_by_agent_key?: string | null
+  /** Unix seconds when the author took it back; null while it stands. */
+  retracted_at?: number | null
+  /** Comma-separated ids this row replaced (and retracted); null when none. */
+  supersedes?: string | null
 }
 
 export function saveMemory(
@@ -3260,7 +3342,7 @@ export function saveMemory(
   // can be a day away, and the guarantee currently depends on a sweep nobody schedules.
   generateEmbedding(content).then(emb => {
     if (emb) {
-      db.prepare('UPDATE memories SET embedding = ? WHERE id = ?').run(JSON.stringify(emb), id)
+      db.prepare('UPDATE memories SET embedding = ?, embedding_model = ? WHERE id = ? AND content = ? AND keywords IS ?').run(JSON.stringify(emb), embedIdentity(), id, content, null)
       forgetCachedEmbedding(id)
     }
   }).catch(() => {})
@@ -3458,7 +3540,7 @@ export function searchMemories(
       db.prepare(
         `SELECT m.*, f.rank AS rank FROM memories m
          JOIN memories_fts f ON m.id = f.rowid
-         WHERE f.memories_fts MATCH ? AND m.chat_id = ?${category ? ' AND m.category = ?' : ''}${dt.sql}
+         WHERE f.memories_fts MATCH ? AND m.chat_id = ?${category ? ' AND m.category = ?' : ''} AND m.retracted_at IS NULL${dt.sql}
          ORDER BY rank
          LIMIT ?`
       ).all(terms, chatId, ...(category ? [category] : []), ...dt.params, limit * RECENCY_OVERSAMPLE) as (Memory & { rank: number })[]
@@ -3472,7 +3554,7 @@ export function searchMemories(
 
 export function recentMemories(chatId: string, limit = 5): Memory[] {
   return db
-    .prepare('SELECT * FROM memories WHERE chat_id = ? ORDER BY accessed_at DESC LIMIT ?')
+    .prepare('SELECT * FROM memories WHERE chat_id = ? AND retracted_at IS NULL ORDER BY accessed_at DESC LIMIT ?')
     .all(chatId, limit) as Memory[]
 }
 
@@ -3518,7 +3600,7 @@ export function getMemoriesForChat(chatId: string, limit = 10, offset = 0, categ
   // The date range (card f90928e3) goes into the query for the same reason.
   const dt = tsClause('created_at', range)
   return db
-    .prepare(`SELECT * FROM memories WHERE chat_id = ?${category ? ' AND category = ?' : ''}${dt.sql} ORDER BY accessed_at DESC, id DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT * FROM memories WHERE chat_id = ?${category ? ' AND category = ?' : ''} AND retracted_at IS NULL${dt.sql} ORDER BY accessed_at DESC, id DESC LIMIT ? OFFSET ?`)
     .all(chatId, ...(category ? [category] : []), ...dt.params, limit, offset) as Memory[]
 }
 
@@ -3628,7 +3710,7 @@ function insertMemoryRow(
 function scheduleEmbedding(id: number, content: string, keywords: string | undefined): void {
   generateEmbedding(content + (keywords ? ' ' + keywords : '')).then(emb => {
     if (emb) {
-      db.prepare('UPDATE memories SET embedding = ? WHERE id = ?').run(JSON.stringify(emb), id)
+      db.prepare('UPDATE memories SET embedding = ?, embedding_model = ? WHERE id = ? AND content = ? AND keywords IS ?').run(JSON.stringify(emb), embedIdentity(), id, content, keywords ?? null)
       forgetCachedEmbedding(id)
     }
   }).catch(() => {})
@@ -3651,7 +3733,7 @@ export function getAgentMemories(agentId: string, limit: number = 20, category?:
   if (cached) return cached
   const dt = tsClause('created_at', range)
   const result = db.prepare(
-    `SELECT * FROM memories WHERE (agent_id = ? OR category = 'shared')${category ? ' AND category = ?' : ''}${dt.sql} ORDER BY accessed_at DESC, id DESC LIMIT ? OFFSET ?`
+    `SELECT * FROM memories WHERE (agent_id = ? OR category = 'shared')${category ? ' AND category = ?' : ''} AND retracted_at IS NULL${dt.sql} ORDER BY accessed_at DESC, id DESC LIMIT ? OFFSET ?`
   ).all(agentId, ...(category ? [category] : []), ...dt.params, limit, offset) as Memory[]
   memoryCacheSet(key, result)
   return result
@@ -3729,14 +3811,14 @@ export function searchAgentMemories(
             `SELECT m.*, f.rank AS rank FROM memories m
              JOIN memories_fts f ON m.id = f.rowid
              WHERE f.memories_fts MATCH ? AND (m.agent_id = ? OR m.category = 'shared')
-               AND m.category = ? AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql}
+               AND m.category = ? AND m.retracted_at IS NULL AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql}
              ORDER BY rank LIMIT ?`
           ).all(terms, agentId, category, ...shapeFilter.params, ...selfAuthParams, ...dt.params, limit * RECENCY_OVERSAMPLE)
         : db.prepare(
             `SELECT m.*, f.rank AS rank FROM memories m
              JOIN memories_fts f ON m.id = f.rowid
              WHERE f.memories_fts MATCH ? AND (m.agent_id = ? OR m.category = 'shared')
-               AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql}
+               AND m.retracted_at IS NULL AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql}
              ORDER BY rank LIMIT ?`
           ).all(terms, agentId, ...shapeFilter.params, ...selfAuthParams, ...dt.params, limit * RECENCY_OVERSAMPLE)) as (Memory & { rank: number })[]
     , allowRelaxed)
@@ -3753,11 +3835,11 @@ export function searchAgentMemories(
     const pattern = `%${escapeLike(query)}%`
     return (category
       ? db.prepare(
-          `SELECT * FROM memories m WHERE (agent_id = ? OR category = 'shared') AND category = ? AND (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\')
+          `SELECT * FROM memories m WHERE (agent_id = ? OR category = 'shared') AND category = ? AND retracted_at IS NULL AND (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\')
            AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql} ORDER BY accessed_at DESC LIMIT ?`
         ).all(agentId, category, pattern, pattern, ...shapeFilter.params, ...selfAuthParams, ...dt.params, limit)
       : db.prepare(
-          `SELECT * FROM memories m WHERE (agent_id = ? OR category = 'shared') AND (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\')
+          `SELECT * FROM memories m WHERE (agent_id = ? OR category = 'shared') AND retracted_at IS NULL AND (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\')
            AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql} ORDER BY accessed_at DESC LIMIT ?`
         ).all(agentId, pattern, pattern, ...shapeFilter.params, ...selfAuthParams, ...dt.params, limit)) as Memory[]
   }
@@ -3968,6 +4050,77 @@ export function deleteMemoryById(id: number): boolean {
   return true
 }
 
+export type RetractOutcome = 'retracted' | 'not_found' | 'not_owner' | 'already_retracted'
+
+/**
+ * Take back one's own memory without deleting it. The row stays readable by id
+ * (who said what, and when it was taken back), but no recall, search or listing
+ * returns it any more. Only the row's author (its agent_id) can retract it.
+ *
+ * Returns what actually happened, so a caller can tell "withdrawn" from "not
+ * yours" from "already withdrawn" -- outcomes an `ok: true` would flatten.
+ * ONE conditional UPDATE, not read-then-write: two callers racing on the same
+ * id must not both be told `retracted`.
+ */
+export function retractMemory(id: number, agentId: string): RetractOutcome {
+  const done = db.prepare(
+    'UPDATE memories SET retracted_at = ? WHERE id = ? AND agent_id = ? AND retracted_at IS NULL'
+  ).run(Math.floor(Date.now() / 1000), id, agentId)
+  const row = db.prepare('SELECT agent_id, category, retracted_at FROM memories WHERE id = ?').get(id) as
+    { agent_id: string; category: string; retracted_at: number | null } | undefined
+  if (done.changes === 1) {
+    // Listings are cached; a retracted row must leave them now, not after the TTL.
+    if (row?.category === 'shared') clearMemoryCache()
+    else memoryCacheInvalidate(agentId)
+    return 'retracted'
+  }
+  if (!row) return 'not_found'
+  if (row.agent_id !== agentId) return 'not_owner'
+  return 'already_retracted'
+}
+
+export interface SupersedeResult {
+  /** Ids this call retracted; recorded on the new row. */
+  superseded: number[]
+  /** Ids it left alone, and why. */
+  skipped: Array<{ id: number; reason: Exclude<RetractOutcome, 'retracted'> | 'self' | 'duplicate' }>
+}
+
+/**
+ * Save a memory that REPLACES older ones: the new row is saved, each listed id
+ * is retracted through retractMemory (so only the author's own rows go, the
+ * same rule as the retract endpoint), and the new row records, in `supersedes`,
+ * the ids it actually retracted. One transaction, so a failure leaves neither a
+ * half-applied replacement nor a new row claiming replacements that did not
+ * happen.
+ */
+export function saveAgentMemorySuperseding(
+  agentId: string,
+  content: string,
+  category: string,
+  keywords: string | undefined,
+  supersedes: number[],
+): { id: number } & SupersedeResult {
+  return db.transaction(() => {
+    const { id } = saveAgentMemory(agentId, content, category, keywords, true)
+    const superseded: number[] = []
+    const skipped: SupersedeResult['skipped'] = []
+    const seen = new Set<number>()
+    for (const old of supersedes) {
+      if (seen.has(old)) { skipped.push({ id: old, reason: 'duplicate' }); continue }
+      seen.add(old)
+      if (old === id) { skipped.push({ id: old, reason: 'self' }); continue }
+      const outcome = retractMemory(old, agentId)
+      if (outcome === 'retracted') superseded.push(old)
+      else skipped.push({ id: old, reason: outcome })
+    }
+    if (superseded.length > 0) {
+      db.prepare('UPDATE memories SET supersedes = ? WHERE id = ?').run(superseded.join(','), id)
+    }
+    return { id, superseded, skipped }
+  })()
+}
+
 export function updateMemory(id: number, content: string, category?: string, agentId?: string, keywords?: string, updatedBy?: string): boolean {
   const now = Math.floor(Date.now() / 1000)
   // Read the row's CURRENT owner and category before writing. The agentId
@@ -4017,7 +4170,10 @@ export function updateMemory(id: number, content: string, category?: string, age
   // resends the unchanged body on a category-only edit), so presence alone says
   // nothing about a change.
   const keywordsChanged = keywords !== undefined && (before?.keywords ?? null) !== keywords
-  if (before && (before.content !== content || keywordsChanged)) sets.push('embedding = NULL')
+  if (before && (before.content !== content || keywordsChanged)) {
+    sets.push('embedding = NULL')
+    sets.push('embedding_model = NULL')
+  }
   if (category) { sets.push('category = ?'); params.push(category) }
   if (agentId) { sets.push('agent_id = ?'); params.push(agentId) }
   if (keywords !== undefined) { sets.push('keywords = ?'); params.push(keywords) }
@@ -4263,8 +4419,8 @@ export function recallByDateRange(from: string, to: string, agentId?: string): R
   const fromTs = toBudapestTs(from, false)
   const toTs = toBudapestTs(to, true)
   const memSql = agentId
-    ? `SELECT * FROM memories WHERE created_at >= ? AND created_at <= ? AND (agent_id = ? OR category = 'shared') AND ${NOT_MIRROR} ORDER BY created_at ASC`
-    : `SELECT * FROM memories WHERE created_at >= ? AND created_at <= ? AND ${NOT_MIRROR} ORDER BY created_at ASC`
+    ? `SELECT * FROM memories WHERE created_at >= ? AND created_at <= ? AND (agent_id = ? OR category = 'shared') AND retracted_at IS NULL AND ${NOT_MIRROR} ORDER BY created_at ASC`
+    : `SELECT * FROM memories WHERE created_at >= ? AND created_at <= ? AND retracted_at IS NULL AND ${NOT_MIRROR} ORDER BY created_at ASC`
   const memParams = agentId ? [fromTs, toTs, agentId] : [fromTs, toTs]
   const memories = db.prepare(memSql).all(...memParams) as Memory[]
 
@@ -4280,8 +4436,8 @@ export function recallSearch(query: string, agentId?: string, limit = 50): Recal
       // same λ-blend as the other search paths, so a strongly matching older
       // memory can still surface above barely-matching fresh noise.
       const sql = agentId
-        ? `SELECT m.*, f.rank AS rank FROM memories m JOIN memories_fts f ON m.id = f.rowid WHERE f.memories_fts MATCH ? AND (m.agent_id = ? OR m.category = 'shared') AND ${NOT_MIRROR_M} ORDER BY rank LIMIT ?`
-        : `SELECT m.*, f.rank AS rank FROM memories m JOIN memories_fts f ON m.id = f.rowid WHERE f.memories_fts MATCH ? AND ${NOT_MIRROR_M} ORDER BY rank LIMIT ?`
+        ? `SELECT m.*, f.rank AS rank FROM memories m JOIN memories_fts f ON m.id = f.rowid WHERE f.memories_fts MATCH ? AND (m.agent_id = ? OR m.category = 'shared') AND m.retracted_at IS NULL AND ${NOT_MIRROR_M} ORDER BY rank LIMIT ?`
+        : `SELECT m.*, f.rank AS rank FROM memories m JOIN memories_fts f ON m.id = f.rowid WHERE f.memories_fts MATCH ? AND m.retracted_at IS NULL AND ${NOT_MIRROR_M} ORDER BY rank LIMIT ?`
       const { rows } = ftsWithOrFallback(query, (terms) =>
         agentId
           ? db.prepare(sql).all(terms, agentId, limit * RECENCY_OVERSAMPLE) as (Memory & { rank: number })[]
@@ -4290,8 +4446,8 @@ export function recallSearch(query: string, agentId?: string, limit = 50): Recal
       memories = withoutRank(reRankByRecency(rows, limit)) as Memory[]
     } catch {
       const sql = agentId
-        ? `SELECT * FROM memories WHERE (agent_id = ? OR category = 'shared') AND (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\') AND ${NOT_MIRROR} ORDER BY created_at DESC LIMIT ?`
-        : `SELECT * FROM memories WHERE (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\') AND ${NOT_MIRROR} ORDER BY created_at DESC LIMIT ?`
+        ? `SELECT * FROM memories WHERE (agent_id = ? OR category = 'shared') AND retracted_at IS NULL AND (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\') AND ${NOT_MIRROR} ORDER BY created_at DESC LIMIT ?`
+        : `SELECT * FROM memories WHERE retracted_at IS NULL AND (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\') AND ${NOT_MIRROR} ORDER BY created_at DESC LIMIT ?`
       const pat = `%${escaped}%`
       memories = agentId
         ? db.prepare(sql).all(agentId, pat, pat, limit) as Memory[]
@@ -7464,6 +7620,9 @@ export interface AgentMessage {
   // Card 71263d15 (C): 1 = a STOP from an authenticated writer (see the migration). Optional in the type
   // only because rows built in code before the column (tests, fixtures) do not carry it.
   stop_authorized?: number
+  // The SENDER's own id for a federated inbound row (the bridge's `ref`), so a completion
+  // receipt can name the message the peer knows. Null for local rows and older federated ones.
+  remote_ref?: string | null
 }
 
 export function createAgentMessage(
@@ -7475,7 +7634,7 @@ export function createAgentMessage(
   // Card 795d1f48 (a) / 71263d15 (C): urgent/stopAuthorized are IN-PROCESS-ONLY grants -- the whole
   // point is that POST /api/messages on the shared dashboard token can never set them (see the
   // migration comments), so they live next to quietClass rather than in a route-reachable opts bag.
-  opts?: { quietClass?: string; urgent?: boolean; stopAuthorized?: boolean; priority?: 0 | 1 },
+  opts?: { quietClass?: string; urgent?: boolean; stopAuthorized?: boolean; priority?: 0 | 1; remoteRef?: string | null },
 ): AgentMessage {
   const now = Math.floor(Date.now() / 1000)
   // A wake:false message waits for the receiver's NEXT NATURAL CHECK -- so the
@@ -7519,9 +7678,10 @@ export function createAgentMessage(
   // Card ad771121: the stored delivery priority (0 normal, 1 high), as the caller decided it (the route's
   // per-pair budget, decidePriority). An urgent row is above high by its own column; the route stores it 0.
   const priority: 0 | 1 = opts?.priority === 1 ? 1 : 0
+  const remoteRef = opts?.remoteRef ?? null
   const info = db.prepare(
-    'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, wake, urgent, stop_authorized, priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, wake, urgent, stopAuthorized, priority)
+    'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, wake, urgent, stop_authorized, priority, remote_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, wake, urgent, stopAuthorized, priority, remoteRef)
   return {
     id: Number(info.lastInsertRowid),
     from_agent: from, to_agent: to, content, status: 'pending',
@@ -7534,6 +7694,7 @@ export function createAgentMessage(
     urgent,
     stop_authorized: stopAuthorized,
     priority,
+    remote_ref: remoteRef,
   }
 }
 
@@ -8160,6 +8321,23 @@ export function closeOpenMessage(id: number, status: 'done' | 'failed', result?:
     ? "UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ? AND status NOT IN ('done', 'failed')"
     : "UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND status NOT IN ('done', 'failed')"
   const args = status === 'done' ? [result ?? null, now, now, id] : [result ?? null, now, id]
+  return db.prepare(sql).run(...args).changes > 0
+}
+
+// The close a SUB-AGENT token may perform (auth-gate.ts, AGENT_TOKENS),
+// enforced in the write itself: closeOpenMessage plus `to_agent = recipient`,
+// one statement, so nothing can slip between a check and the update. The
+// gate's to_agent lookup runs before the route awaits the rest of its work;
+// a write guarded by `id` alone would let a PUT pre-armed on the NEXT id close
+// another agent's message the moment it is created. Returns false when 0 rows
+// changed; the caller then creates NO completion report. The main-token path
+// keeps closeOpenMessage unchanged.
+export function closeMessageAsRecipient(id: number, recipient: string, status: 'done' | 'failed', result?: string): boolean {
+  const now = Math.floor(Date.now() / 1000)
+  const sql = status === 'done'
+    ? "UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ? AND to_agent = ? AND status NOT IN ('done', 'failed')"
+    : "UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND to_agent = ? AND status NOT IN ('done', 'failed')"
+  const args = status === 'done' ? [result ?? null, now, now, id, recipient] : [result ?? null, now, id, recipient]
   return db.prepare(sql).run(...args).changes > 0
 }
 
@@ -9013,17 +9191,20 @@ function vectorSearch(
   // Koteg 25: the date window (card f90928e3, tsClause) joins the same candidate query -- it
   // narrows WHICH rows are candidates too, so the similarity floor below is computed over the
   // windowed rows, same reasoning as the shape filter and self-auth scoping already here.
+  // A vector from another model with the same dimension cannot be told apart by length, so the
+  // model name is also a filter. The migration stamps the vectors it finds; a NULL row was
+  // written later by a build from before the column and keeps the length check.
   const shapeFilter = excludeToolLogShapeSql()
   const selfAuth = selfAuthenticatedSql(selfAuthenticatedOnly)
   const selfAuthParams = selfAuthenticatedOnly ? [agentId] : []
   const dt = tsClause('created_at', range)
   const cands = (category
     ? db.prepare(
-        `SELECT id, octet_length(embedding) AS elen FROM memories m WHERE embedding IS NOT NULL AND (agent_id = ? OR category = 'shared') AND category = ? AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql}`
-      ).all(agentId, category, ...shapeFilter.params, ...selfAuthParams, ...dt.params)
+        `SELECT id, octet_length(embedding) AS elen FROM memories m WHERE embedding IS NOT NULL AND (embedding_model IS NULL OR embedding_model = ?) AND (agent_id = ? OR category = 'shared') AND category = ? AND retracted_at IS NULL AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql}`
+      ).all(embedIdentity(), agentId, category, ...shapeFilter.params, ...selfAuthParams, ...dt.params)
     : db.prepare(
-        `SELECT id, octet_length(embedding) AS elen FROM memories m WHERE embedding IS NOT NULL AND (agent_id = ? OR category = 'shared') AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql}`
-      ).all(agentId, ...shapeFilter.params, ...selfAuthParams, ...dt.params)) as { id: number; elen: number }[]
+        `SELECT id, octet_length(embedding) AS elen FROM memories m WHERE embedding IS NOT NULL AND (embedding_model IS NULL OR embedding_model = ?) AND (agent_id = ? OR category = 'shared') AND retracted_at IS NULL AND (${shapeFilter.sql})${selfAuth.sql}${dt.sql}`
+      ).all(embedIdentity(), agentId, ...shapeFilter.params, ...selfAuthParams, ...dt.params)) as { id: number; elen: number }[]
 
   // Parse only what is new or changed since the last call.
   let getVec: Database.Statement | null = null
@@ -9227,15 +9408,17 @@ export interface BackfillResult {
 }
 
 export async function backfillEmbeddings(): Promise<BackfillResult> {
-  const rows = db.prepare('SELECT id, content, keywords FROM memories WHERE embedding IS NULL').all() as { id: number; content: string; keywords: string | null }[]
+  const rows = db.prepare('SELECT id, content, keywords FROM memories WHERE (embedding IS NULL OR (embedding_model IS NOT NULL AND embedding_model != ?)) AND retracted_at IS NULL').all(embedIdentity()) as { id: number; content: string; keywords: string | null }[]
   let count = 0
   for (const row of rows) {
     const text = row.content + (row.keywords ? ' ' + row.keywords : '')
     const emb = await generateEmbedding(text)
     if (emb) {
-      db.prepare('UPDATE memories SET embedding = ? WHERE id = ?').run(JSON.stringify(emb), row.id)
+      // The write only lands if the row still holds the text that was embedded; an
+      // edit in between leaves the vector NULL for the next backfill round.
+      const stored = db.prepare('UPDATE memories SET embedding = ?, embedding_model = ? WHERE id = ? AND content = ? AND keywords IS ?').run(JSON.stringify(emb), embedIdentity(), row.id, row.content, row.keywords).changes > 0
       forgetCachedEmbedding(row.id)
-      count++
+      if (stored) count++
     }
     // Small delay to not overwhelm Ollama
     await new Promise(r => setTimeout(r, 100))
@@ -10673,6 +10856,9 @@ export interface Approval {
   consumed_ref?: string | null
   content_hash: string | null
   consumed_at: number | null
+  // The sub-agent allowed to consume this row with its own token; NULL = none.
+  // Optional in the type only, like consumed_by above.
+  for_agent?: string | null
 }
 
 export function createApproval(params: {
@@ -10683,11 +10869,12 @@ export function createApproval(params: {
   action_payload?: string | null
   timeout_at?: number | null
   content_hash?: string | null
+  for_agent?: string | null
 }): Approval {
   const now = Math.floor(Date.now() / 1000)
   db.prepare(`
-    INSERT INTO approvals (id, agent_id, category, action_description, action_payload, timeout_at, requested_at, content_hash)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO approvals (id, agent_id, category, action_description, action_payload, timeout_at, requested_at, content_hash, for_agent)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     params.id,
     params.agent_id,
@@ -10697,6 +10884,7 @@ export function createApproval(params: {
     params.timeout_at ?? null,
     now,
     params.content_hash ?? null,
+    params.for_agent ?? null,
   )
   return {
     id: params.id,
@@ -10714,6 +10902,7 @@ export function createApproval(params: {
     consumed_ref: null,
     content_hash: params.content_hash ?? null,
     consumed_at: null,
+    for_agent: params.for_agent ?? null,
   }
 }
 

@@ -406,7 +406,15 @@ def open_question_with_age(agent_id):
     """Like open_question() but also returns the open inbound's created_at (unix
     epoch). Returns (chat_id, message_id, text, ts, created_at, attachment_kind,
     attachment_file_id) or None. Used by the live-drain hook, which needs the
-    age for its grace window."""
+    age for its grace window.
+
+    Deliberately looks ONLY at the single most recent inbound row: every
+    current caller (telegram-reply-guard, ledger-replay, ledger-turn-failure)
+    wants "is the LATEST message answered", and an older inbound that will
+    never get an outbound (e.g. a pure acknowledgement, see _is_ack in
+    telegram-reply-guard.py) must not keep blocking visibility of whatever
+    comes after it. See oldest_open_question_with_age() for a consumer that
+    needs to find an older unanswered message instead (card fbeea522)."""
     con = connect()
     try:
         row = con.execute(
@@ -441,6 +449,161 @@ def open_question_with_age(agent_id):
         return (chat_id, message_id, text, ts, created_at, att_kind, att_file_id)
     finally:
         con.close()
+
+
+# How many of the most recent inbound rows oldest_open_question_with_age()
+# scans for an unanswered one. Card fbeea522: ledger-live-drain used
+# open_question_with_age(), which checks ONLY the single most recent inbound
+# -- so a NEWER message that got answered through some OTHER path (e.g. the
+# live session replying to the latest of a cluster while busy with something
+# else) masked an OLDER, never-addressed one forever: the drain reported
+# "nothing open" and the question was lost. A bounded scan keeps the query
+# cheap while covering any realistic cluster of inbound messages.
+OPEN_QUESTION_SCAN_LIMIT = 50
+
+# Consecutive inbound messages at most this far apart are one BURST: a single
+# later reply that answers the LAST member of a burst answers every member,
+# not just the latest (card fbeea522 Cybersec GO 40961 C-2). An owner who
+# fires off several messages seconds or minutes apart and gets ONE reply back
+# does not expect the drain to keep re-surfacing the earlier ones as if they
+# were each a separate unanswered question. Two inbound rows further apart
+# than this are independent questions and each keeps its own bounded window,
+# exactly as before BURST_GAP_SECONDS existed.
+BURST_GAP_SECONDS = 300
+
+# A burst's TOTAL span (oldest member to newest) is capped at this even when
+# every consecutive pair stays inside BURST_GAP_SECONDS (card d0b3f234, R-1
+# residual on fbeea522's Cybersec GO 40984). Without this, a chain of
+# messages each <=300s after the previous has no limit on how long the chain
+# can run -- a 2-hour cluster of 25 close-together messages answered by ONE
+# reply after the last one collapsed into a single burst and surfaced 0 of
+# them, exactly the message-loss class this whole fix exists to prevent. 10
+# minutes: long enough that an ordinary back-to-back burst of a few messages
+# is never split, short enough that a multi-hour chain breaks into several
+# sub-bursts, each of which still needs its own answer.
+BURST_SPAN_CAP_SECONDS = 600
+
+
+def _burst_end_index(ordered, idx):
+    """The last index, starting at idx, of the contiguous run of inbound rows
+    where every consecutive pair is at most BURST_GAP_SECONDS apart AND the
+    total span from ordered[idx] is at most BURST_SPAN_CAP_SECONDS. A row
+    with no close neighbour returns idx itself (a burst of one), so the
+    window this produces is identical to the pre-burst-gap "next row" bound
+    whenever nothing is actually bursty."""
+    j = idx
+    while (j + 1 < len(ordered)
+           and (ordered[j + 1][4] - ordered[j][4]) <= BURST_GAP_SECONDS
+           and (ordered[j + 1][4] - ordered[idx][4]) <= BURST_SPAN_CAP_SECONDS):
+        j += 1
+    return j
+
+
+def open_question_rows(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT):
+    """Every inbound row among the most recent `limit` for this agent that has
+    no later outbound inside ITS OWN bounded answered-window, oldest first.
+
+    For a row that is NOT the most recent inbound, "later outbound" is bounded
+    above by the NEXT inbound's arrival: an outbound sent after that next
+    message already landed answered THAT message, not this older one (an
+    unrelated reply sent hours later must not retroactively mark an older,
+    never-addressed question as answered). The most recent inbound keeps the
+    unbounded check open_question_with_age() uses -- there is no next message
+    to bound it by.
+
+    A row that is part of a BURST (see BURST_GAP_SECONDS) is bounded by
+    whatever comes after the burst's LAST member, not by its own immediate
+    next neighbour -- so a reply sent any time after the whole burst answers
+    every message in it, not just the latest.
+
+    Shared by oldest_open_question_with_age() (adds `exclude`/`max_age_seconds`
+    filtering on top) and ledger-live-drain.py's first-run seed (card fbeea522
+    Cybersec GO 40949 C-1), which needs the FULL open set, not just the first
+    unfiltered hit. Public (no leading underscore) for that cross-module use."""
+    con = connect()
+    try:
+        rows = con.execute(
+            "SELECT chat_id, message_id, text, ts, created_at, id,"
+            "       attachment_kind, attachment_file_id"
+            " FROM conversation_log"
+            " WHERE agent_id=? AND direction='in' ORDER BY created_at DESC, id DESC LIMIT ?",
+            (str(agent_id), limit),
+        ).fetchall()
+        if not rows:
+            return []
+        ordered = list(reversed(rows))  # oldest first within the scanned window
+        open_rows = []
+        for idx, row in enumerate(ordered):
+            chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
+            arrived = _arrival_epoch(ts, created_at)
+            burst_end = _burst_end_index(ordered, idx)
+            next_row = ordered[burst_end + 1] if burst_end + 1 < len(ordered) else None
+            if next_row is not None:
+                upper_created_at, upper_rid = next_row[4], next_row[5]
+                later_out = con.execute(
+                    "SELECT 1 FROM conversation_log"
+                    " WHERE agent_id=? AND direction='out'"
+                    "   AND (created_at > ? OR (created_at = ? AND id > ?) OR created_at > ?)"
+                    "   AND (created_at < ? OR (created_at = ? AND id < ?))"
+                    " LIMIT 1",
+                    (str(agent_id), created_at, created_at, rid, arrived,
+                     upper_created_at, upper_created_at, upper_rid),
+                ).fetchone()
+            else:
+                later_out = con.execute(
+                    "SELECT 1 FROM conversation_log"
+                    " WHERE agent_id=? AND direction='out'"
+                    "   AND (created_at > ? OR (created_at = ? AND id > ?) OR created_at > ?)"
+                    " LIMIT 1",
+                    (str(agent_id), created_at, created_at, rid, arrived),
+                ).fetchone()
+            if not later_out:
+                open_rows.append(row)
+        return open_rows
+    finally:
+        con.close()
+
+
+def oldest_open_question_with_age(agent_id, limit=OPEN_QUESTION_SCAN_LIMIT, exclude=None,
+                                   max_age_seconds=None, now=None):
+    """Like open_question_with_age(), but returns the OLDEST unanswered inbound
+    among the most recent `limit` inbound rows, not just the single latest one.
+
+    exclude: message_ids (any stringifiable value) to skip even though the
+    answered-window check still finds them "open" (card fbeea522 Cybersec
+    NO-GO F-1, comment 40935). Without this, a row that never gets a later
+    outbound within its window -- a pure acknowledgement with no reply owed,
+    or a cluster answered by a single reply sent after every message in it
+    landed (see open_question_with_age's docstring trade-off) -- is returned
+    on EVERY call forever, since nothing about it ever changes. A caller that
+    surfaces it once and remembers its id must exclude it afterwards, or
+    every message newer than that stuck row is masked just as permanently as
+    the single-row bug this function was written to fix.
+
+    max_age_seconds / now: a row older than max_age_seconds (relative to
+    `now`, default int(time.time())) is skipped, never returned (card fbeea522
+    Cybersec GO 40949 C-1). Without a cap, the trade-off above compounds: a
+    cluster of K old messages closed by one later reply surfaces K-1 stale
+    rows one per tick, and on first deploy every such pre-existing cluster in
+    the scan window replays into the live session. A capped row is skipped,
+    not excluded -- it is simply never old-but-eligible again, so there is no
+    need to remember it (unlike `exclude`, which must persist once something
+    IS surfaced).
+
+    Does not special-case acknowledgements by content (see
+    open_question_with_age's docstring) -- an unanswered "köszi" is found like
+    any other open row; a caller that surfaces it once is expected to exclude
+    its id afterwards like any other already-surfaced row."""
+    excluded = frozenset(str(m) for m in exclude) if exclude else frozenset()
+    now = now if now is not None else int(time.time())
+    for row in open_question_rows(agent_id, limit):
+        chat_id, message_id, text, ts, created_at, rid, att_kind, att_file_id = row
+        if str(message_id) in excluded:
+            continue
+        if max_age_seconds is not None and (now - created_at) > max_age_seconds:
+            continue
+        return (chat_id, message_id, text, ts, created_at, att_kind, att_file_id)
+    return None  # every scanned inbound is already answered, excluded, or too old
 
 
 def open_question(agent_id):

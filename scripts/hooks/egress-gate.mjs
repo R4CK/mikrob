@@ -122,7 +122,7 @@
 // pure agentType one already built for the quarantine boundary: default-deny for a main agent,
 // open only for quarantine-reader.
 
-import { readFileSync, appendFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, appendFileSync, mkdirSync, lstatSync, openSync, fstatSync, closeSync, constants as fsConstants } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -138,6 +138,83 @@ const RUNTIME_ALLOWLIST_PATH = join(REPO_ROOT, 'store', 'egress-allowlist.json')
 // sha of every read makes that window auditable after the fact, even though the dashboard's own
 // hash-baseline watcher (egress-allowlist-baseline.ts) might not have caught the same instant.
 const EGRESS_ALLOWLIST_READ_LOG = join(REPO_ROOT, 'store', 'egress-allowlist-read.log')
+// Card 4d923262 Fix-Direction item 3 (MikroB verdict 40646): once Peti applies the OS-level lock
+// (store/egress-allowlist-os-lock.sh), this switch file is created outside the agent-writable
+// tree. Its presence is what every reader of the allowlist checks before trusting it -- the lock
+// protects the two inodes, but store/ itself stays agent-owned, so an agent can still rename the
+// directory away and recreate one with its own copy, or swap either target for a symlink. Same
+// contract as src/web/egress-allowlist-trust.ts's checkAllowlistTrust/readTrustedAllowlistFile;
+// duplicated here (not imported) because this hook is a self-contained .mjs outside the TS
+// build's rootDir, matching the existing pattern of this directory (hook-lib.mjs,
+// self-pace-gate.mjs) keeping their own constants rather than reaching into src/.
+//
+// Round 3 (MikroB verdict 40729, CYBERED NO-GO 40728): B-1 (HIGH) -- the round-2 version here did
+// lstatSync(path) for the check and loadRuntimeAllowlist then read the content with a SEPARATE
+// readFileSync(path) call; a directory-exchange race between the two steps let an agent-
+// controlled copy through in ~41% of 50000 calls (cybered's renameat2 RENAME_EXCHANGE probe,
+// reproduced against this exact hook). openTrustedAllowlistFd below opens the target ONCE with
+// O_NOFOLLOW and fstats the OPENED DESCRIPTOR, never the path again; loadRuntimeAllowlist reads
+// from that SAME descriptor. B-2 (MEDIUM) -- the round-2 default here read
+// process.env.EGRESS_LOCK_SWITCH_PATH, letting an agent point the switch check at a path that
+// does not exist and defeat the whole mechanism without touching either locked inode. The switch
+// path below is a CONSTANT; nothing in this file reads process.env for it. The `switchPath`
+// parameter loadRuntimeAllowlist takes is a non-env seam for tests only -- a function argument a
+// caller passes explicitly in source, never a value an external process can set.
+const EGRESS_LOCK_SWITCH_PATH = '/etc/marveen/egress-lock-enabled'
+
+// CYBERSEC NO-GO 40858 F-1: prompt-injection-defense.test.ts imports loadRuntimeAllowlist
+// directly and calls it with no switchPath arg, so once Peti's real apply creates the switch
+// file this hook's own trust check would fail closed on that test's non-root fixtures. This
+// mutable, IN-PROCESS-ONLY override is what the global setupFile
+// (src/__tests__/setup/egress-lock-switch-seam.ts) points at a scratch path, decoupling it
+// regardless of the real host state. NOT process.env (B-2) -- production code never calls the
+// setter, only test setup does.
+//
+// The override state lives in a separate, dependency-free module (not here, not in
+// egress-allowlist-trust.ts) -- see egress-lock-switch-seam-state.mjs's own header for the
+// module-caching bug that forced the split.
+import { getEgressLockSwitchPathOverrideForTests, __setDefaultEgressLockSwitchPathForTests } from './egress-lock-switch-seam-state.mjs'
+
+export function getDefaultEgressLockSwitchPath() {
+  return getEgressLockSwitchPathOverrideForTests() ?? EGRESS_LOCK_SWITCH_PATH
+}
+
+export { __setDefaultEgressLockSwitchPathForTests }
+
+function openTrustedAllowlistFd(path, switchPath) {
+  let switchStat
+  try {
+    switchStat = lstatSync(switchPath)
+  } catch {
+    return { trusted: true, fd: null } // lock not applied (or rolled back) -- current behavior unchanged
+  }
+  void switchStat
+  let fd
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+  } catch (e) {
+    return {
+      trusted: false,
+      reason: `egress lock is active but ${path} could not be opened without following a symlink (${e.code ?? e})`,
+    }
+  }
+  let st
+  try {
+    st = fstatSync(fd)
+  } catch (e) {
+    closeSync(fd)
+    return { trusted: false, reason: `egress lock is active but ${path} could not be fstat'd (${e.code ?? e})` }
+  }
+  if (!st.isFile()) {
+    closeSync(fd)
+    return { trusted: false, reason: `egress lock is active and ${path} is not a plain file` }
+  }
+  if (st.uid !== 0) {
+    closeSync(fd)
+    return { trusted: false, reason: `egress lock is active and ${path} is not root-owned (uid=${st.uid})` }
+  }
+  return { trusted: true, fd }
+}
 function logAllowlistRead(sha12) {
   try {
     mkdirSync(join(REPO_ROOT, 'store'), { recursive: true })
@@ -510,13 +587,20 @@ export function firecrawlDisallowedParams(toolName, toolInput) {
 // Load the runtime allowlist from store/egress-allowlist.json.
 // FAIL-OPEN on the file: missing or malformed -> empty lists, NOT an error.
 // The caller must still apply the built-in ALLOWED_PREFIXES.
-export function loadRuntimeAllowlist() {
+export function loadRuntimeAllowlist(path = RUNTIME_ALLOWLIST_PATH, switchPath = getDefaultEgressLockSwitchPath()) {
+  const opened = openTrustedAllowlistFd(path, switchPath)
+  if (!opened.trusted) {
+    logAllowlistRead(`untrusted:${opened.reason}`)
+    return { domains: [], prefixes: [], quarantineDomains: [], quarantinePosture: 'allowlist' }
+  }
   let raw
   try {
-    raw = readFileSync(RUNTIME_ALLOWLIST_PATH, 'utf-8')
+    raw = opened.fd === null ? readFileSync(path, 'utf-8') : readFileSync(opened.fd, 'utf-8')
   } catch {
     logAllowlistRead('missing')
     return { domains: [], prefixes: [], quarantineDomains: [], quarantinePosture: 'allowlist' }
+  } finally {
+    if (opened.fd !== null) closeSync(opened.fd)
   }
   logAllowlistRead(createHash('sha256').update(raw, 'utf-8').digest('hex').slice(0, 12))
   try {

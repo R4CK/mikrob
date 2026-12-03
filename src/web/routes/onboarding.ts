@@ -17,9 +17,21 @@ import {
   createMainChannelsSession,
 } from '../channel-monitor.js'
 import { liveProbeAuth, stampTokenVerified } from '../claude-credentials-guard.js'
-import { json, readBody } from '../http-helpers.js'
+import { json, readBodyOrRefuse } from '../http-helpers.js'
 import { isManagedSettingsReady, getManagedSettingsSudoCommand } from './agents.js'
+import { mayIssueCredentials, OWNER_SESSION_REQUIRED } from './auth.js'
+import { assertEnvEntry } from '../../env.js'
+import { countDashboardUsers } from '../../db.js'
 import type { RouteContext } from './types.js'
+
+// Card a9417631 fix round, MikroB decision (msg 26761, option b): a fresh install has NO
+// dashboard user yet, so OWNER_SESSION_REQUIRED's "log in" message is misleading here -- there is
+// nothing to log into. The real recovery is the local CLI (same break-glass path as
+// CLI_RECOVERY_ONLY in auth.ts): npm run dashboard-user -- add <username>, then log in and retry.
+export const FIRST_RUN_CLI_REQUIRED = {
+  error: 'No dashboard login exists yet, so this cannot be done over HTTP. Create the first user on this machine: npm run dashboard-user -- add <username>. Then log in and retry.',
+  code: 'first_run_cli_required',
+}
 
 const execFileAsync = promisify(execFile)
 
@@ -194,6 +206,7 @@ function agentsRunning(): boolean {
 // Atomic, idempotent .env update for one key: drop any prior line for the key,
 // keep every other line verbatim, append the new value, chmod 600. Never sed.
 function setEnvKey(key: string, value: string): void {
+  assertEnvEntry(key, value)
   let lines: string[] = []
   try { lines = readFileSync(ENV_FILE, 'utf-8').split('\n') } catch { /* fresh .env */ }
   const kept = lines.filter((l) => l.length > 0 && !l.startsWith(key + '='))
@@ -315,7 +328,9 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // restartNeeded instead.
   if (path === '/api/onboarding/identity' && method === 'POST') {
     let body: { agentName?: string; ownerName?: string } = {}
-    try { body = JSON.parse((await readBody(req)).toString()) as typeof body } catch { /* empty */ }
+    const raw = await readBodyOrRefuse(req, res)
+    if (!raw) return true
+    try { body = JSON.parse(raw.toString()) as typeof body } catch { /* empty */ }
     const agentName = (body.agentName ?? '').trim()
     const ownerName = (body.ownerName ?? '').trim()
     if (!agentName || !ownerName) { json(res, { error: 'agentName es ownerName szukseges.', reason: 'missing' }, 400); return true }
@@ -385,13 +400,27 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // Store a Claude setup-token (OAuth) or API key. The value is NEVER logged or
   // echoed back -- only { ok, verified }. Zero owner/access-config clobber.
   if (path === '/api/onboarding/claude-auth' && method === 'POST') {
+    // It replaces the credential the whole fleet runs on, so the shared dashboard token alone is
+    // never enough -- including on a fresh install, before any dashboard login exists. Card
+    // 49960046 retired the bootstrap exception that used to let the bare token mint the first
+    // user/credential over HTTP; this fork has no first-run exception for this endpoint either
+    // (MikroB decision, msg 26761, option b, card a9417631). The operator creates the first
+    // dashboard user with the local CLI instead -- see FIRST_RUN_CLI_REQUIRED below.
+    if (!mayIssueCredentials(ctx.auth, req)) {
+      json(res, countDashboardUsers() === 0 ? FIRST_RUN_CLI_REQUIRED : OWNER_SESSION_REQUIRED, 403)
+      return true
+    }
     let body: { token?: string; apiKey?: string } = {}
-    try { body = JSON.parse((await readBody(req)).toString()) as typeof body } catch { /* empty */ }
+    const raw = await readBodyOrRefuse(req, res)
+    if (!raw) return true
+    try { body = JSON.parse(raw.toString()) as typeof body } catch { /* empty */ }
     const token = (body.token ?? '').trim()
     const apiKey = (body.apiKey ?? '').trim()
     if (!token && !apiKey) { json(res, { error: 'token vagy apiKey szukseges.', reason: 'missing' }, 400); return true }
     if (token && !/^sk-ant-oat/.test(token)) { json(res, { error: 'A setup-token formatuma nem stimmel (sk-ant-oat...).', reason: 'bad-token' }, 400); return true }
     if (apiKey && !/^sk-ant-/.test(apiKey)) { json(res, { error: 'Az API-kulcs formatuma nem stimmel (sk-ant-...).', reason: 'bad-key' }, 400); return true }
+    // One line only: .env is line-based (ENVINJECT1028). Refused before the live probe and any write.
+    if (/[\r\n\0]/.test(token + apiKey)) { json(res, { error: 'A token/kulcs nem tartalmazhat sortorest.', reason: token ? 'bad-token' : 'bad-key' }, 400); return true }
 
     // Read BEFORE persisting: on a fresh install the channels session is
     // booted by the installer/service unit with NO credentials, so if the

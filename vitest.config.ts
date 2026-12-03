@@ -89,6 +89,9 @@ export default defineConfig({
       './src/__tests__/setup/assert-supported-node.ts',
       './src/__tests__/setup/isolate-local-llm-state.ts',
       './src/__tests__/setup/default-ssh-dir-seam.ts',
+      // CYBERSEC NO-GO 40858 F-1: decouple every egress-lock switch reader's DEFAULT switchPath
+      // from the real host switch -- see the setup file's own header.
+      './src/__tests__/setup/egress-lock-switch-seam.ts',
       // Card 1634bf55 (CYBERED NO-GO 37616, F-1/F-2): forces a dead KANBAN_COMMENT_API/
       // GATE_CHECK_API/journal path into every worker's process.env before any test
       // module imports, so an unstubbed land/gate selftest call site can no longer

@@ -14,7 +14,19 @@
 # (127.0.0.1.example.com) and userinfo smuggling (http://127.0.0.1@elsewhere/) -- since those are
 # what a prefix test would wave through.
 #
-# No network and no model needed: --status is a read-only path, and the guard runs before it.
+# FIX (card 325c7c53, split off a8e6362e, Peti/MikroB msg 27495/27498, 2026-12-01): this comment
+# used to say "--status is a read-only path, and the guard runs before it" -- true for the GUARD
+# (require_loopback_ollama_host runs unconditionally before MODE dispatch), false for "--status"
+# itself: local-llm.sh has never recognized that flag (only --health/--list/--help/--model/
+# --task/...), so it fell through the catch-all `*) ARGS+=("$1")` and became the PROMPT for an
+# ordinary GENERATE call. Every "allow" case here uses a genuinely loopback OLLAMA_HOST (that is
+# the point of "allow"), so on a host where the real Ollama happens to be listening on that
+# address -- confirmed live on this fleet's own dev box, the default case -- every "allow" case
+# triggered a REAL model load and generation on every run of this selftest, not a read-only check.
+# Measured live: Peti saw the GPU spin, traced to this selftest loading Qwen3.5-9b via a
+# llama-server process that outlived the test itself. Fixed by using `--health` (a mode this
+# script actually recognizes): it exercises the SAME guard in the SAME position, but on the
+# allowed path it only does a cheap GET /api/tags, never POST /api/generate -- no model load.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LLM="$HERE/local-llm.sh"
@@ -26,9 +38,9 @@ t() {
   n=$((n + 1))
   local out got
   if [ -n "${4:-}" ]; then
-    out="$(OLLAMA_HOST="$3" env "$4" bash "$LLM" --status 2>&1)"
+    out="$(OLLAMA_HOST="$3" env "$4" bash "$LLM" --health 2>&1)"
   else
-    out="$(OLLAMA_HOST="$3" bash "$LLM" --status 2>&1)"
+    out="$(OLLAMA_HOST="$3" bash "$LLM" --health 2>&1)"
   fi
   if printf '%s' "$out" | grep -q "is not loopback"; then got="refuse"; else got="allow"; fi
   if [ "$got" = "$2" ]; then
@@ -91,7 +103,7 @@ t "a BACKSLASH is userinfo to curl, so this really is loopback" allow "http://ev
 t "an explicit opt-in allows a remote host" allow "http://10.0.0.5:11434" "LOCAL_LLM_ALLOW_REMOTE_HOST=1"
 
 n=$((n + 1))
-out="$(OLLAMA_HOST="http://10.0.0.5:11434" env LOCAL_LLM_ALLOW_REMOTE_HOST=1 bash "$LLM" --status 2>&1)"
+out="$(OLLAMA_HOST="http://10.0.0.5:11434" env LOCAL_LLM_ALLOW_REMOTE_HOST=1 bash "$LLM" --health 2>&1)"
 if printf '%s' "$out" | grep -q "prompt content LEAVES THIS MACHINE"; then
   printf 'OK   %-6s <- %-6s %s\n' "loud" "loud" "the opt-in says what it costs, on every call"
 else
@@ -102,7 +114,7 @@ fi
 # A non-default but still-loopback host must be NAMED (the card's "log which host is used"): a
 # hijack that stays on loopback -- a different port, say -- should not be invisible either.
 n=$((n + 1))
-out="$(OLLAMA_HOST="http://127.0.0.1:9999" bash "$LLM" --status 2>&1)"
+out="$(OLLAMA_HOST="http://127.0.0.1:9999" bash "$LLM" --health 2>&1)"
 if printf '%s' "$out" | grep -q "OLLAMA_HOST=http://127.0.0.1:9999"; then
   printf 'OK   %-6s <- %-6s %s\n' "named" "named" "a non-default loopback host is still announced"
 else

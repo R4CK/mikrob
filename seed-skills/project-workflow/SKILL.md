@@ -106,7 +106,11 @@ Amikor egy Feladatot alfeladat-kártyákra bontasz, és a B alfeladat a A alfela
 **Üzleti / minőség:**
 - `qa-engineer` — teszt + független sign-off (DONE jog, nem saját munkára)
 - `marketing-strategist` — pozicionálás, GTM, copy
-- `legal-counsel` — jogász: ToS, Privacy, DPA, GDPR, IP
+- `legal-counsel` — jogász: ToS, Privacy, DPA, GDPR, IP;
+  **clean-room spec review** (kártya 54763eb4): minden 2. üzemmódú (versenytárs-elemzés)
+  spec KÖTELEZŐEN átmegy a jogászon, mielőtt fejlesztő ügynök hozzányúl.
+  Kimenet: `LEGAL REVIEW: GO / GO feltétellel / NO-GO` a spec-kártyára.
+  Checklist: `clean-room-legal-checklist` skill (elemzo saját mappájában).
 - `finance-officer` — pénzügy: unit economics, burn, runway, árazás
 
 **Koordináció:** MikroB (te) vagy a CEO/CTO szerep — felbontás, kiosztás, beragadás-kezelés, végső ellenőrzés.

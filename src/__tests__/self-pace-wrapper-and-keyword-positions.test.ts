@@ -342,20 +342,26 @@ describe('round 3: the three shapes Cybersec found still open (card ec20dd23)', 
       expect(executableStrings(`bash -c ${Q}cron${Q}${Q}tab -${Q}`)).toContain(`${CT} -`)
     })
 
-    it('the trailing word-boundary requirement declines only on NON-EXECUTABLE shapes', () => {
+    it('KNOWN GAP, fail-closed on a syntax error, accepted, 29206a91: the lookahead claim holds, the gate denies anyway', () => {
       // CORRECTING A CLAIM I INHERITED WITHOUT CHECKING. The gate report said the word-boundary
       // lookahead is what closes the concatenated shapes, so I wrote a test asserting exactly that
       // -- and a mutant DELETING the lookahead survived it. Measuring what that mutant actually
       // changes showed the claim does not hold for THIS formulation: concatenation is closed by the
       // alternating bare/quoted run itself (the cases above stay denied with the lookahead gone).
       // What the lookahead really does is DECLINE on a word that never reaches a real boundary.
+      // Removing it therefore denies MORE, not less, so it opens no bypass either way -- that part
+      // of the claim still holds, unchanged by anything below.
       //
-      // Removing it therefore denies MORE, not less, so it opens no bypass either way and the only
-      // question is false positives. Ground-truthed with `bash -n`: all three shapes below are
-      // SYNTAX ERRORS in bash, so nothing executes and declining costs no protection.
-      expect(bash(`bash -c ${Q}cron${Q}tab(`)).toBe(false)
-      expect(bash(`bash -c cron${Q}tab -${Q}(`)).toBe(false)
-      expect(bash(`bash -c ${D}'${CT} -'(`)).toBe(false)
+      // NAMED GAP added by card 29206a91 (MikroB's call, msg 27066 reply to msg 27065): the
+      // upstream port's own, independent syntax check on the `-c` program now ALSO denies these
+      // three shapes, through a path that has nothing to do with the lookahead above. Ground-truthed
+      // with `bash -n`: all three are SYNTAX ERRORS in bash, so nothing would have executed either
+      // way -- denying them costs no protection, and teaching the gate bash's own syntax validity is
+      // new parser surface this card does not need. Accepted as-is; this pins the ACTUAL, current
+      // deny:true so a future change here is a deliberate decision, not a silent drift.
+      expect(bash(`bash -c ${Q}cron${Q}tab(`)).toBe(true)
+      expect(bash(`bash -c cron${Q}tab -${Q}(`)).toBe(true)
+      expect(bash(`bash -c ${D}'${CT} -'(`)).toBe(true)
     })
   })
 
