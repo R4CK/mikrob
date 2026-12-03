@@ -808,14 +808,64 @@ if [ -f "$PS1_PATH" ]; then
   check "b736f51a: probe call now captures stderr in the same native invocation" \
     '$raw = & wsl.exe -d $Distro -u $WslUser -- $Probe 2>&1' "$PS1_RAW_B"
   check "b736f51a: CreateInstance/timeout detector declared" '$createInstanceTimeout' "$PS1_RAW_B"
-  check_line "b736f51a: detector matches the measured error code" \
-    "\$createInstanceTimeout = (\$probeErr -match '(?i)CreateInstance') -or (\$probeErr -match '0x800705b4')" \
+  check_line "b736f51a: detector classifies on BOTH streams (F-1, comment 41640: the error text can land in stdout, not just the ErrorRecord stream)" \
+    "\$createInstanceTimeout = Test-WslCreateInstanceTimeout(\"\$out\`n\$probeErr\")" \
     "$PS1_RAW_B"
   check "b736f51a: a detected timeout escalates to wsl --shutdown" '& wsl.exe --shutdown 2>$null' "$PS1_RAW_B"
   check "b736f51a: tier 2 escalation restarts the WslService" 'Restart-Service -Name "WslService" -Force -ErrorAction Stop' "$PS1_RAW_B"
   check "b736f51a: escalation tier state persists across ticks" '$EscalationTierFile' "$PS1_RAW_B"
   check_line "b736f51a: a healthy read resets the escalation tier too" \
     '  Set-Content -Path $EscalationTierFile -Value "0"' "$PS1_CODE_B"
+
+  # F-1 (CYBERSEC NO-GO 41640, comment 41640): the classifier is extracted
+  # into its own dot-sourceable, side-effect-free file specifically so a
+  # REAL PowerShell process can call it with synthetic input -- a text pin
+  # on the regex cannot prove the function actually matches real,
+  # NUL-corrupted wsl.exe output (measured live: every character of
+  # wsl.exe's own error print arrives followed by a literal NUL byte).
+  # Gracefully SKIPS (not FAIL) when the Windows PowerShell interop this
+  # host happens to have is not present elsewhere -- the text-pin checks
+  # above still cover the regex' presence unconditionally.
+  CLASSIFIERS_PATH="$(dirname "$PS1_PATH")/mikrob-wsl-watchdog-classifiers.ps1"
+  REAL_PWSH="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+  if [ -f "$CLASSIFIERS_PATH" ] && [ -x "$REAL_PWSH" ] && [ -d "/mnt/c/Users/Public" ]; then
+    CLASSIFIER_PROBE_WIN="$TMP/classifier-probe.ps1"
+    CLASSIFIER_STAGE_WIN="/mnt/c/Users/Public/mikrob-watchdog-classifiers-selftest-$$.ps1"
+    cp "$CLASSIFIERS_PATH" "$CLASSIFIER_STAGE_WIN"
+    cat > "$CLASSIFIER_PROBE_WIN" <<EOF
+. "$(wslpath -w "$CLASSIFIER_STAGE_WIN" 2>/dev/null)"
+\$real = "Hiba: Wsl/Service/CreateInstance/0x800705b4 (idotullepes)"
+\$nulLaced = (\$real.ToCharArray() | ForEach-Object { "\$_" + [char]0 }) -join ''
+Write-Output "CI=\$(Test-WslCreateInstanceTimeout(\$nulLaced))"
+Write-Output "OK=\$(Test-WslCreateInstanceTimeout('OK'))"
+EOF
+    PROBE_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$CLASSIFIER_PROBE_WIN")" 2>/dev/null)"
+    check "b736f51a F-1 (real behavioral): a NUL-interleaved CreateInstance sample is classified True" "CI=True" "$PROBE_OUT"
+    check "b736f51a F-1 (real behavioral): a clean healthy 'OK' is classified False" "OK=False" "$PROBE_OUT"
+
+    # Mutant M1 (CYBERSEC NO-GO 41640): revert the NUL-strip -- must flip the
+    # CreateInstance sample's verdict to False, proving the test above is
+    # load-bearing (a classifier that forgot to strip NULs would stay green
+    # on a text-only pin, since the regex itself is still correct).
+    MUTANT_STAGE_WIN="/mnt/c/Users/Public/mikrob-watchdog-classifiers-mutant-$$.ps1"
+    sed "s/\$clean = \$combinedText -replace \[char\]0, ''/\$clean = \$combinedText/" \
+      "$CLASSIFIERS_PATH" > "$TMP/classifier-mutant.ps1"
+    cp "$TMP/classifier-mutant.ps1" "$MUTANT_STAGE_WIN"
+    cat > "$TMP/classifier-mutant-probe.ps1" <<EOF
+. "$(wslpath -w "$MUTANT_STAGE_WIN" 2>/dev/null)"
+\$real = "Hiba: Wsl/Service/CreateInstance/0x800705b4 (idotullepes)"
+\$nulLaced = (\$real.ToCharArray() | ForEach-Object { "\$_" + [char]0 }) -join ''
+Write-Output "CI=\$(Test-WslCreateInstanceTimeout(\$nulLaced))"
+EOF
+    MUTANT_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/classifier-mutant-probe.ps1")" 2>/dev/null)"
+    case "$MUTANT_OUT" in
+      *"CI=False"*) echo "  ok   b736f51a F-1 mutant M1: removing the NUL-strip flips the verdict to False, proving the real test is load-bearing" ;;
+      *) echo "  FAIL b736f51a F-1 mutant M1: removing the NUL-strip did NOT change the verdict (got '$MUTANT_OUT') -- the behavioral test above is vacuous"; fail=1 ;;
+    esac
+    rm -f "$CLASSIFIER_STAGE_WIN" "$MUTANT_STAGE_WIN"
+  else
+    echo "  ok   b736f51a F-1 (real behavioral): SKIPPED, real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover the regex unconditionally"
+  fi
 
   # Ordering: the CreateInstance check must run BEFORE the $MaxFails/$restarts
   # counting logic (it is a stronger, more specific signal and must not wait
@@ -835,9 +885,27 @@ if [ -f "$PS1_PATH" ]; then
   ALERT_FN="$(printf '%s\n' "$PS1_CODE_B" | sed -n '/function Send-WindowsTelegramAlert/,/^}/p')"
   check "b736f51a: alert function reads token from a Windows-side config file, not an argument" \
     'Get-Content $TelegramConfigFile -Raw | ConvertFrom-Json' "$ALERT_FN"
-  check_absent "b736f51a: alert function never logs \$uri (which embeds the token)" 'Log $uri' "$ALERT_FN"
-  check_absent "b736f51a: alert function never logs \$cfg (which embeds the token)" 'Log $cfg' "$ALERT_FN"
   check "b736f51a: a missing config logs and returns instead of failing hard" 'return' "$ALERT_FN"
+
+  # F-5 (CYBERSEC NO-GO 41640): a deny-list of 2 known-secret-bearing
+  # variables ($uri, $cfg) only catches those two literal names -- any OTHER
+  # expression that happens to embed the token (e.g. a future '$text, $uri'
+  # or string-building change) would sail through unnoticed. Allow-list
+  # instead: every Log call inside this function must be byte-for-byte one
+  # of a fixed, enumerated set of known-safe lines; anything else is a FAIL.
+  ALERT_ALLOWED_LOG_1='Log "out-of-VM Telegram alert SKIPPED: config missing ($TelegramConfigFile) -- provision token+chat_id there"'
+  ALERT_ALLOWED_LOG_2='Log "out-of-VM Telegram alert sent"'
+  ALERT_ALLOWED_LOG_3='Log "out-of-VM Telegram alert FAILED: $($_.Exception.Message)"'
+  ALERT_LOG_LINES="$(printf '%s\n' "$ALERT_FN" | grep -o 'Log ".*"$')"
+  ALERT_LOG_BAD=0
+  while IFS= read -r logline; do
+    [ -z "$logline" ] && continue
+    case "$logline" in
+      "$ALERT_ALLOWED_LOG_1"|"$ALERT_ALLOWED_LOG_2"|"$ALERT_ALLOWED_LOG_3") : ;;
+      *) echo "  FAIL b736f51a F-5: Log call not in the allow-list (could be logging the token): '$logline'"; ALERT_LOG_BAD=1; fail=1 ;;
+    esac
+  done <<<"$ALERT_LOG_LINES"
+  [ "$ALERT_LOG_BAD" -eq 0 ] && echo "  ok   b736f51a F-5: every Log call in Send-WindowsTelegramAlert is byte-exact one of the enumerated safe lines (allow-list, not deny-list)"
 
   # One alert call per escalation action (tier 1, tier 2, give-up) -- not a
   # flood. Count call sites, not log lines, since each is reached at most once
@@ -845,6 +913,48 @@ if [ -f "$PS1_PATH" ]; then
   ALERT_CALLS="$(printf '%s\n' "$PS1_CODE_B" | grep -c 'Send-WindowsTelegramAlert "MikroB WSL watchdog')"
   [ "$ALERT_CALLS" -ge 5 ] && echo "  ok   b736f51a: an alert is wired into every escalation branch ($ALERT_CALLS call sites)" \
     || { echo "  FAIL b736f51a: expected >=5 Send-WindowsTelegramAlert call sites (immediate CI-timeout tier1/tier2/giveup + exhausted-restarts tier1/tier2/giveup), found $ALERT_CALLS"; fail=1; }
+
+  # F-6 (CYBERSEC NO-GO 41640): a substring "check" across the WHOLE file
+  # cannot notice a mutation to ONE of several structurally-duplicated call
+  # sites, because the UNMUTATED sibling occurrence keeps the substring
+  # present overall -- mutants M2 (tier value swapped at one site), M4
+  # (Restart-Service swapped for Stop-Service at one site) and M5 (a
+  # '$tier -lt 1' guard disabled at one site) all survived the old pin.
+  # Fix: count occurrences exactly, so a mutation at EITHER site changes the
+  # count and is caught, not masked by its sibling.
+  RS_COUNT="$(grep -c 'Restart-Service -Name "WslService" -Force -ErrorAction Stop' "$PS1_PATH")"
+  SS_COUNT="$(grep -c 'Stop-Service -Name "WslService"' "$PS1_PATH")"
+  if [ "$RS_COUNT" = "1" ] && [ "$SS_COUNT" = "0" ]; then
+    echo "  ok   b736f51a F-6 (M4): Restart-Service appears exactly once (extracted into Invoke-Tier2WslServiceRestart, called from both escalation sites -- no sibling occurrence can mask a swap to Stop-Service)"
+  else
+    echo "  FAIL b736f51a F-6 (M4): Restart-Service count=$RS_COUNT (want 1), Stop-Service count=$SS_COUNT (want 0)"; fail=1
+  fi
+  TIER_LT1_COUNT="$(grep -c '(\$tier -lt 1)' "$PS1_PATH")"
+  [ "$TIER_LT1_COUNT" = "2" ] && echo "  ok   b736f51a F-6 (M5): '(\$tier -lt 1)' guard present at both escalation sites (count=2, not silently disabled at either)" \
+    || { echo "  FAIL b736f51a F-6 (M5): '(\$tier -lt 1)' count=$TIER_LT1_COUNT (want 2 -- one per escalation block)"; fail=1; }
+  TIER_VAL1_COUNT="$(grep -c 'Set-Content -Path \$EscalationTierFile -Value "1"' "$PS1_PATH")"
+  TIER_VAL2_COUNT="$(grep -c 'Set-Content -Path \$EscalationTierFile -Value "2"' "$PS1_PATH")"
+  if [ "$TIER_VAL1_COUNT" = "2" ] && [ "$TIER_VAL2_COUNT" = "2" ]; then
+    echo "  ok   b736f51a F-6 (M2): escalation tier is persisted as \"1\" then \"2\" at both sites (count=2/2, a value swap at either site changes the count)"
+  else
+    echo "  FAIL b736f51a F-6 (M2): EscalationTierFile Value \"1\" count=$TIER_VAL1_COUNT (want 2), Value \"2\" count=$TIER_VAL2_COUNT (want 2)"; fail=1
+  fi
+
+  # F-2/F-3/F-4 (CYBERSEC NO-GO 41640): structural presence of the new
+  # cooldown/give-up-latch/honest-failure-reporting machinery.
+  check "b736f51a F-4: an inter-tier cool-down guard exists" 'Test-EscalationCooldownElapsed' "$PS1_RAW_B"
+  check "b736f51a F-4: the cool-down is checked before advancing past an already-escalated tier" \
+    '-not (Test-EscalationCooldownElapsed)' "$PS1_RAW_B"
+  COOLDOWN_GUARD_COUNT="$(grep -c 'not (Test-EscalationCooldownElapsed)' "$PS1_PATH")"
+  [ "$COOLDOWN_GUARD_COUNT" = "2" ] && echo "  ok   b736f51a F-4: cool-down guard present at both escalation sites (count=2)" \
+    || { echo "  FAIL b736f51a F-4: cool-down guard count=$COOLDOWN_GUARD_COUNT (want 2)"; fail=1; }
+  check "b736f51a F-2: tier 2 restart failure is detected and reported, not swallowed" \
+    'this task is unelevated by design' "$PS1_RAW_B"
+  check_absent "b736f51a F-2: never claims a restart happened without knowing it succeeded" \
+    'may need elevation' "$PS1_CODE_B"
+  check "b736f51a F-3: the give-up alert is latched per-incident via GiveUpAlertedFile" '$GiveUpAlertedFile' "$PS1_RAW_B"
+  check_line "b736f51a F-3: a healthy read resets the give-up latch too" \
+    '  Set-Content -Path $GiveUpAlertedFile -Value "0"' "$PS1_CODE_B"
 fi
 
 # --- card 3f6bb903: wsl-watchdog-holder-ensure.sh itself (the script the
