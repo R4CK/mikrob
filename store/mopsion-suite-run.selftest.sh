@@ -784,6 +784,14 @@ fi
 # marveen-scratch-worktrees convention instead, cleaned up before (stale leftover from a prior
 # SIGKILLed run) and after.
 CASE15_TREE="/home/neon/marveen-scratch-worktrees/selftest-mopsion-suite-run-case15"
+# card 6325600d (cybersec LOW-1, comment 38000/38012): the CLAUDE.md pin further below cannot
+# tell override-present from override-absent -- cybersec2's own mutant (dropping the override
+# from the child spawn) left it green, because the real lock blocks the child before either
+# scenario ever reaches a checkout. CASE15_TREE_ENV is the ONE place the override is written;
+# both the diagnostic --path check and the real spawn below consume this same token, so an edit
+# that drops the override here breaks both identically (guards-that-pin-behaviour step 1: ask
+# the tool for the resolved value, not a spelling check).
+CASE15_TREE_ENV="FLEET_TEST_TREE=$CASE15_TREE"
 cleanup_case15_tree() {
   git -C /home/neon/marveen worktree remove --force "$CASE15_TREE" >/dev/null 2>&1 || true
   rm -rf "$CASE15_TREE" 2>/dev/null || true
@@ -818,8 +826,19 @@ else
   exec 8>&-
   sleep 0.3
 
+  # Value-based pin (card 6325600d, LOW-1): prove the override actually reaches fleet-test.sh,
+  # via its own --path (inert, no checkout) rather than the lock-timing race below. Uses the same
+  # $CASE15_TREE_ENV token as the real spawn two lines down -- see the comment at its definition.
+  case15_resolved_path="$(env "$CASE15_TREE_ENV" bash "$HERE/fleet-test.sh" --path 2>/dev/null)"
+  if [ "$case15_resolved_path" = "$CASE15_TREE" ]; then
+    ok "case 15: FLEET_TEST_TREE override resolves fleet-test.sh's target to the scratch tree, not the live shared tree"
+  else
+    bad "case 15: FLEET_TEST_TREE override did not reach fleet-test.sh" \
+      "resolved=$case15_resolved_path expected=$CASE15_TREE"
+  fi
+
   MARVEEN_MAIN="$REV_ANCHOR" CLEANCORE_SUITE_SLOTS=2 CLEANCORE_SUITE_POLL_S=1 \
-    FLEET_TEST_LOCK_WAIT=20 FLEET_TEST_TREE="$CASE15_TREE" \
+    FLEET_TEST_LOCK_WAIT=20 env "$CASE15_TREE_ENV" \
     bash "$HERE/fleet-test.sh" --ref HEAD >"$TMP/case15-fleet-test.out" 2>&1 &
   fleet_test_pid=$!
   HOLDERS+=("$fleet_test_pid")  # card 7a0aa34d: cleanup_case15 only runs if this script reaches it
