@@ -188,6 +188,51 @@ with tempfile.TemporaryDirectory() as root:
     else:
         check("F-4: a cache file was written at all (D should have been cached)", False, "no cache file")
 
+# ---------------------------------------------------------------------------
+# F-4 delta re-gate (QA FAIL 41831): the "//" prefix requirement missed a
+# single-slash DSN variant with the byte-identical credential.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    cache_dir = os.path.join(root, "cache")
+    rc, _, _ = run(bash_payload(
+        "sess-f4cred-singleslash", 'DBU=/user:hunter2@db/x; D=/tmp/scratch; mkdir -p "$D"'), cache_dir)
+    check("F-4 single-slash setup: a call with a credential-shaped single-slash DSN plus a real path assignment runs clean",
+          rc == 0, f"exit={rc}")
+    cache_files = [f for f in os.listdir(cache_dir) if f.endswith(".json")] if os.path.isdir(cache_dir) else []
+    if cache_files:
+        fp = os.path.join(cache_dir, cache_files[0])
+        with open(fp, encoding="utf-8") as fh:
+            raw = fh.read()
+            data = json.loads(raw)
+        check("F-4 single-slash: the credential value is never persisted, anywhere in the file",
+              "hunter2" not in raw, raw)
+        check("F-4 single-slash: the DBU key is not present at all", "DBU" not in data, data)
+        check("F-4 single-slash: the unrelated path-like D assignment IS still cached", data.get("D") == "/tmp/scratch", data)
+    else:
+        check("F-4 single-slash: a cache file was written at all (D should have been cached)", False, "no cache file")
+
+# ---------------------------------------------------------------------------
+# F-4 delta re-gate, false-positive control (QA FAIL 41831's own ask): a
+# path-like value with a literal ":" and no credential intent (a timestamp in
+# a filename) must NOT be excluded by the widened regex, because it never
+# has an "@" after the colon-containing run.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    cache_dir = os.path.join(root, "cache")
+    rc, _, _ = run(bash_payload(
+        "sess-f4nocred", 'REPORT=/tmp/report-12:30:00.log; D=/tmp/scratch; mkdir -p "$D"'), cache_dir)
+    check("F-4 control setup: a timestamp-in-path value plus a real path assignment runs clean",
+          rc == 0, f"exit={rc}")
+    cache_files = [f for f in os.listdir(cache_dir) if f.endswith(".json")] if os.path.isdir(cache_dir) else []
+    if cache_files:
+        fp = os.path.join(cache_dir, cache_files[0])
+        with open(fp, encoding="utf-8") as fh:
+            data = json.loads(fh.read())
+        check("F-4 control: a colon-only path value with no credential intent IS still cached (no false positive)",
+              data.get("REPORT") == "/tmp/report-12:30:00.log", data)
+    else:
+        check("F-4 control: a cache file was written at all", False, "no cache file")
+
 # CYBERSEC's second concrete example: a secret-looking NAME ("CREDS") whose VALUE is
 # path-like (starts with "/") but does not itself match the URL-userinfo shape above --
 # caught only by widening the secret-NAME filter to include "CRED".

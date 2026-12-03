@@ -2395,8 +2395,16 @@ _VAR_CACHE_MAX_AGE_S = 24 * 3600
 # userinfo inside a path-shaped VALUE (e.g. "//user:hunter2@db/x") slipped through under an
 # innocent-looking name ("DBU"). Both are checked now: the name filter below, and
 # _VALUE_HAS_CREDENTIAL_RX against the value itself, regardless of its name.
+# 789bd586 delta re-gate (QA FAIL 41831): the "//" prefix requirement missed a single-slash
+# DSN variant ("/user:hunter2@db/x", still path-like per _is_path_like_value's bare "/"
+# check) -- the credential was byte-identical, only the leading-slash count differed. Dropped
+# the "//" requirement: a userinfo-shaped `word:word@` run with no slash in either half is
+# itself the credential signal, regardless of how many slashes precede it. A colon-separated
+# PATH LIST (e.g. "/a:/b") never matches -- it has no "@" at all; a filename with a literal
+# ":" and no credential intent (a timestamp) only matches if an "@" also follows within the
+# same slash-free run, which the hardening test below pins as a non-match.
 _SECRET_NAME_RX = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CRED", re.IGNORECASE)
-_VALUE_HAS_CREDENTIAL_RX = re.compile(r"//[^/\s@]+:[^/\s@]+@")
+_VALUE_HAS_CREDENTIAL_RX = re.compile(r"[^/\s@]+:[^/\s@]+@")
 
 
 def _is_path_like_value(value: str) -> bool:
