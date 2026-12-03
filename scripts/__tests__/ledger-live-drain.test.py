@@ -435,6 +435,196 @@ with tempfile.TemporaryDirectory() as tmp:
     check("precheck also exits 0 on the same corrupt ledger", rc_pc == 0)
     check("precheck prints SKIP, not a traceback", out_pc == "SKIP")
 
+print("ledger-live-drain: L-5 BURST_GAP_SECONDS boundary -- exactly 300s merges, 301s does not (card d0b3f234)")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+
+    # A and B exactly BURST_GAP_SECONDS (300s) apart -- inclusive boundary,
+    # so they are ONE burst: a reply after B closes both.
+    ledger_lib.log_inbound("tester", "100", "1", "A", "ts-A")
+    set_created_at(db, "1", now - 1000)
+    ledger_lib.log_inbound("tester", "100", "2", "B", "ts-B")
+    set_created_at(db, "2", now - (1000 - ledger_lib.BURST_GAP_SECONDS))
+    ledger_lib.log_outbound("tester", "100", "reply after B")
+    import sqlite3
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (now - 600, "reply after B"))
+    con.commit()
+    con.close()
+    r1 = _mid(run_real(env)[0])
+    check("exactly 300s apart: one burst, 0 stale surfaced", r1 is None)
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+
+    # A and B exactly BURST_GAP_SECONDS + 1 (301s) apart -- just OUTSIDE the
+    # gap, so they are two independent questions: a reply after B must NOT
+    # close A.
+    ledger_lib.log_inbound("tester", "100", "1", "A", "ts-A")
+    set_created_at(db, "1", now - 1000)
+    ledger_lib.log_inbound("tester", "100", "2", "B", "ts-B")
+    set_created_at(db, "2", now - (1000 - (ledger_lib.BURST_GAP_SECONDS + 1)))
+    ledger_lib.log_outbound("tester", "100", "reply after B")
+    import sqlite3
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (now - 600, "reply after B"))
+    con.commit()
+    con.close()
+    r1 = _mid(run_real(env)[0])
+    check("301s apart: two bursts, A still surfaces (not closed by B's reply)", r1 == "1")
+
+print("ledger-live-drain: R-1 burst total-span cap -- a long chain of close-together messages must not "
+      "collapse into one unbounded burst (Cybersec GO 40984 on fbeea522, card d0b3f234)")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    import sqlite3
+
+    # 25 messages, each 280s after the previous (inside BURST_GAP_SECONDS=300
+    # of its immediate neighbour), spanning a 2-hour chain (24 * 280s = 6720s
+    # ~= 1h52m). One reply arrives after the LAST message only. Without a
+    # span cap, the whole chain is one burst and the reply closes all 25 --
+    # the exact noise R-1 reports (0 surfaced instead of the early messages
+    # getting their own answer).
+    N = 25
+    GAP = 280
+    START = now - (N - 1) * GAP - 300
+    for i in range(1, N + 1):
+        ledger_lib.log_inbound("tester", "100", str(i), f"msg {i}", f"ts-{i}")
+        set_created_at(db, str(i), START + (i - 1) * GAP)
+    ledger_lib.log_outbound("tester", "100", "one reply after the whole chain")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (START + (N - 1) * GAP + 60, "one reply after the whole chain"))
+    con.commit()
+    con.close()
+
+    surfaced = []
+    for _ in range(N + 2):
+        mid = _mid(run_real(env)[0])
+        if mid is None:
+            break
+        surfaced.append(mid)
+    check("R-1: the span-capped chain surfaces more than just the masked-to-0 result "
+          "(early messages are not all swallowed by the one late reply)",
+          len(surfaced) > 0)
+    check("R-1: the FIRST (oldest) message in the chain is among the surfaced ones",
+          "1" in surfaced)
+
+print("ledger-live-drain: R-1 span-cap boundary -- a fresh burst entirely inside the cap still "
+      "collapses to 0 stale (additive, not a regression on the existing burst-gap fix)")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    import sqlite3
+
+    # 5 messages 30s apart (150s total span, well inside any reasonable
+    # span cap), one reply after the last -- must still fully collapse, same
+    # as the pre-R-1 "fresh K=5 burst" behaviour.
+    for i in range(1, 6):
+        ledger_lib.log_inbound("tester", "100", str(i), f"msg {i}", f"ts-{i}")
+        set_created_at(db, str(i), now - 600 + (i - 1) * 30)
+    ledger_lib.log_outbound("tester", "100", "reply after all 5")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (now - 600 + 5 * 30 + 10, "reply after all 5"))
+    con.commit()
+    con.close()
+    r1 = _mid(run_real(env)[0])
+    check("a short burst well inside the span cap still surfaces 0 stale", r1 is None)
+
+print("ledger-live-drain: R-1 span-cap boundary -- exactly BURST_SPAN_CAP_SECONDS still merges, "
+      "+1 does not (pins the <= at the cap itself, not just the per-gap <=)")
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    import sqlite3
+
+    # 7 points, 100s steps (well under BURST_GAP_SECONDS=300 each), total
+    # span from the first to the last = exactly BURST_SPAN_CAP_SECONDS
+    # (600s) -- isolates the SPAN cap's own boundary from the per-gap one.
+    cap = ledger_lib.BURST_SPAN_CAP_SECONDS
+    step = cap // 6
+    assert step * 6 == cap and step <= ledger_lib.BURST_GAP_SECONDS
+    base = now - 2000
+    for i in range(7):
+        ledger_lib.log_inbound("tester", "100", str(i + 1), f"msg {i + 1}", f"ts-{i}")
+        set_created_at(db, str(i + 1), base + i * step)
+    ledger_lib.log_outbound("tester", "100", "reply after all 7")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (base + 6 * step + 10, "reply after all 7"))
+    con.commit()
+    con.close()
+    r1 = _mid(run_real(env)[0])
+    check("span exactly at the cap (600s, each step 100s): still one burst, 0 stale", r1 is None)
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = env_for(tmp)
+    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
+    import importlib
+    import ledger_lib
+    importlib.reload(ledger_lib)
+    db = env["LEDGER_DB_PATH"]
+    now = int(time.time())
+    import sqlite3
+
+    # Same shape, but the LAST step is step+1 instead of step -- total span
+    # is now cap+1 (601s), each individual gap still well under
+    # BURST_GAP_SECONDS. The span cap must now split the chain: the first
+    # message falls outside the sub-burst that reaches the final reply, and
+    # must surface on its own.
+    cap = ledger_lib.BURST_SPAN_CAP_SECONDS
+    step = cap // 6
+    base = now - 2000
+    for i in range(6):
+        ledger_lib.log_inbound("tester", "100", str(i + 1), f"msg {i + 1}", f"ts-{i}")
+        set_created_at(db, str(i + 1), base + i * step)
+    ledger_lib.log_inbound("tester", "100", "7", "msg 7", "ts-6")
+    set_created_at(db, "7", base + 5 * step + (step + 1))
+    ledger_lib.log_outbound("tester", "100", "reply after all 7")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out' AND text=?",
+                (base + 5 * step + (step + 1) + 10, "reply after all 7"))
+    con.commit()
+    con.close()
+    r1 = _mid(run_real(env)[0])
+    check("span one second over the cap (601s): the first message splits off, surfaces separately",
+          r1 == "1")
+
 if failed:
     print(f"FAIL: {len(failed)} check(s): {failed}", file=sys.stderr)
     sys.exit(1)
