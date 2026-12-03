@@ -40053,3 +40053,28 @@ eltávolítása (M9) -- mindegyik pontosan a hozzá tartozó esetet buktatta, se
 **Ki döntött:** backend (a javítási kör, MikroB 41288 döntése alapján).
 **Hivatkozás:** kártya 789bd586; MikroB döntés 41288; CYBERSEC NO-GO 41286; QA FAIL 41290;
 cybered NO-GO 41025 (N-1/N-2, korábbi kör).
+
+## 2026-12-03 -- Kártya 789bd586: F-4 delta re-gate, a "//" előtag-követelmény hiányt hagyott
+
+**Mi:** QA FAIL 41831 (delta re-gate a LAST round, Gate-SHA `91398ab4f`, ellen) saját próba-
+alakkal (nem a szerző fixture-jével) talált egy rést a hitelesítő-adat-érték szűrőn
+(`_VALUE_HAS_CREDENTIAL_RX`): a regex `//[^/\s@]+:[^/\s@]+@` MINDIG megkövetelt egy dupla
+perjelet a userinfo előtt, de egy egyetlen-perjeles DSN-alak (`/user:hunter2@db/x`, ugyanaz a
+hitelesítő adat, csak eggyel kevesebb perjel) ugyanúgy `_is_path_like_value`-nak számít (bare
+`/`-vel kezdődik), és a widított regex ezt nem fogta meg -- a hitelesítő adat sima szövegben a
+`/tmp` alatti cache-fájlba íródott. Javítás: a `//` előtag-követelmény törölve, a regex most
+`[^/\s@]+:[^/\s@]+@` -- egy perjel-mentes `szó:szó@` futás önmagában a jelzés, akárhány perjel
+előzi meg. Hamis-pozitív ellen: egy perjel-elválasztott útlista (`/a:/b`) sosem illeszkedik
+(nincs benne `@`), egy fájlnévbe írt időbélyeg (`/tmp/report-12:30:00.log`) sem (nincs utána
+`@` a perjel-mentes futásban) -- mindkettőt pontosan ez a kártya új tesztje pinneli (a
+hamis-pozitív kontroll a QA saját kérése volt, 41831).
+**Miért:** biztonság-érzékeny kártya (Gate: QA+CYBERSEC+CYBERED), hitelesítő-adat-szűrő egy
+`/tmp` alá író cache-en -- a "következő alak legyőzi a listát" csapda (lásd b13ff4f8, 5c44d8cf,
+és ugyanennek a kártyának a korábbi F-2 köre), most az ÉRTÉK-szűrőn is, nem csak a
+newév-/reassignment-szűrőkön. Mutáció-tesztelve: a régi (`//`-t követelő) regex visszaállítva
+pontosan a két új "single-slash" eset bukott, semmi más -- a javítás load-bearing, nem vakvágány.
+**Ki döntött:** backend (a javítás; QA FAIL 41831 gyökér-oka és a javítási irány QA saját
+leletéből jött, nem MikroB-döntés-kör -- egysoros regex-javítás, nem új fix-round).
+**Hivatkozás:** kártya 789bd586; QA FAIL 41831 (delta re-gate Gate-SHA `91398ab4f` ellen);
+korábbi F-4 MikroB döntés 41288/4. tétel; cybered NO-GO 41025 (N-1/N-2, a "lista legyőzhető"
+mintázat eredeti felvetése).
