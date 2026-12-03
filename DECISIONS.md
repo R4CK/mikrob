@@ -40288,3 +40288,332 @@ kivezetés kódbeli végrehajtása).
 **Hivatkozás:** kártya 0c9727f0; kártya 2377f770 (lezárva, erre a kártyára mutat); kártya
 70973ca7 (a felülírt korábbi döntés, csak `KG_INJECT_ENABLED`-re); self-audit
 1e1ba781-round3-2026-12-01.md (c) pont.
+
+## 2026-12-01 -- Kártya b13ff4f8: db-write-gate tainted-változó feloldás a vedett-ut teszt elott
+
+**Döntés:** a `db-write-gate.mjs` korábban egy szegmensben ASSIGNOLT változó (`S=/abs/path`)
+NEVÉT jegyezte meg értéke nélkül; egy KÉSŐBBI szegmens, ami `$S`-t említi, EZÉRT
+feltétel nélkül kihagyta mind a korai "tiszta" folytatást, mind az `isExecOf`
+(futtatás != írás) kivételt -- a tényleges feloldott értéktől FÜGGETLENÜL a végső,
+mindent-tilt `return true`-ra futott. Éles téves-tilalom (MikroB jelzése, a
+29206a91-landolás óta, ~15:15): `S=/home/neon/marveen/store; python3
+$S/gate-closure-check.py ...` tiltva, holott a `store/gate-closure-check.py` nem
+vedett cél, és a szó szerinti `python3 store/gate-closure-check.py` alak átmegy.
+**Javítás:** a `tainted` most `Map<nev, literal-ertek|null>`; egyszerű literál
+jobboldal (nincs benne `$`, backtick vagy glob) megőrződik, minden más (parancs-
+helyettesítés, másik változó) explicit `null` marad -- SOHA nem találgatott. Az új
+`resolveTaintedWord()` a szöveget a tényleges literál értékkel helyettesíti, és
+`null`-t ad vissza, amint BÁRMELY említett név feloldatlan. Ha a helyettesítés
+teljesen sikerül ÉS az eredmény semmilyen vedett célt nem ér, a szegmens úgy
+viselkedik, mintha sosem használt volna tainted nevet (a meglévő korai folytatás);
+feloldatlan vagy vedett célra futó érték esetén a régi, tiltó út változatlan marad.
+**Ellenőrzés:** 6 új eset (`src/__tests__/db-write-gate.test.ts`, 3b szekció):
+a repró-alak most átmegy; egy vedett FÁJLRA, egy vedett KÖNYVTÁRRA feloldódó
+literál, és egy feloldatlan (`$(...)`) jobboldal mind továbbra is tilt; egy
+tainted-de-biztonságos sima írás átmegy; egy vedett célra futó tainted írás
+továbbra is tilt (regressziós pin). Teljes célzott suite: 448/448 PASS. `tsc
+--noEmit` tiszta. Mutáció-tesztelve: az új `|| taintResolvedSafe` ág inline
+visszafordítva, PONTOSAN a 2 új allow-eset pirosodott, a többi 446 (a 4 új
+tiltás-pin-nel együtt) zöld maradt, majd byte-azonos visszaállítás igazolva.
+**Nem mért itt:** a flotta 110k-parancsos valós korpusz A->D/D->A differenciálja
+(CYBERSEC saját eszköze/adathalmaza, a szerzőnek nem elérhető) -- CYBERSEC gate-je
+futtassa a saját differenciálját a szokásos munkamegosztás szerint.
+**Ki döntött:** MikroB (sürgős jelzés, msg_id:27345), backend (gyökér-ok nyomozás
++ javítás).
+**Hivatkozás:** kártya b13ff4f8; kártya 29206a91 (a landolás, ami db-write-gate.mjs-t
+bedrótozta); commit d341adcf6.
+
+## 2026-12-01 -- Kártya b13ff4f8 (2. kör): egy szegmens a saját $(...) záróját
+"nyelte el" szubshell-zárásként
+
+**Döntés:** MikroB (üz. 27358) egy MÁSODIK, az első javítás UTÁN is élő false deny-t
+mért: egy olvasó-csak `NAME=$(...)` hozzárendelés egy while-ciklus törzsében tiltott,
+amikor a belső parancs egy "ancestor" (az install gyökerét, nem egy konkrét vedett
+fájlt) útvonalat említett (pl. `git -C <gyökér> for-each-ref ... | while read r t; do
+n=$(git -C <gyökér> rev-list --count origin/develop..$r 2>/dev/null); echo $r $n; done`).
+Gyökér-ok, élőben nyomozva, két réteg: (1) `subshellParts()` MINDEN záró ")"-t
+feltétel nélkül levágott egy szegmens végéről, úgy tekintve rá, mintha mindig egy
+szubshell záróját jelentené -- egy `do`/`while`/stb.-előtaggal kezdődő szegmensnél,
+amelynek SAJÁT utolsó szava egy parancs-helyettesítésre végződik, ez a ")" valójában a
+HELYETTESÍTÉS saját záróürege, nem egy szubshell-zárás, és a levágás egy karakterrel
+rövidebbre, feloldatlanra torzította a szegmens szövegét; (2) még a torzítás javítása
+UTÁN is, a `shellWords()` egyáltalán sosem bontja szavakra egy sima `NAME=$(...)`
+hozzárendelést (mérve: minden ilyen alakra `null`-t ad, a helyettesítés tartalmától
+függetlenül), így a (torzított vagy nem) szegmens a feltétlen "nem bontható -> tilt"
+ágra esett.
+**Javítás:** új `substitutionSkeleton()` -- ugyanaz a karakterenkénti pásztázás, mint a
+meglévő `liveSubstitutions()`-é, de minden egyezést azonos hosszú 'X'-ekkel TÖLT KI
+kinyerés helyett, hogy egy pozíció-alapú ellenőrzés ("ez a szöveg egy csupasz zárójellel
+végződik?") meg tudja különböztetni egy helyettesítés saját záróját egy valódi,
+körülölelő szubshellétől. A `subshellParts()` záró-levágása most ezen a sablonon fut
+(a `body`-t ugyanannyival vágva), így KIZÁRÓLAG csupasz záró zárójelet eszik meg, sosem
+egy, a szegmensen belül nyitott helyettesítéshez tartozót. (Az első próbálkozás az
+`opens` számához kötötte a levágást -- ez egy MEGLÉVŐ, pinnelt tesztet tört el ("a cd
+of a subshell ends with its last command"), mivel egy szubshell nyitása és zárása
+jogosan eshet KÜLÖNBÖZŐ szegmensekre; a teljes suite elkapta, ez a verzió előtt
+visszaállítva.) Amikor a teljes szegmens, egyszer helyesen kiegyenlítve, PONTOSAN egy
+`NAME=$(...)` hozzárendelés ÉS minden benne talált egyezés "ancestor" típusú (sosem egy
+konkrét vedett fájlra/könyvtárra eső pontos egyezés): a helyettesítés saját tartalmát
+ítéljük meg a feltétlen tiltás helyett -- egy git írás benne továbbra is tilt
+(változatlan git-szabály), bármilyen más, a cwd-be író parancs benne továbbra is
+tilt, egyébként a név feloldatlanként tainted lesz (ugyanaz az érték, amit egy
+BONTHATÓ `NAME=$(...)` már most is kapna) és a szegmens olvasó-csakként folytatódik.
+Emellett pinnelve (MikroB ugyanazon diszpécsében a 2. alak): `read S; python3 $S/x.py`,
+ahol S feloldatlan és a szkript NEM vedett fa alatt van -- ez már MOST is átment
+(S sosem kerül a tainted térbe, mert a `read` nem `NAME=` hozzárendelés), kódváltozás
+nélkül, csak pinnelve MikroB kifejezett kérésére.
+**Ellenőrzés:** 6 új eset (`src/__tests__/db-write-gate.test.ts`, 3c szekció): a pontos
+MikroB-repró és a cikluson kívüli alakja átmegy; a `read S` alak átmegy; egy a
+helyettesítésbe rejtett írás továbbra is tilt; egy a helyettesítésbe rejtett git írás
+továbbra is tilt (git ok); a meglévő "valódi szubshell, későbbi szegmensben záródik,
+majd írás" alak (Bence 57071) továbbra is tilt, a sablon-változástól érintetlenül.
+Teljes célzott suite: 454/454 PASS. `tsc --noEmit` tiszta. Mutáció-tesztelve: (a) az új
+hozzárendelés-ítélő blokk kikapcsolva PONTOSAN a 2 új allow-eset pirosodik, semmi más
+nem mozdul; (b) a `substitutionSkeleton` visszaállítva a feltétlen levágásra UGYANAZ a
+2 eset pirosodik, a meglévő szubshell-teszt zöld marad (ez a mutáció alatt is
+kompatibilis a régi viselkedéssel). Mindkét mutáció visszaállítva, `md5sum`-mal
+igazolt byte-azonos, teljes suite újra zöld.
+**Ki döntött:** MikroB (üz. 27358), backend (gyökér-ok nyomozás + javítás).
+**Hivatkozás:** kártya b13ff4f8; commit f6c88d985.
+
+## 2026-12-01 -- Kártya b13ff4f8 (3. kör): a feloldás-majd-osztályozás valódi bypass-okat nyitott (CYBERSEC NO-GO 41150/41147)
+
+A 2. kör javítása (tainted literál behelyettesítés) megszüntette az élő false deny-t, de a
+CYBERSEC és a CYBERSEC2 gate egymástól függetlenül, ugyanazon a shán (119d9f91e) 36 kézzel épített,
+védett-célú alakon deny->allow váltást mért -- azaz a kapu gyengült olyan alakokon, amiket a
+develop ma is tilt. MikroB döntése (41151) három gyökér-okot jelölt ki, mindhármat javítottam:
+
+1. **F-1 (feloldás után maradt mention "biztonságosnak" számított).** A resolveTaintedWord csak a
+   `$NAME`/`${NAME}` alakot írja át. Egy MÁSIK, soha nem nyomkövetett változó egy nyomkövetett
+   mellett ($S/$T -- T saját, nulla-találatos hozzárendelése korábban simán early-continue-olt,
+   sosem került be a tainted térbe), vagy a nyomkövetett név MÁSIK operátoros alakja (${S%zzz},
+   ${S:-d}, ${S#zzz}, ${S/zzz/}) a feloldott szövegben ÉRINTETLENÜL maradt, a hitsIn() pedig nem
+   talált benne semmi gyanúsat. Javítás: a taintResolvedSafe mostantól azt is megköveteli, hogy a
+   feloldott szövegben SEMMILYEN feloldatlan kifejezés ne maradjon (UNRESOLVED_RX teszt) -- egy
+   feloldás UTÁN is megemlített név definíció szerint feloldatlan.
+2. **F-2 (a literál-tár folyamvezérlés-vak, az utolsó LEXIKAI hozzárendelés nyer).** Egy if/else ág,
+   egy ciklus későbbi iterációja, egy újra-hozzárendelés UTÁN hívott függvénytörzs, egy szubshell-
+   hozzárendelés (ami valódi bashban NEM szivárog ki), egy kihagyott and/or-lista ág, egy futásidejű
+   `read` felülírás, egy `for NAME in <dir>`, vagy egy `declare -n` nameref-indirekció mind
+   "biztonságosnak" tűnő, de a tényleges íráskor NEM garantáltan aktuális literált hagyhatott a
+   térben. Javítás: új `unresolvableAssignmentNames()` előfutás a fő ítélő-ciklus ELŐTT egyszer
+   végigmegy a szegmenseken, és "megmérgezi" (örökre feloldatlanná teszi) minden nevet, ami NEM
+   bizonyíthatóan egyetlen, egyenes-vonalú, felső szintű hozzárendelés -- több hozzárendelés
+   bárhol a parancsban, egy do/then/else/elif/if/while/until/!/szubshell-prefixű szegmensben vagy
+   egy megelőző &&/||-vel feltételezett hozzárendelés, egy felismert függvénydefiníció-törzsön
+   belüli hozzárendelés vagy említés, egy `for NAME in` cél, egy `read` cél (shellWords-ön át
+   gyűjtve, hogy egy záró redirekt, pl. `read S < fájl`, ne bújtassa el), vagy egy `declare -n
+   R=NAME` bármelyik oldala. A fő ciklus hozzárendelés-rögzítő lépése ezt a halmazt nézi, és egy
+   megmérgezett névnél null-t rögzít a saját literálja helyett, bármilyen "ártalmatlannak" néz is ki
+   AZ az egy hozzárendelés.
+3. **F-3 (a NAME=$(...) ítélő blokk csak gitet és a szűk writesIntoCwd-esetet nézte).** Egy olyan
+   író, ami a telepítés gyökerét vagy egy védett könyvtárat EXPLICIT ARGUMENTUMKÉNT nevez meg --
+   rm -rf, mv, tar -C, unzip -d, cp, rsync -- érintetlenül ment át, mivel semelyik sem implicit
+   cwd-író writesIntoCwd értelmében. Javítás: minden belső, durván-bontott parancs, ami NEM git (a
+   meglévő git-szabály útján) ÉS NEM igazoltan csak-olvasó (READERS vagy isReadOnlyFsCommand), írás-
+   nak számít; csak ha MINDEN belső parancs csak-olvasó, válik a hozzárendelt név feloldatlanná és
+   a szegmens csak-olvasóvá.
+
+Mérés: új 22 teszt (src/__tests__/db-write-gate.test.ts, 3d. szakasz) -- F-1 5, F-2 8, F-3 6
+alakja mind TILT, a kártya három élő allow-repro-ja (1. kör literál store-path, 2. kör for-each-
+ref/rev-list ciklus, 2. kör `read S`) továbbra is ENGED. Teljes célzott suite: 476/476 zöld (454
+meglévő + 22 új). tsc --noEmit tiszta. Egy önmagában instabil, lineáris-növekedés-időzítő teszt
+(self-pace-wrapper-and-keyword-positions.test.ts, ami a self-pace-gate.mjs-t importálja, a
+db-write-gate.mjs-t SOHA -- tehát a mi változásunktól független) csak a 31-fájlos egyidejű
+futásban akad el időtúllépésbe, egyedül vagy kisebb batch-ben mindig zöld -- erőforrás-verseny,
+nem regresszió.
+
+Mutáció-tesztelve, mindhárom visszaállítva byte-azonosnak (md5sum): az F-1 UNRESOLVED_RX
+ellenőrzés kikapcsolása pontosan az 5 F-1-es esetet bukja; az F-2 előfutás kikapcsolása (üres
+mérgezett-halmaz) pontosan a 8 F-2-es esetet bukja; az F-3 csak-olvasó szűkítés visszaállítása a
+régi writesIntoCwd-csak ellenőrzésre pontosan a 6 F-3-as esetet bukja -- semelyik mutáció nem
+mozdít mást.
+
+Talált, de EZEN a körön SZÁNDÉKOSAN nem javított rés (MikroB 5 pontján kívül esik, külön kártyára
+jelölve): `S=$(echo x); python3 $S/settings.json` (egy feloldatlan parancs-behelyettésítéses
+hozzárendelés, ahol a későbbi felhasználás literál farka sosem írja ki a TELJES védett utat, pl.
+csupasz "settings.json" a ".claude/settings.json" helyett) továbbra is ENGED -- igazoltan MÁR
+119d9f91e-nél is megvolt (a 3. kör előtt), a classifyWord feloldatlan-farok illesztésének
+architekturális korlátja (megköveteli, hogy a feloldatlan kifejezés UTÁNI szöveg szó szerint
+kiírja a védett relatív út farkát), nem a 3. kör okozta és nem is MikroB 5 pontjának része. Egy
+szűkebb, részleges javítási kísérlet (legalább egy ancestor-találat megkövetelése az am-blokk
+belépése előtt) nem zárta be a rést, és visszavontam, hogy a kör diffje a tényleg kért három
+pontra maradjon fókuszban.
+
+Korpusz-differenciál: ÁLTALAM NEM futtatva -- a CYBERSEC 110 341-parancsos korpuszához
+(sp-real-corpus.json) és eszközeihez nincs hozzáférésem (ugyanaz az őszinte hiány, mint az 1-2.
+körben); a CYBERSEC saját, 119d9f91e-n mért 2. köri eredménye (41150. komment) a viszonyítási
+alap -- a differenciál újrafuttatása ezen a sháján, és a védett-célú D->A nullára hozása (MikroB
+5. pontja) a CYBERSEC saját gate-mérése, ismét kérve.
+
+**Ki döntött:** MikroB (döntés 41151, CYBERSEC NO-GO 41150 + CYBERSEC2 NO-GO 41147 alapján),
+backend (gyökér-ok nyomozás, javítás, mérés).
+**Hivatkozás:** kártya b13ff4f8; commit 8e54f1263.
+
+## 2026-12-01 -- Kártya b13ff4f8, 4. kör: a tainted-változó feloldás teljes kivezetése,
+két szűk engedő-minta helyette (MikroB döntés 41209)
+
+**Döntés:** a 3. kör (CYBERSEC NO-GO 41205, cybersec2 NO-GO 41198, QA FAIL 41199) ugyanazt a
+szerkezeti hibát mutatta meg, amit a 2. kör is: egy tiltó-lista ("mely konstrukciók írhatják
+át egy változót") SOHA nem lehet teljes -- minden kör lezárt egy családot, és egy másik
+(printf -v, mapfile/readarray, eval három alakban, source/a pont-builtin, tömb-index
+hozzárendelés, egy DEBUG trap, select, typeset -n, egy nameref függvényen belül, egy
+env-prefixelt vagy `time`-mal ellátott `read`) kinyílt helyette. MikroB döntése: a teljes
+`resolveTaintedWord`/`unresolvableAssignmentNames`/`taintResolvedSafe` gépezet KIVEZETVE,
+visszatérés a develop konzervatív szabályára (`tainted` ismét sima `Set<nev>`, érték nélkül --
+egy később használt tainted név a végső, mindent-tilt ágra fut, FÜGGETLENÜL attól, mire oldódna
+fel). Helyette KÉT szűk, változó-feloldást NEM igénylő engedő-minta:
+
+**A-minta:** egy csak-olvasó git alparancs (`rev-list`, `rev-parse`, `log`, `show`,
+`for-each-ref`, `merge-base`, `cat-file`, `diff`, `status`, `ls-remote`, `fetch`) kimeneti
+átirányítás NÉLKÜL soha nem ír védett célba, bármilyen változót vagy ősi-útvonal-említést
+tartalmaz -- csak stdout-ra ír, az egyetlen mód, hogy fájlba írjon, egy explicit kimeneti
+átirányítás, amit a `segmentIsSafeGitReadOnly()` függvény kizár. Ez a `NAME=$(...)` alakra is
+vonatkozik (`do n=$(git -C <root> rev-list ... 2>/dev/null); ...`), nem csak a csupasz
+top-level git hívásra (azt a develop maga is helyesen kezelte, mérve, nem igényelt új kódot).
+
+**B-minta:** pontosan a kétszegmenses `NAME=<abszolút literál út>; <python3|bash|node|sh>
+$NAME/<literál relatív út> [literál argumentumok]` alak, a NAME máshol sehol nem szerepel --
+a `narrowScriptRunDecision()` függvény a teljes parancson, a szegmensenkénti ítélő ciklus ELŐTT
+dönt (allow/deny/null), semmi mást nem érint.
+
+**Járulékos javítás (NEM a feloldás-gépezet része, megtartva):** a `subshellParts()` egy
+feltétel nélküli záró-zárójel-levágása korrupttá tette a `do/then/else/elif/if/while/until/!/
+{`-prefixű szegmens testét, ha az egy `$(...)`-re végződött (opens=0 esetén is levágta a
+behelyettesítés SAJÁT záróját) -- ez tette elérhetetlenné az A-mintát pont a for-each-ref/
+rev-list hurok-alakra. A `substitutionSkeleton()` segédfüggvény ezt a szintaktikai hibát
+javítja (behelyettesítések kitöltése 'X'-szel pozíció-megtartással), nem a változó-feloldás
+része -- önállóan mutáns-tesztelve, lásd lent.
+
+**Mért számok (ezen a sháján):** célzott teszt (`src/__tests__/db-write-gate.test.ts`) 500/500
+zöld (454 régi + 22 3. köri + 24 új 4. köri pin); `tsc --noEmit` tiszta; eslint tiszta. Három
+FÜGGETLEN mutáns, mindegyik byte-azonosan visszaállítva: (1) a B-minta hívásának kikapcsolása
+pontosan a két B-minta-függő élő-repro tesztet buktatja pirosra (2 piros, 498 zöld); (2) az
+A-minta hívásának kikapcsolása pontosan a négy A-minta-függő tesztet buktatja pirosra (4 piros,
+496 zöld); (3) a `substitutionSkeleton` kikapcsolása (visszaállítás a feltétel nélküli
+levágásra) pontosan a hurok-alakú A-minta-teszteket buktatja pirosra (3 piros, 497 zöld), a
+csupasz `cat-file` eset nem mozdul (nincs vezérlő-prefix, nincs mit elrontani rajta).
+
+**A 18+ bypass-család (CYBERSEC NO-GO 41205 R1/R3/R6/R7/R10/R11/R13/R18, cybersec2 NO-GO 41198
+Q1-Q10) mind tilt:** mivel a feloldás-gépezet teljesen hiányzik, egyik sem jut el feloldott
+értékhez -- a megjelölt név csak egy `Set`-tag, ugyanúgy mint a develop-on, és egy későbbi írás
+rajta keresztül ettől önmagában tilt. 16 egyedi alak pinnelve (a 18 között voltak duplikátumok,
+pl. cybersec R6/R7 ugyanaz a mechanizmus mint cybersec2 Q9/Q10): `printf -v`, `mapfile -t`,
+`readarray -t`, `eval` (literál/indirekt/parancs-kimenet), `source`, a pont-builtin, tömb-index,
+DEBUG trap, env-prefixelt `read`, `time`-os `read`, `while IFS= read -r` hurok, `select`,
+`typeset -n`, egy függvényen belüli `local -n` nameref a hívás előtt.
+
+**ELFOGADOTT MARADÉK TÉVES TILALOM (dokumentálva, nem blokkoló):** egy sima `D=<literál>;
+echo hi > $D/fajl` alak (tainted változón át történő egyszerű írás, nem szkript-futtatás) sem
+az A-, sem a B-mintába nem esik, ezért tilt -- a kártya eredeti (1. és 2. köri) élő-repro
+listájából ez az EGYETLEN, amit a 4. kör nem tart meg engedőnek, MikroB kifejezett
+engedélyével ("Residual false denies outside A and B are accepted and documented"). Munkakörüli
+megoldás: literál útvonal (`echo hi > store/fajl`).
+
+**Teljes fleet-test:** lásd a kártya REVIEW kommentjét a tényleges számokért.
+
+**Ki döntött:** MikroB (döntés 41209, CYBERSEC NO-GO 41205 + cybersec2 NO-GO 41198 + QA FAIL
+41199 alapján), backend (a kivezetés, a két minta és a subshellParts-javítás megvalósítása +
+mérés).
+**Hivatkozás:** kártya b13ff4f8; a fenti 3. köri bejegyzés (ennek a körnek a gépezete, amit ez
+a kör kivezet); CYBERSEC NO-GO 41205; cybersec2 NO-GO 41198; QA FAIL 41199.
+
+## 2026-12-01 -- Kártya b13ff4f8, 5. kör (delta): az A/B minta saját KÓDJA szűkebb legyen,
+mint a NEVE (CYBERSEC NO-GO 41272, cybersec2 NO-GO 41267, MikroB döntés 41270)
+
+**Döntés:** a 4. kör A/B mintája NÉV szerint szűk volt (csak git csak-olvasó alparancs / csak
+egy kétszegmenses szkript-futás), a KÓDJA mégsem -- cybersec és cybersec2 egymástól
+függetlenül mért rést talált mindkettőben, 15 ground-truth-tal igazolt védett-cél-írás (12
+A-mintában, 3 B-mintában). MikroB döntése: EGY delta kör, szigorúan cybersec2 Fix-Direction-je
+szerint, a bukási szabály (ha a delta-gate ismét szélesedést talál, az a minta TÖRLŐDIK,
+nincs 6. kör), backend-nek pedig a cybersec saját NO-GO-ját is be kellett dolgoznia
+ugyanebbe a körbe.
+
+**A-minta javítás (F-4a):**
+1. "A-1" (a szegmens TÖBBI RÉSZE egy biztonságos git-helyettesítés után soha nem került
+   szemügyre): a `segmentIsSafeGitReadOnly()` eddig csak azt nézte, hogy a helyettesítéseken
+   KÍVÜL ne maradjon `>`; sosem nézte, hogy a helyettesítések kitöltése UTÁN a szegmens
+   SZÖVEGE teljesen üres-e. A bash `NAME=$(...) parancs ...` szintaxisa (környezeti-változó-
+   előtag egy VALÓDI parancs előtt) így egy második, soha meg nem nézett parancsot engedett át
+   (`n=$(git -C <root> rev-parse HEAD) cp /tmp/e <root>/.claude/settings.json` -- a `cp` sosem
+   lett vizsgálva). Javítás: a helyettesítések kitöltése utáni szöveg KIZÁRÓLAG
+   `NAME=`-prefixekből állhat, bármi más azonnal elbuktatja a mintát.
+2. "A-2" (a git saját veszélyes kapcsolói a helyettesítésen belül): `gitSubAfterFlags()` csak
+   az alparancs NEVÉT nézte, a kapcsolóit soha. `gitArgsAreSafeReadOnly()` helyette egy valódi
+   engedő-listát ad: `-C` az egyetlen megengedett globális kapcsoló, `fetch`/`ls-remote` teljesen
+   KIVÉVE a biztonságos halmazból (előbbi refeket ír, utóbbi `--upload-pack` paranccsort futtat),
+   minden `-`-tal kezdődő argumentum egy kis, kimondott engedő-lista tagja (`-n`, `-p`, `-t`,
+   `--count`, `--oneline`, `--name-only`, `--stat`, `--short`, `--verify`, `--abbrev-ref`,
+   `--format=<literál>`) kell legyen, bármi más (`--output`, `--ext-diff`, `--textconv`,
+   `--upload-pack`, `--receive-pack`, `-c`, `--config-env`, `--exec-path`, `--git-dir`,
+   `--work-tree`, egy `GIT_*`-környezeti-változó-előtag a git szón) elbuktatja.
+
+**B-minta javítás (F-4b/F-2):** `narrowScriptRunDecision()` eddig csak az ÖSSZEFŰZÖTT
+szkript-utat osztályozta, a további argumentumokat csak `$`/backtick jelenlétére nézte --
+egy védett útvonal mint sima argumentum (`python3 $S/x.py <root>/.claude/settings.json`),
+mint `--out=`-érték, idézett, a `hooks` fa alatti, vagy a `..`-szegmentált/üres-térköz-tartalmú
+RHS-ből szóra-bontott alak mind átment. Javítás: a RHS most kizárja a térközt és a `..`-t, a
+relatív rész is kizárja a `..`-t, és a MÁSODIK SZEGMENS teljes szövege -- nem csak az
+összefűzött út -- a NAME visszahelyettesítése után a SAJÁT, bármely literál alakra vonatkozó
+`hitsIn`/`classifyWord` szabállyal lesz megítélve, szóról szóra.
+
+**Mért számok (ezen a sháján):** célzott teszt 526/526 zöld (500 a 4. körből + 26 új 5. köri
+pin: 6+9 az A-minta két hiba-családjára, 8 a B-mintára, 1 parity-teszt, plusz a biztonságos
+esetek + a három élő-repro megerősítése). `tsc --noEmit` tiszta, eslint tiszta. HÁROM FÜGGETLEN
+mutáns, mindegyik byte-azonosan visszaállítva: (1) az "A-1" üres-szegmens-ellenőrzés
+kikapcsolása pontosan a 6 A-1 pint buktatja pirosra; (2) a `gitArgsAreSafeReadOnly()` saját
+argumentum-engedőlistájának kikapcsolása (csak az alparancs nevét nézve, mint a 4. körben)
+pontosan a 4 `--output`-alakú pint + a parity-tesztet buktatja pirosra (a `-c`/`GIT_*`-alakok
+NEM mozdulnak -- azok az alparancs-pozíció előtt buknak el, függetlenül ettől a listától); (3)
+a B-minta visszaállítása a 4. köri "csak az összefűzött utat nézd" alakra pontosan az 5
+argumentum-osztályozási pint + a parity-tesztet buktatja pirosra, a térköz/`..`-alapú
+szerkezeti pinek VÁLTOZATLANUL zöldek maradnak (azok korábbi, önálló ellenőrzések).
+
+**DECISIONS.md tail-rendezés (F-3):** a kártya korábbi 4 köre (1-4) a fájl KÖZEPÉN ült (a
+`origin/develop` akkori csúcsához képest), mert minden landolt develop-bejegyzés, ami AZÓTA
+érkezett, a kártya saját bejegyzései UTÁN került a fájlba, miközben a kártya tipje maga
+RÉGEBBI develop-alapon állt -- a lander `decisions-tail-append-guard.sh` pontosan ezt a
+"nem a fájl valós végén" esetet buktatja. Javítás: a kártya mind 4 korábbi bejegyzése áthelyezve
+a jelen `origin/develop`-csúcs (c8c271ab5) UTÁNRA, tartalom-vesztés nélkül -- `cmp` igazolja,
+hogy a develop-oldali tartalom byte-pontos PREFIXE az új fájlnak.
+
+**Ki döntött:** MikroB (döntés 41270, CYBERSEC NO-GO 41272 + cybersec2 NO-GO 41267 alapján),
+backend (az A/B minta szigorítása, a tail-rendezés és a mérés).
+**Hivatkozás:** kártya b13ff4f8; CYBERSEC NO-GO 41272; cybersec2 NO-GO 41267; a fenti 4. köri
+bejegyzés (a gépezet, amit ez a kör szigorít, nem cserél ki).
+
+## 2026-12-02 -- Kártya b13ff4f8: round 6 -- shape A törölve (MikroB döntés 41361, decision 41270 binding fallback)
+
+**Döntés:** CYBERSEC NO-GO 41362 és cybersec2 NO-GO 41353 (Gate-SHA `592668269`) megtalálta, hogy
+a shape-A engedélyezési lista (`gitArgsAreSafeReadOnly`/`segmentIsSafeGitReadOnly`) csak a `-`-sal
+KEZDŐDŐ szavakat vizsgálta -- egy tainted változó, ami futásidőben flag-gé bővül (pl.
+`F=--output=<védett fájl>; git log $F`), láthatatlan maradt neki, és a `git log --output` a
+commit-szöveget (támadó-választotta) a névre adott fájlba írja. MikroB döntése (41270) ezt
+binding fallback-ként kezelte: PATCH helyett TELJES TÖRLÉS. Elvégezve:
+1. A hívási pont (`installFileDeny`, a `!words` ág) és a négy segédelem
+   (`segmentIsSafeGitReadOnly`, `gitArgsAreSafeReadOnly`, `SAFE_READ_GIT_SUBS`,
+   `SAFE_GIT_ARG_RX`) teljesen eltávolítva -- egy nem-elemezhető szegmens most a meglévő
+   konzervatív szabályokra esik vissza (DENY), pontosan úgy, mint a round-4 ELŐTTI developon.
+2. Shape B (a `NAME=<literál>; <interpreter> $NAME/<literál>` minta) VÁLTOZATLAN -- ezt
+   cybersec2/cybersec tiszta-nak mérte, nincs hozzá kapcsolódó lelet.
+3. DECISIONS.md: a 7 duplikált blokk (e41f45ee, 047cc758, fron-teddy, c793fc28 x4) eltávolítva,
+   origin/develop merge-elve (19 commit), a tail-append guard rc=0 az új merge-base ellen.
+4. A cybersec2 41353 probe 1-2-jéből named 16 OLD-deny -> N-allow alak helyett 12 reprezentatív
+   regressziós sor (`3f2` leíró blokk), mind DENY -- a törlés egységes (nem újabb lista-foltozás),
+   tehát minden alak ugyanazon az úton (nem-elemezhető szegmens -> DENY) záródik.
+
+Teszt-fordítás: a `3c`/`3d` round-2 élő-repro és a `3f`/`3h` "shape A still allows" tesztek
+ALLOW->DENY-ra fordítva (elfogadott reziduális false-deny, ugyanaz a kategória mint a már
+elfogadott shape-B reziduál); a bare-vs-variable parity teszt a shape-A párokat elvetve csak a
+shape-B párra szűkítve (cybersec Fix-Direction 2. pontja szerint).
+
+Mutáció-tesztelve: a round-5 (shape-A-s) fájlra visszaállítva pontosan 17 teszt bukott (a 12 új
+regressziós sor + a 3 flipelt teszt-eset + a round-2 repro két flipelt assert-je), semmi más --
+visszaállítva a javított fájlra, mind a 538 teszt zöld.
+
+tsc --noEmit: tiszta mindkét merge+fix után.
+
+**Ki döntött:** MikroB (döntés 41361, a 41270 binding fallback-ja alapján), backend (a törlés, a
+teszt-fordítás és a 12 regressziós sor megvalósítása + mérés).
+**Hivatkozás:** kártya b13ff4f8; MikroB döntés 41361; CYBERSEC NO-GO 41362; cybersec2 NO-GO
+41353; MikroB döntés 41270 (a binding fallback eredeti kimondása).
