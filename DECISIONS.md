@@ -38606,7 +38606,7 @@ Playwright-tesztekkel mérve (`tests/browser/gamemodeb0c42cb2.spec.ts`).
 **Hivatkozás:** kártya b0c42cb2 (Pair-BE 77f70f8f); mikrob dispatch msg_id:26403; Peti Telegram
 14912/14914.
 
-## 2026-12-01 -- Kártya 5ab2e7ec: Kilo AI / OpenCode Zen freellm providerek -- már élnek, nincs engedélyezési kapu
+## 2026-12-01 -- Kártya 5ab2e7ec: Kilo AI / OpenCode Zen freellm providerek -- Kilo Peti jóváhagyásával él, OpenCode Zen nincs catalog-sora
 
 **Döntés:** nem írtam új provider-kódot a freellmapi-ba (store/freellm-call.sh, routing,
 skillek változatlanok, a kártya saját feltétele szerint). Vizsgálat helyett: a Kilo AI Gateway
@@ -38642,6 +38642,11 @@ döntésig. Peti ezt a Telegram 14995 (2026-12-01 05:22) "Igen, ha használja a 
 jóváhagyta -- MikroB ugyanezen kártya kommentjében (40842) visszaállította a 11 sort
 `enabled=1`-re; a provider-független titok/PII-szűrő (kártya 81eb57b5) továbbra is minden
 hívás előtt fut. OpenCode Zen-t ez a jóváhagyás NEM fedi, amíg nincs catalog-sora.
+**L-2 (cybersec2/cybersec L-2, mért):** a `kilo` platformra szóló `api_keys` sentinel-sor
+`created_at` mezője (élő DB, mode=ro, saját méréssel is megerősítve) `2026-12-01 17:34:40` --
+kb. 12 órával Peti jóváhagyása (05:22) UTÁN jelent meg. A sor LÉTREHOZÓJA ISMERETLEN (nincs
+`created_by` oszlop az `api_keys` táblában, és a kanban/inter-agent napló ezen a kártyán nem
+rögzíti, ki futtatta a Keys-page POST-ot) -- ez nyitott kérdés, nem ez a kártya oldja meg.
 **Hivatkozás:** kártya 5ab2e7ec; REVIEW komment 40822 (Gate-SHA 5c0ec45d957508bfe5fedb9f51e8cd16a1a37e97);
 CYBERSEC NO-GO komment 40841 (ez a korrekció); MikroB komment 40831/40842; kártya 81eb57b5
 (secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
