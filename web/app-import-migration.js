@@ -101,7 +101,7 @@ document.getElementById('memImportOpenBtn').addEventListener('click', () => {
 })
 
 // Close import modal
-document.getElementById('memImportClose').addEventListener('click', () => closeModal(memImportOverlay))
+document.getElementById('memImportClose').addEventListener('click', () => requestOverlayClose(memImportOverlay))
 attachOverlayCloseGuard(memImportOverlay)
 
 // File area click -> trigger file input
