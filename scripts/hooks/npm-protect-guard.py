@@ -28,15 +28,35 @@ THE ESCAPE HATCH
 greppable: the deploy path (update.sh) does not run through the Bash tool at all and is therefore
 never affected, so this exists purely for a human-authorized, deliberate one-off.
 
-WHAT THIS IS NOT. Like its sibling git-protect-guard.py this is a regex over the command STRING: a
-seatbelt for tired agents, not a security boundary. It does not survive variable indirection
-(`n=npm; $n ci`), string splitting, a command written to a file and then executed, or two levels of
-wrapper nesting. Any guard error FAILS OPEN -- wedging the fleet on a guard bug would be worse than
-the footgun.
+WHAT THIS IS NOT. Like its sibling git-protect-guard.py the LAYER-1 check above is a regex over the
+command STRING: a seatbelt for tired agents, not a security boundary. It does not survive variable
+indirection (`n=npm; $n ci`), string splitting, a command written to a file and then executed, or two
+levels of wrapper nesting. Any guard error in layer 1 FAILS OPEN -- wedging the fleet on a guard bug
+would be worse than the footgun.
+
+LAYER 2 (card 5a7e32e1, following f39ce778's stop rule and f7202e9b's NOT-ADOPTED rewrite): an
+ADDITIONAL, structural check using a real shell tokenizer (stdlib shlex in punctuation-char mode,
+not a regex), covering the wrapper/decoy shapes layer 1 cannot see: sudo/env/timeout/nice prefixes,
+bash/sh/zsh/dash/ksh -c (nested any depth), a heredoc fed to a bare shell, bun/bunx/deno, a decoy
+leading segment of any shape (;, &&, subshell, brace group, backtick, $(...), if/for/while, leading
+`!`). Layer 1 is UNCHANGED by this card -- the final verdict is BLOCK if EITHER layer blocks, so by
+construction nothing layer 1 used to catch can become a MISS (the exact failure mode that sank
+f7202e9b). Layer 2 is additive: it can only turn a layer-1 MISS into a HIT, never the reverse.
+Malformed input (a command shlex cannot tokenize, e.g. an unbalanced quote) FAILS CLOSED in layer 2
+with a descriptive message -- unlike layer 1's fail-open, an unparseable command is itself the kind
+of thing this layer exists to catch, so silently waving it through would defeat the point.
+
+Stated gap (documented, not fixed here -- out of this card's named scope): a `cd` inside a brace
+group `{ ...; }` is modeled the same as a subshell `(...)` (does not leak to sibling commands after
+the group closes). Real bash's `{ }` does NOT start a subshell, so a `cd` inside one DOES leak to
+later commands in real bash. This guard's brace-group handling is therefore conservative in the
+wrong direction for that one combination (cd-inside-brace-group followed by a sibling pm command) --
+the named gap classes for this card are decoy-shape detection, not cd-leak semantics inside `{ }`.
 """
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -145,6 +165,265 @@ def _hits_shared_node_modules(target_dir):
     return False
 
 
+# --- layer 2: a real shell tokenizer, additional to the layer-1 regex above -----------------------
+
+_SEPARATOR_CHARS = set("<>&|;")
+_GROUP_OPEN = {"(", "{"}
+_GROUP_CLOSE = {")", "}"}
+_PUNCT_CHARS = ";&|(){}<>"
+
+_LEADING_NOOP_WORDS = {
+    "if", "then", "else", "elif", "fi", "do", "done", "while", "until",
+    "for", "select", "case", "esac", "function", "in",
+}
+_WRAPPER_PREFIX_BINS = {"sudo", "time", "nohup"}
+_TIMEOUT_BINS = {"timeout"}
+_NICE_BINS = {"nice"}
+_SHELL_C_BINS = {"bash", "sh", "zsh", "dash", "ksh", "ksh93", "mksh"}
+# Flags that take a SEPARATE following token as their value (so skipping "a flag" must skip two
+# tokens, not one) -- timeout's -k/--kill-after and -s/--signal, nice's -n/--adjustment.
+_VALUE_FLAGS = {"-k", "--kill-after", "-s", "--signal", "-n", "--adjustment"}
+
+
+def _skip_flags(words):
+    """Index just past a leading run of `-x`/`--long` flags, accounting for the handful that take a
+    separate value token (both `-k 5` and `-k5`/`--kill-after=5` forms)."""
+    j = 0
+    while j < len(words) and words[j].startswith("-"):
+        flag = words[j].split("=", 1)[0]
+        if flag in _VALUE_FLAGS and "=" not in words[j]:
+            j += 2
+        else:
+            j += 1
+    return j
+
+_PM_MUTATING_SUBCOMMANDS = {
+    "npm": {"ci", "install", "i", "add", "update", "up", "upgrade", "dedupe", "prune", "rebuild", "link"},
+    "pnpm": {"ci", "install", "i", "add", "update", "up", "upgrade", "dedupe", "prune", "rebuild", "link"},
+    "yarn": {"install", "add", "up", "upgrade", "dedupe"},
+    "bun": {"install", "i", "add", "update", "up", "upgrade", "remove", "rm"},
+    "deno": {"install", "add", "upgrade"},
+}
+# Scoping decision: `bunx <pkg>` (like `npx <pkg>`, already allowed by layer 1) runs a package from
+# bun's own cache, not the project's node_modules -- it is a RUNNER, not an installer, so it is
+# deliberately not flagged here, same policy as npx.
+
+_BACKTICK_RX = re.compile(r"`((?:[^`\\]|\\.)*)`")
+_HEREDOC_TO_SHELL_RX = re.compile(
+    r"(?:^|[\n;&|(])\s*([\w./]+)\s+<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*\n(.*?)^\s*\3\s*$",
+    re.S | re.M,
+)
+
+
+class _Unparseable(Exception):
+    pass
+
+
+def _basename(word):
+    return word.rsplit("/", 1)[-1]
+
+
+def _is_env_assignment(word):
+    return re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word) is not None
+
+
+def _is_separator(tok):
+    return bool(tok) and set(tok) <= _SEPARATOR_CHARS
+
+
+def _nested_strings(cmd):
+    """Every ADDITIONAL command string bash would also execute that the main tokenizer below cannot
+    walk directly: backtick substitutions (shlex has no notion of them) and the body of a heredoc fed
+    to a bare shell invocation (layer 1 strips heredoc bodies as inert; a shell reading its script
+    from one is the opposite of inert)."""
+    extra = [m.group(1).replace("\\`", "`") for m in _BACKTICK_RX.finditer(cmd)]
+    for shell_word, _q, _tag, body in _HEREDOC_TO_SHELL_RX.findall(cmd):
+        if _basename(shell_word) in _SHELL_C_BINS:
+            extra.append(body)
+    return extra
+
+
+def _tokenize(cmd):
+    """Real tokenization (quote/escape-aware), not a regex: stdlib shlex in punctuation-char mode,
+    the same primitive named as the regex-segmentation replacement in MikroB decision 40214. Raises
+    _Unparseable on an unbalanced quote/escape -- the caller fails CLOSED on that, see module
+    docstring."""
+    # Heredoc bodies are newline-sensitive and already handled by _nested_strings; collapse any
+    # remaining real newline to a `;` so shlex (which treats \n as ordinary whitespace, not a
+    # separator) still sees a command boundary there.
+    flat = _strip_heredoc_bodies(cmd).replace("\n", ";")
+    try:
+        lex = shlex.shlex(flat, posix=True, punctuation_chars=_PUNCT_CHARS)
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError as exc:
+        raise _Unparseable(str(exc))
+
+
+def _split_segments(tokens):
+    """Flat token stream -> list of (depth, words) simple commands, depth tracking subshell/brace
+    nesting (() and {} both open a new depth -- see the stated gap in the module docstring about
+    {} vs real bash semantics)."""
+    segments = []
+    depth = 0
+    cur = []
+    for tok in tokens:
+        if tok in _GROUP_OPEN:
+            if cur:
+                segments.append((depth, cur))
+                cur = []
+            depth += 1
+            continue
+        if tok in _GROUP_CLOSE:
+            if cur:
+                segments.append((depth, cur))
+                cur = []
+            depth = max(0, depth - 1)
+            continue
+        if _is_separator(tok):
+            if cur:
+                segments.append((depth, cur))
+                cur = []
+            continue
+        cur.append(tok)
+    if cur:
+        segments.append((depth, cur))
+    return segments
+
+
+def _strip_leading_noise(words):
+    """Strip leading env-assignments, shell keywords (if/then/for/...) and a leading `!` negation --
+    none of these are the command itself."""
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "!" or w in _LEADING_NOOP_WORDS or _is_env_assignment(w):
+            i += 1
+            continue
+        break
+    return words[i:]
+
+
+def _segment_prefix_target(words, cwd):
+    """An explicit --prefix on THIS segment's own words, else None (fall back to the tracked cwd)."""
+    for idx, w in enumerate(words):
+        if w.startswith("--prefix="):
+            return Path(os.path.expanduser(w.split("=", 1)[1]))
+        if w == "--prefix" and idx + 1 < len(words):
+            return Path(os.path.expanduser(words[idx + 1]))
+    return None
+
+
+def _unwrap_terminal_commands(words, cwd, depth_guard=0):
+    """Strip wrapper prefixes (sudo/time/nohup, nice+flags, timeout+flags+duration,
+    env+flags/assignments) and recurse into `<shell> -c STR` (any nesting depth). Returns a list of
+    (words, cwd) pairs: every terminal command this segment could actually run -- ALWAYS this shape,
+    even through the `-c` recursion, so the caller never has to special-case where a result came
+    from."""
+    if depth_guard > 8:
+        return []
+    words = _strip_leading_noise(words)
+    if not words:
+        return []
+    head = _basename(words[0])
+    rest = words[1:]
+
+    if head in _WRAPPER_PREFIX_BINS:
+        return _unwrap_terminal_commands(rest, cwd, depth_guard + 1)
+
+    if head in _NICE_BINS:
+        return _unwrap_terminal_commands(rest[_skip_flags(rest) :], cwd, depth_guard + 1)
+
+    if head in _TIMEOUT_BINS:
+        j = _skip_flags(rest)
+        if j < len(rest):
+            j += 1  # the duration value itself (timeout's own positional, not a flag)
+        return _unwrap_terminal_commands(rest[j:], cwd, depth_guard + 1)
+
+    if head == "env":
+        j = 0
+        while j < len(rest) and (rest[j].startswith("-") or _is_env_assignment(rest[j])):
+            j += 1
+        return _unwrap_terminal_commands(rest[j:], cwd, depth_guard + 1)
+
+    if head in _SHELL_C_BINS and "-c" in rest:
+        ci = rest.index("-c")
+        if ci + 1 < len(rest):
+            inner = rest[ci + 1]
+            return _collect_terminal_commands(inner, cwd, depth_guard + 1)
+        return []
+
+    return [(words, cwd)]
+
+
+def _collect_terminal_commands(cmd, cwd, depth_guard=0):
+    """Full pipeline for one command string: tokenize, split into segments, unwrap each, and track
+    the EFFECTIVE cwd per nesting depth (a `cd` affects later segments at the same or deeper depth
+    until that depth closes; see the stated {} gap in the module docstring). Returns a list of
+    (words, effective_cwd) for every terminal command reachable from `cmd`, plus the terminal
+    commands of every nested string (backtick / heredoc-to-shell)."""
+    out = []
+    tokens = _tokenize(cmd)
+    segments = _split_segments(tokens)
+    cwd_stack = [Path(cwd or ".")]
+    for seg_depth, words in segments:
+        while len(cwd_stack) <= seg_depth:
+            cwd_stack.append(cwd_stack[-1])
+        del cwd_stack[seg_depth + 1 :]
+        stripped = _strip_leading_noise(words)
+        if stripped and _basename(stripped[0]) == "cd" and len(stripped) > 1:
+            target = Path(os.path.expanduser(stripped[1]))
+            base = cwd_stack[seg_depth]
+            cwd_stack[seg_depth] = target if target.is_absolute() else base / target
+            continue
+        out.extend(_unwrap_terminal_commands(words, cwd_stack[seg_depth], depth_guard))
+    for nested in _nested_strings(cmd):
+        out.extend(_collect_terminal_commands(nested, cwd, depth_guard + 1))
+    return out
+
+
+def _pm_write_target(words, cwd):
+    """If `words` is a mutating package-manager invocation, the directory it would operate in --
+    else None."""
+    if not words:
+        return None
+    head = _basename(words[0])
+    subs = _PM_MUTATING_SUBCOMMANDS.get(head)
+    if not subs:
+        return None
+    hit = False
+    for w in words[1:]:
+        if w.startswith("-"):
+            continue
+        hit = w in subs
+        break
+    if not hit:
+        return None
+    explicit = _segment_prefix_target(words, cwd)
+    return explicit if explicit is not None else Path(cwd or ".")
+
+
+def _layer2_block_reason(raw, cwd):
+    """None if layer 2 has no objection, else a ready-to-print block reason. Raises _Unparseable on
+    malformed input -- the caller decides whether that fails closed."""
+    if f"{ALLOW_ENV}=1" in raw:
+        return None
+    for variant in _unwrapped_variants(raw):
+        for words, eff_cwd in _collect_terminal_commands(variant, cwd):
+            target = _pm_write_target(words, eff_cwd)
+            if target is not None and _hits_shared_node_modules(target):
+                return (
+                    "NPM-PROTECT-GUARD (layer 2, shell tokenizer): `"
+                    + " ".join(words)
+                    + "` blokkolva -- ez a KOZOS checkout "
+                    f"({SHARED_ROOT}) node_modules-at irna egy wrapper/decoy alakon keresztul "
+                    "(sudo/env/timeout/nice, bash/sh/zsh/dash/ksh -c, bun/bunx/deno, heredoc egy "
+                    "shellnek, vagy egy decoy elso szegmens), amit az 1. retegi regex nem lat at. "
+                    f"Tudatos egyszeri futashoz: `{ALLOW_ENV}=1 ...`."
+                )
+    return None
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -159,7 +438,7 @@ def main():
     if not isinstance(raw, str):
         sys.exit(0)
     # Cheap pre-filter: nothing here can match without one of these tokens.
-    if not any(tok in raw for tok in ("npm", "pnpm", "yarn", "node_modules")):
+    if not any(tok in raw for tok in ("npm", "pnpm", "yarn", "node_modules", "bun", "deno")):
         sys.exit(0)
 
     cwd = payload.get("cwd") or os.getcwd()
@@ -204,7 +483,30 @@ def main():
                     )
                     sys.exit(2)
     except Exception:
-        sys.exit(0)  # any guard error -> fail open
+        sys.exit(0)  # layer 1: any guard error -> fail open
+
+    # Layer 2 (card 5a7e32e1): additional, never a replacement -- layer 1 above has already had its
+    # say. A layer-2 crash on well-formed input still fails open, same policy as layer 1 (a bug in
+    # the newer, more complex code must not be able to wedge every agent's Bash tool). An input
+    # layer 2 cannot even TOKENIZE is different: that is itself suspicious, not a guard bug, so it
+    # fails CLOSED with a descriptive message (rule 12) instead of silently passing through.
+    try:
+        reason = _layer2_block_reason(raw, cwd)
+    except _Unparseable as exc:
+        sys.stderr.write(
+            "NPM-PROTECT-GUARD (layer 2, fail-closed): a parancs nem tokenizalhato tisztan "
+            f"({exc}) -- ez tobbnyire egy paratlan idezojel/escape. Mivel ez a reteg pont az ilyen, "
+            "nehezen-elemezheto alakokat figyeli, nem enged at ellenorzes nelkul. Javitsd az "
+            "idezojelezest, vagy ha tudatosan kell igy futnia: "
+            f"`{ALLOW_ENV}=1 ...`."
+        )
+        sys.exit(2)
+    except Exception:
+        reason = None  # layer 2 bug on parseable input -> fail open, same as layer 1
+
+    if reason:
+        sys.stderr.write(reason)
+        sys.exit(2)
 
     sys.exit(0)
 

@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REAL_GUARD = Path(__file__).with_name("npm-protect-guard.py")
@@ -124,6 +125,60 @@ def main():
             (ALLOW, "ls node_modules | head", root),
             (ALLOW, "rm -rf dist", root),
             (ALLOW, "rm -rf /tmp/some-scratch-dir", root),
+
+            # ---- layer 2 (card 5a7e32e1): wrapper/decoy shapes layer 1's regex cannot see --------
+            (BLOCK, "sudo npm ci", root),
+            (BLOCK, "env NODE_ENV=production npm ci", root),
+            (BLOCK, "/usr/bin/env bash -c 'npm ci'", root),
+            (BLOCK, "/bin/bash -c 'npm ci'", root),
+            (BLOCK, "dash -c 'npm ci'", root),
+            (BLOCK, "ksh -c 'npm ci'", root),
+            (BLOCK, "bash -c \"sh -c 'npm ci'\"", root),  # nested -c, two levels
+            (BLOCK, "timeout 30 npm ci", root),
+            (BLOCK, "timeout -k 5 30 npm ci", root),
+            (BLOCK, "nice -n 10 npm ci", root),
+            (BLOCK, "nohup npm ci", root),
+            (BLOCK, "bash <<'EOF'\nnpm ci\nEOF", root),  # heredoc fed to a bare shell
+            (BLOCK, "bun install", root),
+            (BLOCK, "bun add left-pad", root),
+            (BLOCK, "deno install", root),
+            (BLOCK, "echo decoy; npm ci", root),  # decoy first segment (;)
+            (BLOCK, "echo decoy && npm ci", root),  # decoy first segment (&&)
+            (BLOCK, "(npm ci)", root),  # subshell
+            (BLOCK, "{ npm ci; }", root),  # brace group
+            (BLOCK, "`npm ci`", root),  # backtick substitution
+            (BLOCK, "x=$(npm ci)", root),  # $() substitution
+            (BLOCK, "if true; then npm ci; fi", root),  # if/then decoy
+            (BLOCK, "for i in 1; do npm ci; done", root),  # for/do decoy
+            (BLOCK, "! npm ci", root),  # leading negation
+            (BLOCK, f"cd {tmp} && (cd {root} && npm ci)", tmp),  # cd leaks only inside its own subshell
+            # ---- layer 2 ALLOW: the same wrapper shapes, but targeting a PRIVATE node_modules ----
+            (ALLOW, "sudo npm ci", private),
+            (ALLOW, "timeout 30 npm ci", private),
+            (ALLOW, "bash -c 'npm ci'", private),
+            (ALLOW, "bun install", private),
+            # ---- layer 2 ALLOW: benign real-world uses of the SAME wrapper words -----------------
+            (ALLOW, "sudo apt-get update", root),
+            (ALLOW, "timeout 30 npm test", root),
+            (ALLOW, "timeout 30 npm run build", root),
+            (ALLOW, "env NODE_ENV=production npm run build", root),
+            (ALLOW, "nice -n 10 npx vitest run", root),
+            (ALLOW, "bash -c 'npm run build'", root),
+            (ALLOW, "bunx cowsay hello", root),  # bunx ~ npx: a runner, not an installer -- scoped out
+            (ALLOW, "deno run --allow-net script.ts", root),
+            (ALLOW, "echo hi && npm run build", root),
+            (ALLOW, "if true; then npm test; fi", root),
+            (ALLOW, "(npm run build)", root),
+            (ALLOW, f"pnpm -C {private} test", root),  # named FP example, card 5a7e32e1
+            (ALLOW, f"cd {private} && ls", root),  # named FP example, card 5a7e32e1
+            (ALLOW, "MARVEEN_ALLOW_NPM_WRITE=1 sudo npm ci", root),  # escape hatch covers layer 2 too
+            # ---- layer 2 ALLOW: cd leaking OUT of an already-closed subshell must not count -------
+            (ALLOW, f"(cd {root}) && npm ci", tmp),
+            # ---- layer 2 fail-closed: malformed/unparseable input blocks with a descriptive msg --
+            # cwd=private so layer 1 ALLOWs this (the pm-write target it sees is not shared) --
+            # isolates layer 2's own fail-closed behaviour on a command it cannot tokenize. Must
+            # still contain an npm/pnpm/... token to pass the cheap pre-filter in main().
+            (BLOCK, "npm ci 'unterminated", private),
         ]
 
         failures = []
@@ -150,6 +205,60 @@ def main():
                 print(f"  - {cmd!r} (cwd={cwd}): expected {exp}, got {got}. stderr={msg[:140]}")
             return 1
         print(f"All {len(cases) + 2} cases pass.")
+
+        # ---- mutation check (card 5a7e32e1 "Kész, ha: mutants on the tokenizer layer are killed") -
+        # Each mutation removes ONE specific piece of layer-2 logic and re-runs the ONE case that
+        # logic exists for. A mutant that stays green means that case was never really exercised.
+        mutant_src = REAL_GUARD.read_text()
+        mutants = [
+            (
+                "timeout's own duration-skip (not just its flags)",
+                "        if j < len(rest):\n            j += 1  # the duration value itself (timeout's own positional, not a flag)\n",
+                "        if j < len(rest):\n            pass  # MUTANT: duration no longer skipped\n",
+                "timeout -k 5 30 npm ci",
+            ),
+            (
+                "backtick substitution extraction",
+                "    extra = [m.group(1).replace(\"\\\\`\", \"`\") for m in _BACKTICK_RX.finditer(cmd)]",
+                "    extra = []  # MUTANT: backtick bodies no longer extracted",
+                "`npm ci`",
+            ),
+            (
+                "shell -c recursion (nested shell invocation)",
+                '    if head in _SHELL_C_BINS and "-c" in rest:',
+                '    if False and head in _SHELL_C_BINS and "-c" in rest:  # MUTANT: -c never recursed',
+                "bash -c \"sh -c 'npm ci'\"",
+            ),
+        ]
+        mutant_failures = []
+        for label, needle, replacement, mutant_cmd in mutants:
+            if needle not in mutant_src:
+                mutant_failures.append((label, "needle not found in source -- mutation test is stale"))
+                continue
+            mutated = mutant_src.replace(needle, replacement, 1)
+            guard.write_text(mutated)
+            got, _msg = verdict(guard, mutant_cmd, root)
+            guard.write_text(mutant_src)  # restore before the next mutant or any later use of `guard`
+            if got != ALLOW:
+                mutant_failures.append((label, f"mutant still got {got!r} (expected it to break to allow)"))
+            print(f"  [{'killed' if got == ALLOW else 'SURVIVED'}] mutant: {label} ({mutant_cmd!r})")
+
+        if mutant_failures:
+            print()
+            print(f"{len(mutant_failures)} SURVIVING MUTANT(S) (test gap):")
+            for label, why in mutant_failures:
+                print(f"  - {label}: {why}")
+            return 1
+        print(f"All {len(mutants)} mutants killed.")
+
+        # ---- latency (card 5a7e32e1 "Kész, ha: latency per call measured") -----------------------
+        # The hook runs on EVERY Bash tool call, so its cost is a tax on every agent, every command.
+        n = 20
+        t0 = time.monotonic()
+        for _ in range(n):
+            verdict(guard, "npm run build", root)
+        elapsed_ms = (time.monotonic() - t0) / n * 1000
+        print(f"Layer 1+2 latency: {elapsed_ms:.1f} ms/call avg over {n} calls (subprocess startup included).")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -40617,3 +40617,52 @@ tsc --noEmit: tiszta mindkét merge+fix után.
 teszt-fordítás és a 12 regressziós sor megvalósítása + mérés).
 **Hivatkozás:** kártya b13ff4f8; MikroB döntés 41361; CYBERSEC NO-GO 41362; cybersec2 NO-GO
 41353; MikroB döntés 41270 (a binding fallback eredeti kimondása).
+
+## 2026-12-03 -- Kártya 5a7e32e1: npm-protect-guard.py második réteg, valódi shell-tokenizer, blokkol ha BÁRMELYIK réteg blokkol
+
+Kontextus: f39ce778 hat kör után a stop rule-ba futott (MikroB döntés 40214/40252); az alternatíva,
+a shell-tokenizer TELJES ÁTÍRÁSA (kártya f7202e9b) NOT-ADOPTED lett, mert 25 develop-HIT -> new-MISS
+sort nyitott (MikroB döntés 40428). MikroB tulajdonosi döntése (kártya 5a7e32e1): az 1. réteg
+(meglévő regex) ÉRINTETLEN marad, a tokenizer egy MÁSODIK, FÜGGETLEN réteg lesz ugyanabban a
+hook-fájlban, és a végső verdikt BLOKKOL, ha BÁRMELYIK réteg blokkol. Ebből a konstrukcióból
+következik, hogy 0 develop-HIT -> new-MISS garantált, nem csak mérve: amit az 1. réteg eddig
+blokkolt, azt a 2. réteg hozzáadása nem tudja feloldani.
+
+Megoldás: a hook stdlib shlex-szel (punctuation-char mód) tokenizál -- nem regex -- majd
+szegmensekre bontja a parancsot (pontosvessző, és, vagy, csővezeték, zárójel-határokon),
+szegmensenként lefejti a wrapper-láncot (sudo/time/nohup, nice+flag-ek, timeout+flag-ek+időtartam,
+env+flag-ek/változók) és rekurzívan bemegy egy bash/sh/zsh/dash/ksh -c STRING alakba bármilyen
+beágyazási mélységben, nyomon követve a tényleges munkakönyvtárat mélységenkénti verem-mel (egy cd
+csak a saját és beljebb levő szegmenseket érinti, egy LEZÁRT subshellen belüli cd nem szökik ki). A
+backtick- és parancs-helyettesítés tartalmát (amit a tokenizer önmagában nem tudna követni) külön,
+kiegyensúlyozott kereséssel nyeri ki és ugyanúgy végignézi. Egy shellnek küldött heredoc törzsét (az
+1. réteg inert-ként kezeli, helyesen a saját dolgára, de egy shell tényleg VÉGREHAJTJA) a 2. réteg
+külön kinyeri és beveszi. bun/pnpm/deno install-szerű alparancsai az 1. réteg npm/pnpm/yarn
+listájához hasonló külön listán szerepelnek; a bunx futtató SZÁNDÉKOSAN NINCS blokkolva (az
+npx-hez hasonlóan egy FUTTATÓ, nem egy installer, a bun saját cache-éből fut, nem a projekt
+node_modules-ébe ír).
+
+Hibakezelés: egy parsolhatatlan bemenet (pl. páratlan idézőjel) a 2. rétegben FAIL-CLOSED blokkol
+leíró üzenettel (12. szabály) -- ellentétben az 1. réteg és a 2. réteg egyéb (nem-parsolási) hibáival,
+amik FAIL-OPEN-ek maradnak (egy guard-hiba miatt a teljes flotta Bash-hívásait leállítani rosszabb
+lenne, mint a kockázat maga).
+
+Mérve: a meglévő 40/40-es selftest-corpus változatlanul zöld (0 regresszió, mechanikusan igazolva,
+nem csak a konstrukcióból következtetve); 45 új eset minden megnevezett rés-osztályra (wrapperek,
+beágyazott -c, heredoc egy shellnek, bun/bunx/deno, decoy szegmens minden alakban, backtick,
+parancs-helyettesítés, if/for, vezető negáció) + jóindulatú corpus (benne a kártya saját
+pnpm -C x test / cd + ls példái) + egy parsolhatatlan-bemenet eset; 3/3 mutáns kilőve (timeout
+időtartam-levétel, backtick-kinyerés, -c rekurzió); mért latencia ~25-27 ms/hívás (subprocess-
+indítással együtt, 20 futás átlaga).
+
+Dokumentált, szándékos rés (nem ennek a kártyának a köre): egy cd egy kapcsos-zárójeles
+parancscsoporton belül ugyanúgy van modellezve, mint egy kerek-zárójeles subshell (nem szökik ki a
+testvér-parancsokhoz) -- a valódi bash-ban a kapcsos-zárójeles csoport NEM subshell, a cd kiszökik.
+Ez a kártya a decoy-ALAKOKAT (hol kezdődik a parancs) célozta, nem ezt a cd-szivárgás szemantikát.
+
+**Ki döntött:** MikroB (a réteg-architektúra: 1. réteg érintetlen, 2. réteg additív, blokkol ha
+bármelyik blokkol), fullstack (a tokenizer megírása + a teszt-corpus + a mérés).
+**Hivatkozás:** kártya 5a7e32e1; kártya f39ce778 (stop rule, 40214/40252); kártya f7202e9b
+(NOT-ADOPTED, 40428, a tanulság, hogy egy TELJES átírás regressziót nyit); kártya cbb66abf / 375a81c1
+(a DECISIONS.md tail-append mechanizmus, más kártya, de ugyanaz a "második, additív réteg"
+architektúra-minta).
