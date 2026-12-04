@@ -129,61 +129,78 @@ esac
 check() { case "$3" in *"$2"*) echo "  ok   $1" ;; *) echo "  FAIL $1 -> needle '$2' not in '$3'"; fail=1 ;; esac; }
 check_absent() { case "$3" in *"$2"*) echo "  FAIL $1 -> needle '$2' unexpectedly present"; fail=1 ;; *) echo "  ok   $1" ;; esac; }
 # Matches $2 as a COMPLETE line of $3 (grep -F: no regex metachars to escape).
-# 88b49840: under extreme CPU starvation (observed in the fleet-test selftest run),
-# the printf|grep pipeline can transiently report no-match for a line that is
-# provably present (same haystack md5 on retry, immediate re-run matches) -- a
-# fork/exec scheduling glitch, not a content or logic defect. Retry a bounded
-# number of times before declaring a real FAIL, so one glitch doesn't flake the
-# whole selftest; a genuinely absent line still fails every attempt and FAILs.
+# 88b49840 (MikroB, comment 42840): under 'set -uo pipefail', a `printf | grep -qxF`
+# pipeline is unsafe for large $3 -- grep -q exits as soon as it finds a match,
+# and if printf is still mid-write when grep closes its read end, printf gets
+# SIGPIPE (141). pipefail then reports the PIPELINE as failed even though grep
+# itself matched (would have exited 0): confirmed empirically at the real ~29KB
+# content size under CPU load (844/3000+ iterations failing, rc=141). Worse,
+# the SAME race silently flips check_line_absent() the other way: a genuinely
+# PRESENT line can be reported "ok" (absent) when grep's early-exit SIGPIPE
+# masks its own true (0) exit status -- measured 18/3000 false-opens under load.
+# A here-string has no live writer process (bash writes $3 to a temp file first),
+# so there is no pipe, no writer to SIGPIPE, and no race: 0/3000 failures at the
+# same scale under the same load. No retry needed once the pipe itself is gone.
 check_line() {
-  local attempt
-  for attempt in 1 2 3; do
-    if printf '%s\n' "$3" | grep -qxF "$2"; then echo "  ok   $1"; return; fi
-  done
-  echo "  FAIL $1 -> exact line not found: '$2'"; fail=1
+  if grep -qxF -- "$2" <<<"$3"; then echo "  ok   $1"
+  else echo "  FAIL $1 -> exact line not found: '$2'"; fail=1; fi
 }
 check_line_absent() {
-  if printf '%s\n' "$3" | grep -qxF "$2"; then echo "  FAIL $1 -> exact line unexpectedly present: '$2'"; fail=1
+  if grep -qxF -- "$2" <<<"$3"; then echo "  FAIL $1 -> exact line unexpectedly present: '$2'"; fail=1
   else echo "  ok   $1"; fi
 }
 
-# PIN (88b49840): check_line's retry recovers a one-shot transient grep glitch,
-# and still FAILs a genuinely absent line (no masking). Isolated in subshells so
-# the pin's own `fail` never leaks into the real selftest's `fail`.
+# PIN (88b49840, MikroB Fix-Direction comment 42840): forces the SIGPIPE/pipefail
+# race DETERMINISTICALLY -- no CPU load, no timing dependency. A haystack much
+# larger than the pipe buffer, with the matching line FIRST, guarantees grep -q
+# finds its match and exits before a `printf | grep` pipe's writer side has
+# finished; under `set -o pipefail` that SIGPIPE (141) makes the whole pipeline
+# report failure even though grep itself matched. Measured: this construction
+# fails the OLD pipe shape on every run; the fixed here-string shape never does
+# (0/3000 under load, separately measured). Isolated in subshells so the pin's
+# own `fail` never leaks into the real selftest's `fail`.
+pin_big_hay="MATCH-NEEDLE
+$(head -c 200000 /dev/zero | tr '\0' x)"
 (
-  COUNTER_FILE="$(mktemp)"
-  echo 0 > "$COUNTER_FILE"
-  grep() {
-    local n
-    n=$(cat "$COUNTER_FILE"); n=$((n + 1)); echo "$n" > "$COUNTER_FILE"
-    if [ "$n" -lt 2 ]; then return 1; fi
-    command grep "$@"
-  }
   fail=0
-  check_line "PIN 88b49840: check_line recovers from a simulated one-shot transient grep glitch" "hello" "$(printf 'hello\nworld')"
-  rm -f "$COUNTER_FILE"
-  if [ "$fail" = 1 ]; then
-    echo "PIN FAIL (88b49840): check_line did not retry past a simulated transient grep glitch"
+  old_pipe_shape() { # reproduces the pre-fix check_line() shape verbatim
+    if printf '%s\n' "$2" | grep -qxF "$1"; then return 0; else return 1; fi
+  }
+  if old_pipe_shape "MATCH-NEEDLE" "$pin_big_hay"; then
+    echo "PIN NOT-OK (88b49840): the old pipe shape did not reproduce the race -- pin is vacuous"
     exit 1
   fi
-  echo "  ok   PIN 88b49840: check_line retry recovers a transient glitch"
+  echo "  ok   PIN 88b49840 (race-class control): the old printf|grep pipe shape DOES fail here (SIGPIPE/pipefail), proving the pin forces the real race"
+)
+old_shape_pin_rc=$?
+if [ "$old_shape_pin_rc" != 0 ]; then fail=1; fi
+(
+  fail=0
+  check_line "PIN 88b49840: check_line (here-string) survives the forced SIGPIPE/pipefail race, needle present" "MATCH-NEEDLE" "$pin_big_hay"
+  if [ "$fail" = 1 ]; then
+    echo "PIN FAIL (88b49840): check_line false-negatived under the forced race"
+    exit 1
+  fi
+  echo "  ok   PIN 88b49840: check_line (here-string) unaffected by the forced race"
 )
 check_line_pin_rc=$?
 if [ "$check_line_pin_rc" != 0 ]; then fail=1; fi
 (
   fail=0
-  # Inner check_line's own "FAIL ..." line is the point of this control (it must
-  # fail), but its literal text must not leak into the selftest's overall
-  # output: the vitest wrapper asserts the WHOLE run never contains "FAIL".
-  check_line "PIN 88b49840: check_line still FAILs a genuinely absent line after exhausting retries" "nonexistent-content-xyz" "$(printf 'hello\nworld')" >/dev/null
+  # check_line_absent's dangerous direction: the line IS present (a real
+  # violation), and the old pipe shape's SIGPIPE/pipefail would silently mask it
+  # as "ok" (absent) -- measured 18/3000 false-opens under load. Inner FAIL text
+  # is the expected, correct outcome here, but must not leak the literal
+  # substring "FAIL" into the overall selftest output (vitest asserts on it).
+  check_line_absent "PIN 88b49840: check_line_absent (here-string) still reports a present line as present under the forced race (no fail-open)" "MATCH-NEEDLE" "$pin_big_hay" >/dev/null
   if [ "$fail" != 1 ]; then
-    echo "PIN NOT-OK (88b49840): check_line masked a real mismatch (no-mask control)"
+    echo "PIN NOT-OK (88b49840): check_line_absent fail-opened under the forced race (reported a present line as absent)"
     exit 1
   fi
-  echo "  ok   PIN 88b49840: check_line still fails a real mismatch (no-mask control)"
+  echo "  ok   PIN 88b49840: check_line_absent (here-string) does not fail-open under the forced race"
 )
-check_line_nomask_pin_rc=$?
-if [ "$check_line_nomask_pin_rc" != 0 ]; then fail=1; fi
+check_line_absent_pin_rc=$?
+if [ "$check_line_absent_pin_rc" != 0 ]; then fail=1; fi
 
 # PowerShell comments run '#' to end of line; this generated file never puts a
 # literal '#' inside a string, so line-based stripping is exact here.
@@ -1283,7 +1300,7 @@ run_holder_fixture_selfheal() { # sets HOLDER_OUT / HOLDER_RC / HOLDER_KILL_LOG 
 
 assert_holder() { # <want_rc> <want_marker_exact_line> <description>
   local want_rc="$1" want_marker="$2" desc="$3"
-  if [ "$HOLDER_RC" -eq "$want_rc" ] && printf '%s\n' "$HOLDER_OUT" | grep -qx "$want_marker"; then
+  if [ "$HOLDER_RC" -eq "$want_rc" ] && grep -qx -- "$want_marker" <<<"$HOLDER_OUT"; then
     echo "  ok   holder-ensure (fixture): $desc (rc=$HOLDER_RC out='$HOLDER_OUT')"
   else
     echo "  FAIL holder-ensure (fixture): $desc -- want rc=$want_rc line='$want_marker', got rc=$HOLDER_RC out='$HOLDER_OUT'"
