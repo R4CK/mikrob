@@ -106,6 +106,13 @@ else
   check "literal-tilde PATH bypass: FAIL + non-zero exit" 1 "PATH:    FAIL" \
     env MCP_COMPRESSOR_PKG="$REAL_PKG" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" PATH="~/.npm-tools/bin:$PATH" HOME="$HOME" "$SCRIPT" doctor
 
+  # F2 delta (CYBERSEC2 NO-GO 42623 / QA FAIL 42632 / QA2 FAIL 42633): bash ALSO resolves a
+  # `~user/...` PATH entry via that user's own home directory (getent passwd), not only the bare
+  # `~`/`~/` forms -- the original fix only covered the latter two, so `~$(id -un)/...` still
+  # bypassed the check.
+  check "tilde-username PATH bypass: FAIL + non-zero exit" 1 "PATH:    FAIL" \
+    env MCP_COMPRESSOR_PKG="$REAL_PKG" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" PATH="~$(id -un)/.npm-tools/bin:$PATH" HOME="$HOME" "$SCRIPT" doctor
+
   # F3: a SKIPPED check (integrity unverifiable because npm view failed) must not exit 0 -- an
   # unverified check is not a passed check, and doctor's whole purpose is to be gate-able.
   fakebin="$tmpdir/fakebin-npm-fail"

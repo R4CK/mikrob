@@ -98,10 +98,22 @@ case "${1:-}" in
       # leading `~` (it treats it as a literal path segment under the cwd), but bash's OWN PATH
       # search DOES tilde-expand at command-lookup time -- a literal `~/.npm-tools/bin` entry in
       # $PATH therefore still runs the audited bin even though the old comparison reported OK.
-      # Expand it the same way bash would before resolving.
+      # Expand it the same way bash would before resolving. CYBERSEC2 NO-GO 42623 / QA FAIL 42632 /
+      # QA2 FAIL 42633 (delta round): bash also resolves a `~name` / `~name/...` entry via that
+      # user's own home directory, which the original fix only covered for the bare `~`/`~/` forms
+      # -- a `~user/...` PATH entry still bypassed the check. `getent passwd <name>` (field 6) is
+      # the same source bash itself consults; a lookup failure leaves the entry literal, matching
+      # bash's own fallback when the name does not resolve to a real account.
       case "$entry" in
         '~') entry="$HOME" ;;
         '~/'*) entry="$HOME/${entry#\~/}" ;;
+        '~'*)
+          tilde_name="${entry#\~}"
+          tilde_name="${tilde_name%%/*}"
+          tilde_rest="${entry#\~"$tilde_name"}"
+          tilde_home="$(getent passwd "$tilde_name" 2>/dev/null | cut -d: -f6)"
+          [[ -n "$tilde_home" ]] && entry="$tilde_home$tilde_rest"
+          ;;
       esac
       entry_real="$(realpath -m "$entry" 2>/dev/null)" || continue
       if [[ "$entry_real" == "$bin_real" ]]; then
