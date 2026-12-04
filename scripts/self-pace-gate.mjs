@@ -2525,6 +2525,32 @@ function heredocOwnerRunsBody(before) {
   return false
 }
 
+// CYBERSEC NO-GO 42842 N-1: `cat <<'EOF' | bash` does not run the body itself --
+// cat just echoes it to stdout -- but the pipe hands that same text to bash as
+// ITS stdin, which bash then runs exactly as if it owned the redirect directly.
+// heredocOwnerRunsBody only looks at the owner word; this checks the rest of the
+// owner's command LINE (the text between the heredoc's open token and the body's
+// first newline, which is real command syntax, not body text -- the regex below
+// captures it as part of `body` only because its simple line-scan has no notion
+// of "this part is still the command line") for a pipe into a shell/interpreter,
+// through any number of intermediate stages (`| tee x | bash`).
+function heredocPipesIntoShell(restOfLine) {
+  const pipeChain = restOfLine.split(/;|&&/)[0]
+  const segments = pipeChain.split(/\|(?!\|)/)
+  for (let s = 1; s < segments.length; s++) {
+    const tokens = segments[s].trim().split(/\s+/).filter(Boolean)
+    let i = 0
+    while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]) ||
+      ['sudo', 'env', 'nice', 'time', 'exec', 'command', 'nohup', 'stdbuf'].includes(tokens[i]))) {
+      i++
+    }
+    if (i >= tokens.length) continue
+    const word = tokens[i].split('/').pop()
+    if (HEREDOC_INTERPRETER_RX.test(word)) return true
+  }
+  return false
+}
+
 export function stripHeredocBodies(command) {
   const cmd = String(command ?? '')
   if (!/<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*/.test(cmd)) return cmd
@@ -2536,6 +2562,9 @@ export function stripHeredocBodies(command) {
       // A quoted body the shell will not expand is still executed when an
       // interpreter/remote-executor owns the redirect -- keep it visible then.
       if (heredocOwnerRunsBody(string.slice(0, offset))) return full
+      const nl = body.indexOf('\n')
+      const restOfLine = nl === -1 ? body : body.slice(0, nl)
+      if (heredocPipesIntoShell(restOfLine)) return full
       return `${open}\n${close}`
     },
   )
@@ -5328,7 +5357,16 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       // the matching `}` is read below); `(`/`)` subshells push/pop the same stack at their own
       // (character-level, not word-level) handling further down in scanCode.
       if (w.plain === '{') groupStack.push({ sawReader: false })
-      else if (w.plain === '}' && groupStack.length) f.pendingGroupReader = groupStack.pop().sawReader
+      else if (w.plain === '}' && groupStack.length) {
+        // CYBERSEC NO-GO 42842 N-2: a popped frame's sawReader must OR into the parent
+        // frame (not just into f.pendingGroupReader), or a reader nested one group/subshell
+        // deeper than the outermost close loses it the moment the inner `}`/`)` closes --
+        // the outer close then overwrites f.pendingGroupReader with its OWN (still false)
+        // sawReader, dropping the inner reader entirely (`{ { bash x.sh; }; } < <(...)`).
+        const popped = groupStack.pop()
+        if (groupStack.length) groupStack[groupStack.length - 1].sawReader ||= popped.sawReader
+        f.pendingGroupReader ||= popped.sawReader
+      }
       if (DYN_RESERVED.has(w.plain)) return
       const base = baseName(w.plain)
       // Card 84ef00fb R-1.4: flock's lockfile and taskset's CPU mask are a bare (non-flag) operand,
@@ -5633,7 +5671,15 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       if (c === '(') { separate(); f.paren++; groupStack.push({ sawReader: false }); i++; continue }
       if (c === ')') {
         separate()
-        if (f.paren > 0) { f.paren--; if (groupStack.length) f.pendingGroupReader = groupStack.pop().sawReader }
+        if (f.paren > 0) {
+          f.paren--
+          // CYBERSEC NO-GO 42842 N-2, same fix as the `}` site above: OR into the parent frame too.
+          if (groupStack.length) {
+            const popped = groupStack.pop()
+            if (groupStack.length) groupStack[groupStack.length - 1].sawReader ||= popped.sawReader
+            f.pendingGroupReader ||= popped.sawReader
+          }
+        }
         // Card 29206a91 (F-8 parity): the `)` that ENDS a pattern separates the pattern from the arm
         // body, which is a fresh command context (the generic separate() above already resets atCmd
         // for it) -- so the state must move on, or a real pipe inside the arm body would be read as

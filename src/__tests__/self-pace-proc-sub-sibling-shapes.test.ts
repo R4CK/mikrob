@@ -96,4 +96,50 @@ describe('self-pace-gate: process-substitution sibling shapes (card 84ef00fb)', 
       expect(verdict(cmd).deny, cmd).toBe(false)
     }
   })
+
+  it('N-1 (CYBERSEC NO-GO 42842): DENIES a heredoc body piped into a shell, directly or through further stages', () => {
+    // R-4's stripHeredocBodies() only checked whether the heredoc's OWN owner (cat) runs the
+    // body -- it does not -- but a `cat <<'EOF' | bash` pipes cat's stdout (the body, unchanged)
+    // into bash's stdin, which DOES run it, exactly like a direct `bash <<'EOF'` would.
+    for (const cmd of [
+      `cat <<'EOF' | bash\ntimeout 5 "at" now -f /tmp/x\nEOF`,
+      `cat <<'EOF' | bash\ntimeout 5 'at' now -f /tmp/x\nEOF`,
+      `cat <<'EOF' | sh\ntimeout 5 "at" now -f /tmp/x\nEOF`,
+      `cat <<'EOF' | bash -s\ntimeout 5 "at" now -f /tmp/x\nEOF`,
+      `cat <<'EOF' | sh\nx="at now"; echo "$x" | sh\nEOF`,
+      // through an intermediate stage
+      `cat <<'EOF' | tee /tmp/x | bash\ntimeout 5 "at" now -f /tmp/x\nEOF`,
+    ]) {
+      expect(verdict(cmd).deny, cmd).toBe(true)
+    }
+  })
+
+  it('N-1 control: a heredoc body piped to a non-executing sink stays ALLOWED', () => {
+    const cmd = `cat <<'EOF' > /tmp/note.txt\ntimeout 5 "at" now -f /tmp/x\nEOF`
+    expect(verdict(cmd).deny).toBe(false)
+  })
+
+  it('N-2 (CYBERSEC NO-GO 42842): DENIES a reader nested more than one group/subshell deep', () => {
+    // scanCode's groupStack popped a frame's sawReader straight into f.pendingGroupReader, which
+    // the NEXT separator (the `;`/`)` between the two closes) then reset to false before the
+    // outer close ever read it -- so a reader one level deeper than the outermost group/subshell
+    // was silently lost. Fix: OR the popped sawReader into the parent frame too, so it survives
+    // the intervening reset.
+    for (const cmd of [
+      "{ { bash x.sh; }; } < <(printf 'cron%s -r' '')",
+      "( ( bash x.sh ) ) < <(printf 'cron%s -r' '')",
+      "{ ( bash x.sh ); } < <(printf 'cron%s -r' '')",
+      "( { bash x.sh; } ) < <(printf 'cron%s -r' '')",
+      "{ echo a; { bash x.sh; }; } < <(printf 'cron%s -r' '')",
+    ]) {
+      const v = verdict(cmd)
+      expect(v.deny, cmd).toBe(true)
+      expect(v.reason, cmd).toBe('dynamic-command')
+    }
+  })
+
+  it('N-2 control: a group/subshell with no reader stays ALLOWED', () => {
+    const cmd = "{ echo a; } < <(printf 'cron%s -r' '')"
+    expect(verdict(cmd).deny).toBe(false)
+  })
 })
