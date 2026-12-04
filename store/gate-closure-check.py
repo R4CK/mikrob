@@ -524,7 +524,31 @@ def _latest_declaring_review(comments):
     REVIEW from ANY non-gate author, same or different, still updates the declaration and can
     still trip STALE against gate verdicts that never saw it (fixes 42602 F-1 and 42624 S3), while
     an earlier gate-seat comment can no longer poison the selection (fixes 42624 S2/S4).
+
+    GATE-SEAT FALLBACK WHEN THE BUILDER IS ITSELF A GATE SEAT (card dd8a9939, CYBERSEC NO-GO
+    42678 F-1): excluding gate-seat authors outright has its own fail-open when the card's
+    BUILDER happens to be one of the agents that also sits in GATE_ROLES (e.g. `cybersec` or
+    `qa2` building their own card) -- the exclusion above then finds NOTHING at all, and this
+    function silently returns None, which `check()` reads as "no sha was ever declared" and
+    defaults to AGREE regardless of what the gates actually verdicted (probes I/J/K: PRE STALE,
+    unfixed-gate-exclusion NEW AGREE). The two real cards measured on the live board
+    (f2ea28e9, 048ab6bc) happen to have their gated sha equal their declared sha today, so this
+    was latent, not yet a live false-AGREE -- but 048ab6bc has an open code round in flight. Fix:
+    run the exclusion pass first; ONLY if it finds nothing at all, run it again allowing gate-seat
+    authors to supply the declaration, so a gate-seat-only builder's card is not permanently
+    exempt from staleness checking. A blank author is skipped in BOTH passes either way (L-1,
+    cybersec OBSERVATION MC): an unreliable author never qualifies, gate-seat or not.
     """
+    found = _latest_declaring_review_pass(comments, allow_gate_seat=False)
+    if found is None:
+        found = _latest_declaring_review_pass(comments, allow_gate_seat=True)
+    return found
+
+
+def _latest_declaring_review_pass(comments, allow_gate_seat):
+    """One scan of _latest_declaring_review()'s selection rule. `allow_gate_seat=False` is the
+    normal pass (a gate-seat author's REVIEW never qualifies); `allow_gate_seat=True` is the
+    card-dd8a9939-F-1 fallback the caller runs only when the normal pass found nothing."""
     found = None
     for i, c in enumerate(comments):
         if _is_generated_author(c):
@@ -535,10 +559,13 @@ def _latest_declaring_review(comments):
         if not _REVIEW_OPEN.match(content[_LEAD_SKIP.match(content).end():]):
             continue
         author = ((c or {}).get("author") or "").strip().lower()
-        if not author or author_role(author) is not None:
+        if not author:
             # No reliable author (fail closed, same convention _retraction_shas_after() already
-            # uses), or a gate seat speaking -- a gate reviews code, it never declares a new sha,
-            # so its REVIEW-shaped comment cannot supply or reset this card's declaration.
+            # uses) -- never qualifies, in either pass.
+            continue
+        if not allow_gate_seat and author_role(author) is not None:
+            # A gate seat speaking, normal pass -- a gate reviews code, it never declares a new
+            # sha, so its REVIEW-shaped comment cannot supply or reset this card's declaration.
             continue
         if _is_na_gate_sha_line(content):
             # Explicit "nothing to check" (card 1aeed1ca, L1): resets any earlier REVIEW's sha

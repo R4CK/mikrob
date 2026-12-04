@@ -2321,6 +2321,45 @@ print("%s %-9s <- %-9s %s" % (
 if not _f1d_ok:
     failures.append(("L1 F-3: earlier sha-less cybersec comment must not silence builder", "STALE/UNRESOLVED", _f1d_got))
 
+# --- L1 F-1 PROBE I (CYBERSEC NO-GO 42678 F-1): when the card's BUILDER is itself a gate seat,
+# excluding every gate-seat author leaves NOTHING declaring at all once the normal pass runs --
+# the fallback must then allow the gate-seat builder's OWN later REVIEW to supply the declaration,
+# so a genuinely new, never-verdicted sha from that builder still trips a mismatch instead of a
+# false AGREE (probes I/J/K in 42678; this is probe I's shape).
+n += 1
+_gsf_got = run([c("cybersec", "REVIEW: done\nGate-SHA: aaaa1111"),
+                c("qa", V % "aaaa1111"), c("cybered", D % "aaaa1111"),
+                c("cybersec", "REVIEW: round 2\nGate-SHA: cccc3333")])
+_gsf_kind = _gsf_got.split("|", 1)[0]
+_gsf_ok = _gsf_kind in ("STALE", "UNRESOLVED")
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _gsf_ok else "FAIL", "STALE/UNRESOLVED", _gsf_kind,
+    "L1 F-1 PROBE I (CYBERSEC NO-GO 42678 F-1): a gate-seat BUILDER's own new, never-verdicted "
+    "sha must still trip a mismatch via the gate-seat fallback, not read AGREE"))
+if not _gsf_ok:
+    failures.append(("gate-seat fallback (probe I): gate-seat builder's new sha must not read AGREE", "STALE/UNRESOLVED", _gsf_got))
+
+# --- L-1 (CYBERSEC NO-GO 42678 OBSERVATION MC): a REVIEW-opening comment with NO reliable author
+# (blank) must never supply a declaration, in EITHER pass (normal or the gate-seat fallback) --
+# unmeasured before this pin (42678's own mutant that let a blank author declare stayed
+# 239/239 PASS). A blank-author REVIEW is the ONLY comment on the card, so if it wrongly counted
+# the result would mismatch the gates' real verdict (STALE/UNRESOLVED, since aaaa1111 and
+# bbbb2222 are both fabricated shas that resolve in no clone); correctly skipped, nothing ever
+# declares and the card reads the default unchecked-silence AGREE. Gate-SHA value is a READABLE
+# hex token on purpose, so this exercises the author-exclusion branch, not the separate
+# "unreadable Gate-SHA line" branch _latest_review_gate_sha_unreadable() already covers.
+n += 1
+_blank_got = run([c("", "REVIEW: done\nGate-SHA: aaaa1111"),
+                   c("qa", V % "bbbb2222"), c("cybersec", S % "bbbb2222")])
+_blank_kind = _blank_got.split("|", 1)[0]
+_blank_ok = _blank_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _blank_ok else "FAIL", "AGREE", _blank_kind,
+    "L-1 (CYBERSEC NO-GO 42678 OBSERVATION MC): a blank-author REVIEW-opener must never supply "
+    "the declaration, in either pass"))
+if not _blank_ok:
+    failures.append(("L-1: blank-author REVIEW-opener must not supply the declaration", "AGREE", _blank_got))
+
 # --- L2 (card dd8a9939, CYBERSEC GO 29676): verdict_of() shares _LEAD_SKIP with the REVIEW
 # detector, so a gate that writes `Skills:` before its own verdict word still parses -- a previous
 # version of the code comment above _LEAD_SKIP's definition claimed the opposite ("never applies

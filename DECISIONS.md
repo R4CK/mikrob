@@ -41901,3 +41901,37 @@ regression on the closure authority before it reached develop.
 42624); mikrob (Fix-Direction, comment 42613).
 
 **Hivatkozás:** kártya dd8a9939; CYBERSEC NO-GO 42602; CYBERSEC2 NO-GO 42624.
+
+## 2026-12-04 -- gate-closure-check: gate-seat fallback for cards whose BUILDER is itself a gate seat (dd8a9939, CYBERSEC NO-GO 42678 F-1)
+
+The gate-seat exclusion in the entry above had its own fail-open: excluding gate-seat authors
+OUTRIGHT means that when a card's BUILDER happens to be one of the agents that also sits in
+GATE_ROLES (e.g. `cybersec` or `qa2` building their own card), `_latest_declaring_review()`
+finds NOTHING at all and returns `None` -- read by `check()` as "no sha was ever declared",
+defaulting to AGREE regardless of what the gates actually verdicted. CYBERSEC's probes I/J/K
+measured this: a gate-seat builder's genuinely new, never-verdicted sha read AGREE instead of
+STALE/UNRESOLVED. The two real cards on the live board with this shape (f2ea28e9, 048ab6bc)
+happened to have their gated sha equal their declared sha, so this was latent rather than a
+live false-AGREE -- but 048ab6bc has an open code round in flight, so the gap was not
+theoretical.
+
+Fixed by running the selection TWICE: first excluding gate-seat authors as before, and ONLY if
+that finds nothing at all, running it again allowing gate-seat authors to supply the
+declaration. A non-gate (builder) author's REVIEW still wins whenever one exists; the
+gate-seat fallback only ever fires when no non-gate author ever declared anything on the card.
+Also pinned (CYBERSEC OBSERVATION MC, previously unmeasured): a REVIEW-opening comment with no
+reliable (blank) author must never supply the declaration, in EITHER pass.
+
+**Scope:** `_latest_declaring_review()` split into a two-pass selection (`_latest_declaring_review_pass`
+with an `allow_gate_seat` flag) + two new selftest cases (the probe-I shape, and the blank-author
+pin), mutation-verified independently: removing the fallback turns only the probe-I case red;
+removing the blank-author skip turns only the blank-author case red.
+
+**Miért:** a third CYBERSEC-seat NO-GO on the same card; MikroB declined to override because the
+fix is a single function, already independently verified, and a new sha needed a CYBERSEC-seat
+verdict either way (CYBERSEC2 NO-GO 42624 on the prior sha still stands).
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (NO-GO 42678, F-1); mikrob
+(Fix-Direction, comment 42679, no override).
+
+**Hivatkozás:** kártya dd8a9939; CYBERSEC NO-GO 42678.
