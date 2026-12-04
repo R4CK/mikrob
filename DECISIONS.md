@@ -41450,7 +41450,7 @@ terv + a megvalósítás + a mérés).
 **Hivatkozás:** kártya 481b6aed; parent Fázis 2658f4f8; grillezett terv komment 41735; kártya
 26b0a814 (F1 terv-fázis); Gate-SHA adfbde252f35e4c9249e1eed52fa4cb18b0d870b.
 
-## Restart protocol F3: structural drain_id tag on safe-point messages (cbeccdfc, 2026-12-04)
+## 2026-12-04 -- Restart protocol F3: structural drain_id tag on safe-point messages (cbeccdfc)
 
 A leállás-oldali "stop at a safe point" üzenet mostantól egy strukturális `drain_id` jelölőt
 kaphat (precedens: `[SYSTEM-DIREKTIVA msg_id:N]`, hamisíthatatlan mert `from=` szerver-állított).
