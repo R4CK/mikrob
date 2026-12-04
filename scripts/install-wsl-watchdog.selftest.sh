@@ -1907,7 +1907,7 @@ PYEOF
           fi
         else
           if [ "$PPRC" -ne 0 ] && case "$PPOUT" in *"FAILED:"*) true;; *) false;; esac; then
-            echo "  ok   e137f8fd (pure port, exit code): $3 -> non-zero exit ($PPRC), FAILED printed, refuses to trust it"
+            echo "  ok   e137f8fd (pure port, exit code): $3 -> non-zero exit ($PPRC), refusal printed, refuses to trust it"
           else
             echo "  FAIL e137f8fd: $3 -> expected non-zero exit + FAILED, got rc=$PPRC out='$PPOUT'"
             fail=1
