@@ -40698,3 +40698,56 @@ rögzíti, ki futtatta a Keys-page POST-ot) -- ez nyitott kérdés, nem ez a ká
 **Hivatkozás:** kártya 5ab2e7ec; REVIEW komment 40822 (Gate-SHA 5c0ec45d957508bfe5fedb9f51e8cd16a1a37e97);
 CYBERSEC NO-GO komment 40841 (ez a korrekció); MikroB komment 40831/40842; kártya 81eb57b5
 (secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
+
+## 2026-12-04 -- Kártya e137f8fd: WSL watchdog tier 2 -- WslService DACL grant (sc sdset), nem feladat-elevation
+**Mit:** Peti jóváhagyása (Telegram 15148, 2026-12-03 21:03: "Adjunk neki rendszergazdai jogot!")
+a watchdog tier 2 (WslService restart) jogának megadására. A választás: `sc sdset` a WslService
+DACL-jén, ami EGY NÉVRE SZÓLÓ (nem csoportra, nem "Interactive Users"-re) SERVICE_START+
+SERVICE_STOP (RPWP) jogot ad -- a watchdog Scheduled Task MARAD unelevated (nincs `/RL HIGHEST`),
+a CYBERSEC NO-GO 41640 F-2 és MikroB design-szabálya szerint.
+**Miért nem `/RL HIGHEST`:** egy `/RL HIGHEST` task MINDEN akciójára (minden wsl.exe hívás, minden
+fájlírás) teljes admin jogot adna, nem csak a WslService újraindítására -- ez durván sérti a
+legkisebb jogosultság elvét a kártya saját előírásához képest. `/RL HIGHEST` emellett a task
+futtatásához admin fiókot (vagy tárolt admin credentialt) igényelne, ami önmagában nagyobb
+támadási felület, mint egy egyetlen szolgáltatásra szóló DACL-bejegyzés egyetlen, már létező
+fióknak.
+**Megvalósítás:** `scripts/install-wsl-watchdog.sh` új, 3. szekciója (unprivileged, minden
+futáskor) csak RENDERel egy dot-sourceable, oldalhatás-mentes SDDL-függvénykönyvtárat
+(`wsl-watchdog-sdset-lib.ps1`: `Test-SddlHasServiceGrant`/`Add-SddlServiceGrant`/
+`Remove-SddlServiceGrant`) és egy KÜLÖN, soha-nem-automatikusan-futó elevated szkriptet
+(`wsl-watchdog-grant-wslservice-rights.ps1`) + egy szöveges utasítást Peti-nek
+(`GRANT-WSLSERVICE-RIGHTS-INSTRUCTIONS.txt`). Az elevated szkript saját magát ellenőrzi
+(Administrator self-check az ELSŐ dolog, mielőtt bármit olvasna/írna), a watchdog task tényleges
+"Run As User" mezőjéből (schtasks /Query /V), NEM feltételezésből oldja fel a célfiókot, a
+GYORS jog-ellenőrzéshez (sc sdshow, read-only) nem kell elevation, az eredeti SDDL-t
+BIZTOSÍTÁSKÉNT elmenti változás előtt, idempotens (már megadott jogra nem csinál semmit), és
+van `-Rollback` kapcsolója, ami a mentett eredeti SDDL-t állítja vissza. Az installer maga
+(unprivileged) csak egy read-only `sc sdshow` + `schtasks /Query`-alapú ellenőrzést futtat, hogy
+eldöntse: kell-e "ACTION NEEDED" banner Peti-nek -- sosem hívja az elevated szkriptet, sosem hív
+`sc sdset`-et.
+**"Soha nem kerüljük meg a UAC-ot":** az elevated szkriptet Peti futtatja kézzel, "Run as
+Administrator"-ral, a Windows desktopon. Nincs auto-elevation shim, nincs tárolt admin
+credential, nincs scheduled task, ami ezt automatikusan indítaná.
+**Ellenőrzés:** a két új PS1-fájl SDDL-logikáját valódi PowerShell-folyamatba dot-source-olva
+(ugyanaz a /mnt/c interop, amit a b736f51a F-1 klasszifikátor-javítása már bizonyított) szintetikus
+SDDL-mintákkal teszteltem -- nem szöveg-pin, valódi viselkedés-teszt. Egy saját tesztíró hibát
+(PowerShell vessző-zárójeles hívási szintaxis helyett szóköz-elválasztott szintaxis kell) a
+tesztfutás maga fogott ki, nem feltételezésből javítottam. Mutáns: a minimális RPWP jogot egy
+teljes maszkra (CCDCLCSWRPWPDTLOCRSDRCWDWO) szélesítve az exact-ACE-szöveg-assert elbukik, bizonyítva
+a pontos-jog ellenőrzés terhelő jellegét. `bash scripts/install-wsl-watchdog.selftest.sh` ->
+214 ok, 0 FAIL (előtte 185 ok), hermetikus (soha nem hívja a valódi schtasks/sc/powershell-t a
+dry-run/fake ágakon).
+**F-7 (token-kitettség) újraértékelve (kártya szövege szerinti kötelező pont):** a WslService
+DACL módosítása NEM érinti fájlrendszer-ACL-eket -- a Telegram-token fájl (`%LOCALAPPDATA%\MikroB\
+telegram-windows-alert.json`) kitettsége (bármely, ugyanazon Windows-fiók alatt futó WSL-folyamat
+olvashatja /mnt/c-n át) VÁLTOZATLAN marad ezen kártya után is. Az utasítás-fájl ezt explicit
+kimondja Peti-nek; az ajánlás (alert-only bot/chat) nem változott.
+**Hátramaradt, Peti-függő lépés (nem automatizálható):** a kártya 3. "Kész, ha" pontja ("tier 2
+restart measured working once in a controlled test") KIZÁRÓLAG Peti elevated futtatása UTÁN
+igazolható -- ez a kártya a szkriptet és a tesztelt logikát szállítja, a live elevated futtatást
+és az azt követő kontrollált tesztet nem (nem is szabadna automatizálni UAC felett).
+**Ki döntött:** Peti (Telegram 15148, "Adjunk neki rendszergazdai jogot!" -- jóváhagyás magára a
+jogosultság-bővítésre); a megvalósítási forma (sc sdset vs /RL HIGHEST) backend3 (kártya, a kártya
+saját "Pick with evidence" előírása szerint).
+**Hivatkozás:** kártya e137f8fd; kártya b736f51a (CYBERSEC NO-GO 41640 F-2/F-7, a design-szabály
+eredete); `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
