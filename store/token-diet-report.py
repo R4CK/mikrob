@@ -22,7 +22,8 @@ AGENTS = [
     "cybersec2", "elemzo", "fron-ted", "fron-teddy", "fullstack", "jogasz",
     "marketing", "penzugy", "prompty", "qa", "qa2", "teszter", "videooo",
 ]
-PROJECTS_ROOT = os.path.expanduser("~/.claude/projects")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_PROJECTS_ROOT = os.path.expanduser("~/.claude/projects")
 DAYS = int(sys.argv[1]) if len(sys.argv) > 1 else 7
 CUTOFF = time.time() - DAYS * 86400
 
@@ -37,9 +38,25 @@ NEVER_REMOVE = {
 }
 
 
+def agent_projects_root(agent: str) -> str:
+    # F-1 (MikroB, card 53edf98d comment 41802): an agent's real config root is NOT always the
+    # shared ~/.claude/projects -- cybersec2/elemzo/prompty have their own .claude-config/projects
+    # as a REAL directory, not a symlink to the shared one (measured 2026-12-04). Resolve each
+    # agent's own root via its actual config path, same as the fleet's own skill/memory-path
+    # convention (CLAUDE_CONFIG_DIR / agents/<agent>/.claude-config, main agent /.channels-config).
+    # realpath() follows a symlinked root to the shared tree transparently for the common case.
+    base = os.path.join(REPO_ROOT, ".channels-config") if agent == "mikrob" \
+        else os.path.join(REPO_ROOT, "agents", agent, ".claude-config")
+    resolved = os.path.realpath(os.path.join(base, "projects"))
+    return resolved if os.path.isdir(resolved) else DEFAULT_PROJECTS_ROOT
+
+
 def agent_slug_dir(agent: str) -> str | None:
     slug = "-home-neon-marveen" if agent == "mikrob" else f"-home-neon-marveen-agents-{agent}"
-    path = os.path.join(PROJECTS_ROOT, slug)
+    # Join with the agent's OWN slug only (never list the resolved root's siblings): a shared or
+    # symlinked root still exposes only this agent's own subdirectory, nothing else reachable
+    # through the same symlink.
+    path = os.path.join(agent_projects_root(agent), slug)
     return path if os.path.isdir(path) else None
 
 
