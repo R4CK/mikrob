@@ -268,8 +268,13 @@ _SHA_TOKEN = re.compile(r"\b[0-9a-fA-F]{7,40}\b")
 # FIRST hex token -- see `_line_shas()` -- never to the first one, which fixes the actual
 # 553a2f05 incident without needing a marker list for every possible wording of "this is the
 # PREVIOUS/REFERENCE commit" (a marker-less later sha, e.g. a genuine rule-4b list, still counts).
+# CARD c4abf913, REAL INCIDENT 4af036ab (comment 38469/38894): the separator between the marker
+# word and the hex token was `[\s:]+` only, so "base @ <sha>" (an '@' naming the reference, as
+# opposed to a bare ':'/space) did not match -- the aside's sha survived blanking and was read as
+# a second, later Gate-SHA claim, which gate_sha_tip_check() then took as the expected tip and
+# refused a correctly-gated land. '@' added to the separator class.
 _PARENT_MARKED_SHA = re.compile(
-    r"\b(?:szulo|szülő|parent|merge-base|tip|base|relative\s+to)[\s:]+[0-9a-fA-F]{7,40}\b",
+    r"\b(?:szulo|szülő|parent|merge-base|tip|base|relative\s+to)[\s:@]+[0-9a-fA-F]{7,40}\b",
     re.IGNORECASE,
 )
 _HEX_ONLY_SEGMENT = re.compile(r"^[0-9a-fA-F]{7,40}$")
