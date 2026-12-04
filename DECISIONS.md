@@ -42231,3 +42231,25 @@ backend3 a konkrét megvalósítás.
 **Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO (komment 42312), CYBERED NO-GO (komment 42316),
 MikroB Fix-Direction (komment 42320), Gate-SHA d4f240275b624e10c2ac8724af6f1e80afaf3434;
 `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- self-pace-gate: process-substitution fail-open closed (card 4d2ad3ad)
+
+**Döntés:** a self-pace kapu három, cybered által mért fail-open alakot zárt le: egy `<(...)`
+process-substitution, amit egy shell/reader NEM közvetlenül a shell neve után kap (hanem egy opció
+mögött, pl. `bash -n <(...)`), vagy stdin-redirectként, amíg a readernek MÁR van saját szkript-forrása
+(pl. `source lib.sh < <(...)`), eddig átment, mert a tartalma ártalmatlannak tűnt vagy egy külső
+fájlból (nem látott bájtfolyamból) jött. Két gyökér-ok: (1) az opció-scan korábban nem különböztette
+meg "a proc-sub a shell neve utáni ELSŐ szó" és "egy valódi opció már elfogyott előtte" eseteket --
+mindkettőnél az opció-scan jelzője még igaz volt; (2) a reader-mentesítés (ami a reader SAJÁT szkript
+operandusára volt szánva, mert az már a rekurzív tartalom-ítélőbe kerül) véletlenül minden redirect
+targetet is lefedett, beleértve egy sima stdin-redirectet is, miközben a reader saját, külön szkriptje
+már adott volt. Mindkettő `dynamic-command` indokkal denyel most.
+**Miért:** a kapu minden Bash-hívást véd a flottában; egy statikus szövegvizsgáló nem láthatja, mit
+csinál egy külső szkript a saját stdin-jével, ezért a pozíció (nem a láncolt tartalom) alapján kell
+fail-closed döntenie, amikor a reader stdinje egy process-substitution.
+**Ki döntött:** MikroB Fix-Direction (CYBERED-nyomkövetés, kártya 4d2ad3ad); backend a konkrét
+megvalósítás.
+**Hivatkozás:** kártya 4d2ad3ad; `scripts/self-pace-gate.mjs` (sh.optSeen, f.inputTarget);
+`src/__tests__/self-pace-dynamic-command-word.test.ts`; mutáció-ellenőrzött (a mutánson pontosan az
+új teszt bukott, 2614/2615, más nem mozdult); 32 self-pace-gate-et importáló teszt-fájl, 2615/2615
+zöld (98 előzetes skip), fixelés előtt és után mérve; Gate-SHA 757e9e9f8f831bc5cebe3974ad8abb10cc171e26.
