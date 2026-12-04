@@ -127,12 +127,16 @@ fi
 # uses (store/manual-dispatch-pause-check.py) -- fail-closed on a missing "active" key, a
 # directory or dangling symlink at the path, or unparseable JSON; fail-OPEN only on a genuinely
 # missing file (the normal, no-pause state). quota-resume.sh and quota-check.sh call the same
-# script (fa57aa48 F3), so all three agent-start paths agree. ---
-PAUSE_ACTIVE=0
+# script (fa57aa48 F3), so all three agent-start paths agree.
+# QA FAIL 42615 / CYBERED NO-GO 42618 B-1: the predicate's own OUTPUT is fail-closed, but the
+# wiring here must ALSO fail closed if the predicate itself gives no usable answer (missing/
+# unreadable script, interpreter crash, non-zero exit, empty stdout) -- anything other than the
+# literal "inactive" counts as paused, mirroring the pre-fa57aa48 idiom that got this right. ---
 PAUSE_PREDICATE_BIN="${AGENT_BOOT_RECONCILE_PAUSE_PREDICATE_BIN:-$ROOT/store/manual-dispatch-pause-check.py}"
 PAUSE_STATE="$(python3 "$PAUSE_PREDICATE_BIN" "$PAUSE_FILE" 2>/dev/null)"
-if [ "$PAUSE_STATE" = "active" ]; then
-  PAUSE_ACTIVE=1
+PAUSE_ACTIVE=1
+if [ "$PAUSE_STATE" = "inactive" ]; then
+  PAUSE_ACTIVE=0
 fi
 
 _get() {

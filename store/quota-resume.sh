@@ -29,10 +29,14 @@ TOK="$(cat "$STORE/.dashboard-token" 2>/dev/null)"
 # file is the normal no-pause state, anything else unreadable/schema-invalid/directory/dangling-
 # symlink is "active" (see store/manual-dispatch-pause-check.py). While a pause is active, this
 # script never calls /api/agents/*/start -- auto-resume must not fight a deliberate manual pause.
+# QA FAIL 42615 / CYBERED NO-GO 42618 B-1: fail closed on any non-"inactive" answer (missing/
+# unreadable predicate script, interpreter crash, non-zero exit, empty stdout), not just on the
+# literal "active" -- a silent predicate failure must never read as "no pause".
 PAUSE_FILE="${QUOTA_RESUME_PAUSE_FILE:-$STORE/manual-dispatch-pause.json}"
 PAUSE_PREDICATE_BIN="${QUOTA_RESUME_PAUSE_PREDICATE_BIN:-$STORE/manual-dispatch-pause-check.py}"
-PAUSE_ACTIVE=0
-[ "$(python3 "$PAUSE_PREDICATE_BIN" "$PAUSE_FILE" 2>/dev/null)" = "active" ] && PAUSE_ACTIVE=1
+PAUSE_STATE="$(python3 "$PAUSE_PREDICATE_BIN" "$PAUSE_FILE" 2>/dev/null)"
+PAUSE_ACTIVE=1
+[ "$PAUSE_STATE" = "inactive" ] && PAUSE_ACTIVE=0
 
 _start_agent() { # $1 = agent name
   if [ -n "${QUOTA_RESUME_START_BIN:-}" ]; then

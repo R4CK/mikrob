@@ -92,6 +92,45 @@ echo '{"active": false}' > "$QUOTA_RESUME_PAUSE_FILE"
 OUT="$(bash "$BIN" 2>&1)"
 check "pause-inactive: start-agent called" "START: backend" "$(cat "$START_CALLS")"
 
+# --- 5b. QA FAIL 42615 / CYBERED NO-GO 42618 B-1: predicate binary unusable (nonexistent path)
+#         while the pause file genuinely says active -- must fail CLOSED (no start call) --------
+common_env pausepredicateunusable
+due_countdown "$QUOTA_RESUME_COUNTDOWN_FILE"
+echo '{"active": true}' > "$QUOTA_RESUME_PAUSE_FILE"
+export QUOTA_RESUME_PAUSE_PREDICATE_BIN="$TMP/does-not-exist-predicate.py"
+OUT="$(bash "$BIN" 2>&1)"
+check_absent "pause-predicate-unusable: no start call" "START" "$(cat "$START_CALLS")"
+check "pause-predicate-unusable: PAUSED marker names backend" "PAUSED:backend" "$OUT"
+export QUOTA_RESUME_PAUSE_PREDICATE_BIN="$HERE/manual-dispatch-pause-check.py"
+
+# --- 5c. mutation: restore the OLD fail-open comparison against the unusable-predicate case 5b --
+# proves 5b is load-bearing: the pre-fix wiring wrongly starts the agent when the predicate cannot
+# run at all.
+MUTANT_B1="$TMP/quota-resume.mutant-b1.sh"
+python3 - "$BIN" "$MUTANT_B1" <<'PY'
+import sys
+bin_path, mutant_path = sys.argv[1], sys.argv[2]
+lines = open(bin_path).read().splitlines(keepends=True)
+idx = next(i for i, l in enumerate(lines) if l.strip() == 'PAUSE_ACTIVE=1')
+assert lines[idx + 1].strip() == '[ "$PAUSE_STATE" = "inactive" ] && PAUSE_ACTIVE=0', 'unexpected next line -- script drifted'
+old_wiring = 'PAUSE_ACTIVE=0\n[ "$PAUSE_STATE" = "active" ] && PAUSE_ACTIVE=1\n'
+lines[idx:idx + 2] = [old_wiring]
+open(mutant_path, 'w').writelines(lines)
+PY
+chmod +x "$MUTANT_B1"
+common_env mutationcheckb1
+due_countdown "$QUOTA_RESUME_COUNTDOWN_FILE"
+echo '{"active": true}' > "$QUOTA_RESUME_PAUSE_FILE"
+export QUOTA_RESUME_PAUSE_PREDICATE_BIN="$TMP/does-not-exist-predicate-b1.py"
+MUT_B1_OUT="$(bash "$MUTANT_B1" 2>&1)"
+if [ -s "$START_CALLS" ]; then
+  echo "  ok   mutation B-1: with the old fail-open wiring, an unusable predicate wrongly starts the agent"
+else
+  echo "  FAIL mutation B-1: expected the old wiring to wrongly start the agent under an unusable predicate, it didn't -> $MUT_B1_OUT"
+  fail=1
+fi
+export QUOTA_RESUME_PAUSE_PREDICATE_BIN="$HERE/manual-dispatch-pause-check.py"
+
 # --- 6. mutation test: strip the first loop's pause-skip branch -> paused case starts anyway -----
 MUTANT="$TMP/quota-resume.mutant.sh"
 python3 - "$BIN" "$MUTANT" <<'PY'

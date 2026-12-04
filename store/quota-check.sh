@@ -24,6 +24,9 @@ STATE="${QUOTA_CHECK_STATE_FILE:-$STORE/quota-monitor-state.json}"
 COUNTDOWN="${QUOTA_CHECK_COUNTDOWN_FILE:-$STORE/quota-reset-countdown.json}"
 TOKEN_FILE="${QUOTA_CHECK_TOKEN_FILE:-$STORE/.dashboard-token}"
 API="${QUOTA_CHECK_API:-http://localhost:3420}"
+# CYBERED NO-GO 42618 B-2: this was hardcoded to the live path below (card 7f112c2f's backoff
+# state) with no seam, so every selftest run deleted/rewrote the LIVE quota-resume-backoff.json.
+BACKOFF="${QUOTA_CHECK_BACKOFF_FILE:-$STORE/quota-resume-backoff.json}"
 # Canonical phrase source, shared with src/model-fallback.ts and 5 other scripts (card 115c21e7).
 # (The "/upgrade to increase your usage limit" STARTUP HINT is intentionally NOT
 # here -- it appears in every fresh idle session and caused a different false
@@ -48,10 +51,14 @@ write_auth_header() { printf 'Authorization: Bearer %s\n' "$1" > "$hdr_file"; }
 # suspect session to probe it; the suspect is treated the same as the existing no-token case
 # below -- can't safely verify, so it counts as a confirmed (still limited) suspect, never
 # silently dropped.
+# QA FAIL 42615 / CYBERED NO-GO 42618 B-1: fail closed on any non-"inactive" answer (missing/
+# unreadable predicate script, interpreter crash, non-zero exit, empty stdout), not just on the
+# literal "active" -- a silent predicate failure must never read as "no pause".
 PAUSE_FILE="${QUOTA_CHECK_PAUSE_FILE:-$STORE/manual-dispatch-pause.json}"
 PAUSE_PREDICATE_BIN="${QUOTA_CHECK_PAUSE_PREDICATE_BIN:-$STORE/manual-dispatch-pause-check.py}"
-PAUSE_ACTIVE=0
-[ "$(python3 "$PAUSE_PREDICATE_BIN" "$PAUSE_FILE" 2>/dev/null)" = "active" ] && PAUSE_ACTIVE=1
+PAUSE_STATE="$(python3 "$PAUSE_PREDICATE_BIN" "$PAUSE_FILE" 2>/dev/null)"
+PAUSE_ACTIVE=1
+[ "$PAUSE_STATE" = "inactive" ] && PAUSE_ACTIVE=0
 _restart_probe() { # $1 = agent name
   if [ -n "${QUOTA_CHECK_RESTART_BIN:-}" ]; then
     bash "$QUOTA_CHECK_RESTART_BIN" "$1"
@@ -111,7 +118,7 @@ done
 
 # Countdown + dedup: only CONFIRMED (real) limits count. Recovered stale modals
 # are logged, not reported, and never start a countdown.
-python3 - "$prev" "$STATE" "$COUNTDOWN" "$reset_epoch" "$(IFS=,; echo "${confirmed[*]:-}")" "$(IFS=,; echo "${recovered[*]:-}")" "$STORE/quota-resume-backoff.json" <<'PY'
+python3 - "$prev" "$STATE" "$COUNTDOWN" "$reset_epoch" "$(IFS=,; echo "${confirmed[*]:-}")" "$(IFS=,; echo "${recovered[*]:-}")" "$BACKOFF" <<'PY'
 import json,sys,time,os
 prev=set(json.loads(sys.argv[1] or "[]"))
 statepath, countdownpath = sys.argv[2], sys.argv[3]

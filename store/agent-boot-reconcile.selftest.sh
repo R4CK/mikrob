@@ -48,6 +48,12 @@ common_env() { # $1 = case name
   export AGENT_BOOT_RECONCILE_HARDSTOP_FILE="$NO_HARDSTOP"
   export AGENT_BOOT_RECONCILE_PRIORITY_CONFIG="$NO_PRIORITY"
   export AGENT_BOOT_RECONCILE_PAUSE_FILE="$NO_PAUSE"
+  # fa57aa48 B-1 fallout: a mutant copy of $BIN run from $TMP miscomputes its own $ROOT (it is
+  # derived from the mutant's OWN path), so the predicate's default path resolves to a
+  # nonexistent $TMP/store/manual-dispatch-pause-check.py -- fail-closed then (correctly) treats
+  # every such mutant as paused, for a reason unrelated to whatever that mutant is testing. Pin
+  # the real script explicitly so location never matters; individual cases override this further.
+  export AGENT_BOOT_RECONCILE_PAUSE_PREDICATE_BIN="$HERE/manual-dispatch-pause-check.py"
   export START_CALLS="$TMP/start-calls-$case_name.txt"
   export MESSAGE_CALLS="$TMP/message-calls-$case_name.txt"
   export TELEGRAM_CALLS="$TMP/telegram-calls-$case_name.txt"
@@ -450,19 +456,41 @@ OUT="$(bash "$BIN" 2>&1)"
 check "pause-false-with-extra-keys: started (control, not vacuously fail-closed)" "started:" "$OUT"
 unset AGENT_BOOT_RECONCILE_PAUSE_FILE
 
+# --- 18g. QA FAIL 42615 / CYBERED NO-GO 42618 B-1: the predicate binary itself is unusable
+#          (nonexistent path) while the pause file genuinely says active -- a predicate that
+#          cannot be run must fail CLOSED, not silently read as "no pause". ---
+common_env pausepredicateunusable
+echo '{"active": true}' > "$TMP/fixtures/pause-predicate-unusable.json"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-predicate-unusable.json"
+export AGENT_BOOT_RECONCILE_PAUSE_PREDICATE_BIN="$TMP/fixtures/does-not-exist-predicate.py"
+python3 -c "
+import json
+cards = [{'id':'a0000020','status':'in_progress','assignee':'backend'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+OUT="$(bash "$BIN" 2>&1)"
+check "pause-predicate-unusable: fail-closed, would-start marker" "manual-dispatch-pause active -- would start:" "$OUT"
+check_absent "pause-predicate-unusable: no start call" "START" "$(cat "$START_CALLS")"
+unset AGENT_BOOT_RECONCILE_PAUSE_FILE AGENT_BOOT_RECONCILE_PAUSE_PREDICATE_BIN
+
 # --- 19. mutation test: a copy of the script with the ENTIRE pause-check block deleted (simulating
 #          "the pause-ellenorzes kivetele", exactly the acceptance criterion) must turn case 16 RED --
 #          i.e. under the mutant, the paused agent gets started anyway. Proves case 16 is load-bearing,
-#          not vacuous. The block is found by its own markers (PAUSE_ACTIVE=0 ... matching fi), not a
-#          fixed line number, so this survives future edits to the script around it.
+#          not vacuous. The block is replaced by a single "PAUSE_ACTIVE=0" (full neutralization --
+#          always inactive), found by its own markers (PAUSE_PREDICATE_BIN=... through matching fi),
+#          not a fixed line number, so this survives future edits to the script around it.
 common_env mutationcheck
 MUTANT="$TMP/agent-boot-reconcile.mutant.sh"
-awk '
-  /^PAUSE_ACTIVE=0$/ { print; skip=1; next }
-  skip && /^fi$/ { skip=0; next }
-  skip { next }
-  { print }
-' "$BIN" > "$MUTANT"
+python3 - "$BIN" "$MUTANT" <<'PY'
+import sys
+bin_path, mutant_path = sys.argv[1], sys.argv[2]
+lines = open(bin_path).read().splitlines(keepends=True)
+start = next(i for i, l in enumerate(lines) if l.strip().startswith('PAUSE_PREDICATE_BIN='))
+end = next(i for i in range(start, len(lines)) if lines[i].strip() == 'fi')
+lines[start:end + 1] = ['PAUSE_ACTIVE=0\n']
+open(mutant_path, 'w').writelines(lines)
+PY
 chmod +x "$MUTANT"
 if ! diff -q "$BIN" "$MUTANT" >/dev/null 2>&1; then
   echo "  ok   mutation: the pause-check block was actually found and stripped from the mutant"
@@ -486,6 +514,42 @@ else
   fail=1
 fi
 unset AGENT_BOOT_RECONCILE_PAUSE_FILE
+
+# --- 19b. QA FAIL 42615 / CYBERED NO-GO 42618 B-1 mutant: restore the OLD fail-open comparison
+#          ([ "$PAUSE_STATE" = "active" ] && PAUSE_ACTIVE=1, defaulting to inactive on anything
+#          else) against case 18g's unusable-predicate scenario. Proves 18g is load-bearing: the
+#          pre-fix wiring wrongly starts the agent when the predicate cannot be run at all. ---
+common_env mutationcheckb1
+MUTANT_B1="$TMP/agent-boot-reconcile.mutant-b1.sh"
+python3 - "$BIN" "$MUTANT_B1" <<'PY'
+import sys
+bin_path, mutant_path = sys.argv[1], sys.argv[2]
+lines = open(bin_path).read().splitlines(keepends=True)
+start = next(i for i, l in enumerate(lines) if l.strip() == 'PAUSE_ACTIVE=1')
+end = next(i for i in range(start, len(lines)) if lines[i].strip() == 'fi')
+assert lines[end + 1].strip() == '', 'unexpected line after the pause block -- script drifted'
+old_wiring = 'PAUSE_ACTIVE=0\n[ "$PAUSE_STATE" = "active" ] && PAUSE_ACTIVE=1\n'
+lines[start:end + 1] = [old_wiring]
+open(mutant_path, 'w').writelines(lines)
+PY
+chmod +x "$MUTANT_B1"
+echo '{"active": true}' > "$TMP/fixtures/pause-predicate-unusable-b1.json"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-predicate-unusable-b1.json"
+export AGENT_BOOT_RECONCILE_PAUSE_PREDICATE_BIN="$TMP/fixtures/does-not-exist-predicate-b1.py"
+python3 -c "
+import json
+cards = [{'id':'a0000021','status':'in_progress','assignee':'backend'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+MUT_B1_OUT="$(bash "$MUTANT_B1" 2>&1)"
+if printf '%s' "$MUT_B1_OUT" | grep -q 'started:'; then
+  echo "  ok   mutation B-1: with the old fail-open wiring, an unusable predicate wrongly starts the agent -- case 18g would catch this regression"
+else
+  echo "  FAIL mutation B-1: expected the old wiring to wrongly start the agent under an unusable predicate, it didn't -> $MUT_B1_OUT"
+  fail=1
+fi
+unset AGENT_BOOT_RECONCILE_PAUSE_FILE AGENT_BOOT_RECONCILE_PAUSE_PREDICATE_BIN
 
 # ===========================================================================
 # RedHat NO-GO (comment 17886, Gate-SHA 1199bea9) delta: H1, H2, H3a, H3b.
