@@ -41640,3 +41640,204 @@ Ismert függőségek, ezeket tudnod kell, mielőtt jóváhagyod:
  vizsgáltam tovább); a Limited S4U folyamat tokenje; a jelszóval védett fiók logon-kori indítása.
 **Hivatkozás:** kártya 048ab6bc; CYBERSEC feltételes GO 42235 (HC-3, R-1..R-4); QA2 PASS 42222;
 MikroB üzenet 28140; CYBERSEC GO 42209; CYBERED REVIEW 42216 (2. kör).
+## 2026-12-03 -- Kártya 5a7e32e1: npm-protect-guard.py második réteg, valódi shell-tokenizer, blokkol ha BÁRMELYIK réteg blokkol
+
+Kontextus: f39ce778 hat kör után a stop rule-ba futott (MikroB döntés 40214/40252); az alternatíva,
+a shell-tokenizer TELJES ÁTÍRÁSA (kártya f7202e9b) NOT-ADOPTED lett, mert 25 develop-HIT -> new-MISS
+sort nyitott (MikroB döntés 40428). MikroB tulajdonosi döntése (kártya 5a7e32e1): az 1. réteg
+(meglévő regex) ÉRINTETLEN marad, a tokenizer egy MÁSODIK, FÜGGETLEN réteg lesz ugyanabban a
+hook-fájlban, és a végső verdikt BLOKKOL, ha BÁRMELYIK réteg blokkol. Ebből a konstrukcióból
+következik, hogy 0 develop-HIT -> new-MISS garantált, nem csak mérve: amit az 1. réteg eddig
+blokkolt, azt a 2. réteg hozzáadása nem tudja feloldani.
+
+Megoldás: a hook stdlib shlex-szel (punctuation-char mód) tokenizál -- nem regex -- majd
+szegmensekre bontja a parancsot (pontosvessző, és, vagy, csővezeték, zárójel-határokon),
+szegmensenként lefejti a wrapper-láncot (sudo/time/nohup, nice+flag-ek, timeout+flag-ek+időtartam,
+env+flag-ek/változók) és rekurzívan bemegy egy bash/sh/zsh/dash/ksh -c STRING alakba bármilyen
+beágyazási mélységben, nyomon követve a tényleges munkakönyvtárat mélységenkénti verem-mel (egy cd
+csak a saját és beljebb levő szegmenseket érinti, egy LEZÁRT subshellen belüli cd nem szökik ki). A
+backtick- és parancs-helyettesítés tartalmát (amit a tokenizer önmagában nem tudna követni) külön,
+kiegyensúlyozott kereséssel nyeri ki és ugyanúgy végignézi. Egy shellnek küldött heredoc törzsét (az
+1. réteg inert-ként kezeli, helyesen a saját dolgára, de egy shell tényleg VÉGREHAJTJA) a 2. réteg
+külön kinyeri és beveszi. bun/pnpm/deno install-szerű alparancsai az 1. réteg npm/pnpm/yarn
+listájához hasonló külön listán szerepelnek; a bunx futtató SZÁNDÉKOSAN NINCS blokkolva (az
+npx-hez hasonlóan egy FUTTATÓ, nem egy installer, a bun saját cache-éből fut, nem a projekt
+node_modules-ébe ír).
+
+Hibakezelés: egy parsolhatatlan bemenet (pl. páratlan idézőjel) a 2. rétegben FAIL-CLOSED blokkol
+leíró üzenettel (12. szabály) -- ellentétben az 1. réteg és a 2. réteg egyéb (nem-parsolási) hibáival,
+amik FAIL-OPEN-ek maradnak (egy guard-hiba miatt a teljes flotta Bash-hívásait leállítani rosszabb
+lenne, mint a kockázat maga).
+
+Mérve: a meglévő 40/40-es selftest-corpus változatlanul zöld (0 regresszió, mechanikusan igazolva,
+nem csak a konstrukcióból következtetve); 45 új eset minden megnevezett rés-osztályra (wrapperek,
+beágyazott -c, heredoc egy shellnek, bun/bunx/deno, decoy szegmens minden alakban, backtick,
+parancs-helyettesítés, if/for, vezető negáció) + jóindulatú corpus (benne a kártya saját
+pnpm -C x test / cd + ls példái) + egy parsolhatatlan-bemenet eset; 3/3 mutáns kilőve (timeout
+időtartam-levétel, backtick-kinyerés, -c rekurzió); mért latencia ~25-27 ms/hívás (subprocess-
+indítással együtt, 20 futás átlaga).
+
+Dokumentált, szándékos rés (nem ennek a kártyának a köre): egy cd egy kapcsos-zárójeles
+parancscsoporton belül ugyanúgy van modellezve, mint egy kerek-zárójeles subshell (nem szökik ki a
+testvér-parancsokhoz) -- a valódi bash-ban a kapcsos-zárójeles csoport NEM subshell, a cd kiszökik.
+Ez a kártya a decoy-ALAKOKAT (hol kezdődik a parancs) célozta, nem ezt a cd-szivárgás szemantikát.
+
+**Ki döntött:** MikroB (a réteg-architektúra: 1. réteg érintetlen, 2. réteg additív, blokkol ha
+bármelyik blokkol), fullstack (a tokenizer megírása + a teszt-corpus + a mérés).
+**Hivatkozás:** kártya 5a7e32e1; kártya f39ce778 (stop rule, 40214/40252); kártya f7202e9b
+(NOT-ADOPTED, 40428, a tanulság, hogy egy TELJES átírás regressziót nyit); kártya cbb66abf / 375a81c1
+(a DECISIONS.md tail-append mechanizmus, más kártya, de ugyanaz a "második, additív réteg"
+architektúra-minta).
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round: CYBERED NO-GO 41791 (F-1..F-6) zárva
+
+CYBERED (41791) NO-GO-t adott a layer-2 shell-tokenizerre a 4917fb75 shán: az additív ígéret
+(layer 1 nem gyengül) tartott, de maga a layer 2 hat ponton megkerülhető volt. Mind a hat zárva,
+mindegyikhez új, pin-elt HIT teszt + mutáns:
+
+**F-1 (HIGH, hash mid-word kikapcsolja a layer 2-t egészét).** A shlex alapértelmezett `#`
+commenter-je MÉG whitespace_split módban is megkezd egy kommentet szó KÖZEPÉN is (`"echo x#y;
+timeout 60 npm ci"` -> csak `['echo', 'x']` lett a token-lista, a `;`-tól kezdve semmi). Javítás:
+`lex.commenters = ""` -- a `#` egy sima karakter marad, a szegmentálás a `_PUNCT_CHARS`-ra épül,
+nem a shlex komment-logikájára.
+
+**F-2 (MEDIUM-HIGH, kompakt/szóköz-nélküli alakok nem törnek szegmenst).** A shlex
+punctuation_chars módja egy EGYBEFÜGGŐ írásjel-sorozatot (egy zárójel+pontosvesszó,
+egy és+nyitózárójel) EGY tokenbe von össze; a `_split_segments` csak a PONTOS egykarakteres
+zárás/pontosvesszó tokeneket ismerte fel, a vegyes tokenek átestek rajta szóként. Javítás:
+`_expand_punctuation_runs` minden csupa-írásjel tokent egyenkénti karakterekre bont a
+`_split_segments` elé, így két külön határ-eseményt ad a vegyes futásokból is.
+
+**F-3 (MEDIUM, wrapper-flag-ek csak flag nélküli alakban).** `sudo -u root npm ci` /
+`env -u FOO npm ci` / `env -C . npm ci` / `bash -lc '...'` / `bash -ec '...'` mind átment, mert a
+sudo-nak semmilyen flag-átlépés nem volt, az env csak az ÉRTÉK NÉLKÜLI flag-eket ugrotta át (a
+`-u FOO` eset a `FOO`-t vette parancsfejnek), és a `-c` keresés PONTOS token-egyezés volt (a
+kombinált `-lc`/`-ec`/`-xc` nem). Javítás: `_SUDO_VALUE_FLAGS` + `_ENV_VALUE_FLAGS` (érték-vevő
+flag-ek, kétszeres token-lépés), `_SHELL_C_FLAG_RX` a kombinált shell-flag-ekhez.
+
+**F-4 (MEDIUM, a split-name sosem ért el a tokenizerig).** A main() tetején lévő olcsó
+pre-filter a NYERS stringen keresett -- egy idézőjellel vagy backslash-sel szétszabdalt "npm" a
+tokenen BELÜLI idézőjel/backslash miatt a sima substring-keresésnél hamis, úgyhogy a hívás a
+tokenizer elérése ELŐTT kilépett, pedig a shlex posix módja maga helyesen "npm"-re oldaná fel.
+Javítás: a pre-filter egy idézőjel/backslash-mentes másolaton is keres, mielőtt kilép.
+
+**F-5 (MEDIUM, szuperlineáris futásidő egy adverzális bemeneten).** A heredoc-shellnek-alakot
+kinyerő regex (lusta pontszerű mintaillesztés + MULTILINE záróhorgony) minden heredoc-nyitásnál a
+TELJES hátralévő inputot újra-pásztázta, ha nem talált lezáró sort -- mért: N=5000 sor (55 KB)
+12.1s, a hook saját 10s timeout-ján túl (a timeout utáni viselkedés nem mért tény, hanem erős
+következtetés CYBERED szerint). Javítás: egyetlen előre-haladó sor-pásztázás, ami a lezáró taget
+EGYETLEN menetben keresi, sosem újra a már látott soroktól. UGYANEZT a hibaosztályt (nem CYBERED
+által nevezett lelet, a F-5 saját teljesítmény-tesztjének megírása közben találtam) hordozta a
+RÉGEBBI, az 1. réteg "a heredoc-test inert" sztrippelésére használt regex is -- ismételt, sosem
+lezáródó heredoc-indítókkal ugyanúgy négyzetes futásidő lett volna. A heredoc-sztrippelő
+ugyanazzal a módszerrel (egyetlen soronkénti menet) lett átírva.
+
+**F-6 (LOW-MEDIUM, a mélység-korlát FAIL-OPEN volt, nem FAIL-CLOSED).**
+A wrapper-kibontás 8 feletti mélységnél üres listát adott vissza -- csendes MISS, nem
+visszautasítás (`env` 10x egymás után + `npm ci` átment). Javítás: egy dedikált kivétel, elkapva a
+`main()`-ben a már meglévő, parsolhatatlan-bemenet FAIL-CLOSED ágához hasonlóan, leíró üzenettel
+(12. szabály).
+
+Mérve: a teljes selftest-corpus 109/109 zöld (64 régi eset + 45 új: F-1..F-6 mindegyikéhez 2-9
+pin-elt eset, szóközös ÉS kompakt alakban ahol releváns), 12/12 mutáns kilőve (a 3 régi + 9 új, a
+CYBERED-leletekhez és az F-5 melléklelethez egyenként), két teljesítmény-regressziós ellenőrzés
+(20000 soros decoy mindkét heredoc-útvonalra, kevesebb mint 0.05s, a korábbi négyzetes alak 2
+másodpercnél is tovább tartott volna).
+
+F-7 (LOW, a parancs-helyettesítés "külön kinyerés" állítás nem igaz -- idézett alakja átmegy),
+F-8 (LOW-MEDIUM, nem-listázott új téves-tiltások: ANSI-C idézés, kötőjeles/pontos
+heredoc-delimiter) és F-9 (LOW, az 1. réteg fail-open kivétel-ága megelőzi a 2. réteget) NEM
+lettek javítva ebben a körben -- CYBERED saját javaslata szerint (F-6-tól F-9-ig MikroB
+elfogadhatja reziduálisként, ha fel van sorolva a kártyán, ugyanúgy mint korábban az 5c44d8cf
+kártya F-2b és F-3b leletei) MikroB döntése, elfogadni reziduálisként vagy egy következő körben
+zárni.
+
+**Ki döntött:** CYBERED (41791, a lelet-sor), fullstack (a hat javítás + teszt-corpus + az
+F-5-tel azonos osztályú, nem-nevezett mellék-lelet önálló felfedezése és javítása).
+**Hivatkozás:** kártya 5a7e32e1; kommentek 41732 (eredeti REVIEW), 41791 (CYBERED NO-GO), 41827
+(cybered handoff); kártya f39ce778 / f7202e9b (a kártya-lánc előzménye).
+
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round 2: CYBERED NO-GO 41930 (R-1, R-2) zárva
+
+CYBERED (41930) delta-NO-GO-t adott a REVIEW v2 sháján (39bc3fb9f): F-1..F-6 lezárva a megnevezett
+alakokra, de a javítási kör maga KÉT regressziót hozott. MikroB Fix-Direction (41931): mindkettőt
+pin-elt teszttel kell zárni, mivel ez a második egymást követő NO-GO (a harmadik a bounce-guard-ot
+indítaná).
+
+**R-1 (HIGH, 1. réteg regresszió, a kártya saját "0 develop-HIT -> new-MISS" kritériumát sérti).**
+Az F-5 melléklelet javítása (`_strip_heredoc_bodies` sor-pásztázásra átírva) két hibát hozott:
+(a) ha a lezáró tag sosem jön el, a régi kód az ELEJÉTŐL a végéig ugrott, csendben ELDOBVA minden
+utána jövő sort -- egy befejezetlen heredoc ("bash <<EOF" lezárás nélkül, majd "npm ci") így
+láthatatlanná tette a tényleges parancsot. (b) a markert kereső regex a here-string "<<<"
+MÁSODIK "<"-jánál is újra próbált illeszkedni, és a rákövetkező szót tag-ként nyelte le ("cat <<<
+hi" -> tag="hi"), ami -- ha a parancsban véletlenül/direkt szerepel egy önálló "hi" sor is --
+elnyeli a köztes "npm ci" sort is.
+
+Javítás: (a) ha a tag-hoz nincs lezáró sor, a sort VÁLTOZATLANUL megtartjuk és egyesével
+továbblépünk, nem dobjuk el a maradékot; (b) a marker-regex elé negatív lookbehind `(?<!<)` kerül,
+ami kizárja a here-string harmadik "<"-ét. Teljesítmény-csapda, amit ez majdnem újra okozott: az
+(a) javítás naiv alakja (minden befejezetlen heredocnál a VÉGÉIG pásztázva, majd egyesével
+tovább) N ismétlődő befejezetlen heredocnál O(n^2)-et adna -- pontosan az F-5 által javított
+hibaosztály. Ezért a lezáró tag keresése egy ELŐRE felépített, soronkénti tag-index (dict:
+tag-szöveg -> sorszámok) + bisect-kereséssé lett átírva, ami minden nyitáshoz O(log n) -- mérve:
+az eredeti F-5 decoy (20000 sor, ismétlődő befejezetlen heredoc) 0.166-1.379s között marad
+N=5000..40000-re, nagyjából lineáris növekedés, nem négyzetes.
+
+**R-2 (MEDIUM-HIGH, 2. réteg regresszió a korábbi shához képest).**
+a) A heredoc-shellnek-alakot felismerő sor-eleji horgony ("^\s*(shell)\s+<<TAG") csak a SOR
+ELEJÉN engedte a shell-szót, elvesztve azt az esetet, amikor egy elválasztó (;, &&, |, |, "(")
+UTÁN jön ugyanazon a soron ("echo x; bash <<EOF", "cd /tmp && bash <<EOF"). Javítás: a horgony
+`(?:^|[;&|(])\s*(shell)\s+<<TAG` alakra bővült, `.match()` helyett `.search()`-csel hívva.
+b) A shell -c felismerés egy ÉRTÉK-VEVŐ opciónál (-o/-O, pl. "bash -o pipefail -c") megállt,
+mert a "pipefail" token nem "-"-sal kezdődik, és a ciklus sosem ért el a valódi -c-ig. Javítás:
+`_SHELL_VALUE_FLAGS = {"-o", "-O"}` -- ezeknél a ciklus két tokent lép, nem egyet.
+
+Mérve: a teljes selftest-corpus 120/120 zöld (109 régi + 11 új: R-1a/R-1b/R-2a/R-2b mindegyikéhez
+HIT eset + egy ellenőrző/kontroll eset), 16/16 mutáns kilőve (12 régi + 4 új, mindegyik a
+fenti négy javítás egy-egy specifikus sorára horgonyozva, revert-elve BLOCK->ALLOW-ra esik vissza).
+Kártya saját kritériuma (mechanikus 0 develop-HIT -> new-MISS): egyedi szkripttel lefuttatva a
+120-elemű korpuszon mindkét guard-verzión (origin/develop layer-1-only vs ez a kör), eredmény:
+develop-HIT -> new-MISS = 0. Teljesítmény-regresszió mindkét korábbi decoy-n belül marad
+(0.03-0.31s a 2.0s budget alatt).
+
+Everything else a 41930 leletből (F-3 shell-fed alakok, kombinált sudo flag-ek, env -S/-C, a
+komment-apostróf téves-tiltás) a cb2b68cf kártyán marad, ebben a körben NEM.
+
+**Ki döntött:** CYBERED (41930, a R-1/R-2 lelet-sor), MikroB (41931, Fix-Direction + hatókör:
+ami ebbe a körbe tartozik vs. cb2b68cf-re megy), fullstack (a négy javítás + a bisect-alapú
+teljesítmény-biztos átírás + teszt-corpus).
+**Hivatkozás:** kártya 5a7e32e1; kommentek 41913 (REVIEW v2), 41930 (CYBERED NO-GO delta),
+41931 (MikroB Fix-Direction); kártya cb2b68cf (residual follow-up).
+
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round 2 kiegészítés: R-1 szélesebb kör (cybersec 41945)
+
+CYBERSEC (41945, SKIP a 39bc3fb9f shán, de előzetes mérés) önállóan megerősítette a CYBERED
+R-1 leletét, és KISZÉLESÍTETTE: a gyökérok nem heredoc- vagy here-string-specifikus, bármely
+sor, ami egy "<<TAG" mintára hasonlít (aritmetikai bal-shift `$((1<<4))`, idézett szövegben
+szereplő "<<EOF", egy grep-minta "<<TAG"-ot tartalmazó része), lezáró sor nélkül, ugyanúgy
+eldobta a rákövetkező sorokat -- a már megírt R-1a javítás viszont (a `_strip_heredoc_bodies`
+"nincs lezáró tag -> megtartjuk a sort" ága) ÁLTALÁNOS, nem heredoc-specifikus, ezért a saját
+kódom MÁR lefedte ezeket a szélesebb alakokat, anélkül, hogy tudtam volna róla -- ellenőriztem
+mind a hét cybersec-payloadot a tényleges, lefixelt kódon, mindegyik helyesen BLOCK.
+
+Hiányzott viszont a PIN: cybersec saját pontja (5.): "egy új teszt csak akkor számít
+pin-nek, ha a fix visszavonásakor pirosra vált." Az eredeti R-1a mutáns UGYANAZT a kódrészt
+mutálja, tehát logikailag már lefedi ezeket is, de a korpuszban nem volt explicit eset rájuk --
+most felvettem 5 új HIT esetet (aritmetikai shift, dupla- és egyes-idézős "<<EOF" szövegben,
+grep-minta, és az rm -rf variáns) + egy új teljesítmény-ellenőrzés cybersec saját prototípusának
+megfelelő "20000 KÜLÖNBÖZŐ tag" alakra (nem csak az ismétlődő-azonos-tag decoy-ra) -- mért:
+0.205s, a 2.0s budget alatt, egyezik cybersec saját mérésével (0.35s, más géppel/körülménnyel).
+
+Mérve: teljes selftest 125/125 eset zöld (120 + 5 új), 16/16 mutáns kilőve (változatlan szám,
+az új esetek a MEGLÉVŐ R-1a mutánst terhelik), develop-vs-tip HIT-korpusz-diff 123 esetre 0
+develop-HIT -> new-MISS (nőtt 118-ról 123-ra az 5 új esettel).
+
+A cb2b68cf-re halasztott kiegészítések (cybersec 4. pont: backslash-newline folytatás, env -S,
+time/command/exec/xargs/setsid/ionice/stdbuf/flock wrapperek) NEM ebben a körben.
+
+**Ki döntött:** CYBERSEC (41945, a szélesebb R-1 kör + teljesítmény-prototípus-megerősítés),
+fullstack (a pin-ek felvétele, a már meglévő fix hatókörének igazolása).
+**Hivatkozás:** kártya 5a7e32e1; komment 41945 (cybersec önálló mérés); 41930/41931 (az eredeti
+R-1/R-2 kör).
