@@ -53,9 +53,7 @@
     "~/.claude/skills/unlazy": [],
     "~/.claude/skills/usability-testing": [],
     "~/.claude/skills/user-onboarding": [],
-    "~/.claude/skills/wizard": [
-      "changed:SKILL.md@1226044519ddbf57dbd30d20ad858174b0a3d9d5c520b74c76e48f88a79b73f2"
-    ],
+    "~/.claude/skills/wizard": [],
     "~/.claude/skills/working-backwards": [],
     "~/.claude/skills/writing-north-star-metrics": [],
     "~/.claude/skills/writing-prds": [],

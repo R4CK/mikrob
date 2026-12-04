@@ -42232,6 +42232,221 @@ backend3 a konkrét megvalósítás.
 MikroB Fix-Direction (komment 42320), Gate-SHA d4f240275b624e10c2ac8724af6f1e80afaf3434;
 `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
 
+## 2026-12-04 -- Kártya fa57aa48: manual-dispatch-pause fail-closed séma + quota-resume/quota-check pause-olvasás
+
+WhiteHat CYBERSEC GO lelete a4689243-on (komment 22347, Gate-SHA bba55036): F1 LOW -- egy
+séma-érvénytelen pause-fájl ({} vagy hiányzó "active" kulcs) inaktívnak számított a fail-closed
+elv helyett. F2 INFO -- könyvtár vagy lógó szimlink a pause-fájl helyén ugyanígy inaktívnak
+számított (a check teljesen kimaradt). F3 INFO/LOW -- csak a boot-reconcile olvasta a pause-t;
+a store/quota-resume.sh és store/quota-check.sh is indít/újraindít ügynököt, de nem olvasta.
+
+Megoldás: egyetlen megosztott predikátum (store/manual-dispatch-pause-check.py), amit mind a
+három ügynök-indító útvonal azonosan hív. Fail-closed hiányzó "active" kulcsra, rossz JSON-alakra,
+corrupt JSON-ra, könyvtárra vagy lógó szimlinkre; fail-open KIZÁRÓLAG a valóban hiányzó fájlra
+(a normál, nincs-pause állapot) vagy az explicit {"active": false}-ra. quota-resume.sh és
+quota-check.sh mindkettő a predikátum ellen fut az agent-start/restart-probe hívás előtt.
+
+Mért: 4 selftest-fájl (1 új a predikátumra, 1 új quota-resume.sh-ra, 1 új quota-check.sh-ra,
+6 új eset a meglévő agent-boot-reconcile.sh selftestben), mindegyik mutáns-álló (a guard
+eltávolítása pirosra fordítja az adott esetet). A teljes store-selftests-all-run.test.ts
+198/198 teszttel zöld (1 fájl, 1084s).
+
+**Ki döntött:** WhiteHat (22347, a4689243-on, a javítás iránya), fullstack (a megosztott
+predikátum + a két hiányzó caller bekötése + a teszt-corpus).
+**Hivatkozás:** kártya fa57aa48 (a4689243 követő); kártya a4689243, komment 22347 (WhiteHat
+eredeti lelet, Gate-SHA bba55036).
+
+## 2026-12-04 -- fa57aa48 B-1/B-2/B-3 javítás QA FAIL 42615 / CYBERED NO-GO 42618 nyomán
+
+Az előző bejegyzés (fa57aa48, a megosztott pause-predikátum) gate-körén QA FAIL 42615 és
+CYBERED NO-GO 42618 jött: B-1 -- a három hívó-hely (agent-boot-reconcile.sh, quota-resume.sh,
+quota-check.sh) a predikátum ELÉRHETETLENSÉGÉRE (hiányzó/nem futó script, nem-0 exit, üres
+stdout) fail-OPEN módon reagált, csak az explicit "active" választ véve pause-nak -- ez
+gyengítette a fa57aa48 előtti kódban VÉLETLENÜL meglévő fail-closed garanciát. B-2 -- a
+quota-check.sh backoff-fájl útja hardcode-olt volt a LIVE store/quota-resume-backoff.json-ra,
+seam nélkül, így minden selftest-futás törölte/felülírta az éles állapotot. B-3 -- a
+predikátum .py fájl git módja 100644 volt, nem 100755, ami a shebang-files-executable guard-ot
+sértette.
+
+Megoldás: mindhárom hívó-hely defaultja PAUSE_ACTIVE=1, és csak az explicit "inactive" válasz
+állítja 0-ra (fail-closed minden más esetre); quota-check.sh kapott egy QUOTA_CHECK_BACKOFF_FILE
+env-seamet (alapérték változatlan); a predikátum .py git update-index --chmod=+x-szel 100755-re
+állítva.
+
+Mért: mindhárom hívó-helyhez új mutáns-álló selftest-eset (pozitív fail-closed assertion +
+a régi fail-open huzalozást visszaállító mutáns, ami bizonyítja az eset load-bearing voltát);
+a quota-check.selftest.sh 1. esete bizonyítja, hogy a sandbox-olt backoff-fájl törlődik, az
+ÉLES store/quota-resume-backoff.json viszont érintetlen marad. A teljes
+store-selftests-all-run.test.ts 198/198 teszttel zöld (1 fájl, 1085.07s, Gate-SHA
+cbb2c9ece896f9c7f4cf9c4f9359101a3a8d6a08).
+
+Menet közben két, a saját e-köri munkámban keletkezett hiba is előjött és javításra került (nem
+a gate lelete, saját méréssel találtam): egy megfordult mutáns-szemantika az
+agent-boot-reconcile.selftest.sh 19. esetében, és egy, a fail-closed javítás által most felszínre
+hozott, ettől független $ROOT-félreazonosítási hiba a meglévő H3b mutáns-tesztben.
+
+**Ki döntött:** QA (42615, FAIL), CYBERED (42618, NO-GO), MikroB (42620, Fix-Direction B-1/B-2/B-3),
+fullstack (a javítás + a teszt-corpus kiterjesztése).
+**Hivatkozás:** kártya fa57aa48 (a4689243 követő); QA FAIL komment 42615; CYBERED NO-GO komment
+42618; MikroB Fix-Direction komment 42620; Gate-SHA cbb2c9ece896f9c7f4cf9c4f9359101a3a8d6a08.
+
+## 2026-12-04 -- mcp-compress doctor: tilde PATH, node_modules/package.json coverage, SKIPPED fail-closed (988e18f3)
+
+Three non-blocking LOW findings from RedHat's CYBERED GO on 1bb57483 (msg 14534). The doctor
+subcommand in `store/mcp-compress.sh` is a supply-chain integrity check for the pinned
+`@atlassian/mcp-compressor` install: (1) `realpath -m` does not expand a leading `~`, so a literal
+`~/.npm-tools/bin` PATH entry bypassed the PATH-bypass check even though bash itself would still
+run the bin from there -- fixed by expanding `~` before comparing; (2) the installed-tree sha256
+only covered `dist/` and `native/`, missing the package's own `node_modules/` (78 sub-dependency
+dirs) and `package.json` -- extended the hashed scope and recomputed `PINNED_TREE_SHA256`; (3) both
+SKIPPED branches (integrity check offline, tree hash uncomputable) exited 0, reading "could not
+verify" as "verified OK" -- both now set `doctor_fail=1`.
+
+**Scope:** only the three named findings, all inside `store/mcp-compress.sh`'s `doctor` subcommand
+and its selftest. Does not change the compression call path (`compressToolListing`) or the
+version pin (still 0.36.0).
+
+**Miért:** RedHat's own non-blocking findings on an already-gated card, picked up as a follow-up
+rather than reopening the gated card.
+
+**Ki döntött:** backend (fix + measurement); cybered/RedHat (original findings, msg 14534).
+
+**Hivatkozás:** kártya 988e18f3; forrás 1bb57483; Gate-SHA d3f33af2ef48a91113189ae74ac81bd4cd6523ad.
+
+## 2026-12-04 -- mcp-compress doctor: ~user PATH form delta fix (988e18f3, GATE-BOUNCE override)
+
+CYBERSEC2 NO-GO 42623 + QA FAIL 42632 + QA2 FAIL 42633 on the prior round's tilde fix: it covered
+only the bare `~` and `~/...` forms, not `~name[/rest]` -- bash's own command lookup resolves that
+form via the named user's home directory, which the doctor's realpath-based comparison did not.
+Fixed via `getent passwd <name>` (field 6, the same source bash consults); a lookup failure leaves
+the entry literal, matching bash's own fallback. Added one selftest case
+(`~$(id -un)/.npm-tools/bin`), mutation-verified.
+
+**Miért:** mikrob's GATE-BOUNCE override (comment 42635): the three verdicts were one finding seen
+three times, confirmed independently by QA, so blocking stands even though CYBERSEC's own GO
+(42616) had scored it non-blocking LOW.
+
+**Ki döntött:** mikrob (override decision, Fix-Direction); backend (fix + measurement); cybersec2 +
+QA + QA2 (independent reproduction of the gap).
+
+**Hivatkozás:** kártya 988e18f3; komment 42623/42631/42632/42633/42635; Gate-SHA
+49917384115b9eb13b532870f90d9904aa38cc3c.
+
+## 2026-12-04 -- mcp-compress doctor: getent lookup fail-open-under-set-e regression fix (988e18f3)
+
+QA2 FAIL 42668 on the prior round's `~name[/rest]` getent fix (comment 42643/42644): `getent passwd
+<unknown-name>` exits non-zero, and under `set -euo pipefail` that aborted the whole doctor script
+mid-run (truncated report, exit 2) instead of leaving the entry literal as the round's own code
+comment promised. Fixed by appending `|| true` to the `tilde_home="$(getent ... | cut ...)"`
+assignment; `cut` on getent's empty stdout already yields an empty string, so the literal-fallback
+behaviour for a genuine lookup failure is otherwise unchanged. Added one selftest case
+(`~nosuchuser_zz/.npm-tools/bin`, expecting the doctor to COMPLETE with `PATH: OK`), mutation-
+verified: removing `|| true` turns exactly this 1 case red (13 passed, 1 failed), nothing else.
+
+**Miért:** mikrob's Fix-Direction (comment 42695): QA2 found a regression this round's own fix
+introduced (not a pre-existing gap), and QA PASS 42666 on the same sha does not lift it -- the
+whole doctor must keep producing its full report even for an unresolvable PATH entry, since its
+purpose is to be gate-able automation, not just correct in the happy path.
+
+**Ki döntött:** mikrob (Fix-Direction); backend (fix + measurement); qa2 (regression finding
+42668).
+
+**Hivatkozás:** kártya 988e18f3; komment 42668/42695; Gate-SHA 012c0ba238d081c93d3422c9c979583daad94062.
+
+## 2026-12-04 -- gate-closure-check REVIEW-detection: author-scoped declaring review + Skills-skip comment fix (dd8a9939)
+
+Follow-up of 507e8167 (CYBERSEC GO 29676, two LOWs). `_latest_declaring_review()` in
+`store/gate-closure-check.py` used to accept a REVIEW-opening comment from ANY non-generated
+author as the authoritative source of the card's declared sha. CYBERSEC's P3 probe measured this
+letting a later, unrelated comment from a DIFFERENT author (e.g. a gate's own "REVIEW
+(addendum)") re-declare or reset the judged sha -- a stale ref plus such a foreign comment could
+read as "already landed". Fixed by scoping the selection to the author of the card's EARLIEST
+REVIEW-opening comment; a later REVIEW-opening comment from a different author is now ignored for
+this purpose, same as a non-REVIEW comment already was. Also corrected a code comment that
+claimed the `Skills:`-line skip never reaches `verdict_of()`'s own match -- it does, measured live
+(comment 29169) -- and added a direct selftest pin for that shape (previously only reachable via
+mutation testing of a different script).
+
+**Scope:** only `_latest_declaring_review()`'s author-scoping and one code comment + new selftest
+cases. Does NOT touch the Skills-skip's own parsing logic (already landed, 507e8167) or any of
+the other declared_shas()/check() branches.
+
+**Miért:** CYBERSEC's own finding on an already-landed card, left as a non-blocking LOW for
+follow-up rather than reopening the gated card.
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (the original finding, comment
+29676).
+
+**Hivatkozás:** kártya dd8a9939; parent 507e8167; Gate-SHA 71534047e922817a2f6fe50d600ab53b95912ed8.
+
+## 2026-12-04 -- gate-closure-check REVIEW-detection: author-anchoring replaced with gate-seat exclusion (dd8a9939, correction)
+
+The author-anchoring fix above (entry directly above this one) was itself a regression,
+caught by two independent NO-GOs before it ever landed: CYBERSEC NO-GO 42602 (F-1) and
+CYBERSEC2 NO-GO 42624 (F-1, probes S2/S3/S4). Anchoring on "whoever posted the card's first
+REVIEW-opening comment" and ignoring every later REVIEW from a different author broke in BOTH
+directions: it hid a genuinely new, never-verdicted sha from a different BUILDER's legitimate
+second round (gates judged the old sha, the card still read AGREE instead of STALE -- 42602),
+it let an earlier sha-less or gate-authored comment become the wrong anchor and silence the
+real builder's later declaration (42624 probes S2/S4), and it mis-read a legitimate
+different-builder handoff as UNRESOLVED (42624 probe S3) -- contrary to the first entry's own
+claim that the change "has no other effect" on the board.
+
+Fixed by removing the anchoring scheme entirely and excluding only GATE-SEAT authors
+(`author_role(author) is not None` -- QA/CYBERSEC/CYBERED and their siblings/aliases) from ever
+supplying or resetting the declared sha: a gate reviews code, it never declares a new one, so
+its REVIEW-shaped "addendum" comment (the actual P3 shape) cannot override the real builder's
+declaration. Every other (builder) author keeps the original, un-anchored latest-wins
+behaviour -- a later REVIEW from ANY non-gate author, same or different, still updates the
+declaration and can still trip STALE.
+
+**Scope:** only `_latest_declaring_review()`'s selection rule (the anchoring block replaced by
+a single `author_role(author) is not None` exclusion) + four new selftest cases pinning the
+42602 and 42624 probes directly, mutation-verified against both the rejected anchoring scheme
+and the gate-seat exclusion itself.
+
+**Miért:** two independent gate NO-GOs on the first fix round, both demonstrating a fail-open
+regression on the closure authority before it reached develop.
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (NO-GO 42602); cybersec2 (NO-GO
+42624); mikrob (Fix-Direction, comment 42613).
+
+**Hivatkozás:** kártya dd8a9939; CYBERSEC NO-GO 42602; CYBERSEC2 NO-GO 42624.
+
+## 2026-12-04 -- gate-closure-check: gate-seat fallback for cards whose BUILDER is itself a gate seat (dd8a9939, CYBERSEC NO-GO 42678 F-1)
+
+The gate-seat exclusion in the entry above had its own fail-open: excluding gate-seat authors
+OUTRIGHT means that when a card's BUILDER happens to be one of the agents that also sits in
+GATE_ROLES (e.g. `cybersec` or `qa2` building their own card), `_latest_declaring_review()`
+finds NOTHING at all and returns `None` -- read by `check()` as "no sha was ever declared",
+defaulting to AGREE regardless of what the gates actually verdicted. CYBERSEC's probes I/J/K
+measured this: a gate-seat builder's genuinely new, never-verdicted sha read AGREE instead of
+STALE/UNRESOLVED. The two real cards on the live board with this shape (f2ea28e9, 048ab6bc)
+happened to have their gated sha equal their declared sha, so this was latent rather than a
+live false-AGREE -- but 048ab6bc has an open code round in flight, so the gap was not
+theoretical.
+
+Fixed by running the selection TWICE: first excluding gate-seat authors as before, and ONLY if
+that finds nothing at all, running it again allowing gate-seat authors to supply the
+declaration. A non-gate (builder) author's REVIEW still wins whenever one exists; the
+gate-seat fallback only ever fires when no non-gate author ever declared anything on the card.
+Also pinned (CYBERSEC OBSERVATION MC, previously unmeasured): a REVIEW-opening comment with no
+reliable (blank) author must never supply the declaration, in EITHER pass.
+
+**Scope:** `_latest_declaring_review()` split into a two-pass selection (`_latest_declaring_review_pass`
+with an `allow_gate_seat` flag) + two new selftest cases (the probe-I shape, and the blank-author
+pin), mutation-verified independently: removing the fallback turns only the probe-I case red;
+removing the blank-author skip turns only the blank-author case red.
+
+**Miért:** a third CYBERSEC-seat NO-GO on the same card; MikroB declined to override because the
+fix is a single function, already independently verified, and a new sha needed a CYBERSEC-seat
+verdict either way (CYBERSEC2 NO-GO 42624 on the prior sha still stands).
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (NO-GO 42678, F-1); mikrob
+(Fix-Direction, comment 42679, no override).
+
+**Hivatkozás:** kártya dd8a9939; CYBERSEC NO-GO 42678.
+
 ## 2026-12-04 -- self-pace-gate: process-substitution fail-open closed (card 4d2ad3ad)
 
 **Döntés:** a self-pace kapu három, cybered által mért fail-open alakot zárt le: egy `<(...)`
@@ -42253,3 +42468,47 @@ megvalósítás.
 `src/__tests__/self-pace-dynamic-command-word.test.ts`; mutáció-ellenőrzött (a mutánson pontosan az
 új teszt bukott, 2614/2615, más nem mozdult); 32 self-pace-gate-et importáló teszt-fájl, 2615/2615
 zöld (98 előzetes skip), fixelés előtt és után mérve; Gate-SHA 757e9e9f8f831bc5cebe3974ad8abb10cc171e26.
+
+## 2026-12-04 -- Kártya e096564f: mattpocock/skills follow-up 58af1d77 -> 5da0a43 (4a8c6e4d utóélete)
+
+Peti 15144 ("mindig a legújabbra") szabály szerinti follow-up kör, MikroB kérésére (üzenet 28368,
+"the e4d08bbd mattpocock follow-up round"). A clone-ban e4d08bb volt a kérés időpontjában a tip,
+de a kör futtatásakor az upstream már tovább lépett -- a szabály szerint a TÉNYLEGES tipig
+(`5da0a4333732cf4228a9a8cdb3559d0032ae96ef`) néztem a diffet, nem csak az e4d08bb-ig.
+
+Diffstat a vendorolt hatókörre (skills/productivity, skills/engineering/{grill-with-docs,
+domain-modeling,wizard}) 58af1d77..5da0a43: 2 fájl.
+- `domain-modeling/SKILL.md`: 1 soros prózai bővítés (Fowler bounded-context link).
+- `wizard/template.sh`: 4 soros tput-robusztusság javítás (#1540): `tput dim` hibájára fallback
+  ANSI escape-re, a többi `tput` hívásra `|| true`, hogy a wizard ne álljon le olyan terminálon,
+  ami a `dim` attribútumot nem támogatja.
+
+Nincs exec/hálózat/függőség-változás, mindkettő próza illetve terminál-kompatibilitási javítás.
+
+Resync `store/vendor-skill.sh`-val (saját worktree, NEM az élő checkout -- a live-checkout-write-
+guard jelezte, hogy az élő fán futtattam volna elsőre, visszaálltam onnan `git checkout --`-tal,
+mielőtt commitolás történt volna). A resync két meglévő, a scriptből eredő regressziót is
+visszaállított utólag, kézzel:
+1. `seed-skills/wizard/SKILL.md` elvesztette a `version: "1.0.0"` mezőt -- ezt a 69699ab7 kártya
+   vette fel eredetileg (fleet-test által elvárt mező), a vendor-skill.sh friss futása nem tudja
+   róla, mert az upstream SKILL.md-ben ez sosem volt benne. Visszaírva.
+2. `seed-skills/wizard/VENDORED.md` a "watch clone" és a "Re-vendor" parancs `--dest` mezőjében
+   a FUTTATÓ worktree literális abszolút útját írta ki, nem a `{{INSTALL_DIR}}` placeholdert
+   (ami a 69699ab7 fix szerint a helyes forma egy repóba commitolt vendorolt másolatnál).
+   Kézzel visszaírva `{{INSTALL_DIR}}`-ra.
+Mindkettő script-eredetű, nem kártya-specifikus hiba -- a vendor-skill.sh maga nem ismeri ezt a
+két, kézzel utólag bevezetett konvenciót. Követő kártyaként érdemes lenne a scriptbe építeni
+(nincs ide nyitva, mert a hatókör ettől a kártyától nagyobb volna).
+Harmadik regresszió: a `template.sh` executable bit-je (100755) 100644-re esett a friss
+másolásnál -- `chmod 755`-tel visszaállítva, ellenőrizve `git diff --stat` után (mode nem
+szerepel többé a diffben).
+
+Ellenőrzés: mindhárom célmásolat (`~/.claude/skills/domain-modeling`, `~/.claude/skills/wizard`,
+`seed-skills/wizard`) byte-egyezik a store/adopted/mattpocock__skills klón 5da0a43 tartalmával
+(`diff -q`, mindhárom csendes). `vendored-skill-integrity.py --record` után plain futás:
+`ALERT:no unsanctioned=0` (378/378).
+
+**Ki döntött:** MikroB (28368, a follow-up kör kiadása), backend2 (a diff-felmérés, a resync és a
+két script-eredetű regresszió visszaállítása).
+**Hivatkozás:** kártya e096564f; kártya 4a8c6e4d; MikroB üzenet 28368; kártya 69699ab7 (a
+`version` mező és a `{{INSTALL_DIR}}` konvenció eredeti forrása).
