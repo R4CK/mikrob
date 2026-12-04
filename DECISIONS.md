@@ -41866,3 +41866,37 @@ eltávolítása pirosra fordítja az adott esetet). A teljes store-selftests-all
 predikátum + a két hiányzó caller bekötése + a teszt-corpus).
 **Hivatkozás:** kártya fa57aa48 (a4689243 követő); kártya a4689243, komment 22347 (WhiteHat
 eredeti lelet, Gate-SHA bba55036).
+
+## 2026-12-04 -- fa57aa48 B-1/B-2/B-3 javítás QA FAIL 42615 / CYBERED NO-GO 42618 nyomán
+
+Az előző bejegyzés (fa57aa48, a megosztott pause-predikátum) gate-körén QA FAIL 42615 és
+CYBERED NO-GO 42618 jött: B-1 -- a három hívó-hely (agent-boot-reconcile.sh, quota-resume.sh,
+quota-check.sh) a predikátum ELÉRHETETLENSÉGÉRE (hiányzó/nem futó script, nem-0 exit, üres
+stdout) fail-OPEN módon reagált, csak az explicit "active" választ véve pause-nak -- ez
+gyengítette a fa57aa48 előtti kódban VÉLETLENÜL meglévő fail-closed garanciát. B-2 -- a
+quota-check.sh backoff-fájl útja hardcode-olt volt a LIVE store/quota-resume-backoff.json-ra,
+seam nélkül, így minden selftest-futás törölte/felülírta az éles állapotot. B-3 -- a
+predikátum .py fájl git módja 100644 volt, nem 100755, ami a shebang-files-executable guard-ot
+sértette.
+
+Megoldás: mindhárom hívó-hely defaultja PAUSE_ACTIVE=1, és csak az explicit "inactive" válasz
+állítja 0-ra (fail-closed minden más esetre); quota-check.sh kapott egy QUOTA_CHECK_BACKOFF_FILE
+env-seamet (alapérték változatlan); a predikátum .py git update-index --chmod=+x-szel 100755-re
+állítva.
+
+Mért: mindhárom hívó-helyhez új mutáns-álló selftest-eset (pozitív fail-closed assertion +
+a régi fail-open huzalozást visszaállító mutáns, ami bizonyítja az eset load-bearing voltát);
+a quota-check.selftest.sh 1. esete bizonyítja, hogy a sandbox-olt backoff-fájl törlődik, az
+ÉLES store/quota-resume-backoff.json viszont érintetlen marad. A teljes
+store-selftests-all-run.test.ts 198/198 teszttel zöld (1 fájl, 1085.07s, Gate-SHA
+cbb2c9ece896f9c7f4cf9c4f9359101a3a8d6a08).
+
+Menet közben két, a saját e-köri munkámban keletkezett hiba is előjött és javításra került (nem
+a gate lelete, saját méréssel találtam): egy megfordult mutáns-szemantika az
+agent-boot-reconcile.selftest.sh 19. esetében, és egy, a fail-closed javítás által most felszínre
+hozott, ettől független $ROOT-félreazonosítási hiba a meglévő H3b mutáns-tesztben.
+
+**Ki döntött:** QA (42615, FAIL), CYBERED (42618, NO-GO), MikroB (42620, Fix-Direction B-1/B-2/B-3),
+fullstack (a javítás + a teszt-corpus kiterjesztése).
+**Hivatkozás:** kártya fa57aa48 (a4689243 követő); QA FAIL komment 42615; CYBERED NO-GO komment
+42618; MikroB Fix-Direction komment 42620; Gate-SHA cbb2c9ece896f9c7f4cf9c4f9359101a3a8d6a08.
