@@ -3635,11 +3635,25 @@ export function executableStrings(command) {
     }
   }
   if (STDIN_SHELL_RX.test(text) || (HAS_PIPE_RX.test(text) && WRAPPER_POSITION_BARE_SHELL_RX.test(text))) {
+    // Card 84ef00fb R-4: stripHeredocBodies() for THIS block only, not the SHELL_C_RX/EVAL_RX/
+    // HERESTRING_RX loop above. That loop is the mechanism self-pace-english-word-binaries.test.ts
+    // (card 442f3289) relies on to catch a nested `bash -c "..."` written as plain text inside a
+    // heredoc body -- by design, a heredoc body is scanned for dangerous-looking text regardless of
+    // its owner (card 46c4ad4a), so blanking it there would silently drop real coverage (measured:
+    // doing it at the executableStrings() call site in decide() turned that test's "after a double
+    // quote (bash -c)" / "after a single quote (bash -c)" cases from deny to allow).
+    // QUOTED_LITERAL_RX, scoped here, is the one that actually produced the R-4 false positive: it
+    // pulls ANY quoted literal out of the text, including a double-quoted DATA line sitting inside a
+    // quoted-tag ('EOF') heredoc body that its owner (e.g. `cat`) never runs as code. stripHeredocBodies
+    // already exists for exactly this (governance-gates.test.ts), and already keeps a body VISIBLE
+    // when its owner would itself run it (bash/sh/ssh/python/...<<'EOF') -- see heredocOwnerRunsBody --
+    // so this cannot hide a real `bash <<'EOF' ... EOF` self-pace attempt.
+    const litText = stripHeredocBodies(text)
     QUOTED_LITERAL_RX.lastIndex = 0
     let q
-    while ((q = QUOTED_LITERAL_RX.exec(text)) !== null) {
+    while ((q = QUOTED_LITERAL_RX.exec(litText)) !== null) {
       if (q[0] === "$'") {
-        const [lit, next] = readAnsiC(text, QUOTED_LITERAL_RX.lastIndex)
+        const [lit, next] = readAnsiC(litText, QUOTED_LITERAL_RX.lastIndex)
         QUOTED_LITERAL_RX.lastIndex = next
         if (lit && lit !== text) out.push(lit)
         continue
@@ -5846,16 +5860,7 @@ function decide(toolName, toolInput, opts = {}) {
     // a stdin-reading shell gets the SAME scan as the command itself. Recursion terminates because
     // every extracted string is a proper substring of its source.
     //
-    // Card 84ef00fb R-4: stripHeredocBodies() first, not the raw command. executableStrings() is a
-    // dumb regex scan with no heredoc-boundary awareness, so a quoted-tag heredoc body -- data, never
-    // shell-expanded, by definition (that is what a quoted tag means) -- was read the same as real
-    // command text. `cat > f <<'EOF'\n"/bin/bash x <(...)"\nEOF` false-denied: QUOTED_LITERAL_RX pulled
-    // the double-quoted line OUT of the body and handed it to the recursive gateDecision() as if it
-    // were an actual invocation. stripHeredocBodies already exists for exactly this (governance-
-    // gates.test.ts), was simply never wired into this call site, and already keeps a body VISIBLE
-    // when its owner would itself run it as code (bash/sh/ssh/python/...<<'EOF') -- see
-    // heredocOwnerRunsBody -- so this cannot hide a real `bash <<'EOF' ... EOF` self-pace attempt.
-    for (const inner of executableStrings(stripHeredocBodies(String(toolInput?.command ?? '')))) {
+    for (const inner of executableStrings(String(toolInput?.command ?? ''))) {
       // Card a9417631 fix round: this recursive decision discarded the inner reason
       // ('dynamic-command'/'shell-code'/...), always reporting a bare { deny: true }. Harmless while
       // nothing downstream read the reason, but the schedule-surface engine (commit a328d3b41,
