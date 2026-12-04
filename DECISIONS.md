@@ -42512,3 +42512,58 @@ Ellenőrzés: mindhárom célmásolat (`~/.claude/skills/domain-modeling`, `~/.c
 két script-eredetű regresszió visszaállítása).
 **Hivatkozás:** kártya e096564f; kártya 4a8c6e4d; MikroB üzenet 28368; kártya 69699ab7 (a
 `version` mező és a `{{INSTALL_DIR}}` konvenció eredeti forrása).
+
+## 2026-12-04 -- self-pace-gate: process-substitution sibling shapes zárva, heredoc-adat false positive javítva (card 84ef00fb)
+
+**Döntés:** a 4d2ad3ad fail-open osztály testvér-alakjai (CYBERED GO 42754, R-1/R-4 nem-blokkoló
+leletek) mind lezárva: read-write redirect (`<>`), a redirect a parancsszó ELŐTT (`< <(...) bash
+x.sh`), stdin átvitele `exec N<`-fd-n vagy egy `{...}`/`(...)` csoport/subshell saját, záró
+redirectjén át, `su -c`, nem-modellezett wrapperek (flock/ionice/taskset/runuser/doas/busybox), és
+`zsh`/`ksh -n <(...)` szintaxis-ellenőrzés -- mind `dynamic-command` indokkal denyel most. A R-4
+hamis pozitív (idézett-tagű heredoc body, ami csak SZÖVEGKÉNT tartalmazza egy ilyen alakot) javítva:
+`executableStrings()` innentől a `stripHeredocBodies()` kimenetén fut, nem a nyers parancson --
+annak nincs heredoc-határ-tudása, ezért egy idézett tagű ('EOF') heredoc body (sosem shell-expandált
+adat, ez a definíciója) ugyanúgy olvasódott, mint valódi parancsszöveg. A `stripHeredocBodies` már
+létezett (governance-gates.test.ts fedte), csak sosem volt bekötve ide; biztonsági kontroll: a
+függvény már eddig is LÁTHATÓAN hagyja a bodyt, ha a tulajdonos maga futtatná kódként (bash/sh/ssh/
+python/...) -- ezt külön teszttel ellenőriztük, a javítás nem tud egy valódi `bash <<'EOF' ...
+EOF` self-pace próbálkozást elrejteni.
+**Gyökér-ok, R-1 oldal:** a meglévő mechanizmusok (f.inputTarget, a reader-mentesítés, a
+wrapper-lista) mind EGY adott alakra voltak méretezve (a redirect a parancsszó UTÁN, egyetlen
+egyszerű parancson belül, ismert wrapperrel) -- ami azon kívül esett (sorrend, fd-áthidalás,
+csoport/subshell-határ, ismeretlen wrapper, nem-modellezett shell egy opció UTÁN) átment, mert
+a scanner egy ÚJRAHASZNÁLT frame-mel (`f`) dolgozik, nem frame-stack-kel, és egyetlen pillantásra
+ítél, nem a teljes parancs-strukturára.
+**Gyökér-ok, R-4 oldal:** `executableStrings()` (a régebbi, regex-alapú réteg) sosem kapott
+heredoc-határ-ismeretet; a `QUOTED_LITERAL_RX` bármely idézett szöveget kiszedett, függetlenül attól,
+hogy az egy heredoc body BELSEJÉBEN állt.
+**Miért:** a kapu minden Bash-hívást véd; egy pozíció-alapú, nem tartalom-alapú döntésnek a
+parancs-struktúra MINDEN alakját fedenie kell, nem csak a leggyakoribb egyet, különben a támadó
+csak a formát változtatja.
+**Elfogadott, nem ebben a körben (kártya saját szövege szerint):** R-2 (a szomszédos alak marad
+engedett, szándékosan -- a guard nem egy szándékos szereplő elleni határ); R-3 (`bash -n <(...)`
+szintaxis-ellenőrzés mostantól denyel, workaround: írd fájlba, utána `bash -n fájl`).
+**Ki döntött:** MikroB Fix-Direction (CYBERED-nyomkövetés, kártya 84ef00fb, 4d2ad3ad follow-up);
+backend a megvalósítás és a gyökér-ok.
+**Regresszió-javítási kör (ugyanazon kártyán):** az előző bekezdés R-4 fixje
+(`executableStrings(stripHeredocBodies(...))` a `decide()` hívási helyén) túl szélesre terjesztette
+a heredoc-blanking-et: az `executableStrings()`-en belüli, FELTÉTEL NÉLKÜLI `SHELL_C_RX`/`EVAL_RX`/
+`HERESTRING_RX` ciklus is a blankolt szöveget látta, miközben pont ez a ciklus adja a
+`self-pace-english-word-binaries.test.ts` (kártya 442f3289) lefedettségét egy heredoc BODY-ba írt
+`bash -c "at now..."` elkapásához (kártya 46c4ad4a szándékos döntése: a heredoc body tartalmát a
+tulajdonostól függetlenül át kell nézni). Mérve: `fleet-test.sh --ref 9e7afbbb2b99171f6e6af2a812bfd43fcf74a115`
+`Test Files 1 failed | 32 passed (33)`, `Tests 2 failed | 2621 passed | 98 skipped (2721)` -- a két
+bukó eset pontosan a 442f3289 "after a double/single quote (bash -c)" invokációja. Javítás: a
+`stripHeredocBodies()` hívást leszűkítettem KIZÁRÓLAG a `QUOTED_LITERAL_RX` blokkra (az eredeti R-4
+hamis pozitívot ténylegesen EZ a blokk okozta, nem a SHELL_C_RX/EVAL_RX/HERESTRING_RX ciklus), a
+`decide()` hívási helyét visszaállítottam a nyers parancsra. Újra mérve: a 4-eset célzott próba
+(R-4 target false, R-4 kontroll true/shell-code, mindkét 442f3289 eset visszaállt true/shell-code-ra),
+a teljes 22-eses R-1/R-4/L-1 mátrix változatlanul helyes, és a teljes 33-fájlos regresszió zöld:
+`fleet-test.sh --ref d3e7e0f333b0598d4a3ea86361c569f23d352208` `Test Files 33 passed (33)`,
+`Tests 2623 passed | 98 skipped (2721)`.
+**Hivatkozás:** kártya 84ef00fb; `scripts/self-pace-gate.mjs` (f.inputTarget, f.inputTargetProcSeen,
+groupStack, f.pendingGroupReader, f.stdinDangerousWrapper, CMD_WRAPPERS, executableStrings()
+belső QUOTED_LITERAL_RX-scoped stripHeredocBodies() hívása); `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`;
+`src/__tests__/self-pace-english-word-binaries.test.ts` (442f3289 regresszió-védelem);
+`src/__tests__/governance-gates.test.ts` (a meglévő stripHeredocBodies-tesztek); Gate-SHA
+d3e7e0f333b0598d4a3ea86361c569f23d352208.
