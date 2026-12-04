@@ -5,6 +5,12 @@
 // claims and stay out of the way everywhere else.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
+
+// CYBERED NO-GO 42713 (B-1): the real sha/verdict consumer that decides a land, not a reimplemented
+// stand-in -- the same pattern src/__tests__/landing-gate-verdict-check.test.ts already uses.
+const STORE = join(import.meta.dirname, '..', '..', 'store')
 
 const card = { id: 'c1', description: null as string | null }
 let comments: Array<{ author: string; content: string; created_at: number }> = []
@@ -1626,6 +1632,59 @@ describe('gateCompletenessGuardVerdict', () => {
     it('"REVIEW" or "Gate-SHA" merely MENTIONED mid-sentence, not line-initial, does not match on that alone', () => {
       expect(isGateVerdictCommentContent('a korabbi REVIEW-ban mar leirtam ezt')).toBe(false)
       expect(isGateVerdictCommentContent('lasd a Gate-SHA-t a masik kartyan (nem ide tartozik)')).toBe(false)
+    })
+
+    // CYBERED NO-GO 42713 (B-1, HIGH): the classifier above is an ASCII-oriented regex, but the
+    // consumer that actually decides a land -- store/landing-gate-verdict-parse.py -- uses Python's
+    // Unicode-aware `\s` and Unicode-aware case-insensitive matching. A shared-token forger who
+    // knows this can spell a verdict with a confusable character the TS side misses while the
+    // Python side still reads it as real. Measured live by cybered: a U+2003 (EM SPACE) between the
+    // role and the outcome, where the old ANCHORED_VERDICT_RX only allowed `[ \t]`; and U+017F
+    // (LATIN SMALL LETTER LONG S) in place of a literal S, which Python's case-insensitive regex
+    // still folds to match but the old ASCII-literal check did not. This test runs the REAL parser
+    // (not a reimplementation of its regexes) so the pin cannot drift from what the parser does.
+    it('CYBERED NO-GO 42713 (B-1): every confusable the REAL land parser reads as a verdict is also classified here, so the agent-key requirement is never a narrower net than the parser', () => {
+      const sha = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+      const runParser = (comments: Array<{ author: string; content: string }>) =>
+        execFileSync('python3', [join(STORE, 'landing-gate-verdict-parse.py'), sha], {
+          input: JSON.stringify(comments),
+          encoding: 'utf-8',
+          timeout: 30_000,
+        }).trim()
+
+      // Forged QA PASS, role and verdict separated by U+2003 instead of a plain space/tab, AND the
+      // Gate-SHA line itself spelled with U+017F for the S -- a plain ASCII "Gate-SHA:" line alone
+      // would already satisfy GATE_SHA_PRESENT_RX regardless of this finding, so BOTH confusables
+      // must be present for this case to actually exercise the canonicalisation, not just the
+      // pre-existing literal check.
+      const emSpacePass = `QA PASS\nGate-ſHA: ${sha}`
+      expect(runParser([{ author: 'qa', content: emSpacePass }])).toMatch(/^OK\|/)
+      expect(isGateVerdictCommentContent(emSpacePass)).toBe(true)
+
+      // Forged CYBERSEC GO, "CYBERSEC" spelled with U+017F for the S, a U+2003 before GO, and the
+      // Gate-SHA line also spelled with U+017F.
+      const longSGo = `CYBERſEC GO\nGate-ſHA: ${sha}`
+      expect(runParser([{ author: 'cybersec', content: longSGo }])).toMatch(/^NOQA\|/)
+      expect(isGateVerdictCommentContent(longSGo)).toBe(true)
+
+      // CONTROL: a plain, non-verdict sentence that happens to contain similar-looking Unicode
+      // characters mid-sentence must still NOT match -- canonicalisation must not turn the
+      // classifier into a blanket match on "has any Unicode whitespace".
+      const proseWithUnicodeSpace = `ez csak egy megjegyzes, nincs verdikt`
+      expect(runParser([{ author: 'qa', content: proseWithUnicodeSpace }])).toMatch(/^NONE\|/)
+      expect(isGateVerdictCommentContent(proseWithUnicodeSpace)).toBe(false)
+    })
+
+    // CYBERED NO-GO 42713 (B-2, MEDIUM): a `Fix-Direction:` line records the comment's author as
+    // the fix's proposer (kanban-verdicts.ts's authorStatedFixDirection/FIX_DIRECTION_LINE_RX),
+    // which later excludes that author from re-gating their own fix -- the Fix-Direction dispatch
+    // named this shape among the ones the agent-key requirement protects, but the classifier had no
+    // rule for it at all.
+    it('CYBERED NO-GO 42713 (B-2): a Fix-Direction line is classified the same as kanban-verdicts.ts own FIX_DIRECTION_LINE_RX reads it', () => {
+      expect(isGateVerdictCommentContent('Fix-Direction: resolve the race before re-gating')).toBe(true)
+      expect(isGateVerdictCommentContent('  Fix-Direction:   also with leading/odd spacing')).toBe(true)
+      // CONTROL: the word merely mentioned mid-sentence, not line-initial, must not match on that alone.
+      expect(isGateVerdictCommentContent('a Fix-Direction mezot majd kesobb toltom ki')).toBe(false)
     })
   })
 
