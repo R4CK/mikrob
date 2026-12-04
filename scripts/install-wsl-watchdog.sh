@@ -927,23 +927,42 @@ Steps:
 
      & {
        \$ErrorActionPreference = 'Stop'
-       if (-not ((New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))) { Write-Host "Not elevated -- re-open PowerShell as Administrator and try again." -ForegroundColor Red; exit 1 }
+       # N-1 (CYBERSEC NO-GO on 592f909a, addendum Fix-Direction 42269): a
+       # refusal below used to call the exit cmdlet with a nonzero code.
+       # That cmdlet, used inside a pasted "& { }" block, ends the WHOLE
+       # elevated console process, not just this block -- any message
+       # after it, and the window itself, would be lost. throw ends only
+       # this block's own pipeline: PowerShell prints the terminating
+       # error and returns you to the same prompt. A -File probe still
+       # sees a non-zero process exit code from an uncaught throw, so this
+       # keeps the selftest's exit-code contract intact.
+       \$aceCountForSid = { param(\$sddl, \$targetSid)
+         \$count = 0; \$exactRights = \$null
+         foreach (\$m in [regex]::Matches(\$sddl, '\(([A-Z]{1,2});([^;]*);([^;]*);;;([^)]+)\)')) {
+           if (\$m.Groups[4].Value -ne \$targetSid) { continue }
+           \$count++
+           if (\$m.Groups[1].Value -eq 'A' -and \$m.Groups[2].Value -eq '' -and \$m.Groups[3].Value -eq 'RPWP') { \$exactRights = \$true } else { \$exactRights = \$false }
+         }
+         return @{ Count = \$count; ExactRpwp = \$exactRights }
+       }
+       if (-not ((New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))) { Write-Host "Not elevated -- re-open PowerShell as Administrator and try again." -ForegroundColor Red; throw "Not elevated -- re-open PowerShell as Administrator and try again." }
        \$TaskName = "$TASK_NAME"
        \$ScName = "WslService"
        [xml]\$taskXml = schtasks.exe /Query /TN \$TaskName /XML 2>\$null
        \$userId = \$taskXml.Task.Principals.Principal.UserId
-       if (-not \$userId) { Write-Host "Could not read the '\$TaskName' task's UserId -- aborting, no change made. Has install-wsl-watchdog.sh registered the task yet?" -ForegroundColor Red; exit 1 }
+       if (-not \$userId) { Write-Host "Could not read the '\$TaskName' task's UserId -- aborting, no change made. Has install-wsl-watchdog.sh registered the task yet?" -ForegroundColor Red; throw "Could not read the '\$TaskName' task's UserId -- aborting, no change made." }
        if (\$userId -match '^S-1-') { \$sid = \$userId } else { \$sid = (New-Object System.Security.Principal.NTAccount(\$userId)).Translate([System.Security.Principal.SecurityIdentifier]).Value }
        \$acct = Get-CimInstance Win32_Account -Filter "SID='\$sid'" -ErrorAction SilentlyContinue
-       if (-not \$acct -or \$acct.SidType -ne 1) { Write-Host "SID \$sid is not a single user account (SidType=\$(\$acct.SidType)) -- refusing to grant a group or well-known SID, no change made." -ForegroundColor Red; exit 1 }
+       if (-not \$acct -or \$acct.SidType -ne 1) { Write-Host "SID \$sid is not a single user account (SidType=\$(\$acct.SidType)) -- refusing to grant a group or well-known SID, no change made." -ForegroundColor Red; throw "SID \$sid is not a single user account -- refusing to grant a group or well-known SID, no change made." }
        \$currentSddl = (sc.exe sdshow \$ScName) -join ''
-       if (\$currentSddl -notmatch '^D:') { Write-Host "sc.exe sdshow \$ScName did not return a DACL -- aborting, no change made." -ForegroundColor Red; exit 1 }
+       if (\$currentSddl -notmatch '^D:') { Write-Host "sc.exe sdshow \$ScName did not return a DACL -- aborting, no change made." -ForegroundColor Red; throw "sc.exe sdshow \$ScName did not return a DACL -- aborting, no change made." }
        \$ace = "(A;;RPWP;;;\$sid)"
-       if (\$currentSddl -match [regex]::Escape(\$ace)) { Write-Host "Already granted: \$sid already has exactly start/stop rights (\$ace) on \$ScName. No change made." -ForegroundColor Green; exit 0 }
+       \$before = & \$aceCountForSid \$currentSddl \$sid
+       if (\$before.Count -eq 1 -and \$before.ExactRpwp) { Write-Host "Already granted: \$sid already has exactly start/stop rights (\$ace) on \$ScName. No change made." -ForegroundColor Green; return }
        \$backupDir = "\$env:ProgramData\MikroB"
        if (-not (Test-Path \$backupDir)) { New-Item -ItemType Directory -Path \$backupDir -Force | Out-Null }
        icacls \$backupDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
-       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: icacls could not lock \$backupDir down to SYSTEM+Administrators (exit \$LASTEXITCODE) -- aborting before writing a backup." -ForegroundColor Red; exit 1 }
+       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: icacls could not lock \$backupDir down to SYSTEM+Administrators (exit \$LASTEXITCODE) -- aborting before writing a backup." -ForegroundColor Red; throw "FAILED: icacls could not lock \$backupDir down to SYSTEM+Administrators (exit \$LASTEXITCODE)." }
        icacls \$backupDir /remove:g "*S-1-5-32-545" | Out-Null
        Write-Host "Backup directory ACL after lockdown:"
        icacls \$backupDir
@@ -951,10 +970,11 @@ Steps:
        if (-not (Test-Path \$backupFile)) { Set-Content -Path \$backupFile -Value \$currentSddl -NoNewline; Write-Host "Backed up original SDDL -> \$backupFile" }
        if (\$currentSddl -match '(S:.*)\$') { \$sacl = \$Matches[1]; \$newSddl = \$currentSddl.Substring(0, \$currentSddl.Length - \$sacl.Length) + \$ace + \$sacl } else { \$newSddl = \$currentSddl + \$ace }
        sc.exe sdset \$ScName \$newSddl
-       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: sc.exe sdset exited \$LASTEXITCODE. SDDL unchanged (sc.exe applies atomically or not at all)." -ForegroundColor Red; exit 1 }
+       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: sc.exe sdset exited \$LASTEXITCODE. SDDL unchanged (sc.exe applies atomically or not at all)." -ForegroundColor Red; throw "FAILED: sc.exe sdset exited \$LASTEXITCODE. SDDL unchanged." }
        \$after = (sc.exe sdshow \$ScName) -join ''
        Write-Host "Resulting ACE: \$ace"
-       if (\$after -match [regex]::Escape(\$ace)) { Write-Host "GRANTED: \$sid can now start/stop \$ScName (exactly \$ace)." -ForegroundColor Green } else { Write-Host "FAILED: sdset reported success but sdshow does not show exactly \$ace -- refusing to trust a widened or missing grant. Verify manually: sc.exe sdshow \$ScName" -ForegroundColor Red; exit 1 }
+       \$afterCheck = & \$aceCountForSid \$after \$sid
+       if (\$afterCheck.Count -eq 1 -and \$afterCheck.ExactRpwp) { Write-Host "GRANTED: \$sid can now start/stop \$ScName (exactly \$ace, and it is the only ACE for this SID)." -ForegroundColor Green } else { Write-Host "FAILED: sdset reported success but sdshow does not show EXACTLY one \$ace for \$sid (found \$(\$afterCheck.Count) ACE(s) for this SID) -- refusing to trust a widened, duplicated or missing grant. Verify manually: sc.exe sdshow \$ScName" -ForegroundColor Red; throw "sdset reported success but sdshow does not show exactly one \$ace for \$sid." }
      }
 
 3. Read the output. It should end with a green "GRANTED: ... can now
@@ -979,13 +999,31 @@ Steps:
 
      & {
        \$backupFile = "\$env:ProgramData\MikroB\wslservice-sddl-original-backup.txt"
-       if (-not (Test-Path \$backupFile)) { Write-Host "No backup file at \$backupFile -- nothing to roll back to." -ForegroundColor Red; exit 1 }
+       if (-not (Test-Path \$backupFile)) { Write-Host "No backup file at \$backupFile -- nothing to roll back to." -ForegroundColor Red; throw "No backup file at \$backupFile -- nothing to roll back to." }
        \$restored = (Get-Content \$backupFile -Raw).Trim()
        \$safeRights = @('CC','LC','SW','RP','WP','DT','LO','CR','RC')
        \$dangerous = \$false
-       foreach (\$m in [regex]::Matches(\$restored, '\(A;;([^;]*);;;([^)]+)\)')) {
-         \$rights = \$m.Groups[1].Value
-         \$aceSid = \$m.Groups[2].Value
+       # F-3 fix (CYBERSEC NO-GO on 592f909a, addendum Fix-Direction 42269):
+       # the old pattern '\(A;;([^;]*);;;([^)]+)\)' required an EMPTY flags
+       # field, so a flagged ACE like (A;CI;GA;;;WD) or a non-Allow type like
+       # (OA;;GA;;;WD) never matched the regex AT ALL and was silently
+       # skipped by this loop, not refused. Matching the type and flags
+       # fields explicitly means every ACE for a non-exempt SID is now
+       # inspected: anything other than a plain Allow ACE (type A, empty
+       # flags) is refused outright, before the rights-mask allowlist even
+       # runs.
+       foreach (\$m in [regex]::Matches(\$restored, '\(([A-Z]{1,2});([^;]*);([^;]*);;;([^)]+)\)')) {
+         \$aceType = \$m.Groups[1].Value
+         \$aceFlags = \$m.Groups[2].Value
+         \$rights = \$m.Groups[3].Value
+         \$aceSid = \$m.Groups[4].Value
+         # F-3 ("RPWP for well-known SIDs", addendum Fix-Direction 42269):
+         # this type/flags check runs BEFORE the well-known-SID exemption
+         # below, so a flagged or non-Allow ACE is refused even when the
+         # SID itself is exempt from the rights-mask allowlist -- the
+         # exemption only ever waives the RIGHTS check, never the ACE
+         # shape itself.
+         if (\$aceType -ne 'A' -or \$aceFlags -ne '') { \$dangerous = \$true; break }
          if (\$aceSid -eq 'SY' -or \$aceSid -eq 'BA' -or \$aceSid -eq 'S-1-5-18' -or \$aceSid -eq 'S-1-5-32-544') { continue }
          if (\$rights -match '^(0x[0-9A-Fa-f]+)\$') { \$dangerous = \$true; break }
          if (\$rights.Length % 2 -ne 0) { \$dangerous = \$true; break }
@@ -994,9 +1032,9 @@ Steps:
          }
          if (\$dangerous) { break }
        }
-       if (\$dangerous) { Write-Host "REFUSING: the backup SDDL grants a non-builtin SID rights outside the safe allowlist (CC/LC/SW/RP/WP/DT/LO/CR/RC) -- not restoring automatically. Inspect \$backupFile manually." -ForegroundColor Red; exit 1 }
+       if (\$dangerous) { Write-Host "REFUSING: the backup SDDL grants a non-builtin SID an ACE outside the safe allowlist (must be a plain Allow ACE with rights only from CC/LC/SW/RP/WP/DT/LO/CR/RC) -- not restoring automatically. Inspect \$backupFile manually." -ForegroundColor Red; throw "The backup SDDL grants a non-builtin SID an ACE outside the safe allowlist -- refusing to restore automatically." }
        sc.exe sdset WslService \$restored
-       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: sc.exe sdset (rollback) exited \$LASTEXITCODE. SDDL unchanged." -ForegroundColor Red; exit 1 }
+       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: sc.exe sdset (rollback) exited \$LASTEXITCODE. SDDL unchanged." -ForegroundColor Red; throw "FAILED: sc.exe sdset (rollback) exited \$LASTEXITCODE. SDDL unchanged." }
        Write-Host "Rollback OK: WslService SDDL restored from \$backupFile." -ForegroundColor Green
      }
 

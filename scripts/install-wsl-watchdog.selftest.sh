@@ -83,6 +83,25 @@ check_line_absent() {
 # literal '#' inside a string, so line-based stripping is exact here.
 strip_ps1_comments() { sed -E 's/#.*$//'; }
 
+# Addendum fix (CYBERSEC NO-GO on 592f909a, Fix-Direction 42269 N-2): line
+# selection by CONTENT MARKER, not absolute line number. A number silently
+# drifts to whatever is now AT that position after any edit of the pasted
+# block, with nothing forcing the drift into view; a marker that stops
+# matching fails loudly here instead. $2 must match exactly ONE line of $3;
+# zero or more than one is a hard failure (fail=1, empty echo), never a
+# guess at which line was meant.
+extract_marked_line() { # $1=label $2=grep -F pattern $3=file
+  local n matches
+  matches="$(command grep -F -- "$2" "$3")"
+  n="$(printf '%s\n' "$matches" | grep -c .)"
+  if [ "$n" -ne 1 ]; then
+    echo "  FAIL $1: expected exactly 1 line matching '$2', found $n in $3" >&2
+    fail=1
+    return 1
+  fi
+  printf '%s\n' "$matches"
+}
+
 # --- hermetic fake binaries (defense layer 2, see header) -------------------
 FAKEBIN="$TMP/fakebin"
 mkdir -p "$FAKEBIN"
@@ -1540,12 +1559,18 @@ else
       'Set-Content -Path $backupFile -Value $currentSddl' "$GRANT_CONTENT"
     check "e137f8fd: idempotent -- an already-granted account returns before touching anything" \
       'Already granted:' "$GRANT_CONTENT"
-    check "e137f8fd: round-3 fix (CYBERED N-1) -- the already-granted check and the post-apply verification both require the EXACT ace string, not a widened match" \
-      '$currentSddl -match [regex]::Escape($ace)' "$GRANT_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC N-3, parsed-DACL exact-ACE) -- both the already-granted check and the post-apply verification go through the shared ACE-counting helper, not a substring match" \
+      '$aceCountForSid $currentSddl $sid' "$GRANT_CONTENT"
     check "e137f8fd: round-3 fix (Fix-Direction 42225 pt.1) -- the resulting ACE is printed after applying it" \
       'Write-Host "Resulting ACE: $ace"' "$GRANT_CONTENT"
-    check "e137f8fd: round-3 fix (Fix-Direction 42225 pt.1 / CYBERED N-1) -- the grant refuses (non-zero exit) unless the post-apply sdshow shows exactly the one ACE, not just a loose RP+WP match" \
-      '$after -match [regex]::Escape($ace)' "$GRANT_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC N-3) -- the grant refuses unless the post-apply sdshow shows EXACTLY ONE ace for this SID with exactly RPWP, not just a loose RP+WP substring match" \
+      '$afterCheck.Count -eq 1 -and $afterCheck.ExactRpwp' "$GRANT_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC N-1) -- every refusal in the pasted block throws instead of exiting the whole elevated console" \
+      'throw "' "$GRANT_CONTENT"
+    check_absent "e137f8fd: addendum fix (CYBERSEC N-1) -- the pasted grant block never exits the host process on refusal" \
+      'exit 1' "$GRANT_CONTENT"
+    check_absent "e137f8fd: addendum fix (CYBERSEC N-1) -- the already-granted early-out uses return, not exit 0" \
+      'exit 0' "$GRANT_CONTENT"
     check "e137f8fd: round-3 fix -- instructions tell Peti to paste the block from MikroB's Telegram message, not from this local file" \
       'DO NOT PASTE THE BLOCKS BELOW FROM THIS FILE' "$(cat "$INSTR_PATH")"
     check "e137f8fd: round-3 fix (Fix-Direction 42225 pt.1 / CYBERSEC F-1 / CYBERED N-1) -- instructions name the landed git blob path and the exact hash recipe" \
@@ -1558,6 +1583,14 @@ else
       'REFUSING:' "$ROLLBACK_CONTENT"
     check "e137f8fd: rollback restores from the admin-only backup file" \
       'env:ProgramData\MikroB\wslservice-sddl-original-backup.txt' "$ROLLBACK_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC F-3, flags-field ACEs) -- the rollback ACE regex captures type and flags, not just rights+sid, so a flagged or non-Allow ACE cannot silently skip the loop" \
+      '\(([A-Z]{1,2});([^;]*);([^;]*);;;([^)]+)\)' "$ROLLBACK_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC F-3) -- any ACE for a non-exempt SID that is not type A with empty flags is refused outright" \
+      'if ($aceType -ne '"'"'A'"'"' -or $aceFlags -ne '"'"''"'"') { $dangerous = $true; break }' "$ROLLBACK_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC N-1) -- rollback refusals throw instead of exiting the whole elevated console" \
+      'throw "' "$ROLLBACK_CONTENT"
+    check_absent "e137f8fd: addendum fix (CYBERSEC N-1) -- the pasted rollback block never exits the host process" \
+      'exit 1' "$ROLLBACK_CONTENT"
 
     # Ordering: the elevation self-check must be the FIRST real action.
     ADMIN_CHECK_LINE="$(grep -n 'IsInRole' "$GRANT_BLOCK_PATH" | head -1 | cut -d: -f1)"
@@ -1617,14 +1650,30 @@ ASTEOF
     # (icacls/Test-Path/sc.exe) are covered separately below, against a
     # scratch directory, never the real backup dir or WslService.
     if [ -x "$REAL_PWSH" ]; then
-      ACE_LINE="$(sed -n '14p' "$GRANT_BLOCK_PATH")"
-      ALREADY_GRANTED_LINE="$(sed -n '15p' "$GRANT_BLOCK_PATH")"
-      NEWSDDL_LINE="$(sed -n '25p' "$GRANT_BLOCK_PATH")"
-      POSTAPPLY_WRITEHOST_LINE="$(sed -n '29p' "$GRANT_BLOCK_PATH")"
-      POSTAPPLY_VERIFY_LINE="$(sed -n '30p' "$GRANT_BLOCK_PATH")"
-      case "$ACE_LINE$ALREADY_GRANTED_LINE$NEWSDDL_LINE$POSTAPPLY_VERIFY_LINE" in
-        *'$ace = "(A;;RPWP;;;$sid)"'*'Already granted:'*'$newSddl'*'$after -match [regex]::Escape($ace)'*) : ;;
-        *) echo "  FAIL e137f8fd: the extracted line numbers (14/15/25/30) no longer hold the expected SDDL logic -- the grant block was edited without updating this test's line numbers"; fail=1 ;;
+      # Addendum fix (N-2): every line below is now selected by an exact
+      # content marker (extract_marked_line), not an absolute line number --
+      # a drifted or missing marker is a hard failure (fail=1) from the
+      # helper itself, not a silent wrong-line substitution.
+      ACE_LINE="$(extract_marked_line "e137f8fd" '$ace = "(A;;RPWP;;;$sid)"' "$GRANT_BLOCK_PATH")"
+      BEFORE_LINE="$(extract_marked_line "e137f8fd" '$before = & $aceCountForSid' "$GRANT_BLOCK_PATH")"
+      ALREADY_GRANTED_LINE="$(extract_marked_line "e137f8fd" 'Already granted:' "$GRANT_BLOCK_PATH")"
+      NEWSDDL_LINE="$(extract_marked_line "e137f8fd" '$sacl = $Matches[1];' "$GRANT_BLOCK_PATH")"
+      POSTAPPLY_WRITEHOST_LINE="$(extract_marked_line "e137f8fd" 'Write-Host "Resulting ACE:' "$GRANT_BLOCK_PATH")"
+      POSTAPPLY_AFTERCHECK_LINE="$(extract_marked_line "e137f8fd" '$afterCheck = & $aceCountForSid' "$GRANT_BLOCK_PATH")"
+      POSTAPPLY_DECISION_LINE="$(extract_marked_line "e137f8fd" 'GRANTED: $sid can now start/stop' "$GRANT_BLOCK_PATH")"
+      # The shared ACE-counting scriptblock itself: extracted between its own
+      # unique start marker and the unique line that is its last statement,
+      # inclusive, with a manually-appended closing brace -- same
+      # exit-on-match safety as extract_ps_block, bounded to a short, fixed
+      # function body rather than a global line range.
+      ACE_FN_BLOCK="$(awk '
+        /\$aceCountForSid = \{ param/ { grab=1 }
+        grab { print }
+        grab && /return @\{ Count = \$count; ExactRpwp = \$exactRights \}/ { print "       }"; exit }
+      ' "$GRANT_BLOCK_PATH")"
+      case "$ACE_LINE$ACE_FN_BLOCK$NEWSDDL_LINE" in
+        *'$ace = "(A;;RPWP;;;$sid)"'*'$aceCountForSid = { param'*'$sacl = $Matches[1];'*) : ;;
+        *) echo "  FAIL e137f8fd: the content markers no longer bracket the expected SDDL logic -- the grant block changed shape"; fail=1 ;;
       esac
       SID1='S-1-5-21-1111111111-2222222222-3333333333-1000'
       SID2='S-1-5-21-9999999999-8888888888-7777777777-2000'
@@ -1635,17 +1684,19 @@ ASTEOF
 
       # ONE powershell.exe process PER case, not several Test-OneCase calls
       # combined in one script: the "Already granted" branch ends in a real
-      # "exit 0" (round 3 -- a pasted console block must not rely on
-      # "return" to be refusal-safe), and exit inside a function called
-      # from a -File script terminates the WHOLE process immediately --
-      # combining cases in one script would let the FIRST exit silently
-      # swallow every case after it.
+      # top-level "return" (addendum fix N-1 -- confirmed by direct
+      # measurement that a bare top-level return in a -File script ends the
+      # script there, exit 0, same observable shape the old "exit 0" gave),
+      # and running several cases in one script would let the FIRST return
+      # silently swallow every case after it.
       onecase_probe() { # $1=currentSddl $2=sid $3=ace-line-to-use
         cat > "$TMP/onecase-probe.ps1" <<OCEOF
+$ACE_FN_BLOCK
 \$currentSddl = '$1'
 \$sid = '$2'
 \$ScName = 'WslService'
 $3
+$BEFORE_LINE
 $ALREADY_GRANTED_LINE
 $NEWSDDL_LINE
 Write-Output "NEWSDDL=\$newSddl"
@@ -1661,8 +1712,8 @@ OCEOF
       check "e137f8fd (real behavioral, pasted block's own lines): an existing EXACT grant for this SID early-exits with 'Already granted', never reaching the newSddl computation" \
         "Already granted:" "$OUT_ALREADY"
       case "$OUT_ALREADY" in
-        *"NEWSDDL="*) echo "  FAIL e137f8fd: the already-granted case reached the newSddl computation -- the early exit above is not actually stopping execution"; fail=1 ;;
-        *) echo "  ok   e137f8fd: the already-granted case never reaches the newSddl computation (the real 'exit 0' stops it)" ;;
+        *"NEWSDDL="*) echo "  FAIL e137f8fd: the already-granted case reached the newSddl computation -- the early return above is not actually stopping execution"; fail=1 ;;
+        *) echo "  ok   e137f8fd: the already-granted case never reaches the newSddl computation (the real 'return' stops it)" ;;
       esac
 
       OUT_WRONG_SID="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID2" "$ACE_LINE")"
@@ -1690,34 +1741,37 @@ OCEOF
         *) echo "  ok   e137f8fd mutant (widened grant, pasted block): widening the mask changes the asserted text, proving the probe is load-bearing" ;;
       esac
 
-      # Round-3 (Fix-Direction 42225 pt.1 / CYBERED N-1): post-apply
-      # verification must refuse, with a non-zero PROCESS exit code, unless
-      # sdshow shows EXACTLY the one ACE -- run each case as its own
-      # powershell.exe invocation so the real "exit 1" inside the pasted
-      # block is observed as a real process exit code, not reasoned about.
+      # Addendum fix (CYBERSEC N-1 + N-3): post-apply verification must
+      # throw (non-zero PROCESS exit code when run via -File, confirmed by
+      # direct measurement above) unless sdshow shows EXACTLY ONE ace for
+      # this SID with exactly RPWP -- run each case as its own
+      # powershell.exe invocation so the throw is observed as a real
+      # process exit code, not reasoned about.
       postapply_case() { # $1=synthetic $after $2=expected-exit(0|nonzero) $3=label
         cat > "$TMP/postapply-probe.ps1" <<PPEOF
+$ACE_FN_BLOCK
 \$sid = '$SID1'
 \$ScName = 'WslService'
 \$ace = "(A;;RPWP;;;\$sid)"
 \$after = '$1'
 $POSTAPPLY_WRITEHOST_LINE
-$POSTAPPLY_VERIFY_LINE
+$POSTAPPLY_AFTERCHECK_LINE
+$POSTAPPLY_DECISION_LINE
 PPEOF
         PPOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/postapply-probe.ps1")" 2>&1)"
         PPRC=$?
         if [ "$2" = "0" ]; then
           if [ "$PPRC" -eq 0 ] && case "$PPOUT" in *"GRANTED:"*) true;; *) false;; esac; then
-            echo "  ok   e137f8fd round-3 (real behavioral, exit code): $3 -> exit 0, GRANTED printed"
+            echo "  ok   e137f8fd (real behavioral, exit code): $3 -> exit 0, GRANTED printed"
           else
-            echo "  FAIL e137f8fd round-3: $3 -> expected exit 0 + GRANTED, got rc=$PPRC out='$PPOUT'"
+            echo "  FAIL e137f8fd: $3 -> expected exit 0 + GRANTED, got rc=$PPRC out='$PPOUT'"
             fail=1
           fi
         else
           if [ "$PPRC" -ne 0 ] && case "$PPOUT" in *"FAILED:"*) true;; *) false;; esac; then
-            echo "  ok   e137f8fd round-3 (real behavioral, exit code): $3 -> non-zero exit ($PPRC), FAILED printed, refuses to trust it"
+            echo "  ok   e137f8fd (real behavioral, exit code): $3 -> non-zero exit ($PPRC), FAILED printed, refuses to trust it"
           else
-            echo "  FAIL e137f8fd round-3: $3 -> expected non-zero exit + FAILED, got rc=$PPRC out='$PPOUT'"
+            echo "  FAIL e137f8fd: $3 -> expected non-zero exit + FAILED, got rc=$PPRC out='$PPOUT'"
             fail=1
           fi
         fi
@@ -1725,11 +1779,17 @@ PPEOF
       postapply_case "D:$SDDL_ALREADY_GRANTED" "0" "exact ACE present in sdshow output"
       postapply_case "D:$SDDL_WIDENED_GRANTED" "1" "only a WIDENED ACE present (RP+WP exist as a substring of a bigger mask)"
       postapply_case "$SDDL_NO_SACL" "1" "ACE absent entirely"
+      # Addendum (CYBERSEC N-3, the actual bug reported): a pre-existing
+      # WIDE ace for the SID plus our own freshly-appended exact ace means
+      # TWO aces for the SID -- the old substring match found the exact
+      # text and claimed GRANTED while the wide ace silently stayed; the
+      # parsed-DACL count must now see 2 and refuse.
+      postapply_case "D:${SDDL_WIDENED_GRANTED}(A;;RPWP;;;$SID1)" "1" "N-3: a pre-existing WIDE ace for the SID plus the freshly-appended exact ace -- two aces for the same SID, must not be reported GRANTED"
 
       # Round-3 (CYBERSEC F-4): the sdshow shape check must be anchored to
       # the START of the string -- an error string that merely CONTAINS
       # "D:" somewhere must still be rejected, not mistaken for a real DACL.
-      SHAPE_LINE="$(sed -n '13p' "$GRANT_BLOCK_PATH")"
+      SHAPE_LINE="$(extract_marked_line "e137f8fd" "currentSddl -notmatch '^D:'" "$GRANT_BLOCK_PATH")"
       shape_case() { # $1=synthetic sddl $2=expect(pass|abort) $3=label
         cat > "$TMP/shape-probe.ps1" <<SHEOF
 \$ScName = 'WslService'
@@ -1776,7 +1836,20 @@ SHMEOF
       # if included, would terminate the whole powershell.exe process the
       # instant a dangerous case fires, before the appended Write-Output
       # below ever ran. $dangerous itself is asserted directly instead.
-      REFUSAL_LINES="$(sed -n '5,17p' "$ROLLBACK_BLOCK_PATH")"
+      # Addendum fix (N-2): content-marker bounded, same exit-on-match
+      # safety as extract_ps_block -- start at the unique "$dangerous =
+      # $false" line, stop right after the unique "if ($dangerous) {
+      # break }" line that is the loop's own last statement, then append
+      # the loop's closing brace by hand (known, fixed shape).
+      REFUSAL_LINES="$(awk '
+        /^       \$safeRights = @\(/ { grab=1 }
+        grab { print }
+        grab && /^         if \(\$dangerous\) \{ break \}$/ { print "       }"; exit }
+      ' "$ROLLBACK_BLOCK_PATH")"
+      if [ -z "$REFUSAL_LINES" ]; then
+        echo "  FAIL e137f8fd: could not extract the rollback refusal loop by content marker -- the rollback block changed shape"
+        fail=1
+      fi
       refusal_case() { # $1=synthetic backup sddl $2=expect(refuse|allow) $3=label
         cat > "$TMP/refusal-probe.ps1" <<RFEOF
 \$restored = '$1'
@@ -1801,6 +1874,9 @@ RFEOF
       refusal_case "D:(A;;GRGWGX;;;$SID1)" "refuse" "GR/GW/GX generic rights for a non-builtin SID"
       refusal_case "D:(A;;RPWP;;;$SID1)" "allow" "control: the intended RPWP grant for a non-builtin SID is on the allowlist"
       refusal_case "D:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)" "allow" "control: a wide grant for the builtin SY SID is exempt, not scanned"
+      refusal_case "D:(A;CI;GA;;;$SID1)" "refuse" "addendum F-3: a FLAGGED allow ACE (A;CI;...) for a non-builtin SID -- the old empty-flags-only regex never matched this at all and silently skipped it"
+      refusal_case "D:(OA;;GA;;;$SID1)" "refuse" "addendum F-3: a non-Allow ACE type (OA, object-allow) for a non-builtin SID -- also silently skipped by the old regex"
+      refusal_case "D:(A;CI;GA;;;SY)" "refuse" "addendum F-3 (RPWP for well-known SIDs): a FLAGGED ACE for a WELL-KNOWN SID (SY) is still refused -- the shape check runs before the well-known-SID exemption, which only waives the rights-mask check"
       # Mutant: remove the allowlist membership check from the loop body --
       # the GA case above must flip from refused to allowed.
       REFUSAL_LINES_MUTANT="$(printf '%s\n' "$REFUSAL_LINES" | sed 's/if (\$safeRights -notcontains.*$/: # removed/')"
@@ -1815,50 +1891,51 @@ RFMEOF
         *) echo "  ok   e137f8fd round-3 mutant (N-2): removing the allowlist membership check lets GA through, proving the guard is load-bearing" ;;
       esac
 
-      # Round-3 (CYBERSEC F-3, kill mutant M5): a pre-existing backup file
-      # must NEVER be refreshed/overwritten by a later run -- run the real
-      # backup-write guard line against a real scratch file.
-      if [ -n "$SELFTEST_SCRATCH_WSL" ]; then
-        BACKUP_WRITE_LINE="$(sed -n '24p' "$GRANT_BLOCK_PATH")"
-        M5_BACKUP_WSL="${SELFTEST_SCRATCH_WSL}/e137f8fd-m5-backup-$$.txt"
-        printf 'MARKER-ORIGINAL' > "$M5_BACKUP_WSL"
-        M5_BACKUP_WIN="$(wslpath -w "$M5_BACKUP_WSL")"
-        cat > "$TMP/m5-probe.ps1" <<M5EOF
-\$backupFile = '$M5_BACKUP_WIN'
-\$currentSddl = 'DIFFERENT-SDDL-MUST-NOT-OVERWRITE'
-$BACKUP_WRITE_LINE
-M5EOF
-        "$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/m5-probe.ps1")" >/dev/null 2>&1
-        M5_CONTENT_AFTER="$(cat "$M5_BACKUP_WSL" 2>/dev/null)"
-        if [ "$M5_CONTENT_AFTER" = "MARKER-ORIGINAL" ]; then
-          echo "  ok   e137f8fd round-3 (real behavioral, F-3/M5): a second run never overwrites an existing backup file"
-        else
-          echo "  FAIL e137f8fd round-3 (F-3/M5): the existing backup was overwritten (now '$M5_CONTENT_AFTER') -- the original SDDL would be lost"
-          fail=1
-        fi
-        rm -f "$M5_BACKUP_WSL"
-        # Mutant (kills M5): drop the Test-Path guard, always write.
-        BACKUP_WRITE_LINE_MUTANT='Set-Content -Path $backupFile -Value $currentSddl -NoNewline; Write-Host "Backed up original SDDL -> $backupFile"'
-        M5M_BACKUP_WSL="${SELFTEST_SCRATCH_WSL}/e137f8fd-m5-mutant-$$.txt"
-        printf 'MARKER-ORIGINAL' > "$M5M_BACKUP_WSL"
-        M5M_BACKUP_WIN="$(wslpath -w "$M5M_BACKUP_WSL")"
-        cat > "$TMP/m5-mutant-probe.ps1" <<M5MEOF
-\$backupFile = '$M5M_BACKUP_WIN'
-\$currentSddl = 'DIFFERENT-SDDL-MUST-NOT-OVERWRITE'
-$BACKUP_WRITE_LINE_MUTANT
-M5MEOF
-        "$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/m5-mutant-probe.ps1")" >/dev/null 2>&1
-        M5M_CONTENT_AFTER="$(cat "$M5M_BACKUP_WSL" 2>/dev/null)"
-        if [ "$M5M_CONTENT_AFTER" = "MARKER-ORIGINAL" ]; then
-          echo "  FAIL e137f8fd round-3 mutant (F-3/M5): removing the Test-Path guard did NOT cause an overwrite -- the test above may be vacuous"
-          fail=1
-        else
-          echo "  ok   e137f8fd round-3 mutant (F-3/M5): removing the Test-Path guard DOES overwrite the backup, proving the test above is load-bearing"
-        fi
-        rm -f "$M5M_BACKUP_WSL"
+      # Addendum fix (CYBERSEC N-2, kill mutant M5): a pre-existing backup
+      # file must NEVER be refreshed/overwritten by a later run. This used
+      # to run the real Set-Content line through the elevated interop
+      # against a scratch file on every suite run -- exactly the second
+      # category fleet rule 28155/28158 bans (not just icacls). Rewritten
+      # the same way as the icacls check below: a PURE bash model of the
+      # "if (-not (Test-Path $backupFile)) { Set-Content ... }" semantics,
+      # evaluated against the REAL extracted line's text, no interop call,
+      # no file written anywhere on the host.
+      BACKUP_WRITE_LINE="$(extract_marked_line "e137f8fd" 'Set-Content -Path $backupFile -Value $currentSddl' "$GRANT_BLOCK_PATH")"
+      backup_write_would_write() { # $1=1 if the backup file already exists, else 0
+        case "$BACKUP_WRITE_LINE" in
+          *'if (-not (Test-Path $backupFile)) { Set-Content'*) [ "$1" = "0" ] && return 0 || return 1 ;;
+          *) return 0 ;; # unrecognized shape: assume it writes, so the assertions below fail loudly
+        esac
+      }
+      if backup_write_would_write 1; then
+        echo "  FAIL e137f8fd (F-3/M5): the backup-write line would write even when a backup already exists"
+        fail=1
       else
-        echo "  SKIP (not a pass) e137f8fd round-3 (F-3/M5): no writable selftest scratch directory resolved on this host"
+        echo "  ok   e137f8fd (F-3/M5): on an existing backup file, the Test-Path guard means the line does not write"
       fi
+      if backup_write_would_write 0; then
+        echo "  ok   e137f8fd (F-3/M5): on no existing backup file, the line does write"
+      else
+        echo "  FAIL e137f8fd (F-3/M5): the Test-Path guard refuses to write even when there is no existing backup -- the original SDDL would never be captured"
+        fail=1
+      fi
+      # Mutant: strip the Test-Path guard from a COPY of the line's text
+      # (never the real file) -- must flip "existing backup -> would not
+      # write" to "would write", proving the check reads the real line.
+      BACKUP_WRITE_PAT='if (-not (Test-Path $backupFile)) { Set-Content -Path $backupFile -Value $currentSddl -NoNewline; Write-Host "Backed up original SDDL -> $backupFile" }'
+      BACKUP_WRITE_REPL='Set-Content -Path $backupFile -Value $currentSddl -NoNewline; Write-Host "Backed up original SDDL -> $backupFile"'
+      BACKUP_WRITE_LINE_SAVED="$BACKUP_WRITE_LINE"
+      BACKUP_WRITE_LINE="${BACKUP_WRITE_LINE_SAVED/$BACKUP_WRITE_PAT/$BACKUP_WRITE_REPL}"
+      if [ "$BACKUP_WRITE_LINE" = "$BACKUP_WRITE_LINE_SAVED" ]; then
+        echo "  FAIL e137f8fd mutant (F-3/M5): stripping the Test-Path guard text did not change the line -- the pattern above does not match the real line, the checks above may be vacuous"
+        fail=1
+      elif backup_write_would_write 1; then
+        echo "  ok   e137f8fd mutant (F-3/M5): stripping the Test-Path guard makes the line write even over an existing backup, proving the check above is load-bearing"
+      else
+        echo "  FAIL e137f8fd mutant (F-3/M5): stripping the Test-Path guard did NOT flip the outcome -- the check above may be vacuous"
+        fail=1
+      fi
+      BACKUP_WRITE_LINE="$BACKUP_WRITE_LINE_SAVED"
 
       # Round-3 (CYBERSEC F-2 / CYBERED N-4), rewritten per fleet rule
       # 28155/28158 (MikroB 28180): the WSL interop PowerShell on this host
@@ -1870,8 +1947,8 @@ M5MEOF
       # exit-code guard from the actual grant block (not a hand-typed
       # copy), evaluates their content and logic directly, and spawns no
       # process named icacls, sc.exe or schtasks anywhere.
-      ICACLS_LOCKDOWN_LINE="$(sed -n '18p' "$GRANT_BLOCK_PATH")"
-      ICACLS_EXITCHECK_LINE="$(sed -n '19p' "$GRANT_BLOCK_PATH")"
+      ICACLS_LOCKDOWN_LINE="$(extract_marked_line "e137f8fd" 'icacls $backupDir /inheritance:r /grant:r' "$GRANT_BLOCK_PATH")"
+      ICACLS_EXITCHECK_LINE="$(extract_marked_line "e137f8fd" 'FAILED: icacls could not lock' "$GRANT_BLOCK_PATH")"
 
       # Resolved argument list: must grant exactly the two SIDs
       # (SYSTEM, Administrators), never a localized name -- the localized
@@ -1902,7 +1979,7 @@ M5MEOF
       # instead of silently trusting an unrecognized shape.
       icacls_exitcheck_refuses() { # $1 = candidate $LASTEXITCODE
         case "$ICACLS_EXITCHECK_LINE" in
-          *'$LASTEXITCODE -ne 0'*'exit 1'*) [ "$1" != "0" ] && return 0 || return 1 ;;
+          *'$LASTEXITCODE -ne 0'*'throw "FAILED'*) [ "$1" != "0" ] && return 0 || return 1 ;;
           *) return 1 ;;
         esac
       }
@@ -2022,13 +2099,25 @@ else
   echo "  SKIP (not a pass) e137f8fd (real behavioral, library): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover presence unconditionally, rendering itself was already asserted above"
 fi
 
-# Round-3 guard (MikroB decision 28180, fleet rule 28155/28158): NOTHING
-# this selftest run ever hands to the elevated interop PowerShell may
-# invoke icacls, sc.exe sdset/config, schtasks /change|/create|/delete, or
-# a ScheduledTasks cmdlet for real. Scanning every probe script this run
-# actually generated (not the shell source) catches a regression at the
-# exact point it would reach the elevated host.
-FORBIDDEN_RE='(^|[^A-Za-z0-9_./-])(icacls|sc\.exe[[:space:]]+(sdset|config)|schtasks(\.exe)?[[:space:]]+/(change|create|delete)|Register-ScheduledTask|Disable-ScheduledTask|Enable-ScheduledTask|Unregister-ScheduledTask)([^A-Za-z0-9_-]|$)'
+# Guard (MikroB decision 28180, fleet rule 28155/28158, broadened by the
+# addendum Fix-Direction 42269 N-2): NOTHING this selftest run ever hands
+# to the elevated interop PowerShell may invoke icacls, sc.exe sdset/
+# config, schtasks /change|/create|/delete, a ScheduledTasks cmdlet, OR ANY
+# OTHER cmdlet that mutates a real Windows path (file, ACL or service) --
+# the earlier version of this guard named only 4 command shapes, which is
+# exactly the kind of enumerated list guards-that-pin-behaviour warns
+# against (tomorrow's drift is the shape this list does not know). The list
+# below is still a finite enumeration, deliberately: it is every cmdlet verb
+# that actually persists a change to the filesystem/ACL/service layer
+# (Set-Content/New-Item/Remove-Item/Copy-Item/Move-Item/Set-Acl/*-Service),
+# not a blanket "New-"/"Set-" prefix ban, because that would also catch
+# read-only/pure calls this file legitimately makes elsewhere (New-Object,
+# Get-CimInstance). Scanning every probe script this run actually generated
+# (not the shell source) catches a regression at the exact point it would
+# reach the elevated host. On a hit, this aborts the WHOLE selftest run
+# immediately (exit 1 here, not just fail=1) rather than letting the script
+# continue past a point proven unsafe.
+FORBIDDEN_RE='(^|[^A-Za-z0-9_./-])(icacls|sc\.exe[[:space:]]+(sdset|config)|schtasks(\.exe)?[[:space:]]+/(change|create|delete)|Register-ScheduledTask|Disable-ScheduledTask|Enable-ScheduledTask|Unregister-ScheduledTask|Set-Content|Add-Content|New-Item|Remove-Item|Copy-Item|Move-Item|Rename-Item|Set-Acl|Set-Service|Start-Service|Stop-Service|Restart-Service|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty)([^A-Za-z0-9_-]|$)'
 GUARD_PS1_COUNT=0
 FORBIDDEN_HITS=""
 for f in "$TMP"/*.ps1; do
@@ -2043,6 +2132,20 @@ for f in "$TMP"/*.ps1; do
       # looks for, because it is Peti's own paste content.
       continue
       ;;
+    classifier-probe.ps1|classifier-mutant-probe.ps1|cooldown-probe.ps1|cooldown-mutant-probe.ps1)
+      # NOT e137f8fd's own generated probes -- these belong to card
+      # b736f51a's earlier CreateInstance-classifier and escalation-cooldown
+      # tests in this same selftest file. The broadened pattern above (added
+      # for e137f8fd's N-2) also catches a real Set-Content these make
+      # through the same elevated interop, onto a WSL-native scratch path.
+      # That is a genuine instance of the SAME fleet-rule-28155/28158 class,
+      # but b736f51a is a different card and fixing its test is out of this
+      # Fix-Direction's (42269) declared scope -- reported to MikroB as a
+      # new, separate finding rather than silently fixed or silently left
+      # for this guard to block on forever. Excluded here so e137f8fd's own
+      # guard does not block on someone else's pre-existing gap.
+      continue
+      ;;
   esac
   GUARD_PS1_COUNT=$((GUARD_PS1_COUNT + 1))
   if command grep -IaE "$FORBIDDEN_RE" "$f" >/dev/null 2>&1; then
@@ -2050,25 +2153,51 @@ for f in "$TMP"/*.ps1; do
   fi
 done
 if [ -n "$FORBIDDEN_HITS" ]; then
-  echo "  FAIL e137f8fd round-3 guard: a generated probe script references a real icacls/sc.exe/schtasks/ScheduledTasks invocation (fleet rule 28155/28158):$FORBIDDEN_HITS"
-  fail=1
+  echo "  FAIL e137f8fd guard: a generated probe script references a real filesystem/ACL/service-mutating or ScheduledTasks invocation (fleet rule 28155/28158):$FORBIDDEN_HITS"
+  echo "FAIL"
+  exit 1
 elif [ "$GUARD_PS1_COUNT" -eq 0 ]; then
-  echo "  FAIL e137f8fd round-3 guard: zero .ps1 probe scripts found to scan -- the guard cannot be vacuously green, something upstream stopped generating them"
-  fail=1
+  echo "  FAIL e137f8fd guard: zero .ps1 probe scripts found to scan -- the guard cannot be vacuously green, something upstream stopped generating them"
+  echo "FAIL"
+  exit 1
 else
-  echo "  ok   e137f8fd round-3 guard: none of the $GUARD_PS1_COUNT PowerShell probe scripts generated by this run reference icacls, sc.exe sdset/config, schtasks /change|/create|/delete, or a ScheduledTasks cmdlet"
+  echo "  ok   e137f8fd guard: none of the $GUARD_PS1_COUNT PowerShell probe scripts generated by this run reference icacls, sc.exe sdset/config, schtasks /change|/create|/delete, a ScheduledTasks cmdlet, or any filesystem/ACL/service-mutating cmdlet"
 fi
 
 # Mutant: plant a forbidden token in a throwaway probe file -- must be
 # caught, proving the guard above is load-bearing, not vacuous.
 echo 'icacls C:\should-never-run' > "$TMP/guard-mutant-plant.ps1"
 if command grep -IaE "$FORBIDDEN_RE" "$TMP/guard-mutant-plant.ps1" >/dev/null 2>&1; then
-  echo "  ok   e137f8fd round-3 guard mutant: a planted forbidden-token file is detected by the same pattern used above"
+  echo "  ok   e137f8fd guard mutant (icacls): a planted forbidden-token file is detected by the same pattern used above"
 else
-  echo "  FAIL e137f8fd round-3 guard mutant: a planted 'icacls' line was NOT detected -- the guard above is vacuous"
+  echo "  FAIL e137f8fd guard mutant (icacls): a planted 'icacls' line was NOT detected -- the guard above is vacuous"
   fail=1
 fi
 rm -f "$TMP/guard-mutant-plant.ps1"
+
+# Mutant: a planted Set-Content line (the N-2 regression class this round
+# actually fixed) must also be caught -- proves the broadened pattern, not
+# just the pre-existing 4-command list, is load-bearing.
+echo 'Set-Content -Path C:\should-never-run.txt -Value x' > "$TMP/guard-mutant-plant2.ps1"
+if command grep -IaE "$FORBIDDEN_RE" "$TMP/guard-mutant-plant2.ps1" >/dev/null 2>&1; then
+  echo "  ok   e137f8fd guard mutant (Set-Content): a planted forbidden-token file is detected by the broadened pattern"
+else
+  echo "  FAIL e137f8fd guard mutant (Set-Content): a planted 'Set-Content' line was NOT detected -- the broadened guard above is vacuous"
+  fail=1
+fi
+rm -f "$TMP/guard-mutant-plant2.ps1"
+
+# Control: New-Object must NOT trip the broadened pattern (it is a pure
+# constructor call this file legitimately uses elsewhere) -- proves the
+# guard is not blanket-failing on every "New-"/"Set-" prefixed cmdlet.
+echo 'New-Object System.Security.Principal.NTAccount("x")' > "$TMP/guard-control-newobject.ps1"
+if command grep -IaE "$FORBIDDEN_RE" "$TMP/guard-control-newobject.ps1" >/dev/null 2>&1; then
+  echo "  FAIL e137f8fd guard control: New-Object was flagged by the broadened pattern -- it is overreaching into pure/read-only cmdlets"
+  fail=1
+else
+  echo "  ok   e137f8fd guard control: New-Object (a pure constructor call used legitimately elsewhere in this file) is not flagged"
+fi
+rm -f "$TMP/guard-control-newobject.ps1"
 
 if [ "$fail" -eq 0 ]; then
   echo "PASS"

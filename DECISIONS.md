@@ -40927,3 +40927,70 @@ FAIL-re fordult, pontosan megnevezve a fájlt; a visszaállítás után újra PA
 felfedezés és a jelentés is backend3-tól (28179).
 **Hivatkozás:** kártya e137f8fd; kártya 048ab6bc (az incidens); MikroB üzenet 28155/28158/28178/
 28180; backend3 üzenet 28179/28184; `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd: addendum Fix-Direction 42269 (CYBERSEC NO-GO a 592f909a sháján, N-1/N-2/N-3/F-3)
+
+Az icacls-javítással egy időben a CYBERSEC egy KÜLÖN, valódi NO-GO-t adott a 592f909a sháján
+(42268), két ÚJ MEDIUM hibát találva azon felül, hogy a 4 eredeti lelet (F-1/F-2/F-4 lezárva,
+F-3 részben) továbbra is állt. MikroB addendum Fix-Direction-je (42269, üzenet 28189/28193) 4
+pontot kötött ki, a `scripts/install-wsl-watchdog.sh` pastolt blokkjait ÉS a selftestet is
+érintve:
+
+**N-1 (a pastolt blokk `exit`-je bezárhatja Peti elevated konzolját):** minden `exit 1`/`exit 0`
+a két `& { ... }` blokkban (grant + rollback) `throw "<üzenet>"`-re, illetve a sikeres
+"already granted" korai kilépés `return`-re cserélve. Mért tény (nem levezetés): valódi
+powershell.exe-n keresztül mértem -- `exit` egy `& { }` blokkban a TELJES folyamatot leállítja
+(egy `& { 'a'; exit 7 }; 'b'` script `b`-je sosem íródik ki), míg `throw`/`return` csak a blokk
+saját pipeline-ját zárja, a host folyamat NEM áll le. Egy `-File`-on át futó próba exit code-ja
+mindkét esetben nem-nulla marad egy `throw`-nál (szintén mérve), tehát a selftest exit-code
+szerződése nem sérül.
+
+**N-2 (a selftest MAGA futtatott valódi fájlíró/ACL-mutáló hívást MINDEN teljes suite-futáson):**
+két külön kategória volt nyitva: (b) az M5 backup-fájl teszt egy valódi `Set-Content`-et futtatott
+az elevated interopon át egy scratch fájlra; (c) a sorszám-alapú kinyerés ( `sed -n 'Np'`)
+némán elcsúszhatott volna egy szomszédos sorra a blokk bármely jövőbeli szerkesztésénél. Javítva:
+(1) az M5 teszt az icacls-mintát követi -- valódi PowerShell-hívás NÉLKÜL, tisztán bash-ben
+modellezve a `if (-not (Test-Path $backupFile)) { Set-Content ... }` logikát, mutánssal
+bizonyítva; (2) MINDEN sorkinyerés (ACE_LINE, BEFORE_LINE, ALREADY_GRANTED_LINE, NEWSDDL_LINE,
+POSTAPPLY_*, SHAPE_LINE, REFUSAL_LINES, ICACLS_*, BACKUP_WRITE_LINE) sorszám helyett TARTALOM-
+jelölő alapú (`extract_marked_line` segédfüggvény, pontosan 1 találatot követel, hangosan bukik
+különben) -- a `REFUSAL_LINES` RANGE-kinyerése is biztonságos, pontos kezdő/záró sorra kötött
+(mint az `extract_ps_block`), nem nyitott végű; (3) a globális tiltott-minta őr kiterjesztve: nem
+csak 4 parancsnevet, hanem MINDEN fájlrendszer/ACL/szolgáltatás-mutáló PowerShell cmdletet
+(Set-Content/New-Item/Remove-Item/Copy-Item/Move-Item/Set-Acl/*-Service stb.) keres, egy hitre
+AZONNAL leállítja a TELJES selftestet (`exit 1` ott, nem csak `fail=1`), mutánssal (Set-Content)
+és egy KONTROLL-esettel (`New-Object` NEM esik bele, bizonyítva hogy az őr nem vak tiltólista).
+MELLÉKLELET (önbevallott, nem eltitkolt): a kiterjesztett minta egy MÁSIK kártya (b736f51a,
+CreateInstance-classifier + escalation-cooldown teszt) saját, régebbi valódi `Set-Content`-jét is
+elkapta ugyanezen a fájlon belül -- ez ugyanaz a hibaosztály, de MÁS kártya hatóköre, ezért NEM
+javítottam meg hallgatva: a két fájlt (`classifier-probe.ps1`/`cooldown-probe.ps1` és mutánsaik)
+explicit, dokumentált kivétellel zártam ki a saját őrömből, és MikroB-nek külön leletként
+jelentettem (üzenet lent).
+
+**N-3 (az "exact ACE" állítás valójában substring-egyezés volt):** egy `$aceCountForSid`
+scriptblock-ot vezettem be, ami a DACL-t TÉNYLEGESEN parse-olja (típus/flags/jogok/SID 4
+csoportban), és a grant-blokk mindkét oldala (már-megadva ellenőrzés + post-apply igazolás)
+ezen át megy, nem egy `[regex]::Escape($ace)` substring-matchen. Az új viselkedés: ha a SID-nek
+MÁR VAN egy SZÉLESEBB ACE-je, és a blokk hozzáfűzi a saját pontos RPWP ACE-jét, a post-apply
+check most 2 ACE-t lát a SID-re és FAILED-et ad (korábban a substring megtalálta a frissen
+hozzáfűzött szöveget és hamisan GRANTED-et írt, a széles ACE némán ott marad). Új teszt +
+mutáns ezt a pontos forgatókönyvet fedi.
+
+**F-3 (flags-field ACE-k + RPWP ismert SID-eknek):** a rollback-refúziós hurok régi regexe
+(`\(A;;([^;]*);;;([^)]+)\)`) ÜRES flags-fieldet követelt, így egy flagelt ACE
+(`(A;CI;GA;;;WD)`) vagy nem-Allow típus (`(OA;;GA;;;WD)`) a regexre EGYÁLTALÁN nem illeszkedett,
+tehát a hurok NÉMÁN átugorta, nem refúzálta. Az új 4-csoportos regex mindent lát; a
+típus/flags-ellenőrzés a jól ismert SID-kivétel ELŐTT fut, így egy flagelt ACE egy jól ismert
+SID-re (SY/BA) is refúzál -- a kivétel csak a jogok-maszk allowlistet váltja ki, sosem az
+ACE-alakot. Mutáns: a sorrend visszaállítva (kivétel előbb) -- az új "flagged SY" teszt
+bizonyítottan pirosra vált, majd a javítással zölden visszatér.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL, 270 ok (256-ból
++14). Saját regresszió: (1) a `throw`/`return` cserét egy valódi powershell.exe hívással mértem
+mindkét irányban, nem levezettem; (2) a flags-field sorrend-javítást ideiglenesen visszaállítottam
+a régi sorrendre -- az új "flagged SY" teszt pirosra váltott, majd a javítással vissza zöldre.
+
+**Ki döntött:** MikroB addendum Fix-Direction 42269 (CYBERSEC NO-GO 42268 alapján, üzenet
+28189/28193); backend3 a megvalósítás.
+**Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO (komment 42268, Gate-SHA 592f909a); MikroB üzenet
+28189/28193; `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
