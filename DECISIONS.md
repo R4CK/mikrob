@@ -41064,3 +41064,98 @@ kvóta-reset utáni első kártya).
 **Hivatkozás:** kártya f6a62b70; kártya cbb66abf (try_append_union eredeti megírása); kártya
 375a81c1 (decisions_tail_append_ok előszűrő); kártya 595c8f7c (a kézi re-merge, amit ez a kártya
 feleslegesnek bizonyít a jövőre).
+
+## 2026-12-01 -- Kártya a8e6362e: freellm-first összefoglaló-draft RESCOPE -- csak flotta-technikai szövegre, tulajdonos-PII fail-closed kapuval
+
+Az eredeti verzió (REVIEW 41217, Gate-SHA 1c93bf6f35466a158b57c130950c82d80b4e0fee) a
+freellm-first próbálkozást a `--task morning-brief`/`daily-log`-ra drótozta be -- CYBERSEC NO-GO
+41231 élesben mérte, hogy a `freellm-call.sh` saját tartalom-kapuja CSAK strukturált azonosítókat
+(email, telefon, titok-formák) szűr, nevet/cím/egészség/jogi/családi szöveget nem: egy
+morning-brief-alakú prompt (fogorvos neve + utcacíme, válóperes ügyvéd, szülői est, banki
+ügyintéző említése) ÁTMENT a kapun és elért egy (stub) harmadik féli gateway-t.
+
+**MikroB döntése (komment 41232), amit ez a kör végrehajt:**
+1. A morning-brief és a daily-log VÉGLEGESEN kikerül ebből az útvonalból (tulajdonos személyes
+   adata a lényege). Az alap allowlist mostantól `board-reconcile log-summary` (kanban kártya/
+   REVIEW/verdikt szöveg, build/teszt log) -- a `LOCAL_LLM_FREELLM_FIRST_TASKS` env-override
+   megmarad, de az ALAPÉRTELMEZÉS nem tartalmazza többé a személyes-adatos feladatokat.
+2. ÚJ, KÜLÖN kapu (`store/owner-pii-gate.py`): a `freellm-call.sh` saját strukturált-PII kapuja
+   mellett, MINDEN freellm-first kísérlet előtt lefut, és kulcsszó/minta-alapon elutasít cím
+   (magyar utcatípus + házszám), egészségügyi, jogi, családi/naptár-kontextusú szöveget, és egy
+   LABELLED (explicit "chat_id"/"telegram id" kontextusú) azonosítót. Szándékosan NEM minden
+   nyers 9-12 jegyű szám -- a build/teszt logok tele vannak valódi 10 jegyű unix timestamppel,
+   egy kontextus-mentes szabály a log-summary feladatot tenné használhatatlanná. Bármilyen
+   hiba/hiányzó script esetén FAIL CLOSED (a próbálkozás kimarad, megy a meglévő lokális útra).
+3. ÚJ, REGISZTRÁLT platform-beállítás (`src/config-registry.ts`,
+   `FREELLM_FIRST_SUMMARIES_ENABLED`, boolean, alapérték `'0'`, modul `local-llm`), NEM egy
+   fájl-alapú kapcsoló -- a kódminőségi 14. elv szerint. A `loosens` függvény a 0->1 váltást
+   biztonsági-lazítássá jelöli, így a megosztott flotta-token önmagában nem kapcsolhatja be; csak
+   tulajdonosi session vagy teljes jogú device-kulcs. A `local-llm.sh` a dashboard
+   `GET /api/settings` API-ján olvassa ki, és MINDEN hiba (elérhetetlen API, hiányzó kulcs,
+   rossz válasz) fail-closed KI-t jelent.
+4. Minden sikeres freellm-first draft egy provenance-sort kap a kimenet elejére
+   (`[PROVENANCE: provider=freellm model=<modell> draft, verified by <caller>]`), hogy a
+   származás a szöveggel együtt utazzon, akkor is, ha a hívó a stderr-t elhagyja.
+
+**Mért bizonyíték (card/a8e6362e, Gate-SHA a REVIEW-ban):**
+- `store/local-llm-freellm-first.selftest.sh` (átírva az új hatókörre): 13/13 PASS, hermetikus
+  (stub Ollama, stub freellm-call.sh, stub settings-API; a VALÓDI `owner-pii-gate.py`-t hívja a
+  PII-DENY eseteknél, nem egy másolatot).
+- 5 mutáns a `local-llm.sh` új blokkján, mind ÖLVE (a megfelelő esetek pirosra váltak, majd
+  visszaállítva byte-azonosra): az owner-pii-gate verdikt elnyelése, a DB-beállítás kapu törlése,
+  az eligibility-ellenőrzés törlése, a provenance-sor törlése, a `set -e`-biztos `|| RC=$?` guard
+  törlése.
+- ÚJ vitest-fájl, a 20. munkavégzési szabály F-3 követelménye ("valódi gate-teszt a fleet-testbe
+  drótozva, cybersec2 szintetikus PII-mintáival mint DENY"): `src/__tests__/owner-pii-gate.test.ts`,
+  10/10 PASS, a VALÓDI szkriptet hívja `execFileSync`-kel, cybersec2 NO-GO 41231 kategória-alakjait
+  követő fiktív minták (A: név+cím+jogi, D: labelled chat id, E: egészség+cím, H: család+egészség)
+  DENY-ként, flotta-technikai szöveg (kanban/log) ALLOW-ként.
+- `src/__tests__/freellm-first-summaries-setting.test.ts` (3/3 PASS): a regisztráció alakja,
+  a boolean-validátor, és a `loosens` irány.
+- `tsc --noEmit` tiszta (a repo-ban meglévő, ettől független `parse5` hiba kivételével).
+
+**Ki döntött:** cybersec2 (NO-GO 41231), MikroB (döntés, komment 41232, rescope üzenet 27474),
+backend2 (végrehajtás).
+**Hivatkozás:** kártya a8e6362e; CYBERSEC NO-GO 41231; MikroB döntés 41232; kártya e41f45ee
+(a helyi-első draft-hurok leváltása, Peti 15014 -- ez a kártya az ELLENTÉTES irány, egy ÚJ
+freellm-first hívási pont hozzáadása, nem annak visszavonása).
+
+## 2026-12-03 -- Kártya a8e6362e: freellm-first fix round -- CYBERSEC NO-GO 41558 (F-1/F-2/F-3) zárása
+
+CYBERSEC NO-GO 41558 (cybersec2) a rescope-olt a8e6362e-n három rést mért: (F-1) a
+`LOCAL_LLM_FREELLM_FIRST_TASKS` env a morning-brief/daily-log kizárást felülírhatta; (F-2) az
+`owner-pii-gate.py` 10 realisztikus (angol / nem-labelezett / ragozott magyar) variánst nem
+fogott; (F-3) a `LOCAL_LLM_SETTINGS_API` bármilyen URL-re küldte a dashboard tokent.
+
+**MikroB döntése (komment 41559), amit ez a kör végrehajt:**
+1. F-1: a `store/local-llm.sh` egy ÚJ, kódba égetett `FREELLM_FIRST_HARD_DENY` listát ellenőriz
+   MINDEN env-override ELŐTT -- semmilyen `LOCAL_LLM_FREELLM_FIRST_TASKS` érték nem adhatja vissza
+   a morning-brief/daily-log feladatot a útvonalra.
+2. F-2: `store/owner-pii-gate.py` angol egészségügyi/jogi/családi szókincset, angol utcacím-mintát,
+   egy szélesített (label nélküli "telegram" szót és "from_id" JSON mezőt is elfogó) chat-id
+   mintát, új magyar ragozott egészségügyi töveket, és két heurisztikát kapott: hely+utazás-
+   kontextus (pl. "Siófokra utazik"), és két-vagy-több személynév naptár/megbeszélés-kontextusban.
+   A 10 cybersec2-mért variáns mind DENY lett, mutáns-teszttel igazolva (a `scan()` kiürítése
+   mind a 14 releváns esetet pirosra váltja).
+3. F-3: a `local-llm.sh` egy új `freellm_first_settings_api_is_loopback` ellenőrzést futtat a
+   beállítás-API hívás ELŐTT -- csak `127.0.0.1`/`localhost`/`::1` kaphatja meg a dashboard
+   tokent; minden más cél (elérhetetlen VAGY elérhető, de nem a pontos engedélyezett névvel, pl.
+   `127.0.0.2`) fail-closed, token nélkül.
+4. Re-merge `origin/develop` (189 commit, a DECISIONS.md farok-ütközés mechanikusan feloldva,
+   tartalom-vesztés nélkül).
+
+**Mért bizonyíték (card/a8e6362e, Gate-SHA a REVIEW-ban):**
+- `store/local-llm-freellm-first.selftest.sh`: 17/17 PASS, két új eset (env-override próbálkozás
+  mindkét kizárt feladatra; egy elérhető, de nem-engedélyezett loopback-cím a beállítás-API-hoz).
+- Mutáns-tesztek: a `FREELLM_FIRST_HARD_DENY` kiürítése pontosan a 2 F-1 esetet váltja pirosra; a
+  loopback-ellenőrzés eltávolítása pontosan a 127.0.0.2-es esetet váltja pirosra (a sima
+  elérhetetlen-cél eset emiatt ÖNMAGÁBAN gyenge bizonyíték lett volna -- a 127.0.0.2-es eset zárja
+  ezt a rést); a `scan()` kiürítése a 14 releváns DENY-esetet (4 eredeti + 10 új) pirosra váltja.
+- `src/__tests__/owner-pii-gate.test.ts`: 20/20 PASS (10 új teszt a cybersec2-mért variánsokra).
+- Teljes regresszió: `local-llm-host-guard.selftest.sh` 23/23, `local-llm-model-routing.selftest.sh`
+  5/5, `owner-pii-gate.py --self-test` 16/16, vitest (owner-pii-gate + freellm-first-summaries-
+  setting + config-registry) 54/54, `tsc --noEmit` tiszta.
+
+**Ki döntött:** cybersec2 (NO-GO 41558), MikroB (döntés, komment 41559), backend2 (végrehajtás).
+**Hivatkozás:** kártya a8e6362e; CYBERSEC NO-GO 41558; MikroB döntés 41559; CYBERSEC NO-GO 41231 és
+MikroB döntés 41232 (az előző kör, amit ez a kör zár le).
