@@ -1860,46 +1860,80 @@ M5MEOF
         echo "  SKIP (not a pass) e137f8fd round-3 (F-3/M5): no writable selftest scratch directory resolved on this host"
       fi
 
-      # Round-3 (CYBERSEC F-2 / CYBERED N-4): the backup-dir lockdown uses
-      # SIDs (so it does not fail with 1332 on a non-English host the way
-      # the old localized "BUILTIN\Administrators" name did) and its exit
-      # code is actually checked -- run for real against a scratch
-      # directory, never the live backup dir.
-      if [ -n "$SELFTEST_SCRATCH_WSL" ]; then
-        ICACLS_LOCKDOWN_LINE="$(sed -n '18p' "$GRANT_BLOCK_PATH")"
-        ICACLS_EXITCHECK_LINE="$(sed -n '19p' "$GRANT_BLOCK_PATH")"
-        ICACLS_TESTDIR_WSL="${SELFTEST_SCRATCH_WSL}/e137f8fd-icacls-test-$$"
-        mkdir -p "$ICACLS_TESTDIR_WSL"
-        ICACLS_TESTDIR_WIN="$(wslpath -w "$ICACLS_TESTDIR_WSL")"
-        cat > "$TMP/icacls-probe.ps1" <<ICEOF
-\$backupDir = '$ICACLS_TESTDIR_WIN'
-$ICACLS_LOCKDOWN_LINE
-$ICACLS_EXITCHECK_LINE
-Write-Output "ICACLS_OK=True"
-icacls \$backupDir
-ICEOF
-        IC_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/icacls-probe.ps1")" 2>&1)"
-        case "$IC_OUT" in
-          *"ICACLS_OK=True"*)
-            case "$IC_OUT" in
-              *'SYSTEM'*)
-                echo "  ok   e137f8fd round-3 (real behavioral, F-2): the SID-based icacls lockdown succeeds for real on this host (exit 0) and the resulting ACL shows SYSTEM"
-                ;;
-              *)
-                echo "  FAIL e137f8fd round-3 (F-2): icacls succeeded but SYSTEM is not visible in the resulting ACL: '$IC_OUT'"
-                fail=1
-                ;;
-            esac
-            ;;
-          *)
-            echo "  FAIL e137f8fd round-3 (F-2): the SID-based icacls lockdown did not report success on this host: '$IC_OUT'"
-            fail=1
-            ;;
+      # Round-3 (CYBERSEC F-2 / CYBERED N-4), rewritten per fleet rule
+      # 28155/28158 (MikroB 28180): the WSL interop PowerShell on this host
+      # is ELEVATED, so a real icacls.exe call through it is a state change
+      # on the host -- no exception, not even against a throwaway scratch
+      # directory (the earlier version of this test did exactly that; it is
+      # replaced here, it is not kept as an alternative path). This is now
+      # a PURE bash check: it extracts the REAL icacls line and its
+      # exit-code guard from the actual grant block (not a hand-typed
+      # copy), evaluates their content and logic directly, and spawns no
+      # process named icacls, sc.exe or schtasks anywhere.
+      ICACLS_LOCKDOWN_LINE="$(sed -n '18p' "$GRANT_BLOCK_PATH")"
+      ICACLS_EXITCHECK_LINE="$(sed -n '19p' "$GRANT_BLOCK_PATH")"
+
+      # Resolved argument list: must grant exactly the two SIDs
+      # (SYSTEM, Administrators), never a localized name -- the localized
+      # form is what measured 1332 on this host before fleet rule 28155.
+      case "$ICACLS_LOCKDOWN_LINE" in
+        *'"*S-1-5-18:(OI)(CI)F"'*'"*S-1-5-32-544:(OI)(CI)F"'*) : ;;
+        *)
+          echo "  FAIL e137f8fd round-3 (F-2): the icacls lockdown line no longer grants exactly the SYSTEM/Administrators SIDs: '$ICACLS_LOCKDOWN_LINE'"
+          fail=1
+          ;;
+      esac
+      case "$ICACLS_LOCKDOWN_LINE" in
+        *'BUILTIN\Administrators'*|*'"SYSTEM:'*)
+          echo "  FAIL e137f8fd round-3 (F-2): the icacls lockdown line uses a localized account name again -- this is exactly the form that fails with 1332 on a non-English host"
+          fail=1
+          ;;
+        *)
+          echo "  ok   e137f8fd round-3 (F-2): the icacls lockdown line's resolved argument list is SID-only (*S-1-5-18, *S-1-5-32-544), no localized name"
+          ;;
+      esac
+
+      # Exit-code contract, as a pure bash function -- no PowerShell, no
+      # icacls.exe, no interop call of any kind. Models the exact branch
+      # the extracted line declares ("if ($LASTEXITCODE -ne 0) { ...; exit
+      # 1 }"): given a candidate exit code, does the guard refuse (and so
+      # skip the backup write)? If the line's shape has drifted, this
+      # returns "does not refuse" so the assertions below fail loudly
+      # instead of silently trusting an unrecognized shape.
+      icacls_exitcheck_refuses() { # $1 = candidate $LASTEXITCODE
+        case "$ICACLS_EXITCHECK_LINE" in
+          *'$LASTEXITCODE -ne 0'*'exit 1'*) [ "$1" != "0" ] && return 0 || return 1 ;;
+          *) return 1 ;;
         esac
-        rm -rf "$ICACLS_TESTDIR_WSL"
+      }
+      if icacls_exitcheck_refuses 0; then
+        echo "  FAIL e137f8fd round-3 (F-2): the exit-code guard refuses even on success (exit 0) -- would always skip the backup"
+        fail=1
       else
-        echo "  SKIP (not a pass) e137f8fd round-3 (F-2): no writable selftest scratch directory resolved on this host"
+        echo "  ok   e137f8fd round-3 (F-2): on icacls success (exit 0) the guard does not refuse"
       fi
+      if icacls_exitcheck_refuses 1332; then
+        echo "  ok   e137f8fd round-3 (F-2): on icacls failure (exit 1332, the measured case) the guard refuses before the backup is written"
+      else
+        echo "  FAIL e137f8fd round-3 (F-2): the exit-code guard does NOT refuse on a non-zero exit code (1332) -- the backup would be written after a failed lockdown"
+        fail=1
+      fi
+
+      # Mutant: flip -ne to -eq in a COPY of the extracted line text (never
+      # the real file) -- the anchored shape the function matches on
+      # disappears, so it must stop refusing on a failing exit code,
+      # proving the check reads the real line's content, not an assumption.
+      ICACLS_EXITCHECK_LINE_SAVED="$ICACLS_EXITCHECK_LINE"
+      ICACLS_EXITCHECK_PAT='-ne 0'
+      ICACLS_EXITCHECK_REPL='-eq 0'
+      ICACLS_EXITCHECK_LINE="${ICACLS_EXITCHECK_LINE_SAVED/$ICACLS_EXITCHECK_PAT/$ICACLS_EXITCHECK_REPL}"
+      if icacls_exitcheck_refuses 1332; then
+        echo "  FAIL e137f8fd round-3 mutant (F-2): flipping -ne to -eq did NOT change the evaluated outcome for exit 1332 -- the check above is vacuous"
+        fail=1
+      else
+        echo "  ok   e137f8fd round-3 mutant (F-2): flipping -ne to -eq makes the guard stop refusing on exit 1332, proving the check reads the real line, not a fixed assumption"
+      fi
+      ICACLS_EXITCHECK_LINE="$ICACLS_EXITCHECK_LINE_SAVED"
     fi
 
     # Round-3 (Fix-Direction 42225 pt.1 / CYBERSEC F-1 / CYBERED N-1): the
@@ -1987,6 +2021,54 @@ EOF
 else
   echo "  SKIP (not a pass) e137f8fd (real behavioral, library): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover presence unconditionally, rendering itself was already asserted above"
 fi
+
+# Round-3 guard (MikroB decision 28180, fleet rule 28155/28158): NOTHING
+# this selftest run ever hands to the elevated interop PowerShell may
+# invoke icacls, sc.exe sdset/config, schtasks /change|/create|/delete, or
+# a ScheduledTasks cmdlet for real. Scanning every probe script this run
+# actually generated (not the shell source) catches a regression at the
+# exact point it would reach the elevated host.
+FORBIDDEN_RE='(^|[^A-Za-z0-9_./-])(icacls|sc\.exe[[:space:]]+(sdset|config)|schtasks(\.exe)?[[:space:]]+/(change|create|delete)|Register-ScheduledTask|Disable-ScheduledTask|Enable-ScheduledTask|Unregister-ScheduledTask)([^A-Za-z0-9_-]|$)'
+GUARD_PS1_COUNT=0
+FORBIDDEN_HITS=""
+for f in "$TMP"/*.ps1; do
+  [ -f "$f" ] || continue
+  case "$(basename "$f")" in
+    grant-block.ps1|rollback-block.ps1|grant-block-mutant.ps1)
+      # Raw pasted-block TEXT, extracted verbatim from the rendered
+      # instructions (extract_ps_block) and read only via sed/cat/grep in
+      # this script, or handed to ast-check.ps1 as a -Path DATA argument
+      # for [Parser]::ParseFile to read -- never executed as a script
+      # themselves. They legitimately contain the literal words this guard
+      # looks for, because it is Peti's own paste content.
+      continue
+      ;;
+  esac
+  GUARD_PS1_COUNT=$((GUARD_PS1_COUNT + 1))
+  if command grep -IaE "$FORBIDDEN_RE" "$f" >/dev/null 2>&1; then
+    FORBIDDEN_HITS="$FORBIDDEN_HITS $f"
+  fi
+done
+if [ -n "$FORBIDDEN_HITS" ]; then
+  echo "  FAIL e137f8fd round-3 guard: a generated probe script references a real icacls/sc.exe/schtasks/ScheduledTasks invocation (fleet rule 28155/28158):$FORBIDDEN_HITS"
+  fail=1
+elif [ "$GUARD_PS1_COUNT" -eq 0 ]; then
+  echo "  FAIL e137f8fd round-3 guard: zero .ps1 probe scripts found to scan -- the guard cannot be vacuously green, something upstream stopped generating them"
+  fail=1
+else
+  echo "  ok   e137f8fd round-3 guard: none of the $GUARD_PS1_COUNT PowerShell probe scripts generated by this run reference icacls, sc.exe sdset/config, schtasks /change|/create|/delete, or a ScheduledTasks cmdlet"
+fi
+
+# Mutant: plant a forbidden token in a throwaway probe file -- must be
+# caught, proving the guard above is load-bearing, not vacuous.
+echo 'icacls C:\should-never-run' > "$TMP/guard-mutant-plant.ps1"
+if command grep -IaE "$FORBIDDEN_RE" "$TMP/guard-mutant-plant.ps1" >/dev/null 2>&1; then
+  echo "  ok   e137f8fd round-3 guard mutant: a planted forbidden-token file is detected by the same pattern used above"
+else
+  echo "  FAIL e137f8fd round-3 guard mutant: a planted 'icacls' line was NOT detected -- the guard above is vacuous"
+  fail=1
+fi
+rm -f "$TMP/guard-mutant-plant.ps1"
 
 if [ "$fail" -eq 0 ]; then
   echo "PASS"

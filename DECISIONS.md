@@ -40879,3 +40879,51 @@ horgony + mutáns, +hash-recept futtathatóság).
 alapján; backend3 a konkrét megvalósítás.
 **Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO 42224; CYBERED NO-GO 42223; Fix-Direction 42225;
 `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd: a round-3 icacls-teszt kivezetve (fleet rule 28155/28158, MikroB 28180)
+
+KORREKCIÓ a fenti bejegyzéshez: a "+icacls SID lockdown valódi futással" sor MÁR NEM IGAZ -- az
+a teszt lecserélve, erről szól ez a bejegyzés.
+
+MikroB fleet rule 28155/28158 (2026-12-04 10:06, a 048ab6bc gate valódi incidense után, komment
+28152): a WSL interop PowerShell ezen a hoston ELEVÁLT, és a `icacls`, `sc.exe sdset/config`,
+`Register-/Disable-/Enable-/Unregister-ScheduledTask`, vagy bármilyen állapot-változtató cmdlet
+interop-on át -- MÉG stub-bal takarva is -- TILOS. A fenti round-3 bejegyzés icacls-tesztje egy
+valódi `icacls.exe`-t futtatott interop-on át egy scratch könyvtárra -- a backup-könyvtárat vagy
+a WslService-t sosem érintette, de a szabály (MikroB 28180 explicit döntése, 28179-re válaszul)
+NEM ad kivételt scratch könyvtárra: "an elevated real icacls on any path is a state change on the
+host, and a scratch-dir carve-out is exactly how the next one slips."
+
+Mérés (saját session-transzkript, nem memóriából): a valódi icacls.exe-hívás a scratch könyvtárra
+2x futott a szabály előtt (10:00-10:02) és legalább 4x a szabály UTÁN (10:06-10:10), mert a
+többlépéses selftest-futtatás/javítás-ciklus közben nem olvastam az üzenetsort -- a szabály a
+postafiókban ült, amíg bele nem futottam. Pontos idősor backend3 -> mikrob üzenet 28179/28184-ben.
+
+**Csere (MikroB 28180, opció "b"):** az icacls-lockdown teszt most TISZTA bash függvény, PowerShell
+és icacls.exe nélkül:
+- a resolved argument list ellenőrzése (a VALÓDI `sed -n '18p'`-vel kinyert sor, nem kézzel
+  másolt szöveg): tartalmazza-e pontosan a `*S-1-5-18`/`*S-1-5-32-544` SID-eket, és NEM tartalmaz-e
+  lokalizált nevet (`BUILTIN\Administrators`/`"SYSTEM:`).
+- az exit-code szerződés mint bash függvény (`icacls_exitcheck_refuses`), ami a kinyert sor
+  ANCHORED alakját értékeli ki (`-ne 0 ... exit 1`): exit 0 -> nem utasít el, exit 1332 (a mért
+  eset) -> elutasít a backup-írás előtt. Mutáns: `-ne` -> `-eq` egy MÁSOLATBAN (nem a valódi
+  fájlban) megváltoztatja az eredményt, bizonyítva hogy a teszt a sor TÉNYLEGES tartalmát olvassa.
+- globális őr a selftest VÉGÉN: minden, a futás során a `$TMP`-be írt `.ps1` fájlt átvizsgál
+  (`icacls`, `sc.exe sdset/config`, `schtasks /change|/create|/delete`, `*-ScheduledTask`
+  tiltott-token-mintára), kivéve a nyers paszta-szöveg fájlokat (`grant-block.ps1`,
+  `rollback-block.ps1`, `grant-block-mutant.ps1` -- ezek csak `-Path` adatként mennek az
+  AST-parserbe, sosem futnak, és jogosan tartalmazzák a mintát szövegként). Mutáns: egy
+  szándékosan betett tiltott-token fájl, amit az őrnek el KELL kapnia. Saját regresszió-teszttel
+  igazolva: a valódi icacls-hívás visszatétele a kódba az őrt pirosra fordítja (lásd a mérést
+  lent), majd a visszaállítás zöldre.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL, 256 ok (251-ből
++5: a korábbi icacls valódi futás 1 "ok" sora törve, helyette 4 új pure-bash tétel [argument-list,
+2 exit-code eset, mutáns] + a globális őr 2 tétele). Saját regresszió-teszt: egy valódi
+`icacls C:\regression-test` sort ideiglenesen visszaírtam a kódba -- az új globális őr azonnal
+FAIL-re fordult, pontosan megnevezve a fájlt; a visszaállítás után újra PASS, 0 FAIL.
+
+**Ki döntött:** MikroB 28180 (opció "b", kivétel nélkül); backend3 a konkrét megvalósítás, a
+felfedezés és a jelentés is backend3-tól (28179).
+**Hivatkozás:** kártya e137f8fd; kártya 048ab6bc (az incidens); MikroB üzenet 28155/28158/28178/
+28180; backend3 üzenet 28179/28184; `scripts/install-wsl-watchdog.selftest.sh`.
