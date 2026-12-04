@@ -40698,3 +40698,48 @@ rögzíti, ki futtatta a Keys-page POST-ot) -- ez nyitott kérdés, nem ez a ká
 **Hivatkozás:** kártya 5ab2e7ec; REVIEW komment 40822 (Gate-SHA 5c0ec45d957508bfe5fedb9f51e8cd16a1a37e97);
 CYBERSEC NO-GO komment 40841 (ez a korrekció); MikroB komment 40831/40842; kártya 81eb57b5
 (secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
+
+## 2026-12-04 -- Kártya d9fdc25c: fleet-test F1 -- sha+lockfile eredmény-cache, csak tiszta futásra
+
+**Miért:** parent dd1cd810 mért problémája: QA, CYBERSEC és CYBERED mindhárman lefuttatják a teljes
+suite-ot UGYANAZON a sha-n, 10+ perces futásonként, és ez önmagában hozzájárult a mért load-guard
+HOLD-okhoz (2026-12-02 11:12-14:05, 2026-12-03 20:47). A parent saját Gate-sora szerint "a rossz
+cache-hit = hamis zöld gate", tehát a tervet a kódolás előtt FINDING-kommentként posztoltam a
+kártyára (42160), rule 1b szerint.
+
+**Mit csináltam:** `store/fleet-test.sh`-ban (nem a ROOT_GUARD_BLOCK-ban, azután): cache-kulcs =
+$TARGET sha + $ROOT/package-lock.json sha256 (NEM $TARGET committed lockfile-ja -- lásd alább,
+miért ez a helyes dimenzió). Lookup a TARGET feloldása UTÁN, de a CPU-slot-várakozás ÉS a fa-flock
+ELŐTT fut: egy cache-hit se a shared CPU-poolt, se a tree-lockot nem veszi igénybe, tehát a terheltség
+alatt is azonnali. Store a lint-ratchet UTÁN, a végső `$status` ismeretében, csak "tiszta" futásra:
+NEM `is_incomplete_run()` (meglévő, tesztelt helper) ÉS nincs másik CPU_LOCK_PREFIX-N.lock foglalva
+(új `fleet_test_cache_probe_contention`, best-effort kontencia-proxy, NEM garancia -- a kódban és a
+REVIEW-ban is explicit limitációként jelölve, rule 4g). `FLEET_TEST_NO_CACHE=1` mindkét oldalt
+kikapcsolja (`fleet_test_cache_should_check`).
+
+**Miért $ROOT lockfile-ja, nem $TARGET committed lockfile-ja:** a fájl saját, meglévő
+`root_node_modules_is_stale()` kommentje (d1641163/508153a9/6070f801) már leírja, hogy
+`sync_live_install()` land-enként fast-forwardolja $ROOT forrását, de SOHA nem futtat `npm ci`-t
+ott -- tehát $ROOT/node_modules (amit minden TEST_TREE megosztva symlinkel) elkophat $ROOT saját
+lockfile-jától függetlenül a $TARGET sha-tól. Ugyanaz a $TARGET sha ma és egy független dependency-
+bump land után MÁS tényleges node_modules-szal futhat -- a cache-kulcsnak ezt a driftet kell
+tükröznie, nem a $TARGET commitjába fagyott, de a futáshoz esetleg nem releváns lockfile-tartalmat.
+
+**Tesztelés:** új `store/fleet-test-result-cache.selftest.sh`, 27/27 zöld, a meglévő
+`fleet-test-incomplete-run.selftest.sh` sed-extrakciós konvencióját követve. A store()-ra
+mutáció-teszt (a clean-guard eltávolítása tényleg tárol egy nem-tiszta futást -- bizonyítva, hogy
+az A4 eset load-bearing). A kontencia-probe-ra VALÓDI, másik process által tartott flock-kal (nem
+ugyanazon process más fd-jével -- az a flock-szemantika miatt hamis-pozitív lenne, lásd a
+`CPU_SLOT_INDEX` saját kommentjét). A `--cache-key`/`--cache-dir`/`--cache-lookup` diagnosztikai
+flagek (ugyanaz a "a kérdés ingyen van" minta mint a meglévő `--lock-path`/`--cpu-slot-path`)
+lehetővé teszik a VALÓDI CLI végponttól-végpontig tesztelését anélkül, hogy egy selftest valaha
+reálisan lezárt zárat vagy vitestet indítana a megosztott gépen -- egy valódi (flag nélküli)
+cache-hit invokálás is biztonságos, mert pontosan AZÉRT lép ki a lock/slot/checkout előtt, amiért
+ez a terv eleve odahelyezte a lookupot. A meglévő fleet-test-*.selftest.sh fájlok mind zöldek
+maradtak (nincs regresszió).
+
+**Mit NEM fed le ez a kártya:** F2 (affected-only szelekció, kártya 217ee793) -- ez a cache csak
+teljes-suite futásra (ARGS üres) vonatkozik, scope szerint.
+
+**Hivatkozás:** parent dd1cd810; kártya d9fdc25c; FINDING-terv komment 42160; dedup-ellenőrzés
+e99c3dc1 ellen (lock-sorrendezés, nem eredmény-cache -- nem ugyanaz a probléma).
