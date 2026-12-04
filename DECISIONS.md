@@ -40698,3 +40698,36 @@ rögzíti, ki futtatta a Keys-page POST-ot) -- ez nyitott kérdés, nem ez a ká
 **Hivatkozás:** kártya 5ab2e7ec; REVIEW komment 40822 (Gate-SHA 5c0ec45d957508bfe5fedb9f51e8cd16a1a37e97);
 CYBERSEC NO-GO komment 40841 (ez a korrekció); MikroB komment 40831/40842; kártya 81eb57b5
 (secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
+
+## 2026-12-04 -- Kártya 048ab6bc: a WSL interop PowerShell emelt jogon fut -- ok mérve, nem emelt indítási út javaslata (Peti jóváhagyására vár)
+**Mit mértem (csak olvasás, semmit nem módosítottam, a WSL-t nem indítottam újra):** a jelenlegi VM
+2026-12-04 06:12:27-kor indult (Windows boot 06:12:13). Az interop folyamatok szülője egy
+`wslhost.exe` (pid 15484, 06:12:32), amelynek tokenje High integrity, Administrators csoport
+engedélyezve, és a logon-session azonosítója (0x266bc) pontosan egyezik a boot-kor, 06:12:23-kor
+létrejött batch-logonéval (Security 4624, type 4, ElevatedToken=Yes, NEON). Ezt a logont a
+`\MikroB-WSL-Preboot` ütemezett task hozta létre (BootTrigger, NEON, LogonType=Password,
+RunLevel=HighestAvailable, parancs `wsl.exe --exec /bin/true`, LastRunTime 06:12:23; a task fájlja
+2026-07-07 07:53:19 óta létezik). A hipotézis (a b736f51a watchdog) megcáfolva: a watchdog task
+Limited/InteractiveToken, és csak 06:12:45-kor jött létre újra, a VM után. Az alapértelmezett
+`/run/WSL/1_interop` (symlink a `2_interop`-ra) emelt (High); a később, normál `wsl.exe`
+kliensekkel (Startup keepalive, 06:13:02) létrejött `2579_interop` és `2589_interop` Medium. Minden
+socket `srwxrwxrwx`, tehát a VM bármely folyamata az emeltet is használhatja, UAC-prompt nélkül,
+és a flotta a `wsl-interop-resolve.sh` bejárási sorrendje miatt jellemzően az elsőt (`1_interop`)
+kapja. Az állapot nem új: minden retained boot (2026-11-20 óta, a Security napló ennyit tart)
+mutat 4624 type-4 emelt NEON logont a boot pillanatában.
+**Javaslat (Peti dönt, nem hajtottam végre):** a `MikroB-WSL-Preboot` ne emelt batch-logonból
+indítsa a VM-et. Preferált: a task helyett (vagy mellett) egy `Limited` futtatási szintű,
+`InteractiveToken` (bejelentkezett felhasználó) logon-trigger-es task, mint a már mért
+Medium-integrity watchdog; ISMERETLEN, hogy a `LogonType=Password` + `Limited` kombináció
+ténylegesen szűrt tokent ad-e (egy külső gyártói közlés szerint a batch-logonos taskok a
+legmagasabb elérhető jogot kaphatják), ezért a változtatás UTÁN a `store/wsl-interop-elevation-check.sh`
+az egyetlen bizonyíték. Kompromisszum: a VM a bejelentkezéskor indul, nem a boot-kor; ezen a gépen a
+bejelentkezés a boot után ~1 s-cal megtörténik (4624 type 2, 06:12:24), de miért, azt nem tudom.
+**Rollback:** az eredeti task visszaállítása `Password` logon + `HighestAvailable` szinttel
+(az eredeti XML kulcsai: BootTrigger, UserId NEON SID, ExecutionTimeLimit PT0S,
+MultipleInstancesPolicy IgnoreNew, StartWhenAvailable true).
+**Ellenőrző:** `store/wsl-interop-elevation-check.sh` (csak olvasó, `whoami.exe /groups` a
+mandatory-label SID-re, kimeneti kódok 0 NOT-ELEVATED, 1 ELEVATED, 2 UNKNOWN, 3 NOT-APPLICABLE);
+selftest `store/wsl-interop-elevation-check.selftest.sh` (16 eset, 11 mutáns). Heartbeatbe kötése
+külön, MikroB által jóváhagyandó lépés.
+**Hivatkozás:** kártya 048ab6bc; CYBERED NO-GO komment 42166 (R-3, e137f8fd); MikroB üzenet 28093.
