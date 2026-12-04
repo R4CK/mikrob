@@ -708,13 +708,50 @@ export function anchoredGateVerdict(content: string): AnchoredVerdict | null {
 // lastIndex is its own bug class, so this gets its own non-global instance instead.
 const GATE_SHA_PRESENT_RX = /^\s*Gate-SHA\s*:/im
 
-/** Card 2e10de7c (b): does this comment carry a round-opening REVIEW, a Gate-SHA line, or a gate
- *  verdict -- the content subset the agent-key requirement protects when AGENT_TOKENS is on?
- *  Reuses REVIEW_RX and anchoredGateVerdict, the SAME classifiers gate-closure-check.py and this
- *  guard already read these comments with, so the auth gate's notion of "is this a gate-verdict
- *  comment" cannot drift from what the rest of the pipeline treats as one. */
+// CYBERED NO-GO 42713 B-2: the consumer this classifier must not drift from includes
+// kanban-verdicts.ts's FIX_DIRECTION_LINE_RX (authorStatedFixDirection) -- a shared-token comment
+// carrying a `Fix-Direction:` line records that author as the fix's proposer, which later excludes
+// them from re-gating their own fix. Presence-only, same reasoning as GATE_SHA_PRESENT_RX.
+const FIX_DIRECTION_PRESENT_RX = /^[ \t]*Fix-Direction[ \t]*:/im
+
+// CYBERED NO-GO 42713 B-1 (HIGH): the classifiers below are plain ASCII-oriented regexes, but the
+// consumers that actually decide a land (store/landing-gate-verdict-parse.py, gate-closure-check.py)
+// use Python's Unicode-aware `\s` and Unicode case-insensitive matching. Measured live: a Gate-SHA
+// line spelling SHA with U+017F (LATIN SMALL LETTER LONG S) instead of S, or a verdict line with a
+// Unicode space (e.g. U+2003 EM SPACE) between the role and the outcome where this file's
+// `ANCHORED_VERDICT_RX` only allows `[ \t]`, reads as a real verdict to the Python side while this
+// classifier said no -- a shared-token forger could post a fake PASS/GO (or neutralise a real
+// NO-GO) that this gate waves through. Canonicalising ONCE before classifying closes the gap at the
+// root instead of chasing each confusable: NFKC folds compatibility-equivalent characters to their
+// plain ASCII form (U+017F -> "s", the Kelvin sign U+212A -> "K", fullwidth forms, etc. -- the same
+// normalization a diff-based or display-based defense would also need), and collapsing every
+// Unicode space/tab (category Zs, plus literal tab) to a single ASCII space makes the `[ \t]*` gaps
+// in ANCHORED_VERDICT_RX match a confusable the same way they already match a plain one. Format and
+// control characters (categories Cf/Cc -- NEL U+0085, the C0 separators, zero-width characters) are
+// stripped outright, since none of them carry meaning in a verdict comment; `\n`/`\r` are kept so
+// line-anchored (`^`/`$`/multiline) matching is unaffected.
+function canonicalizeForVerdictClassification(content: string): string {
+  return content
+    .normalize('NFKC')
+    .replace(/[\p{Cc}\p{Cf}]/gu, (ch) => (ch === '\n' || ch === '\r' ? ch : ''))
+    .replace(/[\t\p{Zs}]/gu, ' ')
+}
+
+/** Card 2e10de7c (b) + CYBERED NO-GO 42713 (B-1/B-2): does this comment carry a round-opening
+ *  REVIEW, a Gate-SHA line, a Fix-Direction line, or a gate verdict -- the content subset the
+ *  agent-key requirement protects when AGENT_TOKENS is on? Reuses REVIEW_RX and anchoredGateVerdict,
+ *  the SAME classifiers gate-closure-check.py and this guard already read these comments with, but
+ *  tests them against the CANONICALISED content (see canonicalizeForVerdictClassification above) so
+ *  this classifier is a superset of what any Unicode-aware consumer (the Python land/closure
+ *  parsers) would also read as one -- it must never refuse less than they accept. */
 export function isGateVerdictCommentContent(content: string): boolean {
-  return REVIEW_RX.test(content) || GATE_SHA_PRESENT_RX.test(content) || anchoredGateVerdict(content) !== null
+  const canonical = canonicalizeForVerdictClassification(content)
+  return (
+    REVIEW_RX.test(canonical) ||
+    GATE_SHA_PRESENT_RX.test(canonical) ||
+    FIX_DIRECTION_PRESENT_RX.test(canonical) ||
+    anchoredGateVerdict(canonical) !== null
+  )
 }
 
 // F2 (RedHat, latent on the live board: 0 of 2062 gate-rounds hit this order today, but the gap is
