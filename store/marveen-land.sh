@@ -1641,6 +1641,25 @@ gate_sha_tip_check() {
 
   local _gsha_verdict; _gsha_verdict="$(card_review_gate_sha "$card")"
   local _gsha_kind="${_gsha_verdict%%|*}" _gsha_detail="${_gsha_verdict#*|}"
+  # Card e4f493c2 round 3 (CYBERSEC NO-GO 40763 F-3 / CYBERSEC NO-GO 40774 F-1): NONE (no REVIEW/
+  # Gate-SHA line at all -- nothing claimed) still skips this check unchanged, but UNREADABLE (the
+  # latest REVIEW's own Gate-SHA line IS present and botched -- a claim was made, it just cannot be
+  # read) must not get the same silent skip. Before this, both kinds printed NONE from the parser
+  # and this single `[ = OK ] || return 0` line let either one through with no comparison at all --
+  # the exact fail-open MikroB's binding Fix-Direction (comment 40745) asked to close. Same
+  # --allow-ungated escape every other refusal in this function already uses.
+  if [ "$_gsha_kind" = "UNREADABLE" ]; then
+    if [ "$allow_ungated" = "1" ]; then
+      say "$agent: Gate-SHA mismatch (card e4f493c2): card $card's latest REVIEW Gate-SHA line could not be read ($_gsha_detail) -- TOLERATED by --allow-ungated"
+      GATE_SHA_TIP_TOLERATED_REASON="latest REVIEW's Gate-SHA line unreadable (card e4f493c2): $_gsha_detail"
+      return 0
+    fi
+    echo "$agent: REFUSED -- card $card's latest REVIEW has a Gate-SHA line, but it could not" >&2
+    echo "$agent: be read ($_gsha_detail). Fails CLOSED (card e4f493c2): an unreadable claim" >&2
+    echo "$agent: cannot be told apart from a stale one. Post a REVIEW naming an unambiguous" >&2
+    echo "$agent: sha, or override with --allow-ungated if this is deliberate." >&2
+    return 4
+  fi
   [ "$_gsha_kind" = "OK" ] || return 0
 
   # rule 4b's multi-commit Gate-SHA line names several commits the card's own work rides on
