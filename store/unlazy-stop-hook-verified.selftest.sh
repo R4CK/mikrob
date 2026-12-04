@@ -296,14 +296,20 @@ fi
 n=$((n + 1))
 # The private temp copy dir must not leak on the success path (this is why the final node call is
 # not `exec`'d -- see the script's own comment). Run the happy path once more and confirm no
-# cc-* / tmp.* directory from this invocation is left behind under the system temp root.
-BEFORE_TMP_COUNT=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -user "$(id -un)" -newer "$WORK" 2>/dev/null | wc -l)
-printf '{"cwd": "%s"}' "$GATES_FIXTURE" | UNLAZY_SKILL_DIR="$GOOD_SKILL" bash "$WRAPPER" --unlazy >/dev/null 2>&1
-AFTER_TMP_COUNT=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -user "$(id -un)" -newer "$WORK" 2>/dev/null | wc -l)
+# cc-* / tmp.* directory from this invocation is left behind -- scoped to a PRIVATE TMPDIR for this
+# one subprocess call (same technique as RO_TMPDIR below), not the shared system temp root: counting
+# entries under the real ${TMPDIR:-/tmp} is load-sensitive, because any other concurrent process
+# owned by the same OS user that drops a top-level temp entry during the measurement window inflates
+# the AFTER count and produces a false "leak" (card 4aca2f73, flake 3).
+LEAK_PROBE_TMPDIR="$WORK/leak-probe-tmpdir"
+mkdir -p "$LEAK_PROBE_TMPDIR"
+BEFORE_TMP_COUNT=$(find "$LEAK_PROBE_TMPDIR" -maxdepth 1 -mindepth 1 2>/dev/null | wc -l)
+printf '{"cwd": "%s"}' "$GATES_FIXTURE" | UNLAZY_SKILL_DIR="$GOOD_SKILL" TMPDIR="$LEAK_PROBE_TMPDIR" bash "$WRAPPER" --unlazy >/dev/null 2>&1
+AFTER_TMP_COUNT=$(find "$LEAK_PROBE_TMPDIR" -maxdepth 1 -mindepth 1 2>/dev/null | wc -l)
 if [ "$AFTER_TMP_COUNT" -le "$BEFORE_TMP_COUNT" ]; then
   echo "  ok   the private temp copy dir does not leak on the success path"
 else
-  echo "  FAIL temp entries under \${TMPDIR:-/tmp} grew from $BEFORE_TMP_COUNT to $AFTER_TMP_COUNT after one successful call -- a leak"; fail=1
+  echo "  FAIL temp entries under the private leak-probe TMPDIR grew from $BEFORE_TMP_COUNT to $AFTER_TMP_COUNT after one successful call -- a leak"; fail=1
 fi
 
 n=$((n + 1))

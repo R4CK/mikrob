@@ -41480,3 +41480,785 @@ terv + a megvalósítás + a mérés).
 
 **Hivatkozás:** kártya cbeccdfc; parent Fázis 2658f4f8; grillezett terv komment 41735; Gate-SHA
 f2a39fb29d23863068a6656d679c1f759905d5be.
+
+## 2026-12-04 -- Kártya 048ab6bc: a WSL interop PowerShell emelt jogon fut -- ok mérve, nem emelt indítási út javaslata (Peti jóváhagyására vár)
+**Mit mértem (csak olvasás, semmit nem módosítottam, a WSL-t nem indítottam újra):** a jelenlegi VM
+2026-12-04 06:12:27-kor indult (Windows boot 06:12:13). Az interop folyamatok szülője egy
+`wslhost.exe` (pid 15484, 06:12:32), amelynek tokenje High integrity, Administrators csoport
+engedélyezve, és a logon-session azonosítója (0x266bc) pontosan egyezik a boot-kor, 06:12:23-kor
+létrejött batch-logonéval (Security 4624, type 4, ElevatedToken=Yes, NEON). Ezt a logont a
+`\MikroB-WSL-Preboot` ütemezett task hozta létre (BootTrigger, NEON, LogonType=Password,
+RunLevel=HighestAvailable, parancs `wsl.exe --exec /bin/true`, LastRunTime 06:12:23; a task fájlja
+2026-07-07 07:53:19 óta létezik). A hipotézis (a b736f51a watchdog) megcáfolva: a watchdog task
+Limited/InteractiveToken, és csak 06:12:45-kor jött létre újra, a VM után. Az alapértelmezett
+`/run/WSL/1_interop` (symlink a `2_interop`-ra) emelt (High); a később, normál `wsl.exe`
+kliensekkel (Startup keepalive, 06:13:02) létrejött `2579_interop` és `2589_interop` Medium. Minden
+socket `srwxrwxrwx`, tehát a VM bármely folyamata az emeltet is használhatja, UAC-prompt nélkül,
+és a flotta a `wsl-interop-resolve.sh` bejárási sorrendje miatt jellemzően az elsőt (`1_interop`)
+kapja. Az állapot nem új: minden retained boot (2026-11-20 óta, a Security napló ennyit tart)
+mutat 4624 type-4 emelt NEON logont a boot pillanatában.
+**Javaslat (Peti dönt, nem hajtottam végre):** a `MikroB-WSL-Preboot` ne emelt batch-logonból
+indítsa a VM-et. Preferált: a task helyett (vagy mellett) egy `Limited` futtatási szintű,
+`InteractiveToken` (bejelentkezett felhasználó) logon-trigger-es task, mint a már mért
+Medium-integrity watchdog; ISMERETLEN, hogy a `LogonType=Password` + `Limited` kombináció
+ténylegesen szűrt tokent ad-e (egy külső gyártói közlés szerint a batch-logonos taskok a
+legmagasabb elérhető jogot kaphatják), ezért a változtatás UTÁN a `store/wsl-interop-elevation-check.sh`
+az egyetlen bizonyíték. Kompromisszum: a VM a bejelentkezéskor indul, nem a boot-kor; ezen a gépen a
+bejelentkezés a boot után ~1 s-cal megtörténik (4624 type 2, 06:12:24), de miért, azt nem tudom.
+**Rollback:** az eredeti task visszaállítása `Password` logon + `HighestAvailable` szinttel
+(az eredeti XML kulcsai: BootTrigger, UserId NEON SID, ExecutionTimeLimit PT0S,
+MultipleInstancesPolicy IgnoreNew, StartWhenAvailable true).
+**Ellenőrző:** `store/wsl-interop-elevation-check.sh` (csak olvasó, `whoami.exe /groups` a
+mandatory-label SID-re, kimeneti kódok 0 NOT-ELEVATED, 1 ELEVATED, 2 UNKNOWN, 3 NOT-APPLICABLE);
+selftest `store/wsl-interop-elevation-check.selftest.sh` (16 eset, 11 mutáns). Heartbeatbe kötése
+külön, MikroB által jóváhagyandó lépés.
+**Hivatkozás:** kártya 048ab6bc; CYBERED NO-GO komment 42166 (R-3, e137f8fd); MikroB üzenet 28093.
+
+## 2026-12-04 -- Kártya 048ab6bc, 2. kör (CYBERSEC GO 42209, QA2 PASS 42191, MikroB kötelező feltételei 42212): fail-closed ellenőrző + teljes futtatási lista Peti számára
+**Mi változott az 1. körhöz képest (mért, csak olvasás a hoston):** (HC-1) az ellenőrző
+(`store/wsl-interop-elevation-check.sh`) mostantól fail-closed: egy halott, lejárt időkorlátú vagy
+nem nulla kilépési kódú socket egyszeri újrapróbálás után `dead`, és ha semmi nem emelt, de van
+`dead` socket, a verdikt `UNKNOWN` (kilépési kód 2), SOHA nem `NOT-ELEVATED`; `NOT-ELEVATED` (0)
+csak akkor jár, ha MINDEN socket válaszolt és egyik sem emelt. A címke RID-je csak 1-6 számjegy
+lehet, különben a válasz hibás (egy 20 számjegyű RID korábban LOW-nak számított). Selftest: 20
+viselkedés-eset, 13 mutáns, mind elhal. Ára: egy lezárt session tartósan ottmaradt, halott socketje
+`UNKNOWN`-t ad, amíg el nem tűnik; ez szándékos (egy akadozó emelt socket ugyanígy néz ki).
+**Pontosítás az 1. kör bejegyzéséhez (CYBERSEC F-6, saját méréssel megerősítve):** a flotta azért
+kapja az emelt `1_interop`-ot, mert a folyamatai NEM kapnak `WSL_INTEROP` változót (140
+olvasható folyamatból 2-nek van), így az alapértelmezett socketet használják; nem a
+`wsl-interop-resolve.sh` bejárási sorrendje miatt.
+**Futtatási lista Peti számára (Windows asztal, a flotta NEM hajtja végre, csak Start menüből indított,
+NEM rendszergazdai PowerShellben kezdd; a WSL-ből indított PowerShell most emelt jogú, azt ne használd):**
+Ismert függőségek, ezeket tudnod kell, mielőtt jóváhagyod:
+ - A VM-indítás a boot-időről a BEJELENTKEZÉSRE tolódik: a `MikroB-WSL-Preboot` (bejelentkezés
+   nélküli, boot-kori indítás) kiesik. Ezen a gépen a bejelentkezés a boot után ~1 s-cal
+   megtörténik, mert a NEON fiók jelszó nélküli (CYBERSEC mérése, komment 42210: PasswordRequired
+   False, nincs AutoAdminLogon). Ha jelszót állítasz be, vagy a gép bejelentkező képernyőn áll meg,
+   a VM és a flotta a bejelentkezésig nem indul el.
+ - A második bejelentkezéskori indító, a `MikroB Autostart` (S4U, `wsl.exe -d Ubuntu -u neon -e bash
+   -lc ".../startup.sh"`, a 4672 szerint teljes rendszergazdai jogkészlettel), ugyanabban a
+   változtatásban lecserélendő, különben ő is létrehozhatja a VM-et emelten.
+ 1. Normál (nem rendszergazdai) PowerShellben, a két új task, mindkettő Limited + Interactive:
+    $a = New-ScheduledTaskAction -Execute 'C:\WINDOWS\System32\wsl.exe' -Argument '--exec /bin/true'
+    $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $p = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName 'MikroB-WSL-Preboot-Limited' -Action $a -Trigger $t -Principal $p
+    $a2 = New-ScheduledTaskAction -Execute 'C:\Windows\System32\wsl.exe' -Argument '-d Ubuntu -u neon -e bash -lc "/home/neon/marveen/scripts/startup.sh"'
+    $s2 = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'MikroB Autostart (Limited)' -Action $a2 -Trigger $t -Principal $p -Settings $s2
+    (Ha a normál shell nem engedi a regisztrációt, ugyanez rendszergazdai shellből is jó: a jogszint a
+    task principaljában van, nem a regisztráló shellben. Nem kipróbált, ISMERETLEN.)
+ 2. Rendszergazdai PowerShellben (UAC), a két régi task LETILTÁSA, nem törlése:
+    Disable-ScheduledTask -TaskName 'MikroB-WSL-Preboot'
+    Disable-ScheduledTask -TaskName 'MikroB Autostart'
+    Get-ScheduledTask | Where-Object { $_.TaskName -like 'MikroB*' } | Select-Object TaskName, State
+    (a listában a két régi task Disabled, a két új Ready legyen; a watchdog és a GPU-driver task
+    változatlan.)
+ 3. Egy csendes pillanatban (ez leállítja az egész flottát): wsl --shutdown, majd jelentkezz ki és be,
+    vagy indítsd újra a gépet.
+ 4. Ellenőrzés a WSL-ben, KÉTSZER: közvetlenül a bejelentkezés után, majd ~60 s-cal később (a Startup
+    keepalive ~40 s-cal a bejelentkezés után hoz létre újabb socketet):
+    bash /home/neon/marveen/store/wsl-interop-elevation-check.sh
+    SIKERES csak akkor, ha mindkétszer a kilépési kód 0 (NOT-ELEVATED) ÉS a kiírt sorban nincs
+    `=dead`. Ha ELEVATED (1) vagy UNKNOWN (2): a változtatás nem működött vagy nem bizonyított,
+    következik a visszaállítás.
+ Visszaállítás (rendszergazdai PowerShell): Unregister-ScheduledTask -TaskName
+ 'MikroB-WSL-Preboot-Limited' -Confirm:$false; Unregister-ScheduledTask -TaskName 'MikroB Autostart (Limited)'
+ -Confirm:$false; Enable-ScheduledTask -TaskName 'MikroB-WSL-Preboot'; Enable-ScheduledTask -TaskName
+ 'MikroB Autostart'; majd wsl --shutdown és újraindítás. Az eredeti két task definíciója a lenti
+ mért kulcsokkal pótolható: Preboot = BootTrigger, NEON, Password logon, HighestAvailable,
+ ExecutionTimeLimit PT0S, IgnoreNew, StartWhenAvailable; Autostart = LogonTrigger, NEON, S4U,
+ Limited, ExecutionTimeLimit PT1H, IgnoreNew.
+ Megjegyzések: egy rendszergazdaként megnyitott `wsl` terminál később újra létrehoz egy emelt
+ socketet, az ellenőrző akkor is ELEVATED-et jelez (ez igaz állítás, nem hiba). Az e137f8fd
+ (WslService jog) vezérelt tesztje előtt futtasd az ellenőrzőt: amíg ELEVATED, a teszt semmit nem
+ bizonyít. Az ellenőrzőt heartbeatbe vagy cronba csak MikroB jóváhagyásával, a 2. kör landolása után
+ szabad kötni.
+**Hivatkozás:** kártya 048ab6bc; CYBERSEC GO 42209; CYBERSEC mérések és feltételek 42210; QA2 PASS
+42191; MikroB döntés 42212 és üzenet 28121; kártya e137f8fd (sorrend: előbb R-3 lezárása, utána a grant).
+
+## 2026-12-04 -- Kártya 048ab6bc, 3. kör (CYBERSEC feltételes GO 42235, MikroB üzenet 28140): a harmadik emelt indító (`\WSL-autostart`) és a futtatási lista javítása
+**Mi változott (csak szöveg, kód nem; a hoston csak olvastam):** a 2. kör futtatási listája két emelt
+`wsl.exe` indítót kezelt (`MikroB-WSL-Preboot`, `MikroB Autostart`). CYBERSEC HC-3 szerint van egy
+HARMADIK is. Saját méréssel megerősítve (csak olvasás, tree e2faa577 fölött): a `\WSL-autostart` task
+2026-09-18 11:12:18-kor lett regisztrálva, a fiókja SYSTEM (ServiceAccount), futtatási szintje
+HighestAvailable, triggere BootTrigger, művelete `wsl.exe -d Ubuntu -u root -e /bin/true`, állapota
+Ready, utolsó futása 2026-12-04 06:12:23 (ugyanabban a másodpercben, mint a Preboot), eredménye
+`0xFFFFFFFF`. Ma TEHÁT nem ez hozta létre a VM-et (a logon-lánc a Preboot-ra mutat, változatlan),
+de: (a) a hiba okát nem tudom biztosan; a mért tény, hogy a SYSTEM felhasználó
+`HKEY_USERS\S-1-5-18\...\Lxss` kulcsa alatt NINCS regisztrált disztró, a NEON alatt pedig van
+(`Ubuntu`, `docker-desktop`), ezért a `-d Ubuntu` SYSTEM alatt valószínűleg nem találja a disztrót
+(LEVEZETÉS; a `0xFFFFFFFF` pontos megfeleltetése ISMERETLEN, nem futtattam); ha ez egyszer
+megváltozik (WSL-frissítés, disztró-regisztráció), ő lesz az első SYSTEM tokenű boot-kori indító;
+(b) a Preboot letiltása után ő az EGYETLEN boot-kori `wsl.exe` indító, ezért a 4. lépés "ELEVATED =
+nem működött, vissza" diagnózisa félrevinne, ha valójában ő okozza.
+**Döntés:** a `\WSL-autostart` taskot a 2. lépésben LETILTJUK (reverzibilis, rendszergazdai jog kell),
+mert ma csak egy hibázó no-op, és a letiltása semmit nem vesz el; a visszaállításban újra
+engedélyezzük. A listában három régi/emelt task szerepel, mindhárom csak Disabled lesz, egyik sem törlődik.
+**Futtatási lista Peti számára, egységesített 3. változat (ez váltja a 2. kör listáját; Windows asztal,
+a flotta NEM hajtja végre, csak Start menüből indított, NEM rendszergazdai PowerShellben kezdd; a
+WSL-ből indított PowerShell most emelt jogú, azt ne használd):**
+Ismert függőségek, ezeket tudnod kell, mielőtt jóváhagyod:
+ - A VM-indítás a boot-időről a BEJELENTKEZÉSRE tolódik: a boot-kori indítók (`MikroB-WSL-Preboot`,
+   `\WSL-autostart`) kiesnek. Ezen a gépen a bejelentkezés a boot után ~1 s-cal megtörténik, mert a
+   NEON fiók jelszó nélküli (CYBERSEC mérése, komment 42210: PasswordRequired False, nincs
+   AutoAdminLogon). Ha jelszót állítasz be, vagy a gép bejelentkező képernyőn áll meg, a VM és a
+   flotta a bejelentkezésig nem indul el.
+ - Három emelt `wsl.exe` indító létezik (mért): `MikroB-WSL-Preboot` (Password logon, Highest, boot),
+   `MikroB Autostart` (S4U, a 4672 szerint teljes jogkészlet, bejelentkezéskor) és `\WSL-autostart`
+   (SYSTEM, Highest, boot, ma 0xFFFFFFFF-fel hibázik). Mindhárom ugyanabban a változtatásban
+   letiltandó.
+ - A Startup mappában lévő `MikroB-WSL-Keepalive.vbs` a normál (szűrt) tokent használja; ezt nem
+   bántjuk.
+ - Az Interaktív-tokenes task futásakor megjelenhet egy konzolablak, ahol az S4U task ablak nélkül
+   futott. Az első percekben NE zárd be; hogy a bezárás megölné-e a `startup.sh` kliensét, ISMERETLEN
+   (nem futtattam).
+ 1. Normál (nem rendszergazdai) PowerShellben, a két új task, mindkettő Limited + Interactive,
+    UGYANAZZAL a beállításkészlettel (akku-jelzők, IgnoreNew, 1 óra, 3 újrapróbálkozás 1 perces
+    közzel, ahogy az eredeti Autostart mért értékei):
+    $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $p = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    $a = New-ScheduledTaskAction -Execute 'C:\WINDOWS\System32\wsl.exe' -Argument '--exec /bin/true'
+    Register-ScheduledTask -TaskName 'MikroB-WSL-Preboot-Limited' -Action $a -Trigger $t -Principal $p -Settings $s
+    $a2 = New-ScheduledTaskAction -Execute 'C:\Windows\System32\wsl.exe' -Argument '-d Ubuntu -u neon -e bash -lc "/home/neon/marveen/scripts/startup.sh"'
+    Register-ScheduledTask -TaskName 'MikroB Autostart (Limited)' -Action $a2 -Trigger $t -Principal $p -Settings $s
+    (Ha a normál shell nem engedi a regisztrációt, ugyanez rendszergazdai shellből is jó: a jogszint a
+    task principaljában van. Nem kipróbált, ISMERETLEN.)
+    Ellenőrzés az 1. lépés után (ugyanabban a shellben), a két új task létezik és Ready:
+    Get-ScheduledTask | Where-Object { $_.TaskName -like 'MikroB*' } | Select-Object TaskName, State
+ 2. Rendszergazdai PowerShellben (UAC), a HÁROM emelt indító LETILTÁSA, nem törlése:
+    Disable-ScheduledTask -TaskName 'MikroB-WSL-Preboot'
+    Disable-ScheduledTask -TaskName 'MikroB Autostart'
+    Disable-ScheduledTask -TaskName 'WSL-autostart'
+    Get-ScheduledTask | Where-Object { ($_.Actions | ForEach-Object { $_.Execute + ' ' + $_.Arguments }) -match 'wsl' } | Select-Object TaskName, State
+    (a listában a három régi task Disabled, a két új Ready legyen, más `wsl` indító ne szerepeljen;
+    a watchdog (`MikroB-WSL-Watchdog`, `wscript` indítóval, nem `wsl.exe`) és a GPU-driver task
+    változatlan.)
+ 3. Egy csendes pillanatban (ez leállítja az egész flottát): wsl --shutdown, majd jelentkezz ki és be,
+    vagy indítsd újra a gépet.
+ 4. Ellenőrzés a WSL-ben, KÉTSZER: közvetlenül a bejelentkezés után, majd ~60 s-cal később (a Startup
+    keepalive ~40 s-cal a bejelentkezés után hoz létre újabb socketet):
+    bash /home/neon/marveen/store/wsl-interop-elevation-check.sh
+    SIKERES csak akkor, ha mindkétszer a kilépési kód 0 (NOT-ELEVATED) ÉS a kiírt sorban nincs
+    `=dead`. Ha ELEVATED (1) vagy UNKNOWN (2): ELŐSZÖR diagnosztizálj, és csak utána állíts vissza.
+    Normál PowerShellben:
+    Get-ScheduledTaskInfo -TaskName 'WSL-autostart' | Select-Object LastRunTime, LastTaskResult
+    Get-ScheduledTaskInfo -TaskName 'MikroB-WSL-Preboot' | Select-Object LastRunTime, LastTaskResult
+    Get-ScheduledTask | Where-Object { ($_.Actions | ForEach-Object { $_.Execute + ' ' + $_.Arguments }) -match 'wsl' } | Select-Object TaskName, State
+    Ha egy letiltott task `LastRunTime`-ja a mostani boot ideje (vagy egy `LastTaskResult` 0 az első
+    bejelentkezés ELŐTTI időponttal), akkor a letiltás nem érvényesült, vagy van egy új `wsl`
+    indító a listában: ez a diagnózis, nem a Limited task hibája. Rendszergazdai shellből nyitott
+    `wsl` terminál vagy más, emelten induló kliens is ELEVATED-et mutat (igaz állítás).
+ Visszaállítás (rendszergazdai PowerShell): Unregister-ScheduledTask -TaskName
+ 'MikroB-WSL-Preboot-Limited' -Confirm:$false; Unregister-ScheduledTask -TaskName 'MikroB Autostart (Limited)'
+ -Confirm:$false; Enable-ScheduledTask -TaskName 'MikroB-WSL-Preboot'; Enable-ScheduledTask -TaskName
+ 'MikroB Autostart'; Enable-ScheduledTask -TaskName 'WSL-autostart'; majd wsl --shutdown és újraindítás.
+ Visszaállítás-ellenőrzés: futtasd az ellenőrzőt, ELEVATED-et várunk (a régi állapot), és a listában
+ (a 2. lépés `Get-ScheduledTask ... wsl` sora) a három régi task Ready, a két új task nem szerepel.
+ Az eredeti definíciók mért kulcsai: Preboot = BootTrigger, NEON, Password logon, HighestAvailable,
+ ExecutionTimeLimit PT0S, IgnoreNew, StartWhenAvailable; Autostart = LogonTrigger, NEON, S4U,
+ Limited, ExecutionTimeLimit PT1H, IgnoreNew, RestartCount 3 / PT1M, akku-jelzők kikapcsolva;
+ `\WSL-autostart` = BootTrigger, SYSTEM (ServiceAccount), HighestAvailable, `wsl.exe -d Ubuntu -u root
+ -e /bin/true`, akku-jelzők bekapcsolva, PT72H, regisztrálva 2026-09-18.
+ Megjegyzések: az e137f8fd (WslService jog) vezérelt tesztje előtt futtasd az ellenőrzőt: amíg
+ ELEVATED, a teszt semmit nem bizonyít. Az ellenőrzőt heartbeatbe vagy cronba csak MikroB
+ jóváhagyásával, a landolás után szabad kötni. Nyitott, nem blokkoló (CYBERSEC LOW/INFO): a
+ `classify()` a 0, 00, 08, 09 alakú, 1-6 jegyű RID-et LOW-nak olvassa; a valódi címke 4-5 jegyű; a
+ szigorítás (`^[1-9][0-9]{3,4}$`) kódváltoztatás, ezért a szöveges körön kívül marad.
+ Ismeretlenek, a futtatás előtt kimondva: hogy a letiltott + új task kombináció tényleg Medium VM-et
+ ad-e (csak a 4. lépés mondja meg a hoston); mit ír a Docker Desktop a bejelentkezéskor (nem
+ vizsgáltam tovább); a Limited S4U folyamat tokenje; a jelszóval védett fiók logon-kori indítása.
+**Hivatkozás:** kártya 048ab6bc; CYBERSEC feltételes GO 42235 (HC-3, R-1..R-4); QA2 PASS 42222;
+MikroB üzenet 28140; CYBERSEC GO 42209; CYBERED REVIEW 42216 (2. kör).
+## 2026-12-03 -- Kártya 5a7e32e1: npm-protect-guard.py második réteg, valódi shell-tokenizer, blokkol ha BÁRMELYIK réteg blokkol
+
+Kontextus: f39ce778 hat kör után a stop rule-ba futott (MikroB döntés 40214/40252); az alternatíva,
+a shell-tokenizer TELJES ÁTÍRÁSA (kártya f7202e9b) NOT-ADOPTED lett, mert 25 develop-HIT -> new-MISS
+sort nyitott (MikroB döntés 40428). MikroB tulajdonosi döntése (kártya 5a7e32e1): az 1. réteg
+(meglévő regex) ÉRINTETLEN marad, a tokenizer egy MÁSODIK, FÜGGETLEN réteg lesz ugyanabban a
+hook-fájlban, és a végső verdikt BLOKKOL, ha BÁRMELYIK réteg blokkol. Ebből a konstrukcióból
+következik, hogy 0 develop-HIT -> new-MISS garantált, nem csak mérve: amit az 1. réteg eddig
+blokkolt, azt a 2. réteg hozzáadása nem tudja feloldani.
+
+Megoldás: a hook stdlib shlex-szel (punctuation-char mód) tokenizál -- nem regex -- majd
+szegmensekre bontja a parancsot (pontosvessző, és, vagy, csővezeték, zárójel-határokon),
+szegmensenként lefejti a wrapper-láncot (sudo/time/nohup, nice+flag-ek, timeout+flag-ek+időtartam,
+env+flag-ek/változók) és rekurzívan bemegy egy bash/sh/zsh/dash/ksh -c STRING alakba bármilyen
+beágyazási mélységben, nyomon követve a tényleges munkakönyvtárat mélységenkénti verem-mel (egy cd
+csak a saját és beljebb levő szegmenseket érinti, egy LEZÁRT subshellen belüli cd nem szökik ki). A
+backtick- és parancs-helyettesítés tartalmát (amit a tokenizer önmagában nem tudna követni) külön,
+kiegyensúlyozott kereséssel nyeri ki és ugyanúgy végignézi. Egy shellnek küldött heredoc törzsét (az
+1. réteg inert-ként kezeli, helyesen a saját dolgára, de egy shell tényleg VÉGREHAJTJA) a 2. réteg
+külön kinyeri és beveszi. bun/pnpm/deno install-szerű alparancsai az 1. réteg npm/pnpm/yarn
+listájához hasonló külön listán szerepelnek; a bunx futtató SZÁNDÉKOSAN NINCS blokkolva (az
+npx-hez hasonlóan egy FUTTATÓ, nem egy installer, a bun saját cache-éből fut, nem a projekt
+node_modules-ébe ír).
+
+Hibakezelés: egy parsolhatatlan bemenet (pl. páratlan idézőjel) a 2. rétegben FAIL-CLOSED blokkol
+leíró üzenettel (12. szabály) -- ellentétben az 1. réteg és a 2. réteg egyéb (nem-parsolási) hibáival,
+amik FAIL-OPEN-ek maradnak (egy guard-hiba miatt a teljes flotta Bash-hívásait leállítani rosszabb
+lenne, mint a kockázat maga).
+
+Mérve: a meglévő 40/40-es selftest-corpus változatlanul zöld (0 regresszió, mechanikusan igazolva,
+nem csak a konstrukcióból következtetve); 45 új eset minden megnevezett rés-osztályra (wrapperek,
+beágyazott -c, heredoc egy shellnek, bun/bunx/deno, decoy szegmens minden alakban, backtick,
+parancs-helyettesítés, if/for, vezető negáció) + jóindulatú corpus (benne a kártya saját
+pnpm -C x test / cd + ls példái) + egy parsolhatatlan-bemenet eset; 3/3 mutáns kilőve (timeout
+időtartam-levétel, backtick-kinyerés, -c rekurzió); mért latencia ~25-27 ms/hívás (subprocess-
+indítással együtt, 20 futás átlaga).
+
+Dokumentált, szándékos rés (nem ennek a kártyának a köre): egy cd egy kapcsos-zárójeles
+parancscsoporton belül ugyanúgy van modellezve, mint egy kerek-zárójeles subshell (nem szökik ki a
+testvér-parancsokhoz) -- a valódi bash-ban a kapcsos-zárójeles csoport NEM subshell, a cd kiszökik.
+Ez a kártya a decoy-ALAKOKAT (hol kezdődik a parancs) célozta, nem ezt a cd-szivárgás szemantikát.
+
+**Ki döntött:** MikroB (a réteg-architektúra: 1. réteg érintetlen, 2. réteg additív, blokkol ha
+bármelyik blokkol), fullstack (a tokenizer megírása + a teszt-corpus + a mérés).
+**Hivatkozás:** kártya 5a7e32e1; kártya f39ce778 (stop rule, 40214/40252); kártya f7202e9b
+(NOT-ADOPTED, 40428, a tanulság, hogy egy TELJES átírás regressziót nyit); kártya cbb66abf / 375a81c1
+(a DECISIONS.md tail-append mechanizmus, más kártya, de ugyanaz a "második, additív réteg"
+architektúra-minta).
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round: CYBERED NO-GO 41791 (F-1..F-6) zárva
+
+CYBERED (41791) NO-GO-t adott a layer-2 shell-tokenizerre a 4917fb75 shán: az additív ígéret
+(layer 1 nem gyengül) tartott, de maga a layer 2 hat ponton megkerülhető volt. Mind a hat zárva,
+mindegyikhez új, pin-elt HIT teszt + mutáns:
+
+**F-1 (HIGH, hash mid-word kikapcsolja a layer 2-t egészét).** A shlex alapértelmezett `#`
+commenter-je MÉG whitespace_split módban is megkezd egy kommentet szó KÖZEPÉN is (`"echo x#y;
+timeout 60 npm ci"` -> csak `['echo', 'x']` lett a token-lista, a `;`-tól kezdve semmi). Javítás:
+`lex.commenters = ""` -- a `#` egy sima karakter marad, a szegmentálás a `_PUNCT_CHARS`-ra épül,
+nem a shlex komment-logikájára.
+
+**F-2 (MEDIUM-HIGH, kompakt/szóköz-nélküli alakok nem törnek szegmenst).** A shlex
+punctuation_chars módja egy EGYBEFÜGGŐ írásjel-sorozatot (egy zárójel+pontosvesszó,
+egy és+nyitózárójel) EGY tokenbe von össze; a `_split_segments` csak a PONTOS egykarakteres
+zárás/pontosvesszó tokeneket ismerte fel, a vegyes tokenek átestek rajta szóként. Javítás:
+`_expand_punctuation_runs` minden csupa-írásjel tokent egyenkénti karakterekre bont a
+`_split_segments` elé, így két külön határ-eseményt ad a vegyes futásokból is.
+
+**F-3 (MEDIUM, wrapper-flag-ek csak flag nélküli alakban).** `sudo -u root npm ci` /
+`env -u FOO npm ci` / `env -C . npm ci` / `bash -lc '...'` / `bash -ec '...'` mind átment, mert a
+sudo-nak semmilyen flag-átlépés nem volt, az env csak az ÉRTÉK NÉLKÜLI flag-eket ugrotta át (a
+`-u FOO` eset a `FOO`-t vette parancsfejnek), és a `-c` keresés PONTOS token-egyezés volt (a
+kombinált `-lc`/`-ec`/`-xc` nem). Javítás: `_SUDO_VALUE_FLAGS` + `_ENV_VALUE_FLAGS` (érték-vevő
+flag-ek, kétszeres token-lépés), `_SHELL_C_FLAG_RX` a kombinált shell-flag-ekhez.
+
+**F-4 (MEDIUM, a split-name sosem ért el a tokenizerig).** A main() tetején lévő olcsó
+pre-filter a NYERS stringen keresett -- egy idézőjellel vagy backslash-sel szétszabdalt "npm" a
+tokenen BELÜLI idézőjel/backslash miatt a sima substring-keresésnél hamis, úgyhogy a hívás a
+tokenizer elérése ELŐTT kilépett, pedig a shlex posix módja maga helyesen "npm"-re oldaná fel.
+Javítás: a pre-filter egy idézőjel/backslash-mentes másolaton is keres, mielőtt kilép.
+
+**F-5 (MEDIUM, szuperlineáris futásidő egy adverzális bemeneten).** A heredoc-shellnek-alakot
+kinyerő regex (lusta pontszerű mintaillesztés + MULTILINE záróhorgony) minden heredoc-nyitásnál a
+TELJES hátralévő inputot újra-pásztázta, ha nem talált lezáró sort -- mért: N=5000 sor (55 KB)
+12.1s, a hook saját 10s timeout-ján túl (a timeout utáni viselkedés nem mért tény, hanem erős
+következtetés CYBERED szerint). Javítás: egyetlen előre-haladó sor-pásztázás, ami a lezáró taget
+EGYETLEN menetben keresi, sosem újra a már látott soroktól. UGYANEZT a hibaosztályt (nem CYBERED
+által nevezett lelet, a F-5 saját teljesítmény-tesztjének megírása közben találtam) hordozta a
+RÉGEBBI, az 1. réteg "a heredoc-test inert" sztrippelésére használt regex is -- ismételt, sosem
+lezáródó heredoc-indítókkal ugyanúgy négyzetes futásidő lett volna. A heredoc-sztrippelő
+ugyanazzal a módszerrel (egyetlen soronkénti menet) lett átírva.
+
+**F-6 (LOW-MEDIUM, a mélység-korlát FAIL-OPEN volt, nem FAIL-CLOSED).**
+A wrapper-kibontás 8 feletti mélységnél üres listát adott vissza -- csendes MISS, nem
+visszautasítás (`env` 10x egymás után + `npm ci` átment). Javítás: egy dedikált kivétel, elkapva a
+`main()`-ben a már meglévő, parsolhatatlan-bemenet FAIL-CLOSED ágához hasonlóan, leíró üzenettel
+(12. szabály).
+
+Mérve: a teljes selftest-corpus 109/109 zöld (64 régi eset + 45 új: F-1..F-6 mindegyikéhez 2-9
+pin-elt eset, szóközös ÉS kompakt alakban ahol releváns), 12/12 mutáns kilőve (a 3 régi + 9 új, a
+CYBERED-leletekhez és az F-5 melléklelethez egyenként), két teljesítmény-regressziós ellenőrzés
+(20000 soros decoy mindkét heredoc-útvonalra, kevesebb mint 0.05s, a korábbi négyzetes alak 2
+másodpercnél is tovább tartott volna).
+
+F-7 (LOW, a parancs-helyettesítés "külön kinyerés" állítás nem igaz -- idézett alakja átmegy),
+F-8 (LOW-MEDIUM, nem-listázott új téves-tiltások: ANSI-C idézés, kötőjeles/pontos
+heredoc-delimiter) és F-9 (LOW, az 1. réteg fail-open kivétel-ága megelőzi a 2. réteget) NEM
+lettek javítva ebben a körben -- CYBERED saját javaslata szerint (F-6-tól F-9-ig MikroB
+elfogadhatja reziduálisként, ha fel van sorolva a kártyán, ugyanúgy mint korábban az 5c44d8cf
+kártya F-2b és F-3b leletei) MikroB döntése, elfogadni reziduálisként vagy egy következő körben
+zárni.
+
+**Ki döntött:** CYBERED (41791, a lelet-sor), fullstack (a hat javítás + teszt-corpus + az
+F-5-tel azonos osztályú, nem-nevezett mellék-lelet önálló felfedezése és javítása).
+**Hivatkozás:** kártya 5a7e32e1; kommentek 41732 (eredeti REVIEW), 41791 (CYBERED NO-GO), 41827
+(cybered handoff); kártya f39ce778 / f7202e9b (a kártya-lánc előzménye).
+
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round 2: CYBERED NO-GO 41930 (R-1, R-2) zárva
+
+CYBERED (41930) delta-NO-GO-t adott a REVIEW v2 sháján (39bc3fb9f): F-1..F-6 lezárva a megnevezett
+alakokra, de a javítási kör maga KÉT regressziót hozott. MikroB Fix-Direction (41931): mindkettőt
+pin-elt teszttel kell zárni, mivel ez a második egymást követő NO-GO (a harmadik a bounce-guard-ot
+indítaná).
+
+**R-1 (HIGH, 1. réteg regresszió, a kártya saját "0 develop-HIT -> new-MISS" kritériumát sérti).**
+Az F-5 melléklelet javítása (`_strip_heredoc_bodies` sor-pásztázásra átírva) két hibát hozott:
+(a) ha a lezáró tag sosem jön el, a régi kód az ELEJÉTŐL a végéig ugrott, csendben ELDOBVA minden
+utána jövő sort -- egy befejezetlen heredoc ("bash <<EOF" lezárás nélkül, majd "npm ci") így
+láthatatlanná tette a tényleges parancsot. (b) a markert kereső regex a here-string "<<<"
+MÁSODIK "<"-jánál is újra próbált illeszkedni, és a rákövetkező szót tag-ként nyelte le ("cat <<<
+hi" -> tag="hi"), ami -- ha a parancsban véletlenül/direkt szerepel egy önálló "hi" sor is --
+elnyeli a köztes "npm ci" sort is.
+
+Javítás: (a) ha a tag-hoz nincs lezáró sor, a sort VÁLTOZATLANUL megtartjuk és egyesével
+továbblépünk, nem dobjuk el a maradékot; (b) a marker-regex elé negatív lookbehind `(?<!<)` kerül,
+ami kizárja a here-string harmadik "<"-ét. Teljesítmény-csapda, amit ez majdnem újra okozott: az
+(a) javítás naiv alakja (minden befejezetlen heredocnál a VÉGÉIG pásztázva, majd egyesével
+tovább) N ismétlődő befejezetlen heredocnál O(n^2)-et adna -- pontosan az F-5 által javított
+hibaosztály. Ezért a lezáró tag keresése egy ELŐRE felépített, soronkénti tag-index (dict:
+tag-szöveg -> sorszámok) + bisect-kereséssé lett átírva, ami minden nyitáshoz O(log n) -- mérve:
+az eredeti F-5 decoy (20000 sor, ismétlődő befejezetlen heredoc) 0.166-1.379s között marad
+N=5000..40000-re, nagyjából lineáris növekedés, nem négyzetes.
+
+**R-2 (MEDIUM-HIGH, 2. réteg regresszió a korábbi shához képest).**
+a) A heredoc-shellnek-alakot felismerő sor-eleji horgony ("^\s*(shell)\s+<<TAG") csak a SOR
+ELEJÉN engedte a shell-szót, elvesztve azt az esetet, amikor egy elválasztó (;, &&, |, |, "(")
+UTÁN jön ugyanazon a soron ("echo x; bash <<EOF", "cd /tmp && bash <<EOF"). Javítás: a horgony
+`(?:^|[;&|(])\s*(shell)\s+<<TAG` alakra bővült, `.match()` helyett `.search()`-csel hívva.
+b) A shell -c felismerés egy ÉRTÉK-VEVŐ opciónál (-o/-O, pl. "bash -o pipefail -c") megállt,
+mert a "pipefail" token nem "-"-sal kezdődik, és a ciklus sosem ért el a valódi -c-ig. Javítás:
+`_SHELL_VALUE_FLAGS = {"-o", "-O"}` -- ezeknél a ciklus két tokent lép, nem egyet.
+
+Mérve: a teljes selftest-corpus 120/120 zöld (109 régi + 11 új: R-1a/R-1b/R-2a/R-2b mindegyikéhez
+HIT eset + egy ellenőrző/kontroll eset), 16/16 mutáns kilőve (12 régi + 4 új, mindegyik a
+fenti négy javítás egy-egy specifikus sorára horgonyozva, revert-elve BLOCK->ALLOW-ra esik vissza).
+Kártya saját kritériuma (mechanikus 0 develop-HIT -> new-MISS): egyedi szkripttel lefuttatva a
+120-elemű korpuszon mindkét guard-verzión (origin/develop layer-1-only vs ez a kör), eredmény:
+develop-HIT -> new-MISS = 0. Teljesítmény-regresszió mindkét korábbi decoy-n belül marad
+(0.03-0.31s a 2.0s budget alatt).
+
+Everything else a 41930 leletből (F-3 shell-fed alakok, kombinált sudo flag-ek, env -S/-C, a
+komment-apostróf téves-tiltás) a cb2b68cf kártyán marad, ebben a körben NEM.
+
+**Ki döntött:** CYBERED (41930, a R-1/R-2 lelet-sor), MikroB (41931, Fix-Direction + hatókör:
+ami ebbe a körbe tartozik vs. cb2b68cf-re megy), fullstack (a négy javítás + a bisect-alapú
+teljesítmény-biztos átírás + teszt-corpus).
+**Hivatkozás:** kártya 5a7e32e1; kommentek 41913 (REVIEW v2), 41930 (CYBERED NO-GO delta),
+41931 (MikroB Fix-Direction); kártya cb2b68cf (residual follow-up).
+
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round 2 kiegészítés: R-1 szélesebb kör (cybersec 41945)
+
+CYBERSEC (41945, SKIP a 39bc3fb9f shán, de előzetes mérés) önállóan megerősítette a CYBERED
+R-1 leletét, és KISZÉLESÍTETTE: a gyökérok nem heredoc- vagy here-string-specifikus, bármely
+sor, ami egy "<<TAG" mintára hasonlít (aritmetikai bal-shift `$((1<<4))`, idézett szövegben
+szereplő "<<EOF", egy grep-minta "<<TAG"-ot tartalmazó része), lezáró sor nélkül, ugyanúgy
+eldobta a rákövetkező sorokat -- a már megírt R-1a javítás viszont (a `_strip_heredoc_bodies`
+"nincs lezáró tag -> megtartjuk a sort" ága) ÁLTALÁNOS, nem heredoc-specifikus, ezért a saját
+kódom MÁR lefedte ezeket a szélesebb alakokat, anélkül, hogy tudtam volna róla -- ellenőriztem
+mind a hét cybersec-payloadot a tényleges, lefixelt kódon, mindegyik helyesen BLOCK.
+
+Hiányzott viszont a PIN: cybersec saját pontja (5.): "egy új teszt csak akkor számít
+pin-nek, ha a fix visszavonásakor pirosra vált." Az eredeti R-1a mutáns UGYANAZT a kódrészt
+mutálja, tehát logikailag már lefedi ezeket is, de a korpuszban nem volt explicit eset rájuk --
+most felvettem 5 új HIT esetet (aritmetikai shift, dupla- és egyes-idézős "<<EOF" szövegben,
+grep-minta, és az rm -rf variáns) + egy új teljesítmény-ellenőrzés cybersec saját prototípusának
+megfelelő "20000 KÜLÖNBÖZŐ tag" alakra (nem csak az ismétlődő-azonos-tag decoy-ra) -- mért:
+0.205s, a 2.0s budget alatt, egyezik cybersec saját mérésével (0.35s, más géppel/körülménnyel).
+
+Mérve: teljes selftest 125/125 eset zöld (120 + 5 új), 16/16 mutáns kilőve (változatlan szám,
+az új esetek a MEGLÉVŐ R-1a mutánst terhelik), develop-vs-tip HIT-korpusz-diff 123 esetre 0
+develop-HIT -> new-MISS (nőtt 118-ról 123-ra az 5 új esettel).
+
+A cb2b68cf-re halasztott kiegészítések (cybersec 4. pont: backslash-newline folytatás, env -S,
+time/command/exec/xargs/setsid/ionice/stdbuf/flock wrapperek) NEM ebben a körben.
+
+**Ki döntött:** CYBERSEC (41945, a szélesebb R-1 kör + teljesítmény-prototípus-megerősítés),
+fullstack (a pin-ek felvétele, a már meglévő fix hatókörének igazolása).
+**Hivatkozás:** kártya 5a7e32e1; komment 41945 (cybersec önálló mérés); 41930/41931 (az eredeti
+R-1/R-2 kör).
+
+## 2026-12-04 -- Kártya 4a8c6e4d: vendored-skill baseline re-record a delta re-gate előtt (QA FAIL 41790 javítása)
+
+Peti 15144 ("mindent a legmagasabb szintre") alatt a mattpocock/skills 58af1d77 és az
+addyosmani/agent-skills 57d90c8b upstream-frissítés vendorolva (REVIEW 41729, Gate-SHA e78162b80):
+domain-modeling (ADR/GLOSSARY wording), 6 agent-skills alkönyvtár (doubt-driven-development,
+context-engineering, documentation-and-adrs, constraint-driven-development, ci-cd-and-automation,
+observability-and-instrumentation) resync-elve `store/vendor-skill.sh`-n át; a
+browser-testing-with-devtools 1 soros upstream-változása kézzel egyesítve (a chrome-devtools-mcp ->
+Playwright FORK NOTE megőrzésére, nem a vendor-skill.sh-val, ami felülírta volna); idea-refine,
+interview-me, api-and-interface-design, deprecation-and-migration: diffstat üres (nincs upstream
+változás, MikroB Fix-Direction 41801 F-1 aggálya ez alapján lezárva, friss `git diff` méréssel
+visszaellenőrizve 2026-12-04-én).
+
+QA FAIL 41790 a baseline-fájl (`store/vendored-skill-sanctioned.json`) egy elavult/commit-előtti
+másolatát találta (mtime 21:10:46, a tényleges e78162b80 commit 21:13:03-nál korábbi), ami a
+browser-testing-with-devtools SKILL.md hash-ét még a RÉGI (956cc4fb) értékkel tartalmazta, szemben
+az élő fájl 74cdfc61 hash-ével. A ténylegesen commitolt e78162b80 tartalma (git show-val ellenőrizve)
+már a helyes 74cdfc61-et tartalmazta -- a FAIL nem a kártya munkáját, csak egy elavult mérési
+pillanatot jelzett. Fix: `store/vendored-skill-integrity.py --record` frissen lefuttatva a
+következő REVIEW (42258) előtt, Gate-SHA c4dba1ab1 alatt; az egyetlen változás egy ehhez a
+kártyához nem kapcsolódó, mára megszűnt symlink (fron-teddy doubt-driven-development) eltávolítása
+a baseline-ból. Plain futás utána: `ALERT:no unsanctioned=0` (378/378).
+
+**Ki döntött:** backend2 (a fix és a visszaellenőrzés), MikroB (Fix-Direction 41801, binding
+kiegészítés 42131).
+**Hivatkozás:** kártya 4a8c6e4d; REVIEW 41729/42258; QA FAIL 41790; CYBERSEC GO 41795; MikroB
+Fix-Direction 41801; MikroB 42131.
+
+## 2026-12-04 -- Kártya e137f8fd: WSL watchdog tier 2 -- WslService DACL grant (sc sdset), nem feladat-elevation
+**Mit:** Peti jóváhagyása (Telegram 15148, 2026-12-03 21:03: "Adjunk neki rendszergazdai jogot!")
+a watchdog tier 2 (WslService restart) jogának megadására. A választás: `sc sdset` a WslService
+DACL-jén, ami EGY NÉVRE SZÓLÓ (nem csoportra, nem "Interactive Users"-re) SERVICE_START+
+SERVICE_STOP (RPWP) jogot ad -- a watchdog Scheduled Task MARAD unelevated (nincs `/RL HIGHEST`),
+a CYBERSEC NO-GO 41640 F-2 és MikroB design-szabálya szerint.
+**Miért nem `/RL HIGHEST`:** egy `/RL HIGHEST` task MINDEN akciójára (minden wsl.exe hívás, minden
+fájlírás) teljes admin jogot adna, nem csak a WslService újraindítására -- ez durván sérti a
+legkisebb jogosultság elvét a kártya saját előírásához képest. `/RL HIGHEST` emellett a task
+futtatásához admin fiókot (vagy tárolt admin credentialt) igényelne, ami önmagában nagyobb
+támadási felület, mint egy egyetlen szolgáltatásra szóló DACL-bejegyzés egyetlen, már létező
+fióknak.
+**Megvalósítás:** `scripts/install-wsl-watchdog.sh` új, 3. szekciója (unprivileged, minden
+futáskor) csak RENDERel egy dot-sourceable, oldalhatás-mentes SDDL-függvénykönyvtárat
+(`wsl-watchdog-sdset-lib.ps1`: `Test-SddlHasServiceGrant`/`Add-SddlServiceGrant`/
+`Remove-SddlServiceGrant`) és egy KÜLÖN, soha-nem-automatikusan-futó elevated szkriptet
+(`wsl-watchdog-grant-wslservice-rights.ps1`) + egy szöveges utasítást Peti-nek
+(`GRANT-WSLSERVICE-RIGHTS-INSTRUCTIONS.txt`). Az elevated szkript saját magát ellenőrzi
+(Administrator self-check az ELSŐ dolog, mielőtt bármit olvasna/írna), a watchdog task tényleges
+"Run As User" mezőjéből (schtasks /Query /V), NEM feltételezésből oldja fel a célfiókot, a
+GYORS jog-ellenőrzéshez (sc sdshow, read-only) nem kell elevation, az eredeti SDDL-t
+BIZTOSÍTÁSKÉNT elmenti változás előtt, idempotens (már megadott jogra nem csinál semmit), és
+van `-Rollback` kapcsolója, ami a mentett eredeti SDDL-t állítja vissza. Az installer maga
+(unprivileged) csak egy read-only `sc sdshow` + `schtasks /Query`-alapú ellenőrzést futtat, hogy
+eldöntse: kell-e "ACTION NEEDED" banner Peti-nek -- sosem hívja az elevated szkriptet, sosem hív
+`sc sdset`-et.
+**"Soha nem kerüljük meg a UAC-ot":** az elevated szkriptet Peti futtatja kézzel, "Run as
+Administrator"-ral, a Windows desktopon. Nincs auto-elevation shim, nincs tárolt admin
+credential, nincs scheduled task, ami ezt automatikusan indítaná.
+**Ellenőrzés:** a két új PS1-fájl SDDL-logikáját valódi PowerShell-folyamatba dot-source-olva
+(ugyanaz a /mnt/c interop, amit a b736f51a F-1 klasszifikátor-javítása már bizonyított) szintetikus
+SDDL-mintákkal teszteltem -- nem szöveg-pin, valódi viselkedés-teszt. Egy saját tesztíró hibát
+(PowerShell vessző-zárójeles hívási szintaxis helyett szóköz-elválasztott szintaxis kell) a
+tesztfutás maga fogott ki, nem feltételezésből javítottam. Mutáns: a minimális RPWP jogot egy
+teljes maszkra (CCDCLCSWRPWPDTLOCRSDRCWDWO) szélesítve az exact-ACE-szöveg-assert elbukik, bizonyítva
+a pontos-jog ellenőrzés terhelő jellegét. `bash scripts/install-wsl-watchdog.selftest.sh` ->
+214 ok, 0 FAIL (előtte 185 ok), hermetikus (soha nem hívja a valódi schtasks/sc/powershell-t a
+dry-run/fake ágakon).
+**F-7 (token-kitettség) újraértékelve (kártya szövege szerinti kötelező pont):** a WslService
+DACL módosítása NEM érinti fájlrendszer-ACL-eket -- a Telegram-token fájl (`%LOCALAPPDATA%\MikroB\
+telegram-windows-alert.json`) kitettsége (bármely, ugyanazon Windows-fiók alatt futó WSL-folyamat
+olvashatja /mnt/c-n át) VÁLTOZATLAN marad ezen kártya után is. Az utasítás-fájl ezt explicit
+kimondja Peti-nek; az ajánlás (alert-only bot/chat) nem változott.
+**Hátramaradt, Peti-függő lépés (nem automatizálható):** a kártya 3. "Kész, ha" pontja ("tier 2
+restart measured working once in a controlled test") KIZÁRÓLAG Peti elevated futtatása UTÁN
+igazolható -- ez a kártya a szkriptet és a tesztelt logikát szállítja, a live elevated futtatást
+és az azt követő kontrollált tesztet nem (nem is szabadna automatizálni UAC felett).
+**Ki döntött:** Peti (Telegram 15148, "Adjunk neki rendszergazdai jogot!" -- jóváhagyás magára a
+jogosultság-bővítésre); a megvalósítási forma (sc sdset vs /RL HIGHEST) backend3 (kártya, a kártya
+saját "Pick with evidence" előírása szerint).
+**Hivatkozás:** kártya e137f8fd; kártya b736f51a (CYBERSEC NO-GO 41640 F-2/F-7, a design-szabály
+eredete); `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd fix round: elevated SCRIPT eltávolítva, csak pasztázható
+PowerShell-blokk marad (Fix-Direction 42168/42170, CYBERSEC2 NO-GO 42162 R-1/F-2, CYBERED NO-GO
+42166 R-2)
+
+**Mi romlott el az eredeti verzióban:** a renderelt elevated szkriptben a `. "$GRANTLIB_WIN"`
+dot-source sor MEGELŐZTE a `param([switch]$Rollback)` blokkot -- PowerShell-ben a `param`-nak az
+ELSŐ statementnek kell lennie, különben sima parancsként parse-olódik, és a `-Rollback` kapcsoló
+némán az `$args`-ba esik. `-Rollback`-kal hívva a szkript a GRANT ágat futtatta, zöld "Already
+granted" sort írva ki -- a rollback working-nek NÉZETT KI, miközben nem futott. CYBERED
+`[Parser]::ParseInput`-tal reprodukálta: a `ParamBlock` hiányzik az AST-ból. Második, önálló
+lelet (R-2): ez a fájl egy same-account-writable könyvtárban élt render és Peti elevated futása
+között -- egy kompromittált, ugyanazon fiók alatti folyamat kicserélhette volna.
+
+**Döntés:** NEM patch-eljük a sorrendet -- a külön elevált FÁJLT teljesen megszüntetjük
+(Fix-Direction 42168 pont 2 saját explicit preferenciája). A grant és a rollback immár két
+önálló, önmagában teljes `& { ... }` PowerShell-scriptblock az utasítás-szövegben, amit Peti
+KÖZVETLENÜL BEILLESZT egy elevált promptba -- nincs fájl, amit render és futás között kicserélni
+(R-2 szerkezetileg megszűnik), és nincs külön rollback-szkript, amin a statement-sorrend elromolhat
+(R-1 szerkezetileg megszűnik, mert nincs már dot-source-olt könyvtár a futtatott blokkban). Ez
+egyúttal N-1-et (PowerShell Restricted execution-policy a HOST-on, CYBERSEC SKIP 42169) is
+megoldja: az execution policy .ps1 FÁJLOKAT blokkol, a konzolba beillesztett parancsot nem --
+nem kellett `Set-ExecutionPolicy`-t sem beállítani.
+
+**Mi marad meg a GRANTLIB-ből:** a `Test-SddlHasServiceGrant` függvény ÉL, mert a read-only,
+unelevated grant-check szkript (a "kell-e ACTION NEEDED banner" döntés) ezt dot-source-olja --
+ennek nincs R-2-je, mert a legrosszabb eset egy rossz banner-szöveg, nem jogosultság-emelés.
+`Add-SddlServiceGrant`/`Remove-SddlServiceGrant` viszont ELVESZTETTE az egyetlen hívóját (a
+pasztázott blokk a logikát duplikálja, nem hívja a könyvtárat) -- ezeket TÖRÖLTÜK a renderelt
+könyvtárból, nem hagytuk holt kódként benne.
+
+**Account-felbontás (F-3/R-5):** a task XML `UserId` elemét olvassuk (`schtasks /Query /XML`),
+nyelv-független, nem az angol "Run As User:" felirat szövegét -- és `Win32_Account.SidType -eq 1`
+validálja, hogy EGY user-fiók, nem csoport/well-known SID; `$env:USERNAME` fallback NINCS, a
+feloldás ismeretlen esetén a blokk visszatér, nem tippel. A sdshow kimenetét is alak szerint
+validáljuk, mielőtt bízunk benne (N-2: `-notmatch 'D:'` eset elutasítva).
+
+**Backup + rollback (F-3):** az eredeti SDDL mentése admin-only könyvtárba kerül
+(`%ProgramData%\MikroB`, `icacls /inheritance:r /grant:r SYSTEM:(OI)(CI)F
+BUILTIN\Administrators:(OI)(CI)F` -- ugyanabban az elevált paste-ben, amit Peti már UAC-cal
+jóváhagyott, nem külön elevation). A rollback-blokk elutasítja a visszaállítást, ha a mentett
+SDDL egy nem-builtin SID-nek WD/WO/DC jogot adna (gyanús/sérült backup).
+
+**Teszt (QA2 L-1/L-2/L-3/R-4 fix):** a staging `/mnt/c/Users/Public` helyett
+`%LOCALAPPDATA%\MikroB-selftest-scratch` alá kerül (same-account-only ACL, ugyanaz a
+kockázat-osztály, amit a kártya máshol is elfogad) -- mindkét érintett blokknál (a b736f51a F-1
+klasszifikátor-teszt ÉS a saját SDDL-teszt). A "render hiányzik" és az "interop nem elérhető"
+eset külön lett választva (korábban egy feltételben voltak, egy renderelési regresszió néma
+"ok SKIPPED"-ként futott volna át); a skip-ág szövege `SKIP (not a pass)`-ra változott, hogy ne
+lehessen pass-nak olvasni. A pasztázott grant/rollback blokkokat valódi `[Parser]::ParseInput`-tal
+AST-parsoljuk (mutáns: törött zárójel -> parse-error szám nő) -- ez az R-1 hibaosztály általános,
+nem csak az adott eset megismételt pinje. A blokk SAJÁT (nem a könyvtár) SDDL-logikáját is valódi
+PowerShell-folyamatban futtatjuk szintetikus SDDL-lel -- NEM a teljes blokkot (az sc.exe/schtasks
+hívásokat IS tartalmazná, és R-3 mérése szerint a WSL interop ezen a hoston MÁR elevated, tehát a
+teljes blokk valódi futtatása a VALÓDI WslService-t módosítaná egy selftestből -- ez elfogadhatatlan
+kockázat, ezért marad AST-parse + a tisztán string-logikájú 2 sor kiragadott futtatása). L-2:
+`Test-EscalationCooldownElapsed`/`Set-EscalationActionTime` (előd-kártya F-4) most valódi
+viselkedés-pin, a renderelt fájlból kinyerve és egy scratch `$StateDir`-rel futtatva, mutáns
+(`-ge` -> `-gt`) a határesetben buktat. ŐSZINTÉN NYITVA MARADT: a give-up-latch és a
+restart-failure-detection logika (F-2/F-3) nem önálló függvény, kiragadásuk a teljes tick-loop
+újrafuttatását jelentené -- ezek text-pin-ek maradnak, ez a REVIEW-ban is így van kimondva.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL (a fix előtti
+214 ok-ból törölt dead-code teszt + több új valódi viselkedés-/AST-teszt és mutáns).
+
+**Ki döntött:** MikroB Fix-Direction (42168, addendum 42170), a "nincs külön fájl" forma MikroB
+explicit preferenciája; backend3 a konkrét megvalósítás.
+**Hivatkozás:** kártya e137f8fd; CYBERSEC2 NO-GO 42162; QA2 FAIL 42165; CYBERED NO-GO 42166;
+CYBERSEC SKIP 42169; `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd fix round 3: paste-forrás bizalom, SID-alapú icacls, allowlist rollback
+
+CYBERSEC NO-GO 42224 és CYBERED NO-GO 42223 (Gate-SHA e0f68e82d, a round-2 fix) MindkEttő a
+"nincs elevated fájl" architektúrát GO-nak mondta, de egy közös gyökér-hibát talált a
+PASZTÁZOTT SZÖVEG forrásánál: a fájl, ahonnan Peti a blokkot kimásolja, SAJÁT fiókja alatt
+user-writable (bármely WSL-folyamat átírhatja render és paste között), tehát R-2 nem tűnt el,
+csak FÁJLRÓL SZÖVEGRE mozdult. MikroB Fix-Direction 42225 (round 3, 4 kötött pont) ezt zárja le.
+
+**1. Paszta-forrás bizalom (F-1 HIGH = N-1):** az instrukció-fájl MOST explicit megmondja: NE
+onnan pasztázz, várd meg MikroB Telegram-üzenetét a landolás UTÁN, amely idézi a pontos
+blokk-szöveget + a landolt git blob SHA-256-ját
+(`git show origin/develop:scripts/install-wsl-watchdog.sh | sha256sum`). A selftest a blob-útvonalat
+és a hash-recept tényleges futtathatóságát pinneli (lefuttatja a receptet a saját checkout-on,
+64 karakteres sha256-ot vár). Mindkét blokk (grant + rollback) a sikeres/sikertelen ágon most
+VALÓDI `exit 0`/`exit 1`-gyel zár (nem `return`-nel) -- a grant blokk a sdset UTÁN kiírja a
+kapott ACE-t (`Resulting ACE: ...`) és KIZÁRÓLAG akkor jelez GRANTED-et (exit 0), ha a sdshow
+PONTOSAN a `(A;;RPWP;;;$sid)` ACE-t mutatja -- egy szélesebb maszk (pl. GA) most FAILED-del és
+nem-nulla kilépéssel bukik, nem csak egy sárga "warn" sorral. Ugyanez a pontos-egyezés szabály
+az "already granted" rövidzárlatra is vonatkozik, hogy egy már meglévő, TÚL SZÉLES jogosultság
+ne legyen hamisan "már megvan, nincs mit tenni"-nek olvasva.
+
+**2. icacls SID-ekkel (F-2):** a backup-könyvtár lezárása `*S-1-5-18` (SYSTEM) és `*S-1-5-32-544`
+(Administrators) SID-ekkel megy, NEM a lokalizált `SYSTEM`/`BUILTIN\Administrators` névvel --
+CYBERSEC mérése szerint a névvel ezen a magyar hoston az icacls exit 1332-vel (nincs
+fiók-névhozzárendelés) elbukik, az `| Out-Null` pedig ezt eddig elnyelte, és a backup egy
+lezáratlan könyvtárba íródott. A hívás kilépőkódját most ellenőrizzük és a backup-írás ELŐTT
+megáll, ha nem 0; a maradék explicit `BUILTIN\Users` jogot külön `/remove:g` törli (CYBERED N-4);
+a végső ACL ki is van írva (nem csak állítva). Saját méréssel (valódi icacls hívás egy scratch
+könyvtáron, ugyanezen a magyar hoston): a SID-alapú hívás sikerrel zár, a név-alapú ÚJRA
+lefuttatva ugyanazt a 1332-es hibát adja.
+
+**3. Rollback allowlist (N-2, M5 mutáns):** a WD/WO/DC denylist helyett egy explicit allowlist
+(`CC LC SW RP WP DT LO CR RC`) -- minden ACE-t, ami egy nem-builtin SID-nek olyan jogot ad, ami
+NEM része ennek a listának (beleértve GA, GRGWGX, bármely hex maszkot), elutasít. Mért
+viselkedés: GA/hex/GRGWGX elutasítva, a tervezett RPWP (a lista tagja) és egy SY-nek szóló széles
+jog (builtin, nem szkennelt) átmegy -- ez a kontroll-eset, hogy a guard ne legyen vaktában
+elutasító. Az M5 mutáns (a backup FELTÉTEL NÉLKÜL frissül) külön tesztelve: a meglévő
+`if (-not (Test-Path $backupFile))` őr nélkül egy második futás FELÜLÍRJA a már elmentett eredeti
+SDDL-t -- valódi fájlművelettel bizonyítva (scratch fájl tartalma változatlan az őrrel, megváltozik
+a mutánssal).
+
+**4. Viselkedés-pinek, nem szöveg-pinek (N-3, F-4):** minden fenti pont valódi PowerShell-folyamatban
+futtatott szintetikus bemenettel van bizonyítva, mutánssal párosítva (az allowlist-ellenőrzés
+kivétele vissza vacuous-ra fordítja a GA esetet; az exact-match verifikáció mutánsa a széles
+maszkot visszaengedi). CYBERSEC F-4 (sdshow alak-ellenőrzés `-notmatch 'D:'` mint sima részszöveg,
+egy hibaüzenet "D:"-t tartalmazó szövege átment volna rajta) `-notmatch '^D:'`-re horgonyozva,
+mindkét irányban (valódi SDDL átmegy, a hiba-szöveg elutasítva) és egy horgony-eltávolító
+mutánssal igazolva.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL (251 ok, 29 új
+round-3 tétel: AST-parse változatlan, +exact-match grant/already-granted, +icacls SID lockdown
+valódi futással, +rollback allowlist 5 eset + mutáns, +M5 backup-no-refresh + mutáns, +F-4
+horgony + mutáns, +hash-recept futtathatóság).
+
+**Ki döntött:** MikroB Fix-Direction 42225 (round 3), CYBERSEC NO-GO 42224 + CYBERED NO-GO 42223
+alapján; backend3 a konkrét megvalósítás.
+**Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO 42224; CYBERED NO-GO 42223; Fix-Direction 42225;
+`scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd: a round-3 icacls-teszt kivezetve (fleet rule 28155/28158, MikroB 28180)
+
+KORREKCIÓ a fenti bejegyzéshez: a "+icacls SID lockdown valódi futással" sor MÁR NEM IGAZ -- az
+a teszt lecserélve, erről szól ez a bejegyzés.
+
+MikroB fleet rule 28155/28158 (2026-12-04 10:06, a 048ab6bc gate valódi incidense után, komment
+28152): a WSL interop PowerShell ezen a hoston ELEVÁLT, és a `icacls`, `sc.exe sdset/config`,
+`Register-/Disable-/Enable-/Unregister-ScheduledTask`, vagy bármilyen állapot-változtató cmdlet
+interop-on át -- MÉG stub-bal takarva is -- TILOS. A fenti round-3 bejegyzés icacls-tesztje egy
+valódi `icacls.exe`-t futtatott interop-on át egy scratch könyvtárra -- a backup-könyvtárat vagy
+a WslService-t sosem érintette, de a szabály (MikroB 28180 explicit döntése, 28179-re válaszul)
+NEM ad kivételt scratch könyvtárra: "an elevated real icacls on any path is a state change on the
+host, and a scratch-dir carve-out is exactly how the next one slips."
+
+Mérés (saját session-transzkript, nem memóriából): a valódi icacls.exe-hívás a scratch könyvtárra
+2x futott a szabály előtt (10:00-10:02) és legalább 4x a szabály UTÁN (10:06-10:10), mert a
+többlépéses selftest-futtatás/javítás-ciklus közben nem olvastam az üzenetsort -- a szabály a
+postafiókban ült, amíg bele nem futottam. Pontos idősor backend3 -> mikrob üzenet 28179/28184-ben.
+
+**Csere (MikroB 28180, opció "b"):** az icacls-lockdown teszt most TISZTA bash függvény, PowerShell
+és icacls.exe nélkül:
+- a resolved argument list ellenőrzése (a VALÓDI `sed -n '18p'`-vel kinyert sor, nem kézzel
+  másolt szöveg): tartalmazza-e pontosan a `*S-1-5-18`/`*S-1-5-32-544` SID-eket, és NEM tartalmaz-e
+  lokalizált nevet (`BUILTIN\Administrators`/`"SYSTEM:`).
+- az exit-code szerződés mint bash függvény (`icacls_exitcheck_refuses`), ami a kinyert sor
+  ANCHORED alakját értékeli ki (`-ne 0 ... exit 1`): exit 0 -> nem utasít el, exit 1332 (a mért
+  eset) -> elutasít a backup-írás előtt. Mutáns: `-ne` -> `-eq` egy MÁSOLATBAN (nem a valódi
+  fájlban) megváltoztatja az eredményt, bizonyítva hogy a teszt a sor TÉNYLEGES tartalmát olvassa.
+- globális őr a selftest VÉGÉN: minden, a futás során a `$TMP`-be írt `.ps1` fájlt átvizsgál
+  (`icacls`, `sc.exe sdset/config`, `schtasks /change|/create|/delete`, `*-ScheduledTask`
+  tiltott-token-mintára), kivéve a nyers paszta-szöveg fájlokat (`grant-block.ps1`,
+  `rollback-block.ps1`, `grant-block-mutant.ps1` -- ezek csak `-Path` adatként mennek az
+  AST-parserbe, sosem futnak, és jogosan tartalmazzák a mintát szövegként). Mutáns: egy
+  szándékosan betett tiltott-token fájl, amit az őrnek el KELL kapnia. Saját regresszió-teszttel
+  igazolva: a valódi icacls-hívás visszatétele a kódba az őrt pirosra fordítja (lásd a mérést
+  lent), majd a visszaállítás zöldre.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL, 256 ok (251-ből
++5: a korábbi icacls valódi futás 1 "ok" sora törve, helyette 4 új pure-bash tétel [argument-list,
+2 exit-code eset, mutáns] + a globális őr 2 tétele). Saját regresszió-teszt: egy valódi
+`icacls C:\regression-test` sort ideiglenesen visszaírtam a kódba -- az új globális őr azonnal
+FAIL-re fordult, pontosan megnevezve a fájlt; a visszaállítás után újra PASS, 0 FAIL.
+
+**Ki döntött:** MikroB 28180 (opció "b", kivétel nélkül); backend3 a konkrét megvalósítás, a
+felfedezés és a jelentés is backend3-tól (28179).
+**Hivatkozás:** kártya e137f8fd; kártya 048ab6bc (az incidens); MikroB üzenet 28155/28158/28178/
+28180; backend3 üzenet 28179/28184; `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd: addendum Fix-Direction 42269 (CYBERSEC NO-GO a 592f909a sháján, N-1/N-2/N-3/F-3)
+
+Az icacls-javítással egy időben a CYBERSEC egy KÜLÖN, valódi NO-GO-t adott a 592f909a sháján
+(42268), két ÚJ MEDIUM hibát találva azon felül, hogy a 4 eredeti lelet (F-1/F-2/F-4 lezárva,
+F-3 részben) továbbra is állt. MikroB addendum Fix-Direction-je (42269, üzenet 28189/28193) 4
+pontot kötött ki, a `scripts/install-wsl-watchdog.sh` pastolt blokkjait ÉS a selftestet is
+érintve:
+
+**N-1 (a pastolt blokk `exit`-je bezárhatja Peti elevated konzolját):** minden `exit 1`/`exit 0`
+a két `& { ... }` blokkban (grant + rollback) `throw "<üzenet>"`-re, illetve a sikeres
+"already granted" korai kilépés `return`-re cserélve. Mért tény (nem levezetés): valódi
+powershell.exe-n keresztül mértem -- `exit` egy `& { }` blokkban a TELJES folyamatot leállítja
+(egy `& { 'a'; exit 7 }; 'b'` script `b`-je sosem íródik ki), míg `throw`/`return` csak a blokk
+saját pipeline-ját zárja, a host folyamat NEM áll le. Egy `-File`-on át futó próba exit code-ja
+mindkét esetben nem-nulla marad egy `throw`-nál (szintén mérve), tehát a selftest exit-code
+szerződése nem sérül.
+
+**N-2 (a selftest MAGA futtatott valódi fájlíró/ACL-mutáló hívást MINDEN teljes suite-futáson):**
+két külön kategória volt nyitva: (b) az M5 backup-fájl teszt egy valódi `Set-Content`-et futtatott
+az elevated interopon át egy scratch fájlra; (c) a sorszám-alapú kinyerés ( `sed -n 'Np'`)
+némán elcsúszhatott volna egy szomszédos sorra a blokk bármely jövőbeli szerkesztésénél. Javítva:
+(1) az M5 teszt az icacls-mintát követi -- valódi PowerShell-hívás NÉLKÜL, tisztán bash-ben
+modellezve a `if (-not (Test-Path $backupFile)) { Set-Content ... }` logikát, mutánssal
+bizonyítva; (2) MINDEN sorkinyerés (ACE_LINE, BEFORE_LINE, ALREADY_GRANTED_LINE, NEWSDDL_LINE,
+POSTAPPLY_*, SHAPE_LINE, REFUSAL_LINES, ICACLS_*, BACKUP_WRITE_LINE) sorszám helyett TARTALOM-
+jelölő alapú (`extract_marked_line` segédfüggvény, pontosan 1 találatot követel, hangosan bukik
+különben) -- a `REFUSAL_LINES` RANGE-kinyerése is biztonságos, pontos kezdő/záró sorra kötött
+(mint az `extract_ps_block`), nem nyitott végű; (3) a globális tiltott-minta őr kiterjesztve: nem
+csak 4 parancsnevet, hanem MINDEN fájlrendszer/ACL/szolgáltatás-mutáló PowerShell cmdletet
+(Set-Content/New-Item/Remove-Item/Copy-Item/Move-Item/Set-Acl/*-Service stb.) keres, egy hitre
+AZONNAL leállítja a TELJES selftestet (`exit 1` ott, nem csak `fail=1`), mutánssal (Set-Content)
+és egy KONTROLL-esettel (`New-Object` NEM esik bele, bizonyítva hogy az őr nem vak tiltólista).
+MELLÉKLELET (önbevallott, nem eltitkolt): a kiterjesztett minta egy MÁSIK kártya (b736f51a,
+CreateInstance-classifier + escalation-cooldown teszt) saját, régebbi valódi `Set-Content`-jét is
+elkapta ugyanezen a fájlon belül -- ez ugyanaz a hibaosztály, de MÁS kártya hatóköre, ezért NEM
+javítottam meg hallgatva: a két fájlt (`classifier-probe.ps1`/`cooldown-probe.ps1` és mutánsaik)
+explicit, dokumentált kivétellel zártam ki a saját őrömből, és MikroB-nek külön leletként
+jelentettem (üzenet lent).
+
+**N-3 (az "exact ACE" állítás valójában substring-egyezés volt):** egy `$aceCountForSid`
+scriptblock-ot vezettem be, ami a DACL-t TÉNYLEGESEN parse-olja (típus/flags/jogok/SID 4
+csoportban), és a grant-blokk mindkét oldala (már-megadva ellenőrzés + post-apply igazolás)
+ezen át megy, nem egy `[regex]::Escape($ace)` substring-matchen. Az új viselkedés: ha a SID-nek
+MÁR VAN egy SZÉLESEBB ACE-je, és a blokk hozzáfűzi a saját pontos RPWP ACE-jét, a post-apply
+check most 2 ACE-t lát a SID-re és FAILED-et ad (korábban a substring megtalálta a frissen
+hozzáfűzött szöveget és hamisan GRANTED-et írt, a széles ACE némán ott marad). Új teszt +
+mutáns ezt a pontos forgatókönyvet fedi.
+
+**F-3 (flags-field ACE-k + RPWP ismert SID-eknek):** a rollback-refúziós hurok régi regexe
+(`\(A;;([^;]*);;;([^)]+)\)`) ÜRES flags-fieldet követelt, így egy flagelt ACE
+(`(A;CI;GA;;;WD)`) vagy nem-Allow típus (`(OA;;GA;;;WD)`) a regexre EGYÁLTALÁN nem illeszkedett,
+tehát a hurok NÉMÁN átugorta, nem refúzálta. Az új 4-csoportos regex mindent lát; a
+típus/flags-ellenőrzés a jól ismert SID-kivétel ELŐTT fut, így egy flagelt ACE egy jól ismert
+SID-re (SY/BA) is refúzál -- a kivétel csak a jogok-maszk allowlistet váltja ki, sosem az
+ACE-alakot. Mutáns: a sorrend visszaállítva (kivétel előbb) -- az új "flagged SY" teszt
+bizonyítottan pirosra vált, majd a javítással zölden visszatér.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL, 270 ok (256-ból
++14). Saját regresszió: (1) a `throw`/`return` cserét egy valódi powershell.exe hívással mértem
+mindkét irányban, nem levezettem; (2) a flags-field sorrend-javítást ideiglenesen visszaállítottam
+a régi sorrendre -- az új "flagged SY" teszt pirosra váltott, majd a javítással vissza zöldre.
+
+**Ki döntött:** MikroB addendum Fix-Direction 42269 (CYBERSEC NO-GO 42268 alapján, üzenet
+28189/28193); backend3 a megvalósítás.
+**Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO (komment 42268, Gate-SHA 592f909a); MikroB üzenet
+28189/28193; `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd: round 5 Fix-Direction 42320 (CYBERSEC NO-GO 42312 + CYBERED NO-GO 42316 a d4f24027 sháján)
+
+**Mi történt:** CYBERSEC 42312 és CYBERED 42316 egy-egy NO-GO-t adott a round-4 REVIEW-ra (42307,
+sha d4f24027). Mindkettő mérte: a rollback-blokk (F-3 shape-ellenőrzés) refuse-olja a HOST VALÓDI
+WslService backup-ját, mert az egy S: (SACL) auditáló ACE-t hordoz (`AU;FA;...;;;WD`), amit az
+akkori regex típus/flags-ellenőrzése dobott; a "RPWP jól ismert SID-eknek" pont csak a flagged-ACE
+alakot zárta ki, a sima `(A;;RPWP;;;WD)` formát nem; a grant csak sdset UTÁN vette észre a
+nem-pontos meglévő ACE-t; a selftest végén futó denylist-őr (FORBIDDEN_RE) CYBERED mérése szerint
+26 reális mutáló alakból 1-et fogott el, és csak az ÖSSZES próba lefutása UTÁN. MikroB 42320
+strukturális Fix-Direction-t adott, nem egy jobb denylistet.
+
+**Döntés (MikroB 42320, backend3 megvalósítás):**
+1. A selftest SOHA nem futtat valódi powershell.exe-t viselkedési (behavioral) célra -- a
+   `$REAL_PWSH` minden hívása mostantól VAGY parse-only (`ast-check.ps1`, `[Parser]::ParseFile`),
+   VAGY a b736f51a-kártya 4, néven kivett próbafájlja, VAGY a `%LOCALAPPDATA%` elérésének
+   olvasás-csak felderítése. Minden viselkedési teszt (az `$aceCountForSid` számítás, a newSddl
+   splice, az sdshow-alak ellenőrzés, a rollback allowlist) most egy TISZTA PYTHON PORT
+   (`store/.../ace_port.py`, a selftest maga írja ki), a valós PowerShell forrás pedig a MEGLÉVŐ
+   szöveg-pin ellenőrzésekkel marad lefedve (a port az ALGORITMUST igazolja, a szöveg-pin a VALÓS
+   forrás-sodródást). A denylist-őr a fájl végéről törve; helyette egy POZITÍV allowlist-őr a fájl
+   ELEJÉN, a `$REAL_PWSH` definíciója UTÁN, MINDEN próba ELŐTT fut: statikusan olvassa a saját
+   forráskódját, és minden tényleges `$REAL_PWSH ... -NoProfile` hívás-helyet osztályoz
+   (jóváhagyott alak vagy nem) -- egy jóvá nem hagyott hívás-alak az EGÉSZ suite-ot megállítja,
+   mielőtt egyetlen próba is lefutott volna. Saját mutáns igazolja: egy beszúrt új hívás-alak az
+   osztályozásban elutasítva marad.
+2. `scripts/install-wsl-watchdog.sh` rollback-blokk: a `$restored` stringet a `S:` jelölőnél vágja
+   ketté, és csak a D: (DACL) részt vizsgálja az allowlist-hurok; az S: (SACL) rész érintetlen
+   marad, a visszaírás (`sc.exe sdset`) a teljes, változatlan `$restored`-ot kapja. Élethű fixture
+   (`SDDL_WITH_SACL`, a CYBERSEC/CYBERED által MÉRT valós SACL-alakkal) most "allow"-ra van pinnelve.
+3. A `$safeRights` lista NEM változott a generikus SID-eknél (`CC,LC,SW,RP,WP,DT,LO,CR,RC`
+   megmaradt) -- a tényleges rés egy KÜLÖN, célzott ellenőrzés: egy 2-betűs alias-alakú SID (WD,
+   AU, IU, BU, és minden más jól ismert/beépített, nem a SY/BA/S-1-5-18/S-1-5-32-544 mentesítésben
+   szereplő), amelynek joga tartalmaz RP-t vagy WP-t, mostantól refuse, FÜGGETLENÜL a generikus
+   allowlist-től. Egy valódi, egyedi felhasználói SID (mindig a hosszú `S-1-5-21-...-RID` alak) ezt
+   sosem üti meg, tehát a legitim RPWP-grant kontroll-eset (a kártya saját célja) továbbra is
+   "allow".
+4. A grant-blokk: ha `$before.Count -ge 1` (a SID-nek már van ACE-je, de nem pontosan a várt
+   `(A;;RPWP;;;$sid)`), a kód MOST a backup/sc.exe sdset ELŐTT refuse-ol (`throw`), nem csak utána
+   a post-apply ellenőrzésnél -- így a 3. lépés szövege ("egy piros FAILED sor azt jelenti, hogy
+   nem történt változás") igaz marad minden FAILED esetben, nem csak néhányban.
+
+**Miért (indoklás):** a szerkezeti váltás oka kettős: (a) a fleet-rule 28155/28158 (WSL interop
+elevated, soha ne futtass mutáló hívást rajta keresztül, még sandboxolt próbára sem) alól a
+viselkedési próbák eddig egy denylist-tel próbáltak kibújni, amit CYBERED mérése szerint túl könnyű
+megkerülni (1/26 lefedettség); (b) a rollback-blokk saját célja (tesztelt visszaállítás) MEGBUKOTT
+volna a valós hoszton, mert a backup sosem "szintetikus" -- ez egy MEGÉLT regresszió, nem csak egy
+elméleti eset.
+
+**Hogyan alkalmazd:** ha egy jövőbeli kártya a rollback/grant-blokkot módosítja, a pure-port
+(`ace_port.py`) tartalmát IS frissíteni kell a módosítással együtt, különben a port és a valós
+PowerShell forrás szétcsúszik -- a szöveg-pin ellenőrzések ezt a szétcsúszást a FORRÁS oldalán
+fogják jelezni (a pin needle nem lesz megtalálható), de a PORT oldalán nem automatikus.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL, 277 ok (277-ból,
+270-ről fel a round-4 utáni 270-ről). Minden új/módosított ellenőrzés mutáció-igazolt (a javítás
+ideiglenes visszavonása -> piros; visszaállítás -> zöld), konkrétan: N-1/B-1 (D:-only vágás), N-2
+(alias-SID RP/WP refuse), N-3/L-1 (refuse sdset előtt), és a pre-launch pozitív allowlist-őr (saját
+beépített mutáns + egy külön, kézzel beszúrt új hívás-alak próbája is elkapta). `bash -n` mindkét
+módosított fájlon tiszta.
+
+**Ki döntött:** MikroB Fix-Direction 42320 (CYBERSEC NO-GO 42312 + CYBERED NO-GO 42316 alapján);
+backend3 a konkrét megvalósítás.
+**Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO (komment 42312), CYBERED NO-GO (komment 42316),
+MikroB Fix-Direction (komment 42320), Gate-SHA d4f240275b624e10c2ac8724af6f1e80afaf3434;
+`scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
