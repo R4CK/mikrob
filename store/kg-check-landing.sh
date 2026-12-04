@@ -3,9 +3,15 @@
 # marking fresh/drifted/gone (EK-MT-8). Called from marveen-land.sh (and, when wired, a product
 # land script) right after a successful push.
 #
-# BEHIND KG_ENABLED, DEFAULT OFF (section 6 of the MODULTERV): with KG_ENABLED unset or anything
-# other than "on", this script exits 0 immediately and prints nothing -- the calling land script's
-# behavior stays byte-identical to before this card.
+# BEHIND KG_ENABLED, now reading the SAME effective setting (registry default 1, override 0 still
+# disables) store/kg-for-card-block.sh already reads for KG_INJECT_ENABLED (card a400e65f,
+# follow-up of 70973ca7, Peti 13239, 2026-11-07): an explicit process-env value is a fast,
+# zero-network override in EITHER direction; with nothing set locally, the platform setting is
+# consulted via GET /api/settings, so after 70973ca7 flipped the registry default to ON, this
+# anchor re-check actually RUNS instead of going permanently stale (the bug this card fixes --
+# previously this script hardcoded "off" as the unset-default, ignoring the registry entirely).
+# FAIL SILENT-CLOSED, same posture as kg-for-card-block.sh: a missing token, unreachable API, or
+# unparseable response is treated as OFF, never guessed ON.
 #
 # Shared across repos on purpose: the knowledge-graph database and its dist/ live in the marveen
 # checkout (--main-dist), but --repo-dir is whatever repo was actually landed (marveen's own
@@ -13,8 +19,42 @@
 # itself carries a `repo` column precisely so one store can hold anchors into several repos.
 set -euo pipefail
 
-if [ "${KG_ENABLED:-off}" != "on" ]; then
-  exit 0
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+# Same allowlist kg-for-card-block.sh's _kg_inject_is_on uses for KG_INJECT_ENABLED (WhiteHat
+# NO-GO 28859 F1): trim + lowercase, only 1/true/on count as on, everything else is off.
+_kg_enabled_is_on() {
+  local v
+  v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+  case "$v" in
+    1|true|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+if [ "${KG_ENABLED+set}" = "set" ]; then
+  _kg_enabled_is_on "$KG_ENABLED" || exit 0
+else
+  KG_API="${KG_CHECK_LANDING_API:-http://localhost:3420}"
+  TOKEN_FILE="$HERE/.dashboard-token"
+  EFFECTIVE_ENABLED=""
+  if [ -f "$TOKEN_FILE" ]; then
+    SETTINGS_RESPONSE="$(printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" \
+      | curl -s -H @- --max-time 5 "$KG_API/api/settings" 2>/dev/null)" || SETTINGS_RESPONSE=""
+    EFFECTIVE_ENABLED="$(printf '%s' "$SETTINGS_RESPONSE" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    for s in data.get("settings", []):
+        if s.get("key") == "KG_ENABLED":
+            print(s.get("value", ""))
+            break
+except Exception:
+    pass
+' 2>/dev/null)"
+  fi
+  [ -n "$EFFECTIVE_ENABLED" ] || exit 0
+  _kg_enabled_is_on "$EFFECTIVE_ENABLED" || exit 0
 fi
 
 usage() {
@@ -27,7 +67,7 @@ REPO_DIR=""
 BASE=""
 SHA=""
 ACTOR="kg-check-landing"
-MAIN_DIST="$(cd "$(dirname "$0")/.." && pwd)/dist"
+MAIN_DIST="$(cd "$HERE/.." && pwd)/dist"
 KG_DB_DIR=""
 
 while [ $# -gt 0 ]; do

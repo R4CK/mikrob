@@ -15,8 +15,70 @@ ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 
 TD="$(mktemp -d)"
-cleanup() { rm -rf "$TD"; }
+SERVER_PID=""
+cleanup() {
+  [ -n "$SERVER_PID" ] && kill "$SERVER_PID" >/dev/null 2>&1 || true
+  rm -rf "$TD"
+}
 trap cleanup EXIT
+
+# --- fixture: a disposable copy of the script + a fake token, so the new registry-fallback path
+# (card a400e65f) never touches the real store/.dashboard-token or the live dashboard. ---
+WORKDIR="$TD/work"
+mkdir -p "$WORKDIR"
+cp "$SCRIPT" "$WORKDIR/kg-check-landing.sh"
+printf 'fake-token-%s' "$$" > "$WORKDIR/.dashboard-token"
+SCRIPT="$WORKDIR/kg-check-landing.sh"
+
+SETTINGS_FILE="$TD/kg-enabled-setting.txt"
+printf '1' > "$SETTINGS_FILE"
+HIT_LOG="$TD/hits.log"
+: > "$HIT_LOG"
+PORT=$(( (RANDOM % 5000) + 24000 ))
+python3 - "$PORT" "$HIT_LOG" "$SETTINGS_FILE" > "$TD/server.log" 2>&1 <<'PYEOF' &
+import http.server
+import json
+import sys
+
+port = int(sys.argv[1])
+hit_log = sys.argv[2]
+settings_file = sys.argv[3]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(hit_log, "a") as f:
+            f.write(self.path + "\n")
+        if self.path == "/api/settings":
+            try:
+                with open(settings_file) as f:
+                    value = f.read().strip()
+            except Exception:
+                value = "1"
+            body = json.dumps({"settings": [{"key": "KG_ENABLED", "value": value}]}).encode()
+        else:
+            body = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PYEOF
+SERVER_PID=$!
+
+for _ in $(seq 1 30); do
+  curl -s -o /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null && break
+  sleep 0.1
+done
+: > "$HIT_LOG"
+KG_CHECK_LANDING_API="http://127.0.0.1:$PORT"
+export KG_CHECK_LANDING_API
 
 # --- fixture repo ---------------------------------------------------------
 REPO="$TD/repo"
@@ -56,22 +118,50 @@ git -C "$REPO" add src/f.ts
 git -C "$REPO" commit -q -m v2
 NEW_SHA="$(git -C "$REPO" rev-parse HEAD)"
 
-# --- case 1: KG_ENABLED off (default) is a byte-identical no-op, even though base != sha and
-# there IS a real drift to report -- this is what actually exercises the gate, not just the
-# vacuous "nothing changed" case. ---
+# --- case 1: KG_ENABLED=off (explicit env) is a byte-identical no-op, even though base != sha
+# and there IS a real drift to report -- this is what actually exercises the gate, not just the
+# vacuous "nothing changed" case. Zero hits on the settings stub (fast local override). ---
 OUT1="$(KG_ENABLED=off "$SCRIPT" --repo marveen --repo-dir "$REPO" --base "$BASE_SHA" --sha "$NEW_SHA" --kg-db-dir "$KG_DIR" --main-dist "$MAIN/dist" 2>&1)"
 if [ -z "$OUT1" ]; then ok "KG_ENABLED=off prints nothing even with a real drift to report"; else bad "KG_ENABLED=off printed: $OUT1"; fi
+if [ ! -s "$HIT_LOG" ]; then ok "KG_ENABLED=off: zero hits on the settings stub (fast local override)"; else bad "KG_ENABLED=off hit the settings stub: $(cat "$HIT_LOG")"; fi
 
+# --- case 1b (card a400e65f fix): KG_ENABLED UNSET, platform setting ON (registry default since
+# 70973ca7) -> the gate now ACTUALLY CONSULTS the setting and runs, instead of hardcoding off.
+# This is the bug this card fixes: before, unset always meant off, so the anchor re-check went
+# permanently stale the moment 70973ca7 flipped the registry default to on. ---
+printf '1' > "$SETTINGS_FILE"
 OUT1B="$("$SCRIPT" --repo marveen --repo-dir "$REPO" --base "$BASE_SHA" --sha "$NEW_SHA" --kg-db-dir "$KG_DIR" --main-dist "$MAIN/dist" 2>&1)"
-if [ -z "$OUT1B" ]; then ok "KG_ENABLED unset prints nothing (default off)"; else bad "unset KG_ENABLED printed: $OUT1B"; fi
+case "$OUT1B" in
+  *"checked=1"*) ok "KG_ENABLED unset, platform setting ON -> gate consults the registry and actually runs the check" ;;
+  *) bad "expected the real anchor check to run with platform setting ON and KG_ENABLED unset, got: $OUT1B" ;;
+esac
+grep -q '^/api/settings$' "$HIT_LOG" || bad "expected a hit on /api/settings when KG_ENABLED is unset, log: $(cat "$HIT_LOG")"
+: > "$HIT_LOG"
 
-# --- case 2: with the gate open, the same landing marks the anchor drifted ---
-OUT2="$(KG_ENABLED=on "$SCRIPT" --repo marveen --repo-dir "$REPO" --base "$BASE_SHA" --sha "$NEW_SHA" --kg-db-dir "$KG_DIR" --main-dist "$MAIN/dist" 2>&1)"
+# --- case 1c: KG_ENABLED UNSET, platform setting OFF -> still a no-op (explicit 0/off still
+# exits 0 with no output, per the card's own Kesz-ha). ---
+printf '0' > "$SETTINGS_FILE"
+OUT1C="$("$SCRIPT" --repo marveen --repo-dir "$REPO" --base "$BASE_SHA" --sha "$NEW_SHA" --kg-db-dir "$KG_DIR" --main-dist "$MAIN/dist" 2>&1)"
+if [ -z "$OUT1C" ]; then ok "KG_ENABLED unset, platform setting OFF -> no output"; else bad "unset KG_ENABLED with platform OFF printed: $OUT1C"; fi
+grep -q '^/api/settings$' "$HIT_LOG" || bad "expected a hit on /api/settings (platform OFF case), log: $(cat "$HIT_LOG")"
+: > "$HIT_LOG"
+printf '1' > "$SETTINGS_FILE"
+
+# --- case 2: with the gate open (explicit env), the same landing marks the anchor drifted, and
+# the settings stub is never hit at all (explicit env is still the fast, zero-network path). A
+# fresh edit is needed here: case 1b already reconciled the anchor against NEW_SHA, so re-running
+# the same base..sha range would now report unchanged=1, not a real drift. ---
+printf 'function f() {\n  return 3\n}\n' > "$REPO/src/f.ts"
+git -C "$REPO" add src/f.ts
+git -C "$REPO" commit -q -m v3
+NEWER_SHA="$(git -C "$REPO" rev-parse HEAD)"
+OUT2="$(KG_ENABLED=on "$SCRIPT" --repo marveen --repo-dir "$REPO" --base "$NEW_SHA" --sha "$NEWER_SHA" --kg-db-dir "$KG_DIR" --main-dist "$MAIN/dist" 2>&1)"
 echo "$OUT2"
 case "$OUT2" in
   *"drifted=1"*) ok "KG_ENABLED=on reports drifted=1 on a real git repo + real dist" ;;
   *) bad "expected drifted=1 in output, got: $OUT2" ;;
 esac
+if [ ! -s "$HIT_LOG" ]; then ok "KG_ENABLED=on: zero hits on the settings stub (fast local override)"; else bad "KG_ENABLED=on hit the settings stub: $(cat "$HIT_LOG")"; fi
 
 RESULT="$(MAIN_DIST="$MAIN/dist" KG_DIR="$KG_DIR" node - <<'NODE'
 const { openKgDb, kgDbPath, getAnchorsForPath, getNode } = await import(process.env.MAIN_DIST + '/kg/store.js')
