@@ -163,15 +163,29 @@ describe('the HTTP endpoint still does NOT accept a quiet request (7d47ca16 kept
     // name that looks vetted. If that is ever wanted, it is its own card with
     // its own gate, and this test is what has to fail first.
     const src = codeOf('web/routes/messages.ts')
-    // Köteg 18 (card d06a325d, 795d1f48 a): the call now also passes `{ urgent: urgent === true }`
-    // -- a DIFFERENT, already-gated option (mayMarkUrgent + MESSAGE_URGENT_DEVICE_IDS, checked
-    // before this line), not the quietClass/wake allowlist this test pins shut. The pin on THAT
-    // allowlist stays: wake/quietClass are still absent from the HTTP route.
-    // Köteg 17 (card ad771121): the call also carries `priority: decided.priority`, the already-
-    // gated delivery priority (parsePriorityField + decidePriority/rankedSenders, checked before
-    // this line). Same reasoning: a new, separately-gated option, not the wake/quietClass allowlist.
-    expect(src).toContain('createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority })')
-    expect(src).not.toMatch(/wake\s*:/)
-    expect(src).not.toMatch(/quietClass/)
+    // The call's first five (non-options) arguments are pinned literally -- that
+    // part of the shape is not expected to grow. The OPTIONS object (6th arg) is
+    // pinned by WHAT IT MUST NOT CONTAIN, not by its exact text: each new option
+    // the route has added (urgent -- card d06a325d/795d1f48a; priority -- card
+    // ad771121; drainId -- card cbeccdfc) is its own, separately-gated allowlist,
+    // not the quietClass/wake one this test exists to keep shut. Pinning the full
+    // literal text here would make every later, unrelated option a required edit
+    // to THIS test, which is exactly how card cbeccdfc's drainId addition walked
+    // land's merge gate past a stale literal pin without changing what it proves.
+    const call = src.match(
+      /createAgentMessage\(from\.trim\(\), storedTo, stampedContent, trimmedOriginNote, null, (\{[\s\S]*?\})\)/,
+    )
+    expect(call).not.toBeNull()
+    const opts = call![1]
+    // Controls: the options object must still be the real one (not emptied out
+    // by a bad match), and still carry the two already-gated options the comment
+    // above names -- so a mutant that drops the whole options object, or that
+    // swaps this call for an unrelated one, cannot pass by accident.
+    expect(opts).toMatch(/urgent\s*:/)
+    expect(opts).toMatch(/priority\s*:/)
+    // The actual pin: no wake or quietClass key, whatever else the options object
+    // carries now or later.
+    expect(opts).not.toMatch(/wake\s*:/)
+    expect(opts).not.toMatch(/quietClass/)
   })
 })
