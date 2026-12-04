@@ -40822,3 +40822,35 @@ ami ebbe a körbe tartozik vs. cb2b68cf-re megy), fullstack (a négy javítás +
 teljesítmény-biztos átírás + teszt-corpus).
 **Hivatkozás:** kártya 5a7e32e1; kommentek 41913 (REVIEW v2), 41930 (CYBERED NO-GO delta),
 41931 (MikroB Fix-Direction); kártya cb2b68cf (residual follow-up).
+
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round 2 kiegészítés: R-1 szélesebb kör (cybersec 41945)
+
+CYBERSEC (41945, SKIP a 39bc3fb9f shán, de előzetes mérés) önállóan megerősítette a CYBERED
+R-1 leletét, és KISZÉLESÍTETTE: a gyökérok nem heredoc- vagy here-string-specifikus, bármely
+sor, ami egy "<<TAG" mintára hasonlít (aritmetikai bal-shift `$((1<<4))`, idézett szövegben
+szereplő "<<EOF", egy grep-minta "<<TAG"-ot tartalmazó része), lezáró sor nélkül, ugyanúgy
+eldobta a rákövetkező sorokat -- a már megírt R-1a javítás viszont (a `_strip_heredoc_bodies`
+"nincs lezáró tag -> megtartjuk a sort" ága) ÁLTALÁNOS, nem heredoc-specifikus, ezért a saját
+kódom MÁR lefedte ezeket a szélesebb alakokat, anélkül, hogy tudtam volna róla -- ellenőriztem
+mind a hét cybersec-payloadot a tényleges, lefixelt kódon, mindegyik helyesen BLOCK.
+
+Hiányzott viszont a PIN: cybersec saját pontja (5.): "egy új teszt csak akkor számít
+pin-nek, ha a fix visszavonásakor pirosra vált." Az eredeti R-1a mutáns UGYANAZT a kódrészt
+mutálja, tehát logikailag már lefedi ezeket is, de a korpuszban nem volt explicit eset rájuk --
+most felvettem 5 új HIT esetet (aritmetikai shift, dupla- és egyes-idézős "<<EOF" szövegben,
+grep-minta, és az rm -rf variáns) + egy új teljesítmény-ellenőrzés cybersec saját prototípusának
+megfelelő "20000 KÜLÖNBÖZŐ tag" alakra (nem csak az ismétlődő-azonos-tag decoy-ra) -- mért:
+0.205s, a 2.0s budget alatt, egyezik cybersec saját mérésével (0.35s, más géppel/körülménnyel).
+
+Mérve: teljes selftest 125/125 eset zöld (120 + 5 új), 16/16 mutáns kilőve (változatlan szám,
+az új esetek a MEGLÉVŐ R-1a mutánst terhelik), develop-vs-tip HIT-korpusz-diff 123 esetre 0
+develop-HIT -> new-MISS (nőtt 118-ról 123-ra az 5 új esettel).
+
+A cb2b68cf-re halasztott kiegészítések (cybersec 4. pont: backslash-newline folytatás, env -S,
+time/command/exec/xargs/setsid/ionice/stdbuf/flock wrapperek) NEM ebben a körben.
+
+**Ki döntött:** CYBERSEC (41945, a szélesebb R-1 kör + teljesítmény-prototípus-megerősítés),
+fullstack (a pin-ek felvétele, a már meglévő fix hatókörének igazolása).
+**Hivatkozás:** kártya 5a7e32e1; komment 41945 (cybersec önálló mérés); 41930/41931 (az eredeti
+R-1/R-2 kör).

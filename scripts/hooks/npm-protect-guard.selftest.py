@@ -234,6 +234,17 @@ def main():
             # (this is the thing _strip_heredoc_bodies exists to do -- must not regress the other way).
             (ALLOW, "cat > doc.md <<'EOF'\nnpm ci inside body\nEOF", root),
 
+            # cybersec (41945), independent re-measurement: R-1's root cause is not heredoc- or
+            # here-string-specific at all -- ANY line containing something that LOOKS like a "<<TAG"
+            # marker, with no matching bare closing line anywhere after it, drops every following
+            # line the same way. None of these are real heredocs; the marker regex still matches
+            # them as one.
+            (BLOCK, "echo $((1<<4))\nnpm ci", root),  # arithmetic left-shift, not a heredoc
+            (BLOCK, 'echo "x <<EOF"\nnpm ci', root),  # quoted text containing "<<EOF"
+            (BLOCK, "echo '<<EOF'\nnpm ci", root),  # same, single-quoted
+            (BLOCK, "grep 'a <<TAG' f\nnpm ci", root),  # grep pattern containing "<<TAG"
+            (BLOCK, "echo '<<EOF'\nrm -rf node_modules", root),  # same shape, the delete half
+
             # ---- CYBERED 41930 fix round: R-2 layer-2 regressions from the F-5/F-3 rewrites --------
             # a) heredoc-to-shell detection only fired at the literal start of the line, missing a
             #    shell word that starts a new command after a same-line separator.
@@ -428,6 +439,20 @@ def main():
         print(f"  plain heredoc decoy (20000 lines): {plain_decoy_elapsed:.3f}s, verdict={got}")
         if plain_decoy_elapsed > 2.0:
             print(f"FAIL: plain decoy took {plain_decoy_elapsed:.3f}s (> 2.0s budget) -- _strip_heredoc_bodies regression")
+            return 1
+
+        # cybersec (41945): 20000 DISTINCT unterminated tags is a different shape from the two
+        # decoys above (one repeated tag) -- the per-tag index groups by exact tag text, so many
+        # distinct tags means many size-1 groups instead of one big one. Confirms the R-1a fix
+        # (CYBERED 41930, "keep the line when no closing tag is found") stays fast either way.
+        distinct_tag_lines = [f"bash <<TAG{i}" for i in range(10000)] + ["timeout 5 npm ci"]
+        distinct_tag_cmd = "\n".join(distinct_tag_lines)
+        t0 = time.monotonic()
+        got, _msg = verdict(guard, distinct_tag_cmd, root)
+        distinct_tag_elapsed = time.monotonic() - t0
+        print(f"  distinct-tag heredoc decoy (10000 lines): {distinct_tag_elapsed:.3f}s, verdict={got}")
+        if distinct_tag_elapsed > 2.0:
+            print(f"FAIL: distinct-tag decoy took {distinct_tag_elapsed:.3f}s (> 2.0s budget) -- R-1a fix regression")
             return 1
 
         # ---- latency (card 5a7e32e1 "Kész, ha: latency per call measured") -----------------------
