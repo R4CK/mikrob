@@ -54,13 +54,17 @@ PINNED_VERSION="0.36.0"
 # card bbde2831) -- a fixed version's published tarball hash never changes on npm, so a doctor-time
 # mismatch means the registry served something other than what was audited.
 PINNED_INTEGRITY="sha512-ws8ARYFc5UpVGKfn7rHPHzH1sw14NTyKdUhdwHHDuMzE0fL0Ug6JEhlFSoglOL0YMjgjYig8KLsDxItemq4wgA=="
-# sha256 over every file under dist/ and native/ in the INSTALLED tree (sorted paths, each file's own
-# sha256sum, then sha256sum of that list) -- card 1bb57483 (WhiteHat L3, 0f55f01e): PINNED_INTEGRITY
-# above only compares the registry's published tarball hash, which never changes once a version is
-# published, so it would still say OK even if the local tree had been modified after install. Recorded
-# at the same audit point as PINNED_INTEGRITY (QA2/Cybersec's `diff -rq` against the unpacked tarball
-# confirmed this installed tree was byte-identical to the audited 0.36.0 release).
-PINNED_TREE_SHA256="e6e89d6addf13c1845047967afc8ec2ce1c03651e34012b68f735e229839bf70"
+# sha256 over every file under dist/, native/, node_modules/ and package.json in the INSTALLED tree
+# (sorted paths, each file's own sha256sum, then sha256sum of that list) -- card 1bb57483 (WhiteHat
+# L3, 0f55f01e): PINNED_INTEGRITY above only compares the registry's published tarball hash, which
+# never changes once a version is published, so it would still say OK even if the local tree had
+# been modified after install. Recorded at the same audit point as PINNED_INTEGRITY (QA2/Cybersec's
+# `diff -rq` against the unpacked tarball confirmed this installed tree was byte-identical to the
+# audited 0.36.0 release). Card 988e18f3 (RedHat non-blocking LOW on 1bb57483, F1): node_modules/
+# and package.json were NOT covered by the original scope (dist/ + native/ only), even though a
+# tampered sub-dependency or a re-run `npm install` (without --ignore-scripts) touches exactly those
+# paths -- recomputed over the same real install to add them.
+PINNED_TREE_SHA256="87dfe2047e86f93de4f5f3d04008f120952210488ea00ed9a18e7fe812684414"
 PKG="${MCP_COMPRESSOR_PKG:-$HOME/.npm-tools/lib/node_modules/@atlassian/mcp-compressor}"
 NPM_TOOLS_BIN="${MCP_COMPRESSOR_BIN_DIR:-$HOME/.npm-tools/bin}"
 LEVEL="high"
@@ -90,6 +94,15 @@ case "${1:-}" in
     path_hit=""
     while IFS= read -r entry; do
       [[ -z "$entry" ]] && continue
+      # Card 988e18f3 (RedHat non-blocking LOW on 1bb57483, F2): `realpath -m` does NOT expand a
+      # leading `~` (it treats it as a literal path segment under the cwd), but bash's OWN PATH
+      # search DOES tilde-expand at command-lookup time -- a literal `~/.npm-tools/bin` entry in
+      # $PATH therefore still runs the audited bin even though the old comparison reported OK.
+      # Expand it the same way bash would before resolving.
+      case "$entry" in
+        '~') entry="$HOME" ;;
+        '~/'*) entry="$HOME/${entry#\~/}" ;;
+      esac
       entry_real="$(realpath -m "$entry" 2>/dev/null)" || continue
       if [[ "$entry_real" == "$bin_real" ]]; then
         path_hit="$entry"
@@ -104,7 +117,11 @@ case "${1:-}" in
     fi
     live="$(npm view "@atlassian/mcp-compressor@$PINNED_VERSION" dist.integrity 2>/dev/null || true)"
     if [[ -z "$live" ]]; then
+      # Card 988e18f3 (RedHat non-blocking LOW on 1bb57483, F3): a SKIPPED check is an UNVERIFIED
+      # check, not a passed one -- exiting 0 here let a caller using doctor as a gate treat
+      # "could not check" the same as "checked and OK". Fail closed.
       echo "  integrity: SKIPPED -- npm view failed (offline/network), cannot compare to pinned $PINNED_INTEGRITY"
+      doctor_fail=1
     elif [[ "$live" == "$PINNED_INTEGRITY" ]]; then
       echo "  integrity: OK -- registry matches pinned $PINNED_INTEGRITY"
     else
@@ -120,9 +137,16 @@ case "${1:-}" in
       # the filename -- without stripping it, two byte-identical trees at different paths (or the
       # same tree re-pinned after a reinstall to a different prefix) would hash differently even
       # though no file content changed.
-      tree_hash="$(find "$PKG/dist" "$PKG/native" -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum 2>/dev/null | sed "s#  ${PKG}/#  #" | sha256sum | awk '{print $1}')"
+      # Card 988e18f3 (RedHat non-blocking LOW on 1bb57483, F1): also cover node_modules/ and
+      # package.json -- the original scope (dist/ + native/ only) never caught a tampered
+      # sub-dependency or a re-run `npm install` that touches exactly those paths. `find` on a
+      # path that does not exist (e.g. no node_modules/) just contributes nothing, same as it
+      # already did for a missing native/.
+      tree_hash="$(find "$PKG/dist" "$PKG/native" "$PKG/node_modules" "$PKG/package.json" -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum 2>/dev/null | sed "s#  ${PKG}/#  #" | sha256sum | awk '{print $1}')"
       if [[ -z "$tree_hash" ]]; then
+        # Card 988e18f3 F3: SKIPPED is "could not verify", not "verified OK" -- fail closed.
         echo "  tree:    SKIPPED -- could not hash the installed dist/native tree at $PKG"
+        doctor_fail=1
       elif [[ "$tree_hash" == "$PINNED_TREE_SHA256" ]]; then
         echo "  tree:    OK -- installed dist/native tree matches pinned sha256 $PINNED_TREE_SHA256"
       else
@@ -130,7 +154,9 @@ case "${1:-}" in
         doctor_fail=1
       fi
     else
+      # Card 988e18f3 F3: same fail-closed reasoning as above.
       echo "  tree:    SKIPPED -- $PKG/dist not found"
+      doctor_fail=1
     fi
     exit "$doctor_fail" ;;
   --level) LEVEL="${2:-high}"; shift 2 || true ;;
