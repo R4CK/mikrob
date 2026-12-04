@@ -40751,3 +40751,72 @@ jogosultság-bővítésre); a megvalósítási forma (sc sdset vs /RL HIGHEST) b
 saját "Pick with evidence" előírása szerint).
 **Hivatkozás:** kártya e137f8fd; kártya b736f51a (CYBERSEC NO-GO 41640 F-2/F-7, a design-szabály
 eredete); `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd fix round: elevated SCRIPT eltávolítva, csak pasztázható
+PowerShell-blokk marad (Fix-Direction 42168/42170, CYBERSEC2 NO-GO 42162 R-1/F-2, CYBERED NO-GO
+42166 R-2)
+
+**Mi romlott el az eredeti verzióban:** a renderelt elevated szkriptben a `. "$GRANTLIB_WIN"`
+dot-source sor MEGELŐZTE a `param([switch]$Rollback)` blokkot -- PowerShell-ben a `param`-nak az
+ELSŐ statementnek kell lennie, különben sima parancsként parse-olódik, és a `-Rollback` kapcsoló
+némán az `$args`-ba esik. `-Rollback`-kal hívva a szkript a GRANT ágat futtatta, zöld "Already
+granted" sort írva ki -- a rollback working-nek NÉZETT KI, miközben nem futott. CYBERED
+`[Parser]::ParseInput`-tal reprodukálta: a `ParamBlock` hiányzik az AST-ból. Második, önálló
+lelet (R-2): ez a fájl egy same-account-writable könyvtárban élt render és Peti elevated futása
+között -- egy kompromittált, ugyanazon fiók alatti folyamat kicserélhette volna.
+
+**Döntés:** NEM patch-eljük a sorrendet -- a külön elevált FÁJLT teljesen megszüntetjük
+(Fix-Direction 42168 pont 2 saját explicit preferenciája). A grant és a rollback immár két
+önálló, önmagában teljes `& { ... }` PowerShell-scriptblock az utasítás-szövegben, amit Peti
+KÖZVETLENÜL BEILLESZT egy elevált promptba -- nincs fájl, amit render és futás között kicserélni
+(R-2 szerkezetileg megszűnik), és nincs külön rollback-szkript, amin a statement-sorrend elromolhat
+(R-1 szerkezetileg megszűnik, mert nincs már dot-source-olt könyvtár a futtatott blokkban). Ez
+egyúttal N-1-et (PowerShell Restricted execution-policy a HOST-on, CYBERSEC SKIP 42169) is
+megoldja: az execution policy .ps1 FÁJLOKAT blokkol, a konzolba beillesztett parancsot nem --
+nem kellett `Set-ExecutionPolicy`-t sem beállítani.
+
+**Mi marad meg a GRANTLIB-ből:** a `Test-SddlHasServiceGrant` függvény ÉL, mert a read-only,
+unelevated grant-check szkript (a "kell-e ACTION NEEDED banner" döntés) ezt dot-source-olja --
+ennek nincs R-2-je, mert a legrosszabb eset egy rossz banner-szöveg, nem jogosultság-emelés.
+`Add-SddlServiceGrant`/`Remove-SddlServiceGrant` viszont ELVESZTETTE az egyetlen hívóját (a
+pasztázott blokk a logikát duplikálja, nem hívja a könyvtárat) -- ezeket TÖRÖLTÜK a renderelt
+könyvtárból, nem hagytuk holt kódként benne.
+
+**Account-felbontás (F-3/R-5):** a task XML `UserId` elemét olvassuk (`schtasks /Query /XML`),
+nyelv-független, nem az angol "Run As User:" felirat szövegét -- és `Win32_Account.SidType -eq 1`
+validálja, hogy EGY user-fiók, nem csoport/well-known SID; `$env:USERNAME` fallback NINCS, a
+feloldás ismeretlen esetén a blokk visszatér, nem tippel. A sdshow kimenetét is alak szerint
+validáljuk, mielőtt bízunk benne (N-2: `-notmatch 'D:'` eset elutasítva).
+
+**Backup + rollback (F-3):** az eredeti SDDL mentése admin-only könyvtárba kerül
+(`%ProgramData%\MikroB`, `icacls /inheritance:r /grant:r SYSTEM:(OI)(CI)F
+BUILTIN\Administrators:(OI)(CI)F` -- ugyanabban az elevált paste-ben, amit Peti már UAC-cal
+jóváhagyott, nem külön elevation). A rollback-blokk elutasítja a visszaállítást, ha a mentett
+SDDL egy nem-builtin SID-nek WD/WO/DC jogot adna (gyanús/sérült backup).
+
+**Teszt (QA2 L-1/L-2/L-3/R-4 fix):** a staging `/mnt/c/Users/Public` helyett
+`%LOCALAPPDATA%\MikroB-selftest-scratch` alá kerül (same-account-only ACL, ugyanaz a
+kockázat-osztály, amit a kártya máshol is elfogad) -- mindkét érintett blokknál (a b736f51a F-1
+klasszifikátor-teszt ÉS a saját SDDL-teszt). A "render hiányzik" és az "interop nem elérhető"
+eset külön lett választva (korábban egy feltételben voltak, egy renderelési regresszió néma
+"ok SKIPPED"-ként futott volna át); a skip-ág szövege `SKIP (not a pass)`-ra változott, hogy ne
+lehessen pass-nak olvasni. A pasztázott grant/rollback blokkokat valódi `[Parser]::ParseInput`-tal
+AST-parsoljuk (mutáns: törött zárójel -> parse-error szám nő) -- ez az R-1 hibaosztály általános,
+nem csak az adott eset megismételt pinje. A blokk SAJÁT (nem a könyvtár) SDDL-logikáját is valódi
+PowerShell-folyamatban futtatjuk szintetikus SDDL-lel -- NEM a teljes blokkot (az sc.exe/schtasks
+hívásokat IS tartalmazná, és R-3 mérése szerint a WSL interop ezen a hoston MÁR elevated, tehát a
+teljes blokk valódi futtatása a VALÓDI WslService-t módosítaná egy selftestből -- ez elfogadhatatlan
+kockázat, ezért marad AST-parse + a tisztán string-logikájú 2 sor kiragadott futtatása). L-2:
+`Test-EscalationCooldownElapsed`/`Set-EscalationActionTime` (előd-kártya F-4) most valódi
+viselkedés-pin, a renderelt fájlból kinyerve és egy scratch `$StateDir`-rel futtatva, mutáns
+(`-ge` -> `-gt`) a határesetben buktat. ŐSZINTÉN NYITVA MARADT: a give-up-latch és a
+restart-failure-detection logika (F-2/F-3) nem önálló függvény, kiragadásuk a teljes tick-loop
+újrafuttatását jelentené -- ezek text-pin-ek maradnak, ez a REVIEW-ban is így van kimondva.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL (a fix előtti
+214 ok-ból törölt dead-code teszt + több új valódi viselkedés-/AST-teszt és mutáns).
+
+**Ki döntött:** MikroB Fix-Direction (42168, addendum 42170), a "nincs külön fájl" forma MikroB
+explicit preferenciája; backend3 a konkrét megvalósítás.
+**Hivatkozás:** kártya e137f8fd; CYBERSEC2 NO-GO 42162; QA2 FAIL 42165; CYBERED NO-GO 42166;
+CYBERSEC SKIP 42169; `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.

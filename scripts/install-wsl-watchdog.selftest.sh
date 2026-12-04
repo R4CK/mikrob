@@ -45,6 +45,29 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
 
+# Shared real-PowerShell-interop staging area for every behavioral probe in
+# this file (fix round, Fix-Direction 42168/42170 point 5 / CYBERED R-4 /
+# QA2 FAIL 42165 L-3): staging used to go under /mnt/c/Users/Public, which
+# CYBERED measured as writable by ANY interactive logon account on the host,
+# not just this one -- a second local principal could swap a staged file
+# between the cp and the dot-source. %LOCALAPPDATA%\MikroB-selftest-scratch
+# is writable only by SYSTEM, Administrators and the account itself (same
+# ACL class CYBERSEC2 measured for %LOCALAPPDATA%\MikroB itself), which is
+# the same "same-account access is a different, already-accepted risk class"
+# boundary every other finding on this card already draws.
+REAL_PWSH="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+SELFTEST_SCRATCH_WSL=""
+if [ -x "$REAL_PWSH" ]; then
+  REAL_LOCALAPPDATA_WIN="$("$REAL_PWSH" -NoProfile -Command "[Environment]::GetFolderPath('LocalApplicationData')" 2>/dev/null | tr -d '\r')"
+  if [ -n "$REAL_LOCALAPPDATA_WIN" ]; then
+    REAL_LOCALAPPDATA_WSL="$(wslpath -u "$REAL_LOCALAPPDATA_WIN" 2>/dev/null)"
+    if [ -n "$REAL_LOCALAPPDATA_WSL" ] && [ -d "$REAL_LOCALAPPDATA_WSL" ]; then
+      SELFTEST_SCRATCH_WSL="${REAL_LOCALAPPDATA_WSL}/MikroB-selftest-scratch"
+      mkdir -p "$SELFTEST_SCRATCH_WSL" 2>/dev/null || SELFTEST_SCRATCH_WSL=""
+    fi
+  fi
+fi
+
 check() { case "$3" in *"$2"*) echo "  ok   $1" ;; *) echo "  FAIL $1 -> needle '$2' not in '$3'"; fail=1 ;; esac; }
 check_absent() { case "$3" in *"$2"*) echo "  FAIL $1 -> needle '$2' unexpectedly present"; fail=1 ;; *) echo "  ok   $1" ;; esac; }
 # Matches $2 as a COMPLETE line of $3 (grep -F: no regex metachars to escape).
@@ -832,14 +855,23 @@ if [ -f "$PS1_PATH" ]; then
   # on the regex cannot prove the function actually matches real,
   # NUL-corrupted wsl.exe output (measured live: every character of
   # wsl.exe's own error print arrives followed by a literal NUL byte).
-  # Gracefully SKIPS (not FAIL) when the Windows PowerShell interop this
-  # host happens to have is not present elsewhere -- the text-pin checks
-  # above still cover the regex' presence unconditionally.
+  #
+  # L-1 fix (Fix-Direction 42168/42170 point 5, QA2 FAIL 42165): "rendered"
+  # and "interop available" used to be ONE combined condition, so an
+  # installer regression that stopped rendering CLASSIFIERS_PATH fell into
+  # the SAME branch as "this host just lacks interop" and printed an
+  # indistinguishable "ok ... SKIPPED" -- a real bug would have passed
+  # silently. Split: rendering is asserted FIRST and FAILS loudly on its own,
+  # independent of whether interop happens to be available; only interop
+  # availability itself may legitimately skip, and that skip is worded so it
+  # cannot be mistaken for a pass at a glance.
   CLASSIFIERS_PATH="$(dirname "$PS1_PATH")/mikrob-wsl-watchdog-classifiers.ps1"
-  REAL_PWSH="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-  if [ -f "$CLASSIFIERS_PATH" ] && [ -x "$REAL_PWSH" ] && [ -d "/mnt/c/Users/Public" ]; then
+  if [ ! -f "$CLASSIFIERS_PATH" ]; then
+    echo "  FAIL b736f51a F-1: the classifier file was not rendered at all ($CLASSIFIERS_PATH missing) -- this must FAIL, not be read as an interop skip (L-1)"
+    fail=1
+  elif [ -x "$REAL_PWSH" ] && [ -n "$SELFTEST_SCRATCH_WSL" ]; then
     CLASSIFIER_PROBE_WIN="$TMP/classifier-probe.ps1"
-    CLASSIFIER_STAGE_WIN="/mnt/c/Users/Public/mikrob-watchdog-classifiers-selftest-$$.ps1"
+    CLASSIFIER_STAGE_WIN="${SELFTEST_SCRATCH_WSL}/mikrob-watchdog-classifiers-selftest-$$.ps1"
     cp "$CLASSIFIERS_PATH" "$CLASSIFIER_STAGE_WIN"
     cat > "$CLASSIFIER_PROBE_WIN" <<EOF
 . "$(wslpath -w "$CLASSIFIER_STAGE_WIN" 2>/dev/null)"
@@ -856,7 +888,7 @@ EOF
     # CreateInstance sample's verdict to False, proving the test above is
     # load-bearing (a classifier that forgot to strip NULs would stay green
     # on a text-only pin, since the regex itself is still correct).
-    MUTANT_STAGE_WIN="/mnt/c/Users/Public/mikrob-watchdog-classifiers-mutant-$$.ps1"
+    MUTANT_STAGE_WIN="${SELFTEST_SCRATCH_WSL}/mikrob-watchdog-classifiers-mutant-$$.ps1"
     sed "s/\$clean = \$combinedText -replace \[char\]0, ''/\$clean = \$combinedText/" \
       "$CLASSIFIERS_PATH" > "$TMP/classifier-mutant.ps1"
     cp "$TMP/classifier-mutant.ps1" "$MUTANT_STAGE_WIN"
@@ -873,7 +905,7 @@ EOF
     esac
     rm -f "$CLASSIFIER_STAGE_WIN" "$MUTANT_STAGE_WIN"
   else
-    echo "  ok   b736f51a F-1 (real behavioral): SKIPPED, real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover the regex unconditionally"
+    echo "  SKIP (not a pass) b736f51a F-1 (real behavioral): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover the regex unconditionally, rendering itself was already asserted above"
   fi
 
   # Ordering: the CreateInstance check must run BEFORE the $MaxFails/$restarts
@@ -957,6 +989,78 @@ EOF
   COOLDOWN_GUARD_COUNT="$(grep -c 'not (Test-EscalationCooldownElapsed)' "$PS1_PATH")"
   [ "$COOLDOWN_GUARD_COUNT" = "2" ] && echo "  ok   b736f51a F-4: cool-down guard present at both escalation sites (count=2)" \
     || { echo "  FAIL b736f51a F-4: cool-down guard count=$COOLDOWN_GUARD_COUNT (want 2)"; fail=1; }
+
+  # L-2 fix (Fix-Direction 42168/42170 point 5, QA2 FAIL 42165): converts the
+  # F-4 cool-down checks above from TEXT pins to a real behavioral pin.
+  # Test-EscalationCooldownElapsed/Set-EscalationActionTime take no explicit
+  # params (they close over script-scope $StateDir/$EscalationActionTimeFile/
+  # $EscalationCooldownSec), so they are extracted verbatim from the REAL
+  # rendered watchdog .ps1 and run in a real PowerShell process with those
+  # three variables pre-set to a scratch dir -- genuine file-timestamp
+  # behavior, not a reimplementation. PARTIAL, stated honestly: the
+  # give-up-latch (GiveUpAlertedFile) and restart-failure-detection logic
+  # (F-2/F-3) stay text-pinned above -- they are not standalone functions,
+  # extracting just their lines would mean re-executing large chunks of the
+  # main tick loop (schtasks/wsl.exe calls, infinite-loop structure) outside
+  # a real Task Scheduler context, which is not a safe or meaningful thing
+  # for a selftest to do.
+  if [ -x "$REAL_PWSH" ] && [ -n "$SELFTEST_SCRATCH_WSL" ]; then
+    COOLDOWN_FUNCS="$(awk '
+      /^function Test-EscalationCooldownElapsed\(\)/ { grab=1 }
+      grab { print }
+      /^function Set-EscalationActionTime\(\)/ && grab==1 { afterfirst=1 }
+      grab && /^}$/ { if (afterfirst) exit }
+    ' "$PS1_PATH")"
+    REAL_COOLDOWN_SEC="$(grep -oE '\$EscalationCooldownSec = [0-9]+' "$PS1_PATH" | grep -oE '[0-9]+' | head -1)"
+    case "$COOLDOWN_FUNCS" in
+      *"function Test-EscalationCooldownElapsed()"*"function Set-EscalationActionTime()"*) : ;;
+      *) echo "  FAIL b736f51a L-2: could not extract both cooldown functions verbatim from the rendered PS1 -- the generator was edited without updating this test"; fail=1 ;;
+    esac
+    if [ -z "$REAL_COOLDOWN_SEC" ]; then
+      echo "  FAIL b736f51a L-2: could not read the real \$EscalationCooldownSec value from the rendered PS1"
+      fail=1
+    else
+      mkdir -p "$TMP/cooldown-state"
+      COOLDOWN_STATE_WIN="$(wslpath -w "$TMP/cooldown-state" 2>/dev/null)"
+      cat > "$TMP/cooldown-probe.ps1" <<EOF
+\$StateDir = '$COOLDOWN_STATE_WIN'
+\$EscalationActionTimeFile = "\$StateDir\\action-time.txt"
+\$EscalationCooldownSec = $REAL_COOLDOWN_SEC
+$COOLDOWN_FUNCS
+Write-Output "NO_FILE_YET=\$(Test-EscalationCooldownElapsed)"
+Set-EscalationActionTime
+Write-Output "JUST_SET=\$(Test-EscalationCooldownElapsed)"
+\$past = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $REAL_COOLDOWN_SEC - 10
+Set-Content -Path \$EscalationActionTimeFile -Value "\$past"
+Write-Output "LONG_AGO=\$(Test-EscalationCooldownElapsed)"
+EOF
+      COOLDOWN_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/cooldown-probe.ps1")" 2>/dev/null)"
+      check "b736f51a L-2 (real behavioral): no action-time file yet -> cooldown already elapsed" "NO_FILE_YET=True" "$COOLDOWN_OUT"
+      check "b736f51a L-2 (real behavioral): an action taken just now -> cooldown NOT elapsed" "JUST_SET=False" "$COOLDOWN_OUT"
+      check "b736f51a L-2 (real behavioral): an action time far in the past -> cooldown elapsed again" "LONG_AGO=True" "$COOLDOWN_OUT"
+
+      # Mutant: flip -ge to -gt in the extracted copy -- at the EXACT boundary
+      # (elapsed == cooldown) this must change the verdict, proving the
+      # behavioral check is load-bearing against an off-by-one, not vacuous.
+      MUTANT_COOLDOWN_FUNCS="$(printf '%s\n' "$COOLDOWN_FUNCS" | sed 's/-ge \$EscalationCooldownSec/-gt \$EscalationCooldownSec/')"
+      cat > "$TMP/cooldown-mutant-probe.ps1" <<EOF
+\$StateDir = '$COOLDOWN_STATE_WIN'
+\$EscalationActionTimeFile = "\$StateDir\\action-time-mutant.txt"
+\$EscalationCooldownSec = $REAL_COOLDOWN_SEC
+$MUTANT_COOLDOWN_FUNCS
+\$exact = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $REAL_COOLDOWN_SEC
+Set-Content -Path \$EscalationActionTimeFile -Value "\$exact"
+Write-Output "AT_BOUNDARY=\$(Test-EscalationCooldownElapsed)"
+EOF
+      COOLDOWN_MUTANT_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/cooldown-mutant-probe.ps1")" 2>/dev/null)"
+      case "$COOLDOWN_MUTANT_OUT" in
+        "AT_BOUNDARY=True") echo "  FAIL b736f51a L-2 mutant (-ge to -gt): the boundary case did NOT change -- the real test above is vacuous at the edge"; fail=1 ;;
+        *) echo "  ok   b736f51a L-2 mutant (-ge to -gt): flipping the boundary operator changes the at-exact-cooldown verdict, proving the real test is load-bearing" ;;
+      esac
+    fi
+  else
+    echo "  SKIP (not a pass) b736f51a L-2 (real behavioral): real Windows PowerShell interop not reachable on this host -- the text-pin checks above still cover presence unconditionally"
+  fi
   check "b736f51a F-2: tier 2 restart failure is detected and reported, not swallowed" \
     'this task is unelevated by design' "$PS1_RAW_B"
   check_absent "b736f51a F-2: never claims a restart happened without knowing it succeeded" \
@@ -1356,69 +1460,216 @@ else
 fi
 
 # --- e137f8fd: tier-2 WslService privilege grant (Peti approval, Telegram
-#     15148) -- the elevated action script is RENDERED ONLY, never executed,
-#     never elevates itself, and the pure SDDL-string functions it relies on
-#     are behaviorally tested against a real PowerShell process with
-#     synthetic SDDL, the same way F-1's classifier was. --------------------
+#     15148).
+#
+#     FIX ROUND (Fix-Direction 42168/42170, after CYBERSEC2 NO-GO 42162 /
+#     QA2 FAIL 42165 / CYBERED NO-GO 42166 on d69ce566): the previous version
+#     rendered a SEPARATE elevated .ps1 FILE. R-1 (rollback dead: dot-source
+#     preceded the param block, so -Rollback silently landed in $args and
+#     took the grant branch while printing a green success line) and R-2
+#     (that file lived under a user-writable, same-account-writable
+#     directory, so a compromised process of the SAME account could swap it
+#     between render and Peti's elevated run) killed that shape. 42168's own
+#     stated preference, adopted here: NO elevated FILE at all -- the
+#     instructions now contain two fully self-contained PowerShell blocks
+#     Peti pastes directly into an elevated prompt. There is no file for
+#     anything to tamper with between "rendered" and "run" (R-2 gone by
+#     construction), and there is no separate rollback SCRIPT whose
+#     statement order can be wrong (R-1 gone by construction -- rollback is
+#     its own equally self-contained pasted block, tested below the same
+#     way). --------------------------------------------------------------
 mkdir -p "$TMP/run_grant"
 : > "$CALL_LOG"
 OUT_GRANT="$(FAKE_GRANT_STATE=not-granted run_dry "$TMP/run_grant")"
 GRANTLIB_PATH="$TMP/run_grant/MikroB/wsl-watchdog-sdset-lib.ps1"
-GRANT_PATH="$TMP/run_grant/MikroB/wsl-watchdog-grant-wslservice-rights.ps1"
 INSTR_PATH="$TMP/run_grant/MikroB/GRANT-WSLSERVICE-RIGHTS-INSTRUCTIONS.txt"
 
-if [ ! -f "$GRANTLIB_PATH" ] || [ ! -f "$GRANT_PATH" ] || [ ! -f "$INSTR_PATH" ]; then
-  echo "  FAIL e137f8fd: one of the three rendered files is missing (lib=$GRANTLIB_PATH grant=$GRANT_PATH instr=$INSTR_PATH)"
+# Extract the two self-contained "& { ... }" blocks from the rendered
+# instructions VERBATIM (not a reimplementation) -- block 1 is the grant,
+# block 2 is the rollback. This is what Peti actually pastes, so this is
+# what must be tested, not the library functions alone (the pasted text
+# duplicates the SDDL logic inline rather than calling them, precisely so
+# nothing needs to be dot-sourced from a file in the elevated step).
+extract_ps_block() { # $1=block number (1-indexed) $2=source file
+  awk -v n="$1" '
+    /^     & \{$/ { c++; if (c==n) { grab=1 } }
+    grab { print }
+    /^     \}$/ { if (c==n) { grab=0; exit } }
+  ' "$2"
+}
+GRANT_BLOCK_PATH="$TMP/grant-block.ps1"
+ROLLBACK_BLOCK_PATH="$TMP/rollback-block.ps1"
+
+if [ ! -f "$GRANTLIB_PATH" ] || [ ! -f "$INSTR_PATH" ]; then
+  echo "  FAIL e137f8fd: a rendered file is missing (lib=$GRANTLIB_PATH instr=$INSTR_PATH)"
   fail=1
 else
-  echo "  ok   e137f8fd: dry-run renders the grant library + elevated script + instructions"
+  echo "  ok   e137f8fd: dry-run renders the grant library + instructions"
   assert_no_real_calls "e137f8fd: dry-run never touches a real binary while rendering the grant files"
 
-  GRANT_CONTENT="$(cat "$GRANT_PATH")"
-  check "e137f8fd: the elevated script self-checks for Administrator before doing anything" \
-    'IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)' "$GRANT_CONTENT"
-  check "e137f8fd: an unelevated run is refused (exit 1), never attempts to self-elevate" \
-    'exit 1' "$GRANT_CONTENT"
-  check_absent "e137f8fd: the script never shells out to re-launch itself elevated (no Start-Process -Verb RunAs)" \
-    'RunAs' "$GRANT_CONTENT"
-  check "e137f8fd: the SID is resolved from the task's ACTUAL Run As User, not assumed" \
-    'Run As User:' "$GRANT_CONTENT"
-  check_absent "e137f8fd: the account is not hardcoded to a fixed username" \
-    '\$runAsUser = "NEON"' "$GRANT_CONTENT"
-  check "e137f8fd: the original SDDL is backed up BEFORE any sdset call" \
-    'Set-Content -Path $BackupFile -Value $currentSddl' "$GRANT_CONTENT"
-  check "e137f8fd: idempotent -- an already-granted account causes no sdset call" \
-    'Test-SddlHasServiceGrant $currentSddl $sid' "$GRANT_CONTENT"
-  check "e137f8fd: -Rollback restores from the backup file" '-Path $BackupFile' "$GRANT_CONTENT"
-  check "e137f8fd: both branches verify the change actually took via sdshow, not just the exit code" \
-    'Test-SddlHasServiceGrant $after $sid' "$GRANT_CONTENT"
-
-  # Ordering: the elevation self-check must be the FIRST real action (before
-  # the backup is read/written and before any sc.exe call) -- an elevation
-  # bypass later in the file would still let an unelevated run read/alter
-  # host state before hitting the check.
-  ADMIN_CHECK_LINE="$(grep -n 'IsInRole' "$GRANT_PATH" | head -1 | cut -d: -f1)"
-  FIRST_SC_LINE="$(grep -n 'sc\.exe' "$GRANT_PATH" | head -1 | cut -d: -f1)"
-  if [ -n "$ADMIN_CHECK_LINE" ] && [ -n "$FIRST_SC_LINE" ] && [ "$ADMIN_CHECK_LINE" -lt "$FIRST_SC_LINE" ]; then
-    echo "  ok   e137f8fd: the Administrator self-check precedes every sc.exe call"
-  else
-    echo "  FAIL e137f8fd: the Administrator self-check (line $ADMIN_CHECK_LINE) does not precede the first sc.exe call (line $FIRST_SC_LINE)"
+  extract_ps_block 1 "$INSTR_PATH" > "$GRANT_BLOCK_PATH"
+  extract_ps_block 2 "$INSTR_PATH" > "$ROLLBACK_BLOCK_PATH"
+  if [ ! -s "$GRANT_BLOCK_PATH" ] || [ ! -s "$ROLLBACK_BLOCK_PATH" ]; then
+    echo "  FAIL e137f8fd: could not extract the two self-contained pasted blocks from the instructions (grant=$(wc -l <"$GRANT_BLOCK_PATH") rollback=$(wc -l <"$ROLLBACK_BLOCK_PATH") lines)"
     fail=1
+  else
+    GRANT_CONTENT="$(cat "$GRANT_BLOCK_PATH")"
+    ROLLBACK_CONTENT="$(cat "$ROLLBACK_BLOCK_PATH")"
+
+    check "e137f8fd: the pasted grant block self-checks for Administrator before doing anything" \
+      'IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)' "$GRANT_CONTENT"
+    check_absent "e137f8fd: the pasted block never shells out to re-launch itself elevated (no Start-Process -Verb RunAs)" \
+      'RunAs' "$GRANT_CONTENT"
+    check "e137f8fd: F-3/R-5 fix -- the account is resolved from the task XML's UserId, not the English 'Run As User' label" \
+      'Principals.Principal.UserId' "$GRANT_CONTENT"
+    check "e137f8fd: F-3/R-5 fix -- a resolved SID must be a single USER account (SidType -eq 1), not a group or well-known SID" \
+      'SidType -ne 1' "$GRANT_CONTENT"
+    check_absent "e137f8fd: no \$env:USERNAME fallback anywhere (F-3/R-5: fail closed, never guess)" \
+      '$env:USERNAME' "$GRANT_CONTENT"
+    check "e137f8fd: N-2 fix -- the sdshow output is shape-validated (must contain a DACL) before being trusted" \
+      "currentSddl -notmatch 'D:'" "$GRANT_CONTENT"
+    check "e137f8fd: the backup directory is locked down to SYSTEM+Administrators only (F-3: admin-only location)" \
+      'BUILTIN\Administrators:(OI)(CI)F' "$GRANT_CONTENT"
+    check "e137f8fd: the original SDDL is backed up BEFORE any sdset call, and only if no backup exists yet" \
+      'Set-Content -Path $backupFile -Value $currentSddl' "$GRANT_CONTENT"
+    check "e137f8fd: idempotent -- an already-granted account returns before touching anything" \
+      'Already granted:' "$GRANT_CONTENT"
+    check "e137f8fd: the grant verifies the change actually took via sdshow, not just the exit code" \
+      '$after -match' "$GRANT_CONTENT"
+    check "e137f8fd: R-1 fix -- rollback refuses a backup SDDL carrying WD/WO/DC for a non-builtin SID" \
+      'REFUSING:' "$ROLLBACK_CONTENT"
+    check "e137f8fd: rollback restores from the admin-only backup file" \
+      'env:ProgramData\MikroB\wslservice-sddl-original-backup.txt' "$ROLLBACK_CONTENT"
+
+    # Ordering: the elevation self-check must be the FIRST real action.
+    ADMIN_CHECK_LINE="$(grep -n 'IsInRole' "$GRANT_BLOCK_PATH" | head -1 | cut -d: -f1)"
+    FIRST_SC_LINE="$(grep -n 'sc\.exe' "$GRANT_BLOCK_PATH" | head -1 | cut -d: -f1)"
+    if [ -n "$ADMIN_CHECK_LINE" ] && [ -n "$FIRST_SC_LINE" ] && [ "$ADMIN_CHECK_LINE" -lt "$FIRST_SC_LINE" ]; then
+      echo "  ok   e137f8fd: the Administrator self-check precedes every sc.exe call in the pasted block"
+    else
+      echo "  FAIL e137f8fd: the Administrator self-check (line $ADMIN_CHECK_LINE) does not precede the first sc.exe call (line $FIRST_SC_LINE)"
+      fail=1
+    fi
+
+    # R-1 fix, GENUINE (not text-pin): AST-parse BOTH pasted blocks exactly
+    # as rendered. This is the direct, general-purpose version of the bug
+    # class R-1 actually was (a statement-ordering mistake that produced
+    # syntactically-valid-but-wrong PowerShell) -- a parse-error count is
+    # the one signal that cannot be faked by rewording a comment.
+    if [ -x "$REAL_PWSH" ]; then
+      cat > "$TMP/ast-check.ps1" <<'ASTEOF'
+param([string]$Path)
+$errors = $null
+$tokens = $null
+[void][System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
+Write-Output "PARSEERRORS=$($errors.Count)"
+ASTEOF
+      AST_OUT_GRANT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/ast-check.ps1")" -Path "$(wslpath -w "$GRANT_BLOCK_PATH")" 2>/dev/null)"
+      check "e137f8fd (real AST parse): the pasted GRANT block is syntactically valid PowerShell, 0 parse errors" \
+        "PARSEERRORS=0" "$AST_OUT_GRANT"
+      AST_OUT_ROLLBACK="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/ast-check.ps1")" -Path "$(wslpath -w "$ROLLBACK_BLOCK_PATH")" 2>/dev/null)"
+      check "e137f8fd (real AST parse): the pasted ROLLBACK block is syntactically valid PowerShell, 0 parse errors" \
+        "PARSEERRORS=0" "$AST_OUT_ROLLBACK"
+
+      # Mutant: break the GRANT block's opening brace the same way a
+      # statement-ordering slip would -- must raise the parse-error count,
+      # proving the AST check above is load-bearing, not vacuous.
+      sed '1s/& {/\& /' "$GRANT_BLOCK_PATH" > "$TMP/grant-block-mutant.ps1"
+      AST_OUT_MUTANT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/ast-check.ps1")" -Path "$(wslpath -w "$TMP/grant-block-mutant.ps1")" 2>/dev/null)"
+      case "$AST_OUT_MUTANT" in
+        "PARSEERRORS=0") echo "  FAIL e137f8fd mutant (broken brace): parse errors did NOT increase -- the AST check above is vacuous"; fail=1 ;;
+        *) echo "  ok   e137f8fd mutant (broken brace): breaking the block's structure raises the parse-error count, proving the AST check is load-bearing" ;;
+      esac
+    else
+      echo "  SKIP (not a pass) e137f8fd (real AST parse): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover presence unconditionally, rendering itself was already asserted above"
+    fi
+
+    # Real-behavioral test of the PASTED block's OWN inline SDDL logic
+    # (duplicated from the library, not a call to it -- see the section
+    # header). Deliberately narrower than running the whole block: R-3
+    # (CYBERED, measured on THIS host) found that WSL interop here is
+    # ALREADY elevated, so invoking the full pasted block for real through
+    # this same interop would not be refused and would call the REAL
+    # sc.exe/schtasks.exe/icacls against the REAL WslService -- unacceptable
+    # for a selftest. The two lines extracted below (the "already granted"
+    # match and the $ace/$newSddl computation) do ONLY string/regex work, no
+    # external command of any kind, so running exactly THOSE lines for real
+    # is safe regardless of elevation; the lines that do touch the host
+    # (icacls/Test-Path/sc.exe) stay text-pin-only above, by necessity.
+    if [ -x "$REAL_PWSH" ]; then
+      ALREADY_GRANTED_LINE="$(sed -n '14p' "$GRANT_BLOCK_PATH")"
+      ACE_LINE="$(sed -n '20p' "$GRANT_BLOCK_PATH")"
+      NEWSDDL_LINE="$(sed -n '21p' "$GRANT_BLOCK_PATH")"
+      case "$ALREADY_GRANTED_LINE$ACE_LINE$NEWSDDL_LINE" in
+        *'Already granted:'*'$ace = "(A;;RPWP;;;$sid)"'*'$newSddl'*) : ;;
+        *) echo "  FAIL e137f8fd: the extracted line numbers (14/20/21) no longer hold the expected SDDL logic -- the grant block was edited without updating this test's line numbers"; fail=1 ;;
+      esac
+      SID1='S-1-5-21-1111111111-2222222222-3333333333-1000'
+      SID2='S-1-5-21-9999999999-8888888888-7777777777-2000'
+      SDDL_NO_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)"
+      SDDL_WITH_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
+      SDDL_ALREADY_GRANTED="${SDDL_NO_SACL}(A;;RPWP;;;$SID1)"
+      cat > "$TMP/inline-sddl-probe.ps1" <<EOF
+function Test-OneCase(\$currentSddl, \$sid, \$ScName) {
+  $ALREADY_GRANTED_LINE
+  $ACE_LINE
+  $NEWSDDL_LINE
+  return "ALREADY_GRANTED=False NEWSDDL=\$newSddl"
+}
+Write-Output "ALREADY_FALSE=\$((Test-OneCase '$SDDL_NO_SACL' '$SID1' 'WslService') -match 'ALREADY_GRANTED=False')"
+\$r1 = Test-OneCase '$SDDL_ALREADY_GRANTED' '$SID1' 'WslService'
+Write-Output "ALREADY_TRUE_RETURNED=\$(\$null -eq \$r1)"
+\$r2 = Test-OneCase '$SDDL_ALREADY_GRANTED' '$SID2' 'WslService'
+Write-Output "WRONG_SID_NOT_SKIPPED=\$(\$null -ne \$r2)"
+Write-Output "\$(Test-OneCase '$SDDL_NO_SACL' '$SID1' 'WslService')"
+Write-Output "WITH_SACL: \$(Test-OneCase '$SDDL_WITH_SACL' '$SID1' 'WslService')"
+EOF
+      INLINE_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/inline-sddl-probe.ps1")" 2>/dev/null)"
+      check "e137f8fd (real behavioral, pasted block's own lines): no grant present -> proceeds (does not early-return)" \
+        "ALREADY_FALSE=True" "$INLINE_OUT"
+      check "e137f8fd (real behavioral, pasted block's own lines): an existing grant for this exact SID early-returns (the Write-Host+return branch fires)" \
+        "ALREADY_TRUE_RETURNED=True" "$INLINE_OUT"
+      check "e137f8fd (real behavioral, pasted block's own lines): a grant for a DIFFERENT SID is not mistaken for this one (does not early-return)" \
+        "WRONG_SID_NOT_SKIPPED=True" "$INLINE_OUT"
+      check "e137f8fd (real behavioral, pasted block's own lines): computes the new SDDL with the ACE appended when there is no SACL" \
+        "NEWSDDL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)" "$INLINE_OUT"
+      check "e137f8fd (real behavioral, pasted block's own lines): inserts the ACE BEFORE the SACL, never after" \
+        "NEWSDDL=D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)(A;;RPWP;;;$SID1)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)" \
+        "$INLINE_OUT"
+
+      # Mutant: widen the grant mask the same way as before -- must change
+      # the exact-ACE-text assertion, proving this probe is load-bearing
+      # against the block Peti ACTUALLY pastes, not just against the library.
+      WIDENED_ACE_LINE="${ACE_LINE/RPWP;;;\$sid/CCDCLCSWRPWPDTLOCRSDRCWDWO;;;\$sid}"
+      cat > "$TMP/inline-sddl-mutant.ps1" <<EOF
+function Test-OneCase(\$currentSddl, \$sid, \$ScName) {
+  $ALREADY_GRANTED_LINE
+  $WIDENED_ACE_LINE
+  $NEWSDDL_LINE
+  return "NEWSDDL=\$newSddl"
+}
+Write-Output "\$(Test-OneCase '$SDDL_NO_SACL' '$SID1' 'WslService')"
+EOF
+      MUTANT_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/inline-sddl-mutant.ps1")" 2>/dev/null)"
+      case "$MUTANT_OUT" in
+        "NEWSDDL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)") echo "  FAIL e137f8fd mutant (widened grant, pasted block): the exact-text assertion did NOT change -- vacuous"; fail=1 ;;
+        *) echo "  ok   e137f8fd mutant (widened grant, pasted block): widening the mask changes the asserted text, proving the probe is load-bearing" ;;
+      esac
+    fi
+
+    # F-7 reassessment (card text): instructions must note the token-exposure
+    # item is unchanged by this grant, not silently dropped.
+    check "e137f8fd: instructions note the F-7 token-exposure item is still open (unchanged by this grant)" \
+      'readable by any WSL process' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: instructions tell Peti to run the grant elevated via UAC, never to bypass it" \
+      'Run as administrator' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: instructions include the controlled-test step (unelevated Restart-Service)" \
+      'Restart-Service -Name WslService -Force' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: N-4 fix -- instructions warn the controlled test restarts the whole WSL VM, not just a service" \
+      'restarts the whole WSL VM' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: R-3 fix -- instructions tell Peti to use a Start-menu shell, not one opened from WSL" \
+      'not from inside WSL' "$(cat "$INSTR_PATH")"
   fi
-
-  check "e137f8fd: the minimal grant is SERVICE_START+SERVICE_STOP only (RPWP), not a broader mask" \
-    '(A;;RPWP;;;$Sid)' "$(cat "$GRANTLIB_PATH")"
-  check_absent "e137f8fd: the grant never includes reconfigure/delete/re-ACL rights (DC/SD/WD/WO)" \
-    'RPWPDCSDWDWO' "$(cat "$GRANTLIB_PATH")"
-
-  # F-7 reassessment (card text): instructions must note the token-exposure
-  # item is unchanged by this grant, not silently dropped.
-  check "e137f8fd: instructions note the F-7 token-exposure item is still open (unchanged by this grant)" \
-    'readable by any WSL process' "$(cat "$INSTR_PATH")"
-  check "e137f8fd: instructions tell Peti to run the grant script elevated via UAC, never to bypass it" \
-    'Run as administrator' "$(cat "$INSTR_PATH")"
-  check "e137f8fd: instructions include the controlled-test step (unelevated Restart-Service)" \
-    'Restart-Service -Name WslService -Force' "$(cat "$INSTR_PATH")"
 fi
 
 # ACTION NEEDED banner: shown only on a real (non-dry) run when the grant is
@@ -1441,66 +1692,38 @@ case "$(cat "$CALL_LOG")" in
   *) echo "  ok   e137f8fd: dry-run never invokes the grant-check powershell call at all" ;;
 esac
 
-# Real-PowerShell behavioral test of the pure SDDL functions (same /mnt/c
-# interop pattern as the F-1 classifier test above), with SYNTHETIC SDDL --
-# never a real sc.exe call, never the real WslService. Gracefully SKIPS if
-# that interop is not reachable on this host.
-REAL_PWSH="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-if [ -f "$GRANTLIB_PATH" ] && [ -x "$REAL_PWSH" ] && [ -d "/mnt/c/Users/Public" ]; then
-  SDDL_STAGE_WIN="/mnt/c/Users/Public/mikrob-watchdog-sdset-lib-selftest-$$.ps1"
+# N-3 (Fix-Direction 42170): Add-SddlServiceGrant/Remove-SddlServiceGrant had
+# no caller left after the pasted-block redesign (the grant/rollback actions
+# duplicate the match inline instead of dot-sourcing the library -- see
+# install-wsl-watchdog.sh's own comment above GRANTLIB_WSL) and were deleted
+# from the rendered library; the behavioral+mutant test that used to cover
+# them is deleted here for the same reason, not just left to rot. Only
+# Test-SddlHasServiceGrant survives (still used by the read-only grant-check
+# script) -- real-behavioral coverage for it against SYNTHETIC SDDL, same
+# /mnt/c interop pattern as the F-1 classifier test above.
+if [ ! -f "$GRANTLIB_PATH" ]; then
+  echo "  FAIL e137f8fd: the grant library was not rendered at all ($GRANTLIB_PATH missing) -- must FAIL, not be read as an interop skip (L-1)"
+  fail=1
+elif [ -x "$REAL_PWSH" ] && [ -n "$SELFTEST_SCRATCH_WSL" ]; then
+  SDDL_STAGE_WIN="${SELFTEST_SCRATCH_WSL}/mikrob-watchdog-sdset-lib-selftest-$$.ps1"
   cp "$GRANTLIB_PATH" "$SDDL_STAGE_WIN"
   SID1='S-1-5-21-1111111111-2222222222-3333333333-1000'
   SID2='S-1-5-21-9999999999-8888888888-7777777777-2000'
   SDDL_NO_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)"
-  SDDL_WITH_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
   SDDL_ALREADY_GRANTED="${SDDL_NO_SACL}(A;;RPWP;;;$SID1)"
   cat > "$TMP/sdset-probe.ps1" <<EOF
 . "$(wslpath -w "$SDDL_STAGE_WIN" 2>/dev/null)"
 Write-Output "ALREADY_FALSE=\$(Test-SddlHasServiceGrant '$SDDL_NO_SACL' '$SID1')"
 Write-Output "ALREADY_TRUE=\$(Test-SddlHasServiceGrant '$SDDL_ALREADY_GRANTED' '$SID1')"
 Write-Output "WRONG_SID_FALSE=\$(Test-SddlHasServiceGrant '$SDDL_ALREADY_GRANTED' '$SID2')"
-\$added = Add-SddlServiceGrant '$SDDL_NO_SACL' '$SID1'
-Write-Output "ADDED_NO_SACL=\$added"
-\$addedSacl = Add-SddlServiceGrant '$SDDL_WITH_SACL' '$SID1'
-Write-Output "ADDED_WITH_SACL=\$addedSacl"
-\$idempotent = Add-SddlServiceGrant '$SDDL_ALREADY_GRANTED' '$SID1'
-Write-Output "IDEMPOTENT=\$(\$idempotent -eq '$SDDL_ALREADY_GRANTED')"
-\$removed = Remove-SddlServiceGrant '$SDDL_ALREADY_GRANTED' '$SID1'
-Write-Output "ROLLBACK_STRIPPED=\$(\$removed -eq '$SDDL_NO_SACL')"
 EOF
   PROBE_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/sdset-probe.ps1")" 2>/dev/null)"
   check "e137f8fd (real behavioral): no grant present is correctly detected as False" "ALREADY_FALSE=False" "$PROBE_OUT"
   check "e137f8fd (real behavioral): an existing grant for this exact SID is detected True" "ALREADY_TRUE=True" "$PROBE_OUT"
   check "e137f8fd (real behavioral): a grant for a DIFFERENT SID is not mistaken for this one" "WRONG_SID_FALSE=False" "$PROBE_OUT"
-  check "e137f8fd (real behavioral): adding to an SDDL with no SACL appends the ACE verbatim" \
-    "ADDED_NO_SACL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)" "$PROBE_OUT"
-  check "e137f8fd (real behavioral): adding to an SDDL WITH a SACL inserts BEFORE the S: part, never after" \
-    "ADDED_WITH_SACL=D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)(A;;RPWP;;;$SID1)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)" \
-    "$PROBE_OUT"
-  check "e137f8fd (real behavioral): adding when already granted is a true no-op (idempotent)" "IDEMPOTENT=True" "$PROBE_OUT"
-  check "e137f8fd (real behavioral): rollback-helper strips exactly our own ACE, nothing else" "ROLLBACK_STRIPPED=True" "$PROBE_OUT"
-
-  # Mutant: widen the grant from RPWP to a broader mask (CC..WO) -- must
-  # change the exact-ACE-text assertion above, proving it is load-bearing
-  # and not just checking for RP/WP presence anywhere in the output.
-  sed "s/\$ace = \"(A;;RPWP;;;\$Sid)\"/\$ace = \"(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;\$Sid)\"/" \
-    "$GRANTLIB_PATH" > "$TMP/sdset-mutant.ps1"
-  MUTANT_STAGE_WIN="/mnt/c/Users/Public/mikrob-watchdog-sdset-lib-mutant-$$.ps1"
-  cp "$TMP/sdset-mutant.ps1" "$MUTANT_STAGE_WIN"
-  cat > "$TMP/sdset-mutant-probe.ps1" <<EOF
-. "$(wslpath -w "$MUTANT_STAGE_WIN" 2>/dev/null)"
-\$added = Add-SddlServiceGrant '$SDDL_NO_SACL' '$SID1'
-Write-Output "ADDED=\$added"
-EOF
-  MUTANT_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/sdset-mutant-probe.ps1")" 2>/dev/null)"
-  case "$MUTANT_OUT" in
-    "ADDED=$SDDL_NO_SACL(A;;RPWP;;;$SID1)") echo "  FAIL e137f8fd mutant (widened grant): the exact-text assertion did NOT change -- it is vacuous against an over-broad grant"; fail=1 ;;
-    *) echo "  ok   e137f8fd mutant (widened grant): widening RPWP to a full mask changes the asserted text, proving the exact-ACE check is load-bearing" ;;
-  esac
-
-  rm -f "$SDDL_STAGE_WIN" "$MUTANT_STAGE_WIN"
+  rm -f "$SDDL_STAGE_WIN"
 else
-  echo "  ok   e137f8fd (real behavioral): SKIPPED, real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover the functions' presence unconditionally"
+  echo "  SKIP (not a pass) e137f8fd (real behavioral, library): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover presence unconditionally, rendering itself was already asserted above"
 fi
 
 if [ "$fail" -eq 0 ]; then
