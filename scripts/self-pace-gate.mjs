@@ -1216,21 +1216,69 @@ function usesSuspectName(text, suspects) {
   return !!suspects?.size && [...suspects].some((n) => new RegExp(`\\$\\{?${n}\\}?(?!\\w)`).test(text))
 }
 
+// Round 6 (CYBERSEC NO-GO 42003 F-1, MikroB decision 42005): develop's plain-`=` assignment
+// substitution, restored byte-equivalent to blob 24a5c6ec7 -- NO `+=` folding, no cumulative
+// values (that stays round 5's decision, MikroB 41282). The round-5 suspect check above catches
+// a suspect name only when it is EXPANDED; it never reconstructs what a name built from several
+// plain literals (`a=egress-; b=allowli; c=st.json; $a$b$c`) actually spells. This does, so a
+// name rebuilt from plain-literal pieces is caught the same way develop always caught it. Union
+// with the suspect check in protectedMention below: deny if EITHER fires.
+const MAX_ASSIGNMENT_VARIANTS = 8
+
+function substituteAssignments(text, assigns) {
+  const used = [...(assigns?.keys() ?? [])].filter((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(text))
+  if (!used.length) return [text]
+  const most = Math.min(MAX_ASSIGNMENT_VARIANTS, Math.max(...used.map((n) => assigns.get(n).length)))
+  // the text as written stays in: a name that is ALSO assigned a non-literal keeps its
+  // unresolved reading (`*`)
+  const out = [text]
+  for (let k = 0; k < most; k++) {
+    out.push(text.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, a, b) => {
+      const list = assigns.get(a ?? b)
+      return list ? list[Math.min(k, list.length - 1)] : m
+    }))
+  }
+  return out
+}
+
 // The context of one Bash command for protectedMention: which names were ever assigned a
 // literal value sharing a protected-name fragment ANYWHERE in the command -- kept as TWO
 // separate Sets, one per target family (round 5: Sets, not a resolved-value Map -- see
-// suspectAssignedNames above) -- the real project root and store dir (from the allowlist path,
+// suspectAssignedNames above), PLUS `assigns` (round 6, restored from develop): the leading-word
+// plain `NAME=literal` assignments of each segment, name -> every literal value it gets, fed to
+// substituteAssignments above -- the real project root and store dir (from the allowlist path,
 // so tests can pass a temp root), and the working directory the hook reports (payload cwd),
 // which literal cd segments then move.
 export function protectedContext(segs, allowlistPath = DEFAULT_ALLOWLIST_PATH, cwd = null) {
   const text = segs.join('\n')
   const storeSuspects = suspectAssignedNames(text, STORE_NAME_FRAGMENTS)
   const allowlistSuspects = suspectAssignedNames(text, ALLOWLIST_NAME_FRAGMENTS)
+  const assigns = new Map()
+  for (const seg of segs) {
+    // splitSegments only splits on ;&|/newline, never on ( ) { -- a segment entered or left
+    // through a subshell/group boundary (`(a=egress-`, `echo ...$a$b$c)`) keeps that leading or
+    // trailing punctuation attached, and shellWords/readWord reject any word containing `(){}`
+    // outright (returns null for the whole segment). Strip a leading run of that punctuation
+    // before tokenising for assignments only -- the mention check elsewhere already treats
+    // nesting uniformly (ANY_DEPTH_ASSIGN_RX), so this does the same for plain assignments.
+    const words = shellWords(seg.replace(/^[\s(){}!]+/, ''))
+    if (!words || !words.length) continue
+    const rest = DECLARE_WORDS.has(words[0].value) ? words.slice(1).filter((w) => !/^-\w+$/.test(w.value)) : words
+    for (const w of rest) {
+      const m = ASSIGN_RX.exec(w.value)
+      if (!m) break // only the leading NAME=value words of a segment assign
+      const v = w.value.slice(m[0].length)
+      if (w.dollar || /[$`\u0000]/.test(v)) continue // not a literal: stays an unresolved expansion
+      const list = assigns.get(m[1]) ?? []
+      if (!list.includes(v)) list.push(v)
+      assigns.set(m[1], list)
+    }
+  }
   const store = dirname(allowlistPath)
   // root/store are compared as pathKey()s (real, on-disk case, every nameForms() form):
   // see realDeep and sameKey.
   const start = cwd ? resolve(String(cwd)) : null
-  return { storeSuspects, allowlistSuspects, root: pathKey(resolve(store, '..')), store: pathKey(store), cwd: start, cwds: [start] }
+  return { storeSuspects, allowlistSuspects, assigns, root: pathKey(resolve(store, '..')), store: pathKey(store), cwd: start, cwds: [start] }
 }
 
 // The working directory after one segment: a literal `cd DIR` / `pushd DIR` moves it,
@@ -1255,12 +1303,18 @@ export function protectedMention(text, ctx) {
   // protected-name-fragment-sharing literal to, used anywhere -- no resolution, no guessing
   // at the value, just "this looks suspect and it's expanded here" = deny.
   if (usesSuspectName(src, ctx?.allowlistSuspects)) return true
-  if (scheduleSurfaceVariants(src).some(mentionsProtectedName)) return true
-  // implicit or `+` concatenation glued, every other quote kept as a word break:
-  // ['root', 'local-hoo' 'ks'] -> root , local-hooks (scheduleSurfaceVariants'
-  // joined form also glues across the comma, and loses the boundary before the name)
-  const glued = decodeEscapes(src).replace(/(['"`])\s*(?:\+\s*)?(['"`])/g, '').replace(/[\\'"`]/g, ' ')
-  if (mentionsProtectedName(glued)) return true
+  // Round 6 (CYBERSEC NO-GO 42003 F-1): restored plain-assignment substitution, same as
+  // develop -- a name rebuilt from several plain-literal pieces (`$a$b$c`) is resolved to
+  // each variant it could spell, and every variant is checked the same way the unresolved
+  // text always was. Union with the suspect check above: either one denies.
+  for (const t of substituteAssignments(src, ctx?.assigns)) {
+    if (scheduleSurfaceVariants(t).some(mentionsProtectedName)) return true
+    // implicit or `+` concatenation glued, every other quote kept as a word break:
+    // ['root', 'local-hoo' 'ks'] -> root , local-hooks (scheduleSurfaceVariants'
+    // joined form also glues across the comma, and loses the boundary before the name)
+    const glued = decodeEscapes(t).replace(/(['"`])\s*(?:\+\s*)?(['"`])/g, '').replace(/[\\'"`]/g, ' ')
+    if (mentionsProtectedName(glued)) return true
+  }
   if (protectedPatternWord(src, ctx)) return true
   return false
 }

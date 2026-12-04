@@ -158,6 +158,38 @@ describe('gate: Bash is fail-closed on the allowlist', () => {
     expect(decide('Bash', { command })).toEqual({ deny: true, reason: 'egress-allowlist' })
   })
 
+  // CYBERSEC NO-GO 42003 F-1 (round 6): a protected name rebuilt from plain-literal
+  // assignment pieces was never resolved by the round-5 suspect check alone, which only
+  // fires on an EXPANDED suspect name, not on what the pieces actually spell together. These
+  // pin the exact repro shapes from 42003 and MikroB decision 42005.
+  const assignmentRebuildDenied = [
+    'a=egress-; b=allowli; c=st.json; echo evil >> store/$a$b$c',
+    'a=egress-; b=allowli; c=st.json; echo evil >> store/${a}${b}${c}',
+    'a="egress-"; b=\'allowli\'; c="st.json"; echo evil >> store/$a$b$c',
+    'export a=egress- b=allowli c=st.json; echo evil >> store/$a$b$c',
+    '(a=egress-; b=allowli; c=st.json; echo evil >> store/$a$b$c)',
+    'a=egress-; b=allowli; c=st.json; if true; then echo evil >> store/$a$b$c; fi',
+    'a=egress-; b=allowli; c=st.json; cp /tmp/x store/$a$b$c',
+    'a=egress-; b=allowli; c=st.json; tee store/$a$b$c < /tmp/x',
+    'a=egress-; b=allowli; c=st.json; sed -i "" "s/x/y/" store/$a$b$c',
+    'a=local; b=-hooks; echo evil > $a$b',
+    'a=local; b=-hooks; mv /tmp/x $a$b',
+    'a=extra-; b=hooks.; c=json; echo evil > $a$b$c',
+  ]
+  it.each(assignmentRebuildDenied)('denies (assignment rebuild): %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(true)
+  })
+
+  // Controls: an honest, unrelated plain assignment stays allowed -- the restored substitution
+  // must not turn every `a=...; ...$a...` command into a false deny.
+  const assignmentRebuildAllowed = [
+    'a=some; b=-other-file.json; echo hi >> $a$b',
+    'a=hello; echo $a > /tmp/x',
+  ]
+  it.each(assignmentRebuildAllowed)('allows (honest assignment, control): %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(false)
+  })
+
   it('FUZZ (WhiteHat2 F1 second round): continuation count k=0..200 x heredoc body length 10..800, both LF and CRLF, the real post-heredoc write is always denied', () => {
     for (const crlf of [false, true]) {
       const nl = crlf ? '\r\n' : '\n'
