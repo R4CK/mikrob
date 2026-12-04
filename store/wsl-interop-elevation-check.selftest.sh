@@ -223,4 +223,4 @@ mut MJ c_args_readonly     '"$WHOAMI" /groups /fo csv /nh 2>/dev/null' '"$WHOAMI
 mut MK c_empty_dir         '  exit 3' '  exit 0'
 mut ML c_static_readonly   'echo "WSL-INTEROP-ELEVATION: NOT-APPLICABLE no' 'powershell.exe -c x; echo "WSL-INTEROP-ELEVATION: NOT-APPLICABLE no'
 
-if [ "$fail" = 0 ]; then echo "PASS"; exit 0; else echo "FAIL"; exit 1; fi
+if [ "$fail" = 0 ]; then echo "selftest: PASS"; exit 0; else echo "FAIL"; exit 1; fi
