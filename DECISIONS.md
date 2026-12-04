@@ -41864,3 +41864,22 @@ rather than reopening the gated card.
 **Ki döntött:** backend (fix + measurement); cybered/RedHat (original findings, msg 14534).
 
 **Hivatkozás:** kártya 988e18f3; forrás 1bb57483; Gate-SHA d3f33af2ef48a91113189ae74ac81bd4cd6523ad.
+
+## 2026-12-04 -- mcp-compress doctor: ~user PATH form delta fix (988e18f3, GATE-BOUNCE override)
+
+CYBERSEC2 NO-GO 42623 + QA FAIL 42632 + QA2 FAIL 42633 on the prior round's tilde fix: it covered
+only the bare `~` and `~/...` forms, not `~name[/rest]` -- bash's own command lookup resolves that
+form via the named user's home directory, which the doctor's realpath-based comparison did not.
+Fixed via `getent passwd <name>` (field 6, the same source bash consults); a lookup failure leaves
+the entry literal, matching bash's own fallback. Added one selftest case
+(`~$(id -un)/.npm-tools/bin`), mutation-verified.
+
+**Miért:** mikrob's GATE-BOUNCE override (comment 42635): the three verdicts were one finding seen
+three times, confirmed independently by QA, so blocking stands even though CYBERSEC's own GO
+(42616) had scored it non-blocking LOW.
+
+**Ki döntött:** mikrob (override decision, Fix-Direction); backend (fix + measurement); cybersec2 +
+QA + QA2 (independent reproduction of the gap).
+
+**Hivatkozás:** kártya 988e18f3; komment 42623/42631/42632/42633/42635; Gate-SHA
+49917384115b9eb13b532870f90d9904aa38cc3c.
