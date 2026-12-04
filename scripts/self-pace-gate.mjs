@@ -1314,6 +1314,12 @@ export function protectedMention(text, ctx) {
     // joined form also glues across the comma, and loses the boundary before the name)
     const glued = decodeEscapes(t).replace(/(['"`])\s*(?:\+\s*)?(['"`])/g, '').replace(/[\\'"`]/g, ' ')
     if (mentionsProtectedName(glued)) return true
+    // CYBERSEC NO-GO 42309 F-1: develop runs protectedPatternWord on every SUBSTITUTED
+    // variant too, not only the unresolved text -- an if/function-body assignment that the
+    // leading-word assigns collection misses for one piece (`then a=...`, `f() { a=...`)
+    // still substitutes the pieces it DID capture, and the resulting partially-resolved text
+    // (`store/$aallowlist.json`) is what the pattern check needs to see to deny it.
+    if (protectedPatternWord(t, ctx)) return true
   }
   if (protectedPatternWord(src, ctx)) return true
   return false

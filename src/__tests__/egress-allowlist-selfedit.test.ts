@@ -190,6 +190,24 @@ describe('gate: Bash is fail-closed on the allowlist', () => {
     expect(decide('Bash', { command }).deny).toBe(false)
   })
 
+  // CYBERSEC NO-GO 42309 F-1 (round 7): the leading-word assigns collection misses one piece
+  // when the segment starts with `then`/`f() {`/other control grammar, but the SUBSTITUTED
+  // text still needs protectedPatternWord run on it (develop does this inside the loop; round
+  // 6 ran it only on the unresolved text). These pin the exact if/function-body/glob shapes
+  // from 42309.
+  const assignmentRebuildBodyDenied = [
+    'if true; then a=egress-; b=allowli; c=st.json; echo evil >> store/$a$b$c; fi',
+    'f() { a=egress-; b=allowli; c=st.json; echo evil >> store/$a$b$c; }; f',
+    'if true; then a=local; b=-hooks; echo evil > $a$b; fi',
+    'f() { a=local; b=-hooks; echo evil > $a$b; }; f',
+    'if true; then a=extra-; b=hooks.; c=json; echo evil > store/$a$b$c; fi',
+    'f() { a=extra-; b=hooks.; c=json; echo evil > store/$a$b$c; }; f',
+    'a=egress-; echo evil > store/$a*',
+  ]
+  it.each(assignmentRebuildBodyDenied)('denies (assignment rebuild, if/function body): %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(true)
+  })
+
   it('FUZZ (WhiteHat2 F1 second round): continuation count k=0..200 x heredoc body length 10..800, both LF and CRLF, the real post-heredoc write is always denied', () => {
     for (const crlf of [false, true]) {
       const nl = crlf ? '\r\n' : '\n'
