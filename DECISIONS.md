@@ -42267,3 +42267,36 @@ was unblocked (kártya 9655494c, msg 16764) -- that unblock has since happened, 
 (WhiteHat2 F-N3, az eredeti rés); kártya 9655494c (agent-kulcs kiadás, msg 16764, az unblock);
 kártya 31509c92 (production-flip follow-up, külön); Gate-SHA 0cf67fc445d4665b56c1647a065ca6715c4bdebb;
 `src/web/auth-gate.ts`, `src/web/kanban-gate-completeness-guard.ts`.
+
+## 2026-12-04 -- gate-verdict comment classifier canonicalises before matching, drift vs the real land parser closed (2e10de7c, CYBERED NO-GO 42713)
+
+CYBERED NO-GO 42713: `isGateVerdictCommentContent` (the classifier the AGENT_TOKENS agent-key
+requirement, this card's own fix, uses to decide which comments need an authenticated key) used
+plain ASCII-oriented regexes, while the real consumers that decide a land
+(`store/landing-gate-verdict-parse.py`, `gate-closure-check.py`) use Python's Unicode-aware `\s`
+and Unicode case-insensitive matching. Measured: a verdict line with a Unicode space (U+2003)
+between the role and the outcome, or a Gate-SHA line spelling SHA with U+017F (long s), read as a
+real verdict to the Python side while the classifier said no -- a shared-token forger could post a
+confusable-spelled fake PASS/GO, or an unprotected Gate-SHA line, that this card's own gate did not
+cover. Separately, B-2: `Fix-Direction:` lines were not covered at all, though the dispatch named
+them among the protected shapes.
+
+Fixed by canonicalising the comment body once before classifying (NFKC normalisation, which folds
+U+017F to "s" and similar compatibility confusables; stripping Unicode format/control characters
+except `\n`/`\r`; collapsing Unicode whitespace and tab to a single ASCII space), then testing the
+existing regexes against the canonical form -- a superset of what any Unicode-aware consumer would
+also read as a verdict. Added `FIX_DIRECTION_PRESENT_RX` for B-2. Added a drift test that runs the
+REAL `landing-gate-verdict-parse.py` (not a reimplementation) against a confusable corpus and
+asserts the TS classifier matches whatever the parser accepts, plus a Fix-Direction test; both
+mutation-verified (reverting the fix turns exactly these 2 tests red, 143 passed, nothing else).
+
+**Miért:** mikrob's Fix-Direction (comment 42714): the drift is a real bypass of this card's own
+protection, found by cybered's full gate on the first delta; closing it in the same round the card
+exists for, before the production flip (31509c92) that would otherwise give a false sense of
+security.
+
+**Ki döntött:** mikrob (Fix-Direction); backend (fix + measurement); cybered (NO-GO 42713,
+original finding).
+
+**Hivatkozás:** kártya 2e10de7c; komment 42713/42714; Gate-SHA eccb08e6fdb285c15b9d651cbb9b5d1208a19ee6;
+`src/web/kanban-gate-completeness-guard.ts`, `src/__tests__/kanban-gate-completeness-guard.test.ts`.
