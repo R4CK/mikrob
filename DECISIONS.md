@@ -42345,3 +42345,22 @@ esetet buktatja, semmi mást.
 42765 (land-refusal, wake-pin); backend a megvalósítás.
 **Hivatkozás:** kártya cbeccdfc; CYBERSEC2 NO-GO komment 42567; MikroB Fix-Direction kommentek
 42611, 42765; CYBERSEC GO kommentek 42677, 42726; Gate-SHA 30246a0029b4dc55bd7a2436ea3efde0b7a08f2e.
+
+## 2026-12-04 -- cbeccdfc: whole-file wake/quietClass absence pin visszaállítva + spread-tiltás (CYBERSEC2 42806)
+
+**Döntés:** a fenti (30246a0029b) opciós-objektum-pin a cbeccdfc drainId-rewrite után kettő
+WHOLE-FILE absence asserciót (`expect(src).not.toMatch(/wake\s*:/)` / `not.toMatch(/quietClass/)`)
+leszűkített ugyanarra a call-scoped options-captúrára, amit az urgent:/priority: kontrollok is
+használnak. CYBERSEC2 NO-GO 42806 (finding N-1) mérése: egy spreadön átjutó wake kulcs (M3), egy
+beágyazott "})" ami a lazy capture-t korán zárja (M4), vagy egy MÁSODIK createAgentMessage hívás a
+route-ban (M6) mind átment a leszűkített pinen, holott a korábbi (3bd457ed-kori) pin mindháromat
+elkapta. Fix (cybersec2 Fix-Direction szó szerint): az options-capture + urgent:/priority: kontroll
+marad, a két WHOLE-FILE absence assercio visszaállt (call-site-független), plusz
+`expect(opts).not.toMatch(/\.\.\./)` tiltja a spreadöt a captúrázott objektumban.
+**Verifikálva:** M3/M4/M6 mutáció-emuláció a valós route-forráson (nem a vitest-mockon) -- kontroll
+zöld, mindhárom mutáns piros. `fleet-test.sh --ref 04d2eaf716b68622b1b4cd183392e5485be90bc2` a 4
+közvetlenül érintett fájlra: Test Files 4 passed (4), Tests 22 passed (22).
+**Ki döntött:** CYBERSEC2 NO-GO 42806 (finding N-1); MikroB Fix-Direction (msg_id:28530); backend a
+megvalósítás.
+**Hivatkozás:** kártya cbeccdfc; `src/__tests__/message-wake-field.test.ts`;
+`src/web/routes/messages.ts`; Gate-SHA 04d2eaf716b68622b1b4cd183392e5485be90bc2.
