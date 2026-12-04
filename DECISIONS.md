@@ -42320,3 +42320,28 @@ hozott, ettől független $ROOT-félreazonosítási hiba a meglévő H3b mutáns
 fullstack (a javítás + a teszt-corpus kiterjesztése).
 **Hivatkozás:** kártya fa57aa48 (a4689243 követő); QA FAIL komment 42615; CYBERED NO-GO komment
 42618; MikroB Fix-Direction komment 42620; Gate-SHA cbb2c9ece896f9c7f4cf9c4f9359101a3a8d6a08.
+
+## 2026-12-04 -- Kártya cbeccdfc: drain-sweep staleness-fix dokumentálása + land-refusal javítás (stale wake-pin)
+
+A fenti cbeccdfc-bejegyzés (f2a39fb29) a régi, FELTÉTEL NÉLKÜLI drain-sweepet írta le. CYBERSEC2
+NO-GO 42567 (N-1: `agent-messages-ddl.test.ts` 18 vs 19 oszlop; F-1: a sweep minden
+`drain_id`-del jelölt sort lezárt, kortól függetlenül, ami egy ÉLŐ leállás-parancsot is törölt
+volna a következő 5 perces tick-en) nyomán MikroB Fix-Direction 42611 alapján backend egy sháján
+(7e994e49b) javította mindkettőt: a sweep mostantól csak akkor zár, ha a `fleet-drain-state.json`
+sora UGYANAZT a `drain_id`-t hordozza ÉS `started_at + ttl_sec` már lejárt -- minden bizonyíthatatlan
+eset (hiányzó/más agensre szóló/eltérő drain_id/sérült állapotfájl) fail-closed, azaz NEM zár.
+CYBERSEC GO 42677 (HC-1 (a)/(b) teljesítve) és CYBERSEC2 GO 42726 (N-1/F-1 lezárva) jóváhagyta.
+
+Ezt követően MikroB LAND REFUSED (komment 42765): a `develop`-dal való merge-ben
+`message-wake-field.test.ts` a `createAgentMessage(...)` hívás TELJES, szó szerinti szövegét
+pinnelte, és ez a kártya saját `drainId` opciója megváltoztatta azt a hívást. A teszt valódi célja
+(kártya 7d47ca16) nem a hívás teljes alakja, hanem hogy a HTTP végpont NE engedjen át `wake`/
+`quietClass` opciót -- ezért a pin most az opciós objektum TARTALMÁRA épül (nincs `wake:`/
+`quietClass` kulcs, bármi más is legyen benne), kontroll-asszerciókkal (`urgent:`/`priority:` jelen
+kell legyen), mutáció-igazolva: egy `quietClass` kulcsot visszatévő mutáns pontosan ezt az egy
+esetet buktatja, semmi mást.
+
+**Ki döntött:** CYBERSEC2 NO-GO 42567 (N-1/F-1 lelet); MikroB Fix-Direction 42611 (N-1/F-1) és
+42765 (land-refusal, wake-pin); backend a megvalósítás.
+**Hivatkozás:** kártya cbeccdfc; CYBERSEC2 NO-GO komment 42567; MikroB Fix-Direction kommentek
+42611, 42765; CYBERSEC GO kommentek 42677, 42726; Gate-SHA 30246a0029b4dc55bd7a2436ea3efde0b7a08f2e.
