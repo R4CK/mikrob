@@ -504,19 +504,28 @@ def _latest_declaring_review(comments):
     purpose: that REVIEW said nothing about a sha, which is different from saying something
     unreadable, and falling back to an earlier declaration is the right read for silence.
 
-    ONLY THE FIRST REVIEW-OPENING COMMENT'S AUTHOR CAN DECLARE (card dd8a9939, CYBERSEC GO 29676
-    L1): this used to accept a REVIEW-shaped comment from ANY non-generated author, so a later,
-    unrelated comment by someone else that happens to open with the word REVIEW (a gate's own
-    "REVIEW (addendum)", a foreign builder's REVIEW on a shared/handoff card) could re-declare or
-    reset the judged sha -- CYBERSEC's P3 probe measured this turning a genuinely stale ref into a
-    false "already landed". The anchor author is whoever posted this card's EARLIEST
-    REVIEW-opening comment (with or without a Gate-SHA line -- establishing who the declaring
-    builder is does not require that first comment to carry a sha); every later REVIEW-opening
-    comment from a DIFFERENT author is ignored entirely for this selection, the same way a
-    non-REVIEW comment already is.
+    A GATE-SEAT AUTHOR CAN NEVER SUPPLY OR RESET THE DECLARATION (card dd8a9939, CYBERSEC GO
+    29676 L1, revised after CYBERSEC NO-GO 42602 + CYBERSEC2 NO-GO 42624): a REVIEW-shaped comment
+    from ANY non-generated author used to always become the new "latest declaring REVIEW", so a
+    gate's own "REVIEW (addendum)" -- which only ever reiterates a sha it already verdicted, never
+    declares new code -- could silently swap out the real builder's comment, losing whatever that
+    comment carried (e.g. a `Landing: n/a` exemption). CYBERSEC's P3 probe measured this. The
+    FIRST attempt at this fix anchored on "whoever posted the card's first REVIEW-opening comment"
+    and ignored every later REVIEW from a different author outright; that regressed in BOTH
+    directions and was rejected: it hid a genuinely NEW sha from a different BUILDER's legitimate
+    second round (42602 F-1: gates judged the old sha, the new one went unverified, and the card
+    still read AGREE instead of STALE), it let an earlier gate-seat comment become the wrong
+    anchor and silence the real builder's later declaration instead (42624 probes S2/S4), and it
+    mis-read a legitimate same-builder-stack handoff as UNRESOLVED (42624 probe S3). Fixed at the
+    actual source instead: a comment whose author speaks for a GATE_ROLES seat
+    (`author_role(author) is not None` -- QA/CYBERSEC/CYBERED and their siblings/aliases) never
+    qualifies as a declaring REVIEW at all, because a gate seat reviews code, it does not declare
+    it. Every other (builder) author keeps the OLD, un-anchored latest-wins behaviour -- a later
+    REVIEW from ANY non-gate author, same or different, still updates the declaration and can
+    still trip STALE against gate verdicts that never saw it (fixes 42602 F-1 and 42624 S3), while
+    an earlier gate-seat comment can no longer poison the selection (fixes 42624 S2/S4).
     """
     found = None
-    declaring_author = None
     for i, c in enumerate(comments):
         if _is_generated_author(c):
             continue
@@ -526,14 +535,10 @@ def _latest_declaring_review(comments):
         if not _REVIEW_OPEN.match(content[_LEAD_SKIP.match(content).end():]):
             continue
         author = ((c or {}).get("author") or "").strip().lower()
-        if not author:
-            # No reliable author to anchor or match against (malformed/legacy comment) -- fail
-            # closed, same convention _retraction_shas_after() already uses: never let an
-            # unattributable REVIEW become the anchor, and never match one against another blank.
-            continue
-        if declaring_author is None:
-            declaring_author = author
-        elif author != declaring_author:
+        if not author or author_role(author) is not None:
+            # No reliable author (fail closed, same convention _retraction_shas_after() already
+            # uses), or a gate seat speaking -- a gate reviews code, it never declares a new sha,
+            # so its REVIEW-shaped comment cannot supply or reset this card's declaration.
             continue
         if _is_na_gate_sha_line(content):
             # Explicit "nothing to check" (card 1aeed1ca, L1): resets any earlier REVIEW's sha
@@ -548,8 +553,7 @@ def _latest_declaring_review(comments):
                 # docstring paragraph above).
                 found = []
             continue
-        review_author = ((c or {}).get("author") or "").strip().lower()
-        if sha_sets_agree(shas, _retraction_shas_after(comments, i, review_author)):
+        if sha_sets_agree(shas, _retraction_shas_after(comments, i, author)):
             continue
         found = (i, content)
     return found

@@ -41867,3 +41867,37 @@ follow-up rather than reopening the gated card.
 29676).
 
 **Hivatkozás:** kártya dd8a9939; parent 507e8167; Gate-SHA 71534047e922817a2f6fe50d600ab53b95912ed8.
+
+## 2026-12-04 -- gate-closure-check REVIEW-detection: author-anchoring replaced with gate-seat exclusion (dd8a9939, correction)
+
+The author-anchoring fix above (entry directly above this one) was itself a regression,
+caught by two independent NO-GOs before it ever landed: CYBERSEC NO-GO 42602 (F-1) and
+CYBERSEC2 NO-GO 42624 (F-1, probes S2/S3/S4). Anchoring on "whoever posted the card's first
+REVIEW-opening comment" and ignoring every later REVIEW from a different author broke in BOTH
+directions: it hid a genuinely new, never-verdicted sha from a different BUILDER's legitimate
+second round (gates judged the old sha, the card still read AGREE instead of STALE -- 42602),
+it let an earlier sha-less or gate-authored comment become the wrong anchor and silence the
+real builder's later declaration (42624 probes S2/S4), and it mis-read a legitimate
+different-builder handoff as UNRESOLVED (42624 probe S3) -- contrary to the first entry's own
+claim that the change "has no other effect" on the board.
+
+Fixed by removing the anchoring scheme entirely and excluding only GATE-SEAT authors
+(`author_role(author) is not None` -- QA/CYBERSEC/CYBERED and their siblings/aliases) from ever
+supplying or resetting the declared sha: a gate reviews code, it never declares a new one, so
+its REVIEW-shaped "addendum" comment (the actual P3 shape) cannot override the real builder's
+declaration. Every other (builder) author keeps the original, un-anchored latest-wins
+behaviour -- a later REVIEW from ANY non-gate author, same or different, still updates the
+declaration and can still trip STALE.
+
+**Scope:** only `_latest_declaring_review()`'s selection rule (the anchoring block replaced by
+a single `author_role(author) is not None` exclusion) + four new selftest cases pinning the
+42602 and 42624 probes directly, mutation-verified against both the rejected anchoring scheme
+and the gate-seat exclusion itself.
+
+**Miért:** two independent gate NO-GOs on the first fix round, both demonstrating a fail-open
+regression on the closure authority before it reached develop.
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (NO-GO 42602); cybersec2 (NO-GO
+42624); mikrob (Fix-Direction, comment 42613).
+
+**Hivatkozás:** kártya dd8a9939; CYBERSEC NO-GO 42602; CYBERSEC2 NO-GO 42624.
