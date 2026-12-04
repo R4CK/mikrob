@@ -141,6 +141,16 @@ No pathspec, ever -- a narrowed delta-diff looks complete and is not.
   touches main.ts, add them to the targeted set in the gate worktree. Say in the verdict that you ran
   them (rule 4d: name the tree the number came from).
 
+- **For marveen, `store/fleet-test.sh` has a result cache -- a gate run must never read from it
+  (MikroB decision, card d9fdc25c, Fix-Direction 42247 point 4).** A full-suite run on an
+  unchanged sha+lockfile can be served from a prior run instead of re-executing. That is fine for
+  an author iterating on their own branch, but it means a cache HIT is NOT fresh evidence: it
+  proves nothing about the sha a gate is actually supposed to be measuring right now (another
+  agent's earlier run could have raced a different tree state). Set `FLEET_TEST_NO_CACHE=1` for
+  EVERY gate/land run of `fleet-test.sh` in a worktree built with this skill -- a HIT still prints
+  a one-line `CACHED RESULT, not gate evidence` banner to stderr if you forget, so check for that
+  string in the output before trusting a result as the gate's own measurement.
+
 ## Verification
 
 After creating a gate worktree, before trusting any result:

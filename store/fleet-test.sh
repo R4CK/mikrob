@@ -684,6 +684,15 @@ esac
 # the stateful lookup/store around the real vitest invocation lives near that call site further
 # down, where $TARGET/$run_log/$status already exist.
 #
+# GATE EVIDENCE NEVER COMES FROM THE CACHE (MikroB decision, Fix-Direction 42247 point 4, on
+# CYBERSEC NO-GO 42245). Every gate run -- QA/CYBERSEC/CYBERED seats, gate-worktree runs, and
+# marveen-land.sh's own landing path -- sets FLEET_TEST_NO_CACHE=1 and never reads or writes an
+# entry (see land_one()/land_batch() in marveen-land.sh, and store/fleet-test-no-cache-on-land.
+# selftest.sh which pins this). The cache exists ONLY for an author iterating on their own branch
+# between real gate runs; a verdict must always be backed by a fresh run, never a stored one. A
+# cache HIT therefore prints a one-line "CACHED RESULT, not gate evidence" banner below, so a
+# human or agent reading the console output cannot mistake a replayed log for a fresh measurement.
+#
 # "lockfile" half of the cache key is $ROOT's OWN package-lock.json, not $TARGET's committed one.
 # They are not the same thing: $ROOT/node_modules is shared (symlinked) into every test tree, and
 # sync_live_install() fast-forwards $ROOT's source on a land without ever running `npm ci` there
@@ -754,8 +763,8 @@ fleet_test_cache_probe_contention() { # $1=cpu_lock_prefix $2=cpu_slots $3=my_sl
 # accidents and other same-uid agents' mistakes, not a security boundary against the same uid.
 fleet_test_cache_store() { # $1=cache_dir $2=status $3=log_path $4=clean(0=store it,nonzero=skip) $5=target_sha $6=lockfile_hash $7=script_id
   local dir="$1" status="$2" log="$3" clean="$4" target_sha="$5" lockfile_hash="$6" script_id="$7"
-  [ "$clean" -ne 0 ] && return 0
-  [ "$status" = "0" ] || return 0
+  [ "$clean" -ne 0 ] && return 1
+  [ "$status" = "0" ] || return 1
   local old_umask
   old_umask="$(umask)"
   umask 077
@@ -908,7 +917,7 @@ if fleet_test_cache_should_check "${#ARGS[@]}" "${FLEET_TEST_NO_CACHE:-0}"; then
     read -r _ cached_status cached_run_id cached_at <<<"$CACHE_LOOKUP"
     cat "$CACHE_DIR/log"
     cached_age=$(( $(date +%s) - cached_at ))
-    echo "fleet-test.sh: STORED RESULT reused (run ${cached_run_id}, sha ${TARGET:0:12}, stored ${cached_age}s ago) -- NOT a fresh run. FLEET_TEST_NO_CACHE=1 forces one." >&2
+    echo "fleet-test.sh: CACHED RESULT, not gate evidence -- run ${cached_run_id}, sha ${TARGET:0:12}, stored ${cached_age}s ago. FLEET_TEST_NO_CACHE=1 forces a fresh run (every gate/land path already sets it)." >&2
     # fleet_test_on_exit (registered above) unconditionally `rm -f`s $run_log on every exit path --
     # pointing it at the cache file itself would delete the stored entry on the very first hit.
     # Give it a disposable copy instead; the cache dir is untouched.
@@ -1452,7 +1461,8 @@ if [ -n "${CACHE_DIR:-}" ]; then
   fi
   if [ "$_cache_clean" -eq 1 ]; then
     fleet_test_cache_store "$CACHE_DIR" "$status" "$run_log" 0 "$TARGET" "$CACHE_LOCKFILE_HASH" "$CACHE_SCRIPT_ID" \
-      && echo "fleet-test.sh: stored this clean run for reuse at $CACHE_DIR" >&2
+      && echo "fleet-test.sh: stored this clean run for reuse at $CACHE_DIR" >&2 \
+      || echo "fleet-test.sh: not storing this run for reuse (status $status is not a clean pass)" >&2
   else
     echo "fleet-test.sh: not storing this run for reuse (incomplete or a sibling CPU slot was busy at finish)" >&2
   fi

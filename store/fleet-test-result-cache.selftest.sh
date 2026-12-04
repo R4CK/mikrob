@@ -103,12 +103,25 @@ fi
 # (a load flake or a fixable environment red served to every caller until the lockfile changed).
 RED_DIR="$TMP/cache-red"
 fleet_test_cache_store "$RED_DIR" 1 "$STORE_LOG" 0 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"
+RED_STORE_RC=$?
 [ ! -e "$RED_DIR" ] && ok "F-5 fix: store() with clean=0 but status=1 (a real, complete red) writes NOTHING" \
   || bad "F-5: a red run was stored" "$(ls -la "$RED_DIR" 2>&1)"
 
+# N-4 fix (cybersec NO-GO 42245): store() must return NON-ZERO when it refuses to write, so the
+# caller's `cmd && echo "stored..."` never prints that message for a run that was never written.
+# Returning 0 on a refused store (the pre-fix behaviour) made every red run claim to have stored
+# itself while nothing was on disk.
+[ "$RED_STORE_RC" -ne 0 ] && ok "N-4 fix: store() returns non-zero when it refuses a non-clean status, so the caller cannot print a false 'stored' message" \
+  || bad "N-4: store() returned 0 (success) despite refusing to write" "rc=$RED_STORE_RC"
+NOTCLEAN_RC_DIR="$TMP/cache-notclean-rc"
+fleet_test_cache_store "$NOTCLEAN_RC_DIR" 1 "$STORE_LOG" 1 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"
+NOTCLEAN_RC=$?
+[ "$NOTCLEAN_RC" -ne 0 ] && ok "N-4 fix: store() also returns non-zero when clean is nonzero (incomplete/contended)" \
+  || bad "N-4: store() returned 0 (success) despite clean being nonzero" "rc=$NOTCLEAN_RC"
+
 # MUTATION (F-5): remove the status=0 guard -- a red run must start being stored again, proving
 # the guard above is load-bearing and not just a comment.
-MUTANT_F5_SRC="$(sed -n '/^fleet_test_cache_store() {/,/^}/p' "$SRC" | sed '/\[ "\$status" = "0" \] || return 0/d')"
+MUTANT_F5_SRC="$(sed -n '/^fleet_test_cache_store() {/,/^}/p' "$SRC" | sed '/\[ "\$status" = "0" \] || return 1/d')"
 ( unset -f fleet_test_cache_store 2>/dev/null; eval "$MUTANT_F5_SRC"
   MUTANT_F5_DIR="$TMP/cache-mutant-f5"
   fleet_test_cache_store "$MUTANT_F5_DIR" 1 "$STORE_LOG" 0 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"
@@ -121,7 +134,7 @@ esac
 
 # MUTATION (store): flip the clean guard so it ALWAYS stores regardless of $4 -- the exact class
 # of bug that would make a killed run's garbage become "the" cached result for its sha.
-MUTANT_STORE_SRC="$(sed -n '/^fleet_test_cache_store() {/,/^}/p' "$SRC" | sed "s/\[ \"\$clean\" -ne 0 \] && return 0/: # mutant: guard removed/")"
+MUTANT_STORE_SRC="$(sed -n '/^fleet_test_cache_store() {/,/^}/p' "$SRC" | sed "s/\[ \"\$clean\" -ne 0 \] && return 1/: # mutant: guard removed/")"
 ( unset -f fleet_test_cache_store 2>/dev/null; eval "$MUTANT_STORE_SRC"
   MUTANT_DIR="$TMP/cache-mutant"
   fleet_test_cache_store "$MUTANT_DIR" 0 "$STORE_LOG" 1 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"
@@ -290,7 +303,7 @@ else
   REAL_RC=$?
   ELAPSED_S=$(( $(date +%s) - START_S ))
   case "$REAL_OUT" in
-    *"STORED RESULT reused"*) ok "a real (no-flag) invocation hits the pre-populated cache and prints the reuse marker" ;;
+    *"CACHED RESULT, not gate evidence"*) ok "a real (no-flag) invocation hits the pre-populated cache and prints the reuse marker" ;;
     *) bad "real invocation did not show the reuse marker" "rc=$REAL_RC elapsed=${ELAPSED_S}s out[0:300]='${REAL_OUT:0:300}'" ;;
   esac
   case "$REAL_OUT" in
