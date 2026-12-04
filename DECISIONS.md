@@ -40287,42 +40287,6 @@ jóváhagyta a kivezetést -- a 2377f770 kártya tárgya ezzel tárgytalanná v�
 kivezetés kódbeli végrehajtása).
 **Hivatkozás:** kártya 0c9727f0; kártya 2377f770 (lezárva, erre a kártyára mutat); kártya
 70973ca7 (a felülírt korábbi döntés, csak `KG_INJECT_ENABLED`-re); self-audit
-
-## 2026-12-03 -- Kártya 25c73bb7: gate-dispatch-check.sh CARD_TIP_SHA tie-breaker (prompty jelzés, 66 elvesztett gate-kör/hét)
-
-**Probléma:** a fleet-nudger.sh megosztott fingerprintje MINDEN jelölt kártya (id, updated_at)
-párjából épül -- ha BÁRMELY MÁSIK kártya változik, a fingerprint elmozdul, és ez
-`gate-dispatch-check.sh check`-et újra lefuttatja EZEN a kártyán is, akkor is, ha a kártya saját
-komment-szála semmit nem változott. A meglévő sha-összehasonlítás (kártya 011b3f89 és utódai)
-pontosan válaszol, amikor a legújabb verdikt ÉS a legújabb REVIEW-alakú komment egyaránt
-tartalmaz kinyerhető sha-t -- de a fájl VÉGÉN álló feltétel nélküli `ALLOW:stale-verdict`
-visszatérés pontosan azt az esetet fedi, amikor EGYIK oldal sem nevez meg shát (pl. egy válasz-
-komment ami csak annyit ír, hogy "nem változott semmi" sha említése nélkül). Ez a rés nem tudja
-megkülönböztetni "egy valódi új kör, ami csak elfelejtett shát írni" és "egy válasz, ami azért
-nem ír shát, mert semmi nem változott" -- de a valódi git tip igen.
-
-**Döntés:** új, opcionális env input `CARD_TIP_SHA` (a kártya branch-ének tényleges, jelenlegi
-tip-je) -- ha megadva ÉS a hívó ügynök utolsó verdiktjének deklarált/kinyert shája megegyezik
-vele, a fájl VÉGI feltétel nélküli `ALLOW:stale-verdict` helyett `ADVISE-SKIP:tip-unchanged`
-a válasz. Hiányzó CARD_TIP_SHA (minden hívó ez idáig, és a `decide` is, ha a hívója nem adja meg)
--> byte-azonos a korábbi viselkedéssel, nincs regresszió a 135 meglévő selftest-eseten. A `check`
-alparancs a tényleges tip-et `git ls-remote origin refs/heads/card/<id>`-vel olvassa ki (csak-
-olvasó, nincs fetch/checkout, fail-open üres stringre bármilyen hibánál -- azonos állás, mint a
-fájl többi best-effort lookupja). A `fleet-nudger.sh` saját `decide` hívásai (amik a nudge
-ELKÜLDÉSÉről döntenek, nem a gate saját `check` hívásáról) ezt a kártyát NEM kötik be -- a mért
-66/hét veszteség a gate-ügynökök SAJÁT `check` hívásaiból jön (a NUDGE_GATE prompt-szöveg erre
-utasítja őket), ez a réteg van javítva; a nudger-oldali bekötés külön kártya, ha a mérés utána
-is indokolja.
-
-**Teszt:** a Kész-ha pontos két reprodukciós esete (`fingerprint moves, tip unchanged, seat has
-a verdict on tip -> DENY`, `tip moves -> still ALLOW`) + 2 kiegészítő eset (nincs CARD_TIP_SHA ->
-változatlan; egy valódi új sha a review-ban felülírja egy elmaradó CARD_TIP_SHA-t) a selftest-be
-építve. Mutáció-tesztelve: a fix feltétel `if False:`-ra cserélve a selftest pontosan az új
-esetre bukik, utána visszaállítva.
-
-**Ki döntött:** backend3 (kártya, Fix-Direction: prompty weekly signal 1, msg 27769).
-**Hivatkozás:** kártya 25c73bb7; kártya 011b3f89 (a meglévő sha-összehasonlítás, amit ez a
-tie-breaker kiegészít); `store/gate-dispatch-check.sh`, `store/fleet-nudger.sh`.
 1e1ba781-round3-2026-12-01.md (c) pont.
 
 ## 2026-12-01 -- Kártya b13ff4f8: db-write-gate tainted-változó feloldás a vedett-ut teszt elott
@@ -40734,3 +40698,63 @@ rögzíti, ki futtatta a Keys-page POST-ot) -- ez nyitott kérdés, nem ez a ká
 **Hivatkozás:** kártya 5ab2e7ec; REVIEW komment 40822 (Gate-SHA 5c0ec45d957508bfe5fedb9f51e8cd16a1a37e97);
 CYBERSEC NO-GO komment 40841 (ez a korrekció); MikroB komment 40831/40842; kártya 81eb57b5
 (secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
+
+## 2026-12-04 -- Kártya 25c73bb7: gate-dispatch-check.sh CARD_TIP_SHA tie-breaker (prompty jelzés, 66 elvesztett gate-kör/hét)
+
+**Probléma:** a fleet-nudger.sh megosztott fingerprintje MINDEN jelölt kártya (id, updated_at)
+párjából épül -- ha BÁRMELY MÁSIK kártya változik, a fingerprint elmozdul, és ez
+`gate-dispatch-check.sh check`-et újra lefuttatja EZEN a kártyán is, akkor is, ha a kártya saját
+komment-szála semmit nem változott. A meglévő sha-összehasonlítás (kártya 011b3f89 és utódai)
+pontosan válaszol, amikor a legújabb verdikt ÉS a legújabb REVIEW-alakú komment egyaránt
+tartalmaz kinyerhető sha-t -- de a fájl VÉGÉN álló feltétel nélküli `ALLOW:stale-verdict`
+visszatérés pontosan azt az esetet fedi, amikor EGYIK oldal sem nevez meg shát (pl. egy válasz-
+komment ami csak annyit ír, hogy "nem változott semmi" sha említése nélkül). Ez a rés nem tudja
+megkülönböztetni "egy valódi új kör, ami csak elfelejtette shát írni" és "egy válasz, ami azért
+nem ír shát, mert semmi nem változott" -- de a valódi git tip igen.
+
+**Döntés:** új, opcionális env input `CARD_TIP_SHA` (a kártya branch-ének tényleges, jelenlegi
+tip-je) -- ha megadva ÉS a hívó ügynök utolsó verdiktjének deklarált/kinyert shája megegyezik
+vele, a fájl VÉGI feltétel nélküli `ALLOW:stale-verdict` helyett `ADVISE-SKIP:tip-unchanged`
+a válasz. Hiányzó CARD_TIP_SHA (minden hívó ez idáig, és a `decide` is, ha a hívója nem adja meg)
+-> byte-azonos a korábbi viselkedéssel, nincs regresszió a meglévő selftest-eseteken. A `check`
+alparancs a tényleges tip-et `git ls-remote origin refs/heads/card/<id>`-vel olvassa ki (csak-
+olvasó, nincs fetch/checkout, fail-open üres stringre bármilyen hibánál -- azonos állás, mint a
+fájl többi best-effort lookupja). A `fleet-nudger.sh` saját `decide` hívásai (amik a nudge
+ELKÜLDÉSÉről döntenek, nem a gate saját `check` hívásáról) ezt a kártyát NEM kötik be -- a mért
+66/hét veszteség a gate-ügynökök SAJÁT `check` hívásaiból jön (a NUDGE_GATE prompt-szöveg erre
+utasítja őket), ez a réteg van javítva; a nudger-oldali bekötés külön kártya, ha a mérés utána
+is indokolja.
+
+**Fix-round (MikroB Fix-Direction 41773, CYBERSEC NO-GO 41771 + QA FAIL 41772 nyomán):**
+F-1 ennek a bejegyzésnek a HELYE volt a hiba, nem a tartalma -- egy korábbi commit a fájl
+VÉGE elé (a 0c9727f0 bejegyzés tördelt folytatás-sora elé) illesztette, amit a
+`decisions-tail-append-guard.sh --check-branch` rc 1-gyel helyesen visszadobott; ez a bejegyzés
+már a tényleges, 6325600d landolása utáni VALÓDI végére került. F-2 (CYBERSEC MEDIUM): a
+tip-unchanged ág nem szabad hogy elsüljön, ha a legújabb REVIEW explicit `Gate-SHA: n/a
+(config-only)`-t deklarál -- az n/a nem tudja megkülönböztetni egy valódi ismétlést egy
+MÁSODIK, különböző config-only körtől (ugyanaz az ok, mint a CYBERED NO-GO F3 az 1aeed1ca
+kártyán), ezért most kizárt egy `is_na_gate_sha()` ellenőrzéssel. L-1 (CYBERSEC mutáció-lelet):
+a `check` alparancs saját drótozása (a `ls-remote` hívás + az eredmény átadása `_decide`-nak)
+addig fedetlen volt -- minden selftest-eset közvetlenül `_decide`-ot hívta, kézzel beállított
+env-vel. Most egy végponttól-végpontig terjedő eset (stub `git` + stub `curl` a PATH-on, valódi
+hálózat/dashboard nélkül) rögzíti, hogy a `check` TÉNYLEGESEN a megfelelő refre kér
+`ls-remote`-ot, és az eredményt TÉNYLEGESEN átadja -- a két korábban túlélő mutáns (a
+CARD_TIP_SHA átadás kihagyása, illetve rossz ref lekérése) most mindkettő elhal. L-2 (MikroB):
+minimális hossz/hex-alak ellenőrzés a `CARD_TIP_SHA`-n (>=7 kisbetűs hex karakter) -- egy
+1-karakteres vagy 6-karakteres érték eddig is prefix-egyezést adhatott volna egy valódi
+verdikt-shával.
+
+**Teszt:** a Kész-ha pontos két reprodukciós esete (`fingerprint moves, tip unchanged, seat has
+a verdict on tip -> DENY`, `tip moves -> still ALLOW`) + a fix-round mind négy pontjára (F-1 a
+guard saját `--check-branch`-ével, F-2/L-2 külön `ttip` esetként, L-1 a `check` végpontig
+terjedő stub-teszttel) + a két prefix-irány (CARD_TIP_SHA rövidebb vs. hosszabb mint a
+verdikt-sha) mind a selftest-be építve, 142 eset, 0 FAIL. Mutáció-tesztelve KÜLÖN mindegyik
+fix-pontra (F-2 kikapcsolva, L-2 kikapcsolva, mindkét prefix-irány egyenként kikapcsolva, a
+CARD_TIP_SHA átadás kihagyva, rossz `ls-remote` ref): minden mutáns pontosan a hozzá tartozó
+esetet buktatja, mást nem.
+
+**Ki döntött:** backend3 (kártya, Fix-Direction: prompty weekly signal 1, msg 27769; fix-round:
+MikroB Fix-Direction 41773, CYBERSEC NO-GO 41771, QA FAIL 41772).
+**Hivatkozás:** kártya 25c73bb7; kártya 011b3f89 (a meglévő sha-összehasonlítás, amit ez a
+tie-breaker kiegészít); kártya 1aeed1ca (az n/a-kezelés eredete); `store/gate-dispatch-check.sh`,
+`store/fleet-nudger.sh`, `store/decisions-tail-append-guard.sh`.

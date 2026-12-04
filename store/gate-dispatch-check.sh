@@ -163,6 +163,14 @@ if os.environ.get("CARD_STATUS", "") == "done" or os.environ.get("CARD_ARCHIVED"
 # below changes. Read here (not inlined at the fallback) so a stale-tip override can also be added
 # to the sha-literal branches above later without a second env lookup.
 CARD_TIP_SHA = os.environ.get("CARD_TIP_SHA", "")
+# L-2 (MikroB Fix-Direction 41773): require a plausible git sha shape (>=7 lowercase hex chars)
+# before it is ever compared -- without this, a 1-char "a" or a short "a1b2c3" would prefix-match
+# almost any real verdict sha and could skip a seat that should have re-armed. Not reachable
+# through `check` today (the only production call site re-derives it via ls-remote, which either
+# yields a full 40-char sha or empty), but `decide` is the entry point the nudger itself uses, and
+# a future caller could pass a short/garbage value there.
+if CARD_TIP_SHA and not re.fullmatch(r"[0-9a-f]{7,40}", CARD_TIP_SHA):
+    CARD_TIP_SHA = ""
 
 def ts(c):
     v = c.get("created_at")
@@ -606,7 +614,18 @@ if mine_shas and review_shas:
 # comment is, it is not a new commit to review. A tip that differs (including "no tip known")
 # falls through to the pre-existing ALLOW unchanged -- this can only ever narrow a false ALLOW,
 # never widen a skip, because it requires BOTH a tip value AND a match against the own verdict sha.
-if CARD_TIP_SHA and mine_shas and any(CARD_TIP_SHA.startswith(m) or m.startswith(CARD_TIP_SHA) for m in mine_shas):
+#
+# F-2 (CYBERSEC NO-GO 41771, card 25c73bb7 own fix round): an explicit "Gate-SHA: n/a (config-only)"
+# on the NEWEST review must never be treated as "nothing changed" here, for the same reason the
+# both-n/a case above falls through to ALLOW instead of ADVISE-SKIP (CYBERED NO-GO F3 on 1aeed1ca):
+# n/a cannot tell a true repeat of an already-gated config-only round apart from a SECOND,
+# different config-only round -- a config-only change by definition has no commit, so the branch
+# tip not moving says nothing about whether new work arrived. Checked here, not folded into
+# `declared`/`prose_would_arm` above: those already ran and fell through (neither side resolved a
+# sha, which is exactly how an n/a review reaches this branch -- shas_of() treats a declared n/a as
+# "no shas", not a scrape target).
+if (CARD_TIP_SHA and mine_shas and not is_na_gate_sha(newest_review.get("content") or "")
+        and any(CARD_TIP_SHA.startswith(m) or m.startswith(CARD_TIP_SHA) for m in mine_shas)):
     print(f"ADVISE-SKIP:tip-unchanged:{int(last_mine)}")
     sys.exit(0)
 
@@ -1048,6 +1067,84 @@ print(",".join(c.get("id") or "" for c in cards if isinstance(c, dict)))
     ttip "a new sha in the review still arms despite a lagging CARD_TIP_SHA" \
       "ALLOW:stale-verdict" cybersec "11aa22bb" \
       <<< '[{"author":"backend","created_at":100,"content":"REVIEW -- kesz, commit 11aa22bb"},{"author":"cybersec","created_at":200,"content":"CYBERSEC GO -- @ 11aa22bb"},{"author":"backend","created_at":300,"content":"Uj commit 974509e3 a NO-GO-ra."}]'
+
+    # F-2 (CYBERSEC NO-GO 41771, this card's own fix round): a newest REVIEW that explicitly
+    # declares "Gate-SHA: n/a (config-only)" must not be read as tip-unchanged -- n/a cannot tell
+    # a true repeat of an already-gated config-only round apart from a SECOND, different one, same
+    # reasoning as the both-n/a-falls-through-to-ALLOW case above. Before the fix this reproduced
+    # CYBERSEC's exact probe: tip equal to the verdict sha, newest review n/a -> wrongly skipped.
+    ttip "F-2: newest review declares Gate-SHA n/a (config-only) -- must NOT skip despite tip match" \
+      "ALLOW:stale-verdict" cybersec "11aa22bb" \
+      <<< '[{"author":"backend","created_at":100,"content":"REVIEW -- kesz, commit 11aa22bb"},{"author":"cybersec","created_at":200,"content":"CYBERSEC GO -- @ 11aa22bb"},{"author":"backend","created_at":300,"content":"REVIEW -- live konfig bekapcsolva.\nGate-SHA: n/a (config-only)"}]'
+
+    # L-2 (MikroB Fix-Direction 41773): a short/implausible CARD_TIP_SHA must not skip even though
+    # it string-prefix-matches the verdict sha -- "a" and "a1b2c3" (6 chars) are both rejected by
+    # the >=7-lowercase-hex shape check added above, so this falls through to the unchanged ALLOW.
+    ttip "L-2: a 1-char CARD_TIP_SHA never skips, even though it is a literal prefix of the verdict sha" \
+      "ALLOW:stale-verdict" cybersec "1" \
+      <<< '[{"author":"backend","created_at":100,"content":"REVIEW -- kesz, commit 11aa22bb"},{"author":"cybersec","created_at":200,"content":"CYBERSEC GO -- @ 11aa22bb"},{"author":"backend","created_at":300,"content":"REVIEW -- nem valtozott semmi."}]'
+    ttip "L-2: a 6-char CARD_TIP_SHA (below the 7-char floor) never skips either" \
+      "ALLOW:stale-verdict" cybersec "a1b2c3" \
+      <<< '[{"author":"backend","created_at":100,"content":"REVIEW -- kesz, commit a1b2c3d4"},{"author":"cybersec","created_at":200,"content":"CYBERSEC GO -- @ a1b2c3d4"},{"author":"backend","created_at":300,"content":"REVIEW -- nem valtozott semmi."}]'
+
+    # Both prefix DIRECTIONS (CYBERSEC's own mutant list: "one of the two prefix directions
+    # dropped" survived 135/135 green -- every existing ttip case above uses an EXACT match, which
+    # satisfies both `a.startswith(b)` and `b.startswith(a)` at once and so cannot tell either one
+    # apart from a broken single-direction check). These two cases differ in LENGTH on purpose.
+    ttip "prefix direction 1: full 40-char CARD_TIP_SHA, verdict declared a short 7-char prefix" \
+      "ADVISE-SKIP:tip-unchanged" cybersec "11aa22b33344556677889900aabbccddeeff001" \
+      <<< '[{"author":"backend","created_at":100,"content":"REVIEW -- kesz, commit 11aa22b"},{"author":"cybersec","created_at":200,"content":"CYBERSEC GO -- @ 11aa22b"},{"author":"backend","created_at":300,"content":"REVIEW -- nem valtozott semmi."}]'
+    ttip "prefix direction 2: short 7-char CARD_TIP_SHA, verdict declared the full 40-char sha" \
+      "ADVISE-SKIP:tip-unchanged" cybersec "11aa22b" \
+      <<< '[{"author":"backend","created_at":100,"content":"REVIEW -- kesz, commit 11aa22b33344556677889900aabbccddeeff001"},{"author":"cybersec","created_at":200,"content":"CYBERSEC GO -- @ 11aa22b33344556677889900aabbccddeeff001"},{"author":"backend","created_at":300,"content":"REVIEW -- nem valtozott semmi."}]'
+
+    # L-1 (MikroB Fix-Direction 41773): pin the check() WIRING itself, not just _decide -- every
+    # case above drives _decide directly with CARD_TIP_SHA set by hand, so the only place the
+    # feature is actually live in production (check's own ls-remote call + passing the result
+    # through) stayed unpinned (CYBERSEC's own mutants: dropping the pass-through, or asking
+    # ls-remote for the wrong ref, both survived 135/135 green). Stub `git` and `curl` ahead of
+    # PATH so this runs with no network and no real dashboard -- `curl`'s fake replies by matching
+    # the requested path (its own last argument), `git`'s fake asserts it was asked for exactly
+    # `refs/heads/card/<id>` before replying with a controlled sha.
+    L1_STUB="$(mktemp -d)"
+    cat > "$L1_STUB/curl" <<'STUBEOF'
+#!/bin/bash
+url="${@: -1}"
+case "$url" in
+  */api/kanban/l1card/comments)
+    cat <<'JSON'
+[{"author":"backend","created_at":100,"content":"REVIEW -- kesz, commit 11aa22bb3334455667788990aabbccddeeff0011"},{"author":"cybersec","created_at":200,"content":"CYBERSEC GO -- @ 11aa22bb3334455667788990aabbccddeeff0011"},{"author":"backend","created_at":300,"content":"REVIEW -- nem valtozott semmi."}]
+JSON
+    ;;
+  */api/kanban) echo '[]' ;;
+  *) echo '[]' ;;
+esac
+STUBEOF
+    cat > "$L1_STUB/git" <<'STUBEOF'
+#!/bin/bash
+# Assert the production call site asks ls-remote for exactly this ref -- a wrong ref here is
+# exactly the CYBERSEC SURVIVE mutant ("ls-remote asking for the wrong ref"). Real invocation is
+# `git -C <path> ls-remote origin refs/heads/card/<id>`, so -C/<path> are args 1-2.
+if [[ "$1" == "-C" ]] && [[ "$3" == "ls-remote" ]] && [[ "$5" == "refs/heads/card/l1card" ]]; then
+  echo -e "11aa22bb3334455667788990aabbccddeeff0011\trefs/heads/card/l1card"
+else
+  echo "git: unexpected args: $*" >&2
+  exit 1
+fi
+STUBEOF
+    chmod +x "$L1_STUB/curl" "$L1_STUB/git"
+    l1_out="$(PATH="$L1_STUB:$PATH" DASH="http://fake-dash.invalid" "$SHELL" "$0" check l1card cybersec 2>/dev/null)" && l1_rc=0 || l1_rc=$?
+    if [[ "$l1_out" == "ADVISE-SKIP:tip-unchanged"* ]]; then
+      echo "  ok   L-1: check() wiring end-to-end (stubbed git+curl) -- tip matches verdict sha -> skip ($l1_out)"
+    else
+      echo "  FAIL L-1: check() wiring end-to-end -- got '$l1_out', expected 'ADVISE-SKIP:tip-unchanged'*"; fail=1
+    fi
+    if [[ "$l1_rc" == "8" ]]; then
+      echo "  ok   L-1: check() wiring -- exit code is 8 (the nudger's own skip signal)"
+    else
+      echo "  FAIL L-1: check() wiring -- exit code was $l1_rc, expected 8"; fail=1
+    fi
+    rm -rf "$L1_STUB"
 
     # `decide` must be the same answer as the internal function, and must carry the exit code the
     # nudger branches on -- a subcommand that printed the right word with the wrong status would
