@@ -628,9 +628,9 @@ def main():
             env_extra={"OUTGOING_COPY_GATE_NAME_BUDGET": "1"},
         )
         raw_case(
-            "...and the same timeout on TELEGRAM stays fail-OPEN rather than silencing the channel",
+            "...and the same timeout on TELEGRAM now fails CLOSED too (card 789bd586 req 1)",
             {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": {"text": SLOW_BODY}},
-            ALLOW,
+            BLOCK,
             rules_path=slow_pat_rules,
             env_extra={"OUTGOING_COPY_GATE_NAME_BUDGET": "1"},
         )
@@ -714,13 +714,16 @@ def main():
             BLOCK,
             rules_path=empty_rules,
         )
-        # The net must NOT reach the Telegram branch: telegram_gate() is fail-OPEN by design,
-        # because Telegram is the owner's only supervision channel and silencing it costs more
-        # than a slipped accent. It catches its own errors and exits 0 before the net can see them.
+        # Telegram USED to be fail-OPEN on any internal error, including this one -- but that let
+        # 5194 non-dict tool_input calls over 30 days leave the owner's only supervision channel
+        # unaudited (card 789bd586 req 1). Telegram now fails CLOSED on a genuine internal error
+        # (crash, timeout), same as email; it stays fail-OPEN only for cases it deliberately chose
+        # not to crash on (an unreadable $VAR body, a degraded/non-compiling name pattern -- see
+        # the "switch on" and "bad pattern" cases above, still ALLOW).
         raw_case(
-            "FAIL-OPEN PRESERVED: the same malformed payload on the TELEGRAM path still passes",
+            "FAIL-CLOSED NET, Telegram too: the same malformed payload now BLOCKs (card 789bd586)",
             {"tool_name": "mcp__telegram__reply", "tool_input": "not-a-dict"},
-            ALLOW,
+            BLOCK,
             rules_path=empty_rules,
         )
         raw_case(

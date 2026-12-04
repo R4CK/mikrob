@@ -40758,3 +40758,273 @@ MikroB Fix-Direction 41773, CYBERSEC NO-GO 41771, QA FAIL 41772).
 **Hivatkozás:** kártya 25c73bb7; kártya 011b3f89 (a meglévő sha-összehasonlítás, amit ez a
 tie-breaker kiegészít); kártya 1aeed1ca (az n/a-kezelés eredete); `store/gate-dispatch-check.sh`,
 `store/fleet-nudger.sh`, `store/decisions-tail-append-guard.sh`.
+
+## 2026-12-01 -- Kártya 789bd586: outgoing-copy-gate Telegram fail-closed + cross-call @$VAR
+
+**Mit döntöttünk:** `scripts/hooks/outgoing-copy-gate.py` `channel_gate()`-je a Telegram ágon
+MINDEN belső hibát (nem-dict `tool_input`, bármilyen kivétel) eddig fail-OPEN-nel (exit 0)
+nyelt el -- mérve: 30 nap hook-logján 5194 darab nem-dict `tool_input` eset jutott át a
+Telegramra ellenőrzés nélkül, az egyetlen felügyeleti csatornán. A Discord-ág változatlanul
+fail-OPEN marad (saját, külön indokkal, ezt a kártya nem érinti). A Telegram-ágat fail-CLOSED-ra
+állítottuk (exit 2, `sys.stderr`-re írt magyarázattal), ugyanúgy mint az email/Bash útvonal.
+
+Második rész: `inter_agent_homoglyph_gate` csak az AKTUÁLIS Bash-hívás saját parancs-szövegét
+látta, ezért egy korábbi, KÜLÖN hívásban deklarált shell-változóra (`$VAR`) hivatkozó
+`curl -d @$VAR/fajl` payload nem oldódott fel, és a homoglyph-audit csendben kimaradt. Új,
+session-kulcsolt cache (`/tmp/outgoing-copy-gate-vars-<uid>/<sha256(session_id)>.json`, 24h TTL)
+rögzíti a literál `VAR=ertek` hozzárendeléseket minden Bash-hívásnál, és egy KÉSŐBBI hívás ugyanazt
+a session_id-t felhasználva fel tudja oldani a hivatkozást.
+
+**Mért számok:** a kártyán 2 fleet-test kör futott. Első commit (8236a9fa2): 1518/1523 fájl zöld,
+2 hiba -- (1) a kapu saját 28-eses selftestje (`outgoing-copy-gate.selftest.py`) két esete még a
+RÉGI fail-open viselkedést pinnelte a Telegram ágon; (2) az új python teszt-fájl shebanggel
+készült, de 100644 módban maradt a git indexben (card 2bfbf805 osztálya). Második commit
+(14933c07f) mindkettőt javította: 1520/1523 fájl zöld, 0 hiba, 54504/54665 teszt zöld.
+
+Mutáció-tesztelve: a két javított selftest-elvárást visszaállítva ALLOW-ra, pontosan ugyanazok a
+2 eset pirosodott (semmi más), majd a visszaállítás után a diff üres.
+
+**Ki döntött:** backend (kártya 789bd586, MikroB üz. 27173 sorrendi utasítása, Peti 15014
+"azonnal" jóváhagyása alapján).
+**Hivatkozás:** kártya 789bd586; Gate-SHA 14933c07f1370c0ed4a08298edf4bd377ee5c39e.
+
+## 2026-12-01 -- Kártya 789bd586 (javítási kör): CYBERSEC NO-GO 41020/41021 öt pontja,
+MikroB döntés 41024
+
+**Lelet (CYBERSEC NO-GO 41020 F-1, CYBERSEC NO-GO 41021 F-1, blokkoló):** az első kör
+cross-call `@$VAR` gyorsítótára (Gate-SHA 77a57be36) egy korábbi hívásban rögzített
+értéket akkor is felhasznált, ha a KÉSŐBBI, valódi parancs a nevet ÚJRA hozzárendelte
+EGY OLYAN alakban, amit az `_IA_ASSIGN` reguláris kifejezés nem tud szó szerint feloldani
+(`D=$(...)`, `read D`, stb.) -- a gyorsítótár ilyenkor a RÉGI, tiszta fájlt olvasta be,
+NEM a valódi, új (akár homoglif) tartalmat, és a hangos "nem vizsgálható" figyelmeztetés
+is elmaradt. Ez egy LÁTHATÓ degradált állapotot egy HAMIS, magabiztos tiszta választ
+alakított.
+
+**Javítás:** `_ia_resolve_local_vars` a gyorsítótárból csak azokra a nevekre vesz át
+értéket, amelyekre a JELENLEGI parancs szövege SEMMILYEN hozzárendelés-szerű alakban nem
+hivatkozik (`_cmd_reassigns_name`: `NAME=`, `read NAME`, `declare`/`typeset`/`local NAME`,
+`for NAME in`, `${NAME:=`). A túl-kizárás a biztonságos irány: csak a régi, hangos
+"nem feloldható" figyelmeztetés tér vissza, sosem egy csendes hamis-tiszta válasz.
+
+**Lelet (CYBERSEC NO-GO 41020 F-2, CYBERSEC2 NO-GO 41020 F-2 -- helyesen 41020/41021
+mindkettő, lásd lent): a gyorsítótár MINDEN literál `VAR=érték` hozzárendelést titkosítás
+nélkül, `/tmp`-be írt, a kódban beégetett mód nélkül (a tényleges jogosultság a hook
+folyamat umaskjától függött), és a TTL csak OLVASÁSKOR érvényesült -- egy régi fájl
+örökre a `/tmp`-ben maradt.**
+
+**Javítás:** `_record_session_vars` csak PÁTH-SZERŰ értéket (`/`, `~` vagy `$` kezdetű) és
+NEM titok-gyanús nevet (`KEY|TOKEN|SECRET|PASS|AUTH`, kis-nagybetű-független) cache-el.
+A gyorsítótár könyvtára `0700`, a fájl `os.open(..., 0o600)` -- explicit mód, a folyamat
+umaskjától függetlenül. `_purge_expired_cache_files()` minden ÍRÁSKOR törli a TTL-nél
+régebbi fájlokat is, nem csak olvasáskor zárja ki őket.
+
+**Lelet (MikroB döntés 41024 item 3, F-5): a hiányzó `session_id` egy közös "nosession"
+vödörbe esett, ami egy id nélküli hívás változóit idegen, azonosítható hívók közé
+keverhette volna.**
+
+**Javítás:** `_record_session_vars`/`_cached_session_vars` most `session_id` hiányában
+AZONNAL visszatér -- sem írás, sem olvasás, nincs közös alap-vödör.
+
+**Lelet (MikroB döntés 41024 item 5, F-4): a Telegram-ág belső hibája kizárólag a
+Telegram-csatornán jelent meg (ami épp a letiltott csatorna) -- egy hook-hiba így
+láthatatlanul elnémíthatta volna MikroB egyetlen felügyeleti vonalát, nyom nélkül máshol.**
+
+**Javítás:** a FAIL-sor (a log fájlban ÉS stderr-en) most tartalmazza a valós
+`tool_name`-et, a `hook_event_name`-et és a `session_id` egy 12 karakteres HASH-ét (sosem
+a nyers id-t) -- az eredet egy nap alatt a log-sorból kiolvasható, anélkül hogy a nyers
+session-azonosítót kitenné.
+
+**Gyökér-ok vizsgálat (a nem-dict `tool_input` eredete, MikroB döntés 41024 item 5,
+"vagy ISMERETLEN, amit kipróbáltál"):** a 2026-12-01-i élő `store/outgoing-copy-gate.log`
+398x "tool_input nem szotar" sort tartalmazott BELÉPÉSEMKOR, mind ugyanazon a néhány
+másodpercen belül (fleet-test-futás ütemében, egyes másodpercenként 1 sor), és a saját
+`outgoing-copy-gate-failclosed.test.py`/`-log.test.py` szvit egyetlen lefuttatása ebben a
+session-ben azonnal 12 ÚJ, pontosan ugyanilyen sort írt a LIVE logba (int/str/list/bool x
+Telegram reply/edit_message + Discord int) -- ugyanaz a jelenség, amit CYBERSEC NO-GO
+41021 DERIVÁCIÓJA (a) pontja mér és állít: a szám TÖBBSÉGE teszt-futás szennyezés, nem
+valós forgalom (a teszt nem izolál `OUTGOING_COPY_GATE_RULES`-t/logot). A VALÓS forrás
+(miért küld a plugin int/str/list/bool `tool_input`-ot éles hívásnál, ha egyáltalán
+küld) nem található: a Claude Code saját rögzített tranzakciónaplóiban (self-audit
+1e1ba781, korábbi kör) 0 találat volt erre az alakra. ISMERETLEN marad, hogy VALÓDI
+Telegram-hívás okozza-e egyáltalán; a kipróbált nyomok: (1) transzkript-keresés (0 találat),
+(2) log-idősáv korreláció a teszt-futásokkal (egyezik), (3) a `tool` mező a logolt sorokban
+MOST (ez a javítás) megmutatja, hogy a 2026-12-01-i 12 teszt-eredetű sor közül melyik
+reply/edit_message hívás volt -- ez önmagában nem dönti el a kérdést, csak a KÖVETKEZŐ
+24 órát teszi kiértékelhetővé.
+
+**Kész, ha (a kártya saját sora, pontosítva): "zero FAIL-OPEN lines over 24h of live
+traffic" -- ezt MikroB méri a landolás UTÁN, éles forgalmon, nem ez a REVIEW (a teszt-futás
+maga ír FAIL-sort a logba, tehát a mérésnek ki kell zárnia a teszt-ablakokat).**
+
+**A kártya 3. tétele (`store/outgoing-copy-gate-rules.json` üres, `bad_name_patterns: []`
+2026-08-25 óta) NINCS ebben a körben kezelve -- nyitott tulajdonosi kérdés (komment 40917),
+Peti válaszára várva.** A 2. tétel ("@file bodies ... read and inspected, not skipped")
+RÉSZLEGESEN fedett: CYBERSEC NO-GO 41020/41021 saját mérése szerint a 398 "nem
+vizsgálható" élő sorból a gyorsítótár legfeljebb a 111-120 (@$VAR nem feloldható)
+osztályt oldja meg; a 151-156 (ugyanazon hívásban írt fájl, a hook előbb fut, mint a
+parancs) és a 120-121 (shell-helyettesítés a törzsben) osztály NEM ebben a körben
+megoldott, nyitott kérdés MikroB felé, NEM cache-probléma.
+
+**Ellenőrzés:** `scripts/__tests__/outgoing-copy-gate-var-cache-hardening.test.py` (20
+eset) + `src/__tests__/outgoing-copy-gate-var-cache-hardening.test.ts` (wrapper); mind a
+4 javítás (F-1, F-2, F-5, F-4) külön-külön mutáció-tesztelve (a javítás visszafordítva,
+PONTOSAN a hozzá tartozó állítás(ok) pirosodtak, semmi más nem mozdult, majd byte-azonos
+visszaállítás, `md5sum` igazolva).
+
+**Ki döntött:** MikroB (komment 41024, CYBERSEC NO-GO 41020 + 41021 alapján). Backend
+implementálta. Cybersec + Cybersec2 lelte és mérte.
+**Hivatkozás:** kártya 789bd586; CYBERSEC NO-GO 41020; CYBERSEC NO-GO 41021; MikroB
+döntés 41024; QA PASS 41019 (az előző körre).
+
+## 2026-12-01 -- 789bd586 N-1: non-dict var-cache file crashed the hook (cybered 41025)
+**Döntés:** `_cached_session_vars` most `isinstance(data, dict)` őrt futtat a betöltött
+cache-JSON-on, a `.pop("_ts", 0)` hívás elé. Előtte egy nem-dict cache-fájl (lista, string,
+szám, bool) kezeletlen TypeError/AttributeError-t dobott, amit a fölötte álló
+`except (OSError, ValueError)` nem fogott el -- ez egy VALÓDI, nem is a cache-ben
+hivatkozott Bash-hívást is fail-closed letiltott (kirprodukálva: egy `echo hi`
+2-es kóddal bukott, egy odatett `[]` cache-fájl miatt). Mivel a cache-útvonal egy
+kiszámítható `sha256(session_id)` kulcs egy közös, azonos-uid alatt bárki által írható
+`/tmp` könyvtárban, ez egy cross-session DoS: bármely session (sérült vagy szándékosan
+rossz tartalmú fájllal) le tudja tiltani egy MÁSIK session MINDEN Bash-hívását.
+**Miért most, nem a 41024 körben:** Cybered NO-GO 41025 (komment 1796124911) ezt a
+41024 MikroB-döntés (komment 1796124673) UTÁN, külön N-1 tételként kérte a körbe --
+a döntés már zárva volt, amikor a lelet beérkezett. Ugyanaz az óvintézkedés-osztály,
+mint F-1/F-2/F-5 (biztonsági oldalra eső típus-/alak-őr), ezért a backend ezt a kört
+bővítve zárta, nem új kört nyitva.
+**Ellenőrzés:** 4 új eset (list/string/int/bool) a
+`scripts/__tests__/outgoing-copy-gate-var-cache-hardening.test.py`-ben; mutáció-tesztelve
+(az őr inline visszafordítva, PONTOSAN ez a 4 eset pirosodott, semmi más, majd a teljes
+suite zöld visszaállítás után). `tsc --noEmit` tiszta.
+**Ki döntött:** backend (a javítás, saját felismerés a cybered-lelet nyomán). Cybered
+lelte (41025).
+**Hivatkozás:** kártya 789bd586; CYBERED NO-GO 41025; commit 66deb6333.
+
+## 2026-12-01 -- Kártya 789bd586: fleet-test zöld, REVIEW postázva (gate-sha pointer)
+
+**Döntés:** a kártya 789bd586 javítási köre (F-1/F-2/F-5 + cybered 41025 N-1 tétel) teljes
+fleet-test futással lezárva: 1527/1530 teszt-fájl, 55181/55342 teszt zöld, lint-ratchet nem
+romlott. A `b301440a3` egy konfliktusos merge-commit (origin/develop `card/789bd586`-ba), ezért
+a `DECISIONS.md` ottani kombinált diffje (`diff --cc`) nem egyértelmű egysoros `+` jelölésre --
+ez a sor egy sima, egy-szülős utó-commit, ami a kártya azonosítóját egyértelműen hivatkozza a
+tényleges Gate-SHA-hoz (`b301440a3`) tartozó, már lefuttatott mérés mellett.
+**Ki döntött:** backend (gate-diff egyértelműsítés, dokumentáció-only, kódváltozás nélkül).
+**Hivatkozás:** kártya 789bd586; Gate-SHA b301440a3b305cd44544d9d9635c708dbe5ad246.
+
+## 2026-12-02 -- Kártya 789bd586: LAST fix round (MikroB döntés 41288), merge origin/develop-ra
+
+**Döntés:** a CYBERSEC NO-GO 41286 és a QA FAIL 41290 (Gate-SHA `d734b9c10`) nyomán MikroB
+döntése (komment 41288) öt tételt írt elő, mind elkészült:
+1. F-2: a régi engedélyezési-lista alapú visszaellenőrzés (`_cmd_reassigns_name`) helyett
+   invertált szabály (`_name_cache_disqualified`): a cache CSAK akkor válaszol NAME-re, ha a
+   parancs egyetlen említése NAME-nek egy sima `NAME=literál` hozzárendelés, és nincs `eval`/
+   `source`/pont-builtin a parancsban. Ez zárja a CYBERSEC által talált 8 korábban nyitott
+   formát (`printf -v`, `mapfile`/`readarray`, `+=`, `NAME[i]=`, `getopts`, `select`, `eval`,
+   `source`) EGYETLEN mechanizmussal, lista bővítése nélkül.
+2. F-1: a nem-dict cache-fájl crash csak az OLVASÓ oldalon volt javítva (N-1, előző kör); a QA
+   FAIL 41290 megtalálta, hogy az ÍRÓ oldal (`_record_session_vars`) ugyanúgy crashelt egy sima
+   `NAME=/path` hozzárendelést tartalmazó híváson. Most mindkét oldalon `isinstance(dict)` védi.
+3. F-4: hitelesítő adat értékalapú szűrése (`_VALUE_HAS_CREDENTIAL_RX`, URL-userinfo alak) +
+   a névalapú szűrő kiterjesztve (`CRED` hozzáadva a `KEY|TOKEN|SECRET|PASS|AUTH` mellé).
+4. F-4: a 0700/0600 módok és a TTL-ellenőrzés mutáció-tesztje most EXPLICIT umaszk alatt fut
+   (`preexec_fn=lambda: os.umask(...)`), nem a hívó shell tényleges umaszkjától függ.
+5. F-5: a kártya-ág (`card/789bd586`, korábbi tipp `d734b9c10`) 44 commitra volt lemaradva az
+   origin/develop-tól; merge-elve (`DECISIONS.md` ütközés az append-only minta szerint oldva:
+   develop csúcsa + a kártya saját bejegyzései a végén), a tail-append guard rc=0.
+
+Új pinek: `scripts/__tests__/outgoing-copy-gate-var-cache-last-round.test.py` (31 eset, az
+összes korábban nyitva talált forma + a két konkrét F-4-hitelesítő-adat eset + a mód/TTL
+mutáció-próbák mindkét umaszkon), TS wrapper
+`src/__tests__/outgoing-copy-gate-var-cache-last-round.test.ts`. A Telegram naplósor is javítva
+("FAIL-OPEN" -> "FAIL-CLOSED" a blokkolt ágon, F-3), a `failclosed` teszt mostantól hermetikus
+(`OUTGOING_COPY_GATE_RULES` scratch fájlra állítva, nem írja tovább az éles naplót).
+
+Mutáció-tesztelve (önállóan, minden javításra): az unsafe-construct ág eltávolítása (source/
+dot-builtin esetek bukásra váltak), a record-oldali isinstance-védelem eltávolítása (a pontosan
+5 szándékolt eset bukott), a hitelesítő-adat-érték szűrő eltávolítása, a `CRED` név-szűrő
+eltávolítása, a dir/file mód-beállítás eltávolítása (M6/M7), az olvasó-oldali TTL-ellenőrzés
+eltávolítása (M9) -- mindegyik pontosan a hozzá tartozó esetet buktatta, semmi mást.
+
+**Ki döntött:** backend (a javítási kör, MikroB 41288 döntése alapján).
+**Hivatkozás:** kártya 789bd586; MikroB döntés 41288; CYBERSEC NO-GO 41286; QA FAIL 41290;
+cybered NO-GO 41025 (N-1/N-2, korábbi kör).
+
+## 2026-12-03 -- Kártya 789bd586: F-4 delta re-gate, a "//" előtag-követelmény hiányt hagyott
+
+**Mi:** QA FAIL 41831 (delta re-gate a LAST round, Gate-SHA `91398ab4f`, ellen) saját próba-
+alakkal (nem a szerző fixture-jével) talált egy rést a hitelesítő-adat-érték szűrőn
+(`_VALUE_HAS_CREDENTIAL_RX`): a regex `//[^/\s@]+:[^/\s@]+@` MINDIG megkövetelt egy dupla
+perjelet a userinfo előtt, de egy egyetlen-perjeles DSN-alak (`/user:hunter2@db/x`, ugyanaz a
+hitelesítő adat, csak eggyel kevesebb perjel) ugyanúgy `_is_path_like_value`-nak számít (bare
+`/`-vel kezdődik), és a widított regex ezt nem fogta meg -- a hitelesítő adat sima szövegben a
+`/tmp` alatti cache-fájlba íródott. Javítás: a `//` előtag-követelmény törölve, a regex most
+`[^/\s@]+:[^/\s@]+@` -- egy perjel-mentes `szó:szó@` futás önmagában a jelzés, akárhány perjel
+előzi meg. Hamis-pozitív ellen: egy perjel-elválasztott útlista (`/a:/b`) sosem illeszkedik
+(nincs benne `@`), egy fájlnévbe írt időbélyeg (`/tmp/report-12:30:00.log`) sem (nincs utána
+`@` a perjel-mentes futásban) -- mindkettőt pontosan ez a kártya új tesztje pinneli (a
+hamis-pozitív kontroll a QA saját kérése volt, 41831).
+**Miért:** biztonság-érzékeny kártya (Gate: QA+CYBERSEC+CYBERED), hitelesítő-adat-szűrő egy
+`/tmp` alá író cache-en -- a "következő alak legyőzi a listát" csapda (lásd b13ff4f8, 5c44d8cf,
+és ugyanennek a kártyának a korábbi F-2 köre), most az ÉRTÉK-szűrőn is, nem csak a
+newév-/reassignment-szűrőkön. Mutáció-tesztelve: a régi (`//`-t követelő) regex visszaállítva
+pontosan a két új "single-slash" eset bukott, semmi más -- a javítás load-bearing, nem vakvágány.
+**Ki döntött:** backend (a javítás; QA FAIL 41831 gyökér-oka és a javítási irány QA saját
+leletéből jött, nem MikroB-döntés-kör -- egysoros regex-javítás, nem új fix-round).
+**Hivatkozás:** kártya 789bd586; QA FAIL 41831 (delta re-gate Gate-SHA `91398ab4f` ellen);
+korábbi F-4 MikroB döntés 41288/4. tétel; cybered NO-GO 41025 (N-1/N-2, a "lista legyőzhető"
+mintázat eredeti felvetése).
+
+## 2026-12-04 -- Kártya 789bd586: a cross-call var-cache TELJES eltávolítása (MikroB 41288 binding fallback)
+
+**Mi:** CYBERSEC NO-GO 41876 (delta re-gate a3a5934e ellen) megtalálta, hogy a reassignment-
+inverziós védelem (`_name_cache_disqualified`) 13-ból 13 fel-nem-sorolt alakra ÉS NÉGY FORDULÓ
+UTÁN is csendben válaszol a cache-ből: futásidőben számolt névre (`printf -v "SUBST(...)"`),
+idézet-tört `ev''al`/`sou''rce`-ra, és a dot-builtin négy, kulcsszó utáni alakjára (`then .`,
+`{ .`, `builtin .`, `command .`). Ez pontosan a "következő alak legyőzi a listát" csapda
+([[guards-that-pin-behaviour]]) magán az inverziós szabályon, nem csak egy alak-családon --
+nincs olyan allow-list vagy inverzió, ami egy FUTÁSIDŐBEN kiszámolt nevet szöveg-egyezéssel
+látna. MikroB 41288 döntése ezt kötötte: ha a delta gate MÉG EGYSZER csendes cache-választ
+talál bármely reassignment-en, a cache TELJESEN eltávolítandó.
+
+**Döntés:** a teljes cross-call var-cache mechanizmus kivezetve a `scripts/hooks/outgoing-
+copy-gate.py`-ból: `_record_session_vars`, `_cached_session_vars`, `_session_var_cache_path`,
+`_var_cache_ttl_s`, `_purge_expired_cache_files`, `_name_cache_disqualified`,
+`_non_read_name_positions`, `_UNSAFE_REASSIGN_CONSTRUCT_RX`, `_SECRET_NAME_RX`,
+`_VALUE_HAS_CREDENTIAL_RX`, `_is_path_like_value`, `_VAR_CACHE_ROOT`, `_VAR_CACHE_MAX_AGE_S` --
+mind törölve. `_ia_resolve_local_vars`/`_curl_payload_raw`/`_ia_payload`/
+`inter_agent_homoglyph_gate` mind elvesztette az `extra_vars` paramétert (árva lett volna a
+cache nélkül). A `$VAR`/`${VAR}` feloldás most KIZÁRÓLAG ugyanazon a parancson belüli, sima
+literál `_IA_ASSIGN`-találatból megy -- ez develop viselkedése volt a kártya ELSŐ fordulója
+előtt is. Egy korábbi, KÜLÖN Bash hívásban beállított `$VAR` a hívó kártya requirement 2-je
+által megoldott eset megszűnt: megint a hangos "NEM vizsgálható" választ adja, ami helyes --
+hangosan hibázni jobb, mint csendben.
+
+Megőrzött, a cache-hez NEM kötődő rész (a NO-GO saját kérése): a Telegram fail-closed ág, az
+`@fájl` hivatkozás abszolút útról, a hermetikus failclosed teszt, a FAIL-CLOSED log-szöveg, a
+DECISIONS tail-append -- egyik sem változott.
+
+Teszt-takarítás: `outgoing-copy-gate-var-cache-hardening.test.py` és `-var-cache-last-round
+.test.py` (+ a két TS wrapper) törölve -- kizárólag a törölt cache-belsőt tesztelték. Az F-4
+(FAIL-sor tool_name/hook_event_name/session-hash névvel) nem a cache-hez tartozott, ezért a
+`outgoing-copy-gate-failclosed.test.py`-be áttelepítve, nem elveszett. `outgoing-copy-gate-ia-
+var-cache.test.py` teljesen átírva: most az ELLENKEZŐJÉT pinneli, amit korábban bizonyított --
+soha nem jön létre cache-fájl/könyvtár, és a cross-call feloldás hangosan sikertelen, egy
+13-ból-13 alak (futásidő-számolt név) mintapéldájával is.
+
+Mutáció-ellenőrizve: a cache teljes eltávolítása után NINCS mit mutálni rajta (a kód maga
+törölve) -- a bizonyíték a negatív teszt (nincs cache-fájl) + a pozitív kontroll (same-command
+literál még felold). Mindkettő friss futásban PASS, 10/10 érintett python-teszt + mindkét
+vitest-wrapper + a selftest zölden, regresszió nélkül.
+
+F-3 (CYBERSEC NO-GO 41876, PRE-EXISTING, develop-n is megvan, NEM ennek a kártyának a hibája):
+a SAME-command literál feloldás (`_ia_resolve_local_vars`) az ELSŐ literál `NAME=value`-t
+tekinti érvényesnek akkor is, ha a SAME parancs később egy `_IA_ASSIGN` számára láthatatlan
+alakkal (futásidő-számolt név, `printf -v` bare, `ev''al`, "then . set.sh") újraírja NAME-et.
+Ez a cache-eltávolítás UTÁN is megvan, és NEM ez a kártya hozta be -- önálló kártyára nyitva:
+`6821cde8`, nem blokkolja ezt a landolást (a NO-GO re-gate bar v. pontja szerint elég
+megnyitni és hivatkozni, a cache-eltávolítás nem köteles lezárni).
+
+**Ki döntött:** MikroB (41288 binding fallback, kimondva a cache bevezetésekor); backend
+végrehajtotta, mert a delta gate (CYBERSEC NO-GO 41876) a feltételt (még egy csendes válasz)
+mérte.
+**Hivatkozás:** kártya 789bd586; MikroB döntés 41288 (binding fallback); CYBERSEC NO-GO 41876;
+kártya 6821cde8 (F-3 külön nyitva, nem blokkoló).

@@ -43,11 +43,14 @@ describe('the outgoing-copy-gate selftest actually runs (card 630d9864)', () => 
   })
 
   it('both failure DIRECTIONS are pinned, not just the blocking one', () => {
-    // The gate is fail-closed on email/Bash and fail-open on Telegram. A suite that only asserted
-    // blocking would stay green if someone made the Telegram path fail-closed too -- which would
-    // silence the owner's only supervision channel on any internal error.
+    // Email/Bash fails closed on any internal error. Telegram now does too, on a GENUINE internal
+    // error (crash, timeout -- card 789bd586 req 1: 5194 non-dict tool_input calls over 30 days
+    // left the owner's only supervision channel unaudited); it stays fail-open only for cases it
+    // deliberately chooses not to crash on (an unreadable $VAR body, a degraded name pattern). A
+    // suite that only asserted blocking would stay green if the deliberate fail-open cases got
+    // silently turned into blocks too -- which would make an unresolvable $VAR body unreportable.
     const source = readFileSync(SELFTEST, 'utf-8')
     expect(source).toContain('FAIL-CLOSED NET')
-    expect(source).toContain('FAIL-OPEN PRESERVED')
+    expect(source).toContain('fail-OPEN')
   })
 })

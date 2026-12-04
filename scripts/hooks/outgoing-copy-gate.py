@@ -34,6 +34,7 @@ import base64
 import codecs
 import email
 import email.header
+import hashlib
 import html
 import json
 import os
@@ -3014,7 +3015,21 @@ def _ia_segment(cmd: str):
 # else stays unresolved and is warned about.
 _IA_ASSIGN = re.compile(r"""(?:^|[;&|\n(]\s*|\s)(?:export\s+)?([A-Za-z_]\w*)=(?:"([^"$`]*)"|'([^']*)'|([^\s;&|$`'"()]+))""")
 
-
+# 789bd586 (MikroB decision 41288's own binding fallback, triggered by CYBERSEC NO-GO 41876):
+# a cross-call variable cache lived here across three fix rounds (789bd586 F-1/F-2/F-5, the
+# LAST round's F-1/F-2/F-4, and the single-slash delta fix). Every round closed the shapes it
+# knew and CYBERSEC kept finding more it didn't -- 8, then 13 of 13 unlisted reassignment
+# shapes (computed names, quote-split eval/source, the dot builtin after a keyword) still made
+# the cache answer SILENTLY instead of the loud "not inspectable" warning develop gives
+# without any cache at all. This is the "next spelling beats the list" trap (guards-that-pin-
+# behaviour principle 4) applied to the guard itself, not just to one shape family -- no
+# allow-list or inversion rule closes it, because the thing being inverted (is this command's
+# only mention of NAME a plain literal assignment?) cannot see a NAME computed at runtime.
+# MikroB's decision was binding: if the delta gate still finds a silent cache answer on any
+# reassignment, remove the cache entirely. Resolution of $VAR/${VAR} is now SAME-COMMAND
+# ONLY, via the plain literal _IA_ASSIGN match below -- exactly develop's behaviour before any
+# of this card's cache rounds. A $VAR set in an earlier, separate Bash call is unresolved
+# again (loud "not inspectable" warning), which is correct: fail loud, not fail silent.
 def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
     local = {}
     for m in _IA_ASSIGN.finditer(cmd):
@@ -3373,12 +3388,16 @@ def telegram_bash_gate(cmd: str) -> None:
     sys.exit(0)
 
 
-def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
-    """Audit a channel reply (Telegram or Discord). FAIL-OPEN on any internal
-    error (exit 0 + loud log): email is deferrable, but these are the owner's
-    ONLY supervision channels -- a gate crash that silences one costs more
-    than a slipped accent. A FOUND problem still blocks (exit 2): that is the
-    gate's whole point."""
+def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool,
+                  tool_name: str = "", hook_event_name: str = "", session_id: str = "") -> None:
+    """Audit a channel reply (Telegram or Discord). Discord FAILS OPEN on any
+    internal error (exit 0 + loud log): a gate crash that silences the
+    owner's supervision channel costs more than a slipped accent. Telegram
+    FAILS CLOSED instead (card 789bd586 req 1, 2026-12-01): measured 5194
+    silent FAIL-OPENs in 30 days on that channel, almost all a tool_input
+    shape this branch could not parse -- an invisible hole, not an occasional
+    loud block. A FOUND problem always blocks (exit 2) on either channel:
+    that is the gate's whole point."""
     try:
         # A non-dict tool_input (card 4f15966e, backend, 2026-09-07: found via a new
         # merge-borne test) used to reach collect_channel_body()'s .get() calls and crash
@@ -3420,7 +3439,21 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001 -- deliberate blanket: fail-open path
-        warn = _log_stamp() + f"outgoing-copy-gate: {label.upper()}-ag belso hiba, FAIL-OPEN atengedes: {exc}\n"
+        # F-4 (decision 41024 item 5): a hook bug must leave a trace OUTSIDE Telegram
+        # too, or a silenced send goes unnoticed for a full day. tool_name/hook_event_name/
+        # a session-id HASH (never the raw id) let the origin be read from the log alone.
+        session_hash = (hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12]
+                         if session_id else "none")
+        # F-3 (CYBERSEC NO-GO 41286/41021, cybered 41025 N-3): this line used to say
+        # "FAIL-OPEN atengedes" unconditionally, even on the Telegram branch below which
+        # now exits 2 (blocks) -- a reader of the log would conclude the opposite of what
+        # actually happened. Discord really does fail open here; Telegram does not.
+        status_word, action_word = (
+            ("FAIL-CLOSED", "tiltas") if label == "Telegram" else ("FAIL-OPEN", "atengedes")
+        )
+        warn = (_log_stamp() +
+                f"outgoing-copy-gate: {label.upper()}-ag belso hiba, {status_word} {action_word}: {exc} "
+                f"(tool={tool_name or '?'} hook_event={hook_event_name or '?'} session={session_hash})\n")
         sys.stderr.write(warn)
         try:
             # SAME directory as every other write in this file (_log_broken_pattern/
@@ -3435,6 +3468,21 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
                 fh.write(warn)
         except OSError:
             pass
+        if label == "Telegram":
+            # Card 789bd586 req 1 (self-audit 1e1ba781 round 2: 5194 FAIL-OPEN lines in 30
+            # days, almost all "tool_input nem szotar (dict), hanem int" -- a shape this
+            # branch cannot parse): an invisible failure on the owner's ONLY supervision
+            # channel is worse than an occasionally-blocked send. Fail-open was SILENT (the
+            # log nobody reads); fail-closed is LOUD (exit 2, the model sees it and can
+            # retry or report). Discord keeps the old fail-open -- not the measured channel,
+            # not named in req 1, and this card does not re-litigate it.
+            sys.stderr.write(
+                "KIMENO-SZOVEG KAPU (Telegram): TILTVA, belso hiba a torzs vizsgalata "
+                f"kozben ({type(exc).__name__}: {exc}). Ez a felugyeleti csatorna, ezert a "
+                "kuldes NEM mehet ki ellenorzes nelkul -- javitsd a hivas alakjat, vagy "
+                "jelezd a hibat (lasd a fenti log-sort).\n"
+            )
+            sys.exit(2)
         sys.exit(0)
     if problems:
         sys.stderr.write(
@@ -3853,6 +3901,8 @@ def main():
 
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") or {}
+    hook_event_name = str(payload.get("hook_event_name") or "")
+    session_id = str(payload.get("session_id") or "")
     # Koteg 24 (card 57044a66, HARDERMAILGATES1019 follow-up): needed below to route a
     # formatted harder-mail letter to collect_harder_mail_text instead of the raw-markup
     # collect_mcp_body. classify_mail_tool here is the GUARDED import's fail-closed stub
@@ -3863,12 +3913,16 @@ def main():
     # can replace a working code block with a broken one). The dispatch must recognise
     # BOTH, or the edit half of the matcher invokes a hook that exits 0 without auditing.
     if re.search(r"telegram.*__(reply|edit_message)$", tool, re.I):
-        channel_gate(tool_input, "Telegram", unescape_mdv2=True)  # exits; never falls through
+        channel_gate(tool_input, "Telegram", unescape_mdv2=True,
+                     tool_name=tool, hook_event_name=hook_event_name,
+                     session_id=session_id)  # exits; never falls through
     # GATEDISCORD905: an install whose owner DM and every working thread run on
     # Discord had no gate on that path at all -- same audit, no MarkdownV2 unescaping
     # (on Discord a backslash is a literal the author typed).
     if re.search(r"discord.*__(reply|edit_message)$", tool, re.I):
-        channel_gate(tool_input, "Discord", unescape_mdv2=False)  # exits; never falls through
+        channel_gate(tool_input, "Discord", unescape_mdv2=False,
+                     tool_name=tool, hook_event_name=hook_event_name,
+                     session_id=session_id)  # exits; never falls through
     # Koteg 24 (card 57044a66, HARDERMAILGATES1019 follow-up): checked FIRST, ahead of
     # _EMAIL_DRAFT_OPTIONAL_RE below -- harder-mail's create_draft/send_mail/send_mail_auto
     # bare names ALSO match that generic draft/send-name regex (and others further down), so
@@ -4085,11 +4139,13 @@ if __name__ == "__main__":
     # never a hook path, and answering a status question with a "TILTVA" send-refusal would be a
     # lie about what failed.
     #
-    # The telegram path never reaches this net: channel_gate() catches its own errors and exits 0
-    # (fail-open BY DESIGN -- Telegram is the owner's only supervision channel, so silence there
-    # costs more than a slipped accent). Verified in this fork, not assumed from upstream's
-    # comment. So this only ever catches the email/Bash send paths, where blocking is the safe
-    # failure mode.
+    # The telegram path never reaches this net: channel_gate() catches its own errors itself.
+    # Discord still exits 0 there (fail-open BY DESIGN -- not the owner's supervision channel,
+    # so silence there costs more than a slipped accent). Telegram instead exits 2 (fail-CLOSED,
+    # card 789bd586 req 1, 2026-12-01): it IS the owner's only supervision channel, so a silent
+    # internal error there is worse than an occasionally-blocked send. Verified in this fork,
+    # not assumed from upstream's comment. So this net only ever catches the email/Bash send
+    # paths, where blocking is the safe failure mode.
     try:
         main()
     except SystemExit:
