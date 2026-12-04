@@ -34,8 +34,12 @@ NOT RedHat scope: pure backend domain logic with no new attack surface (warehous
 
 ```bash
 TOKEN=$(cat {{INSTALL_DIR}}/store/.dashboard-token)
-# The API, not the DB file: sqlite3 is not installed on a stock Linux (exit 127), and the
-# table is not the supported interface.
+# Prefer the API: it is the supported interface, and it is what the board's own rules assume.
+# CORRECTED 2026-09-05: the old note here said "sqlite3 is not installed (exit 127)". Measured on
+# this host it IS installed (/usr/bin/sqlite3, 3.46.1), and the Pitfalls section below already
+# said to use it -- the skill contradicted itself in two places. Read-only DB queries
+# (`sqlite3 -readonly`) are legitimate for POPULATION questions the API cannot answer in one
+# call (e.g. "how many cards carry verdict shape X"). Never write to the DB.
 printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- -s http://localhost:3420/api/kanban | python3 -c "
 import json,sys
 rows=[c for c in json.load(sys.stdin) if c.get('status')=='waiting']
@@ -206,6 +210,93 @@ After each gate, immediately scan for the next RedHat-scope waiting+REVIEW card.
 - **Missing MikroB notification**: always send the inter-agent message AFTER posting the comment. The comment going in without the notification stalls MikroB's reconciliation.
 - **Working-tree GO (the reversal trap)**: reading the wiring/injection from the working tree instead of `git show <sha>:file` gives a GO on code that is not in the commit. The seam (the function that accepts the dep) is often committed while the injection (the composition-root call that passes it) is NOT → the committed code silently falls to the safe-but-inert fallback branch, and the fix ships dead. ALWAYS `git show <sha> --stat` and confirm every wiring file the verdict depends on is in the commit; `git status --short` any ` M` on those files = NO-GO. The fix for this class is trivial and specific: "commit the already-written wiring in <file>", then re-gate against the new sha. (Real case: 4d6a1148 GO→NO-GO, login-plane.ts burnWriter uncommitted.)
 - **No-op / stub dep passed a security store (trace the wiring, not the call)**: seeing a security-relevant call — `deps.sessionGenerations.bump(user.id)`, `deps.revoke(...)`, `deps.audit.record(...)` — proves NOTHING about whether the dep is the REAL store or an inert stub. STANDING PROBE on every injected guard/store/revoke/audit/burn dep: trace it to the composition root (`git show <sha>:main.ts` / the `load*Config` / `startServer` wiring) and confirm the SAME real singleton the enforcement path checks is what's injected. An inline literal (`{ bump: () => 0 }`, `new Map()` never shared, `() => true`, `{ record: () => {} }`) at the injection site is the smell → the mechanism is DEAD while the green suite (which tests the flow in isolation against a fresh store) still passes. Real case: 46d87ac9 OAuth GO→NO-GO — the OAuth deps got `sessionGenerations: { bump: () => 0 }` (main.ts:415), NOT the real `SessionGenerationStore` singleton (server.ts:351) that `assertSessionGeneration` checks and password/magic-link bump → the OAuth login neither rotated nor revoked → single-active-session violated + born-revoked session for mixed-login users. The fix: inject the real singleton (thread it from the stage that creates it). Grep `git show <sha>:main.ts` for the dep name; if the value is an inline no-op, NO-GO + new card. Same class as [[gate-committed-not-working-tree]] and the WhiteHat wire-guard-into-live-path pattern.
+
+## Mutation is the gate method -- but mutate in COMBINATIONS, not one at a time
+
+Reading code proves intent; a mutation proves the suite would NOTICE. Change one source invariant,
+run the targeted suite, observe red/green, restore byte-identically (`md5sum` + `git status`).
+
+**A survived mutant is a QUESTION, not a verdict.** The comfortable reading -- "equivalent mutant,
+the other checks cover it" -- inverts the finding as often as it explains it. Measured on card
+b7e57877: three checks survived single mutation and their own comments called them
+"belt-and-suspenders / defence in depth". Removing the PRIMARY guard instead showed those three were
+the only thing catching a wrong prefix, while the primary alone let a beheaded header line be
+written. Mutual cover looks exactly like harmlessness.
+
+So when a mutant survives in a function with several sanity checks, run the **leave-one-in
+cross-test**: keep one guard, disable the rest, feed the fault. Then **inject the fault at the
+shared precondition** every guard exists to backstop (override the helper to return a wrong value)
+rather than varying the INPUT -- the primary guard catches bad inputs first, which is exactly why
+these checks look untested.
+
+**When the fix moves a BOUNDARY, the dangerous inputs STRADDLE it.** Vary the value, not only the
+position: same key with a different value, same prefix with a divergent tail. My own miss on
+b7e57877: I measured the shared-entry case with IDENTICAL bodies, found the new code emitted it once
+instead of twice, and reported it as a security gain -- one character of difference in the body and
+the same mechanism silently glued two bodies under one header. Before writing a sentence that
+praises a measurement, ask what one-character change to the input flips it.
+
+**Ladder discipline.** A boundary defined by a LINE PATTERN is a heuristic, not a structure: each
+narrowing (`## ` -> dated `## ` -> ...) closes a rung and leaves the next. Measure how many instances
+the real corpus has (it is usually zero, which makes the residual LATENT, not absent), say which rung
+is open, and do NOT demand another rung -- demand that the residual be written down where the next
+person widens the pattern.
+
+**Who can write the value.** When a security-relevant constant becomes configurable, "is it
+tunable" is the wrong question; WHO CAN SET IT is the right one. Argument passed by reviewed landed
+code = safe; repo config = mostly safe; environment variable = writable by anything upstream in the
+process tree, and not a namespace. I endorsed a pattern's tunability on b7e57877 without asking, and
+one env var reverted every fix on the card in the live landing tool.
+
+## When the DELIVERABLE IS a guard: mutate the path the guard does not cover
+
+A card whose product is a test/guard needs a different mutation than a card whose product is code.
+Do not only re-run its founding case (the author already did that, and it passes). Ask which INPUT
+the assertion actually reads, then reintroduce the founding defect through an input the assertion
+never sees. Two measured cases, both 2026-09-11, both green-on-mutation:
+
+- **Layered sources.** `ds-v4-layering.test.ts` enforced "a destructive class is never painted
+  neutral" as `const { args, recipes } = layers(f)` -> `neutralisedDestructive(recipes, danger)` --
+  layer 2 only, while a hand-owned layer 3 below it is ALLOWED to override and wins by source
+  order. Appending a properly declared layer-3 rule repainting `.lap-btn-reject` to
+  `background: transparent; color: text-primary` -- verbatim the founding defect -- left the suite
+  at **30/30 green** (baseline also 30/30). The guard was blind exactly where the original bug had
+  lived. Rule: assert on the COMPOSED result, not on the layer that happens to be generated, and
+  require a founding case PER LAYER (a later refactor can silently drop one from the destructure).
+
+- **Rect vs hit-test.** A real-browser guard asserting `getBoundingClientRect()` proves size and
+  position and nothing about paint or hit-testing. On card ea0d3236 the panel measured the exact
+  target box (375x736, the guard's own success criterion, 28/28 green) while
+  `document.elementFromPoint` at the panel's own button returned `#hero-cta` and a dispatched click
+  fired the hero CTA's handler. Rule: one assertion per interactive target --
+  `elementFromPoint(centre).closest('<container>') !== null` -- alongside, never instead of, the rect.
+
+**Generalisation to carry into the next gate:** whenever a fix moves an invariant into ONE place and
+leaves a legal escape hatch (an override layer, a fallback branch, a `??` default, a config that
+outranks the argument), the guard belongs on the composed/effective value. Find the escape hatch
+first, mutate through it, and only then read the guard's own founding case.
+
+**Harness fidelity is part of the measurement.** When you build your own harness to check someone
+else's claim, run it against the PRE-FIX sources first and confirm it reproduces the founding bug.
+On ea0d3236 the static harness had to return 375x41 at y=64 on the parent commit's sheets before its
+"no new problem" result on the fixed sheets meant anything. A harness that cannot reproduce the
+original defect is not evidence, and its green is worth nothing.
+
+## Landing-path tools: the verdict is not the end of the work
+
+marveen lands FIRST and gates after (by design -- the `Gate-SHA` in a REVIEW is an `origin/develop`
+merge commit, which only makes sense that way). So a NO-GO on anything in the landing path
+(`marveen-land.sh`, `cleancore-land.sh`, anything they source) describes code that is RUNNING, not a
+branch defect. Two extra steps:
+
+1. **Measure whether it is live** in the MAIN CLONE'S WORKING TREE -- that is the copy the landing
+   script sources (`. "$(dirname "$0")/..."`), not `origin/<branch>` and not the gate worktree.
+2. **Replay the window forensically** and say whether it bit. For an append-only file, entry
+   granularity is decisive: split every merge and both its parents at the entry delimiter, and every
+   entry of the merge must be byte-identical to an entry of ONE of its parents -- anything else was
+   introduced by the resolution. Check the diff SIZE of each hit before reporting: on b7e57877, 15 of
+   22 merges flagged, and every one was a single trailing blank line on the boundary entry. Zero real
+   splices. "No visible duplicate header" is NOT the same answer: the dangerous shape has one header.
 
 ## Forward invariants to track
 

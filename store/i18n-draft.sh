@@ -15,10 +15,21 @@
 #
 # Draft-only: the .draft.json is reviewed/merged by a human + the i18n gate before shipping.
 # No secrets; no hardcoded project paths (pass --messages-dir). Ollama must be up (local-llm.sh).
+#
+# FREELLM FALLBACK (card 61873916, part of ec34da99). Before this card, a key whose local-llm.sh
+# call failed (down/busy/disabled) was simply SKIPPED -- no draft, no retry, same shape as an
+# empty model response. Now: ANY non-zero exit from local-llm.sh for a given key routes that one
+# key through freellm-call.sh instead (same idiom as offload-dispatch.sh's try_freellm_for_leaf),
+# before giving up on it. Conservative on purpose -- a narrower exit-code allowlist would silently
+# skip a key on an exit code this script has not seen yet (local-llm.sh documents 2/3/4/5/6/9, and
+# a future code is as plausible as any of those). freellm-call.sh missing/not executable is NOT a
+# hard failure (same `[[ -f ]]`-gated-optional pattern as VRAM_GUARD below) -- the key is just
+# skipped, as before this card.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LLM_SH="$SCRIPT_DIR/local-llm.sh"
+FREELLM_SH="$SCRIPT_DIR/freellm-call.sh"
 
 MSG_DIR=""; LANG_CODE=""; SOURCE="en"; LIMIT="40"; OUT=""
 die() { echo "i18n-draft: $2" >&2; exit "$1"; }
@@ -85,8 +96,20 @@ case "$LANG_CODE" in
 esac
 
 EN_PATH="$EN_PATH" LANG_PATH="$LANG_PATH" OUT_PATH="$OUT" LIMIT="$LIMIT" \
-LANG_CODE="$LANG_CODE" LANGNAME="$LANGNAME" LLM_SH="$LLM_SH" python3 - <<'PY'
+LANG_CODE="$LANG_CODE" LANGNAME="$LANGNAME" LLM_SH="$LLM_SH" FREELLM_SH="$FREELLM_SH" python3 - <<'PY'
 import json, os, subprocess
+
+# Same instruction local-llm.sh's --task translate template carries (store/local-llm-skills/
+# translate.txt) -- freellm-call.sh has no --task/system-prompt concept of its own (one plain
+# user message), so the instruction travels inline in the prompt text instead.
+FREELLM_SYSTEM = (
+    "You are a professional software-UI translator. Output ONLY the translation of the given "
+    "string into the named target language: no quotes, no preamble, no explanation, no "
+    "alternatives, no notes. Preserve every ICU / message placeholder EXACTLY as written "
+    "({name}, {count}, {rate}, {page}, <b>...</b>, %s). Keep it concise and natural for a SaaS "
+    "product UI. If the string is a brand name, an abbreviation, a unit, or already "
+    "language-neutral, return it unchanged."
+)
 
 en = json.load(open(os.environ['EN_PATH'], 'r', encoding='utf-8'))
 cur = json.load(open(os.environ['LANG_PATH'], 'r', encoding='utf-8'))
@@ -105,13 +128,25 @@ flat_en, flat_cur = flatten(en), flatten(cur)
 # Missing = present in the EN source (real namespaces), absent in the target locale.
 missing = [(k, v) for k, v in flat_en.items() if k not in flat_cur and isinstance(v, str)]
 
-out, drafted = {}, 0
+freellm_sh = os.environ.get('FREELLM_SH', '')
+freellm_usable = bool(freellm_sh) and os.access(freellm_sh, os.X_OK)
+
+out, drafted, via_freellm = {}, 0, 0
 for k, v in missing[:int(os.environ['LIMIT'])]:
+    task_prompt = f"Target language: {os.environ['LANGNAME']} ({os.environ['LANG_CODE']}). String: {v}"
     r = subprocess.run(
-        [os.environ['LLM_SH'], '--task', 'translate', '--caller', 'i18n-draft',
-         f"Target language: {os.environ['LANGNAME']} ({os.environ['LANG_CODE']}). String: {v}"],
+        [os.environ['LLM_SH'], '--task', 'translate', '--caller', 'i18n-draft', task_prompt],
         capture_output=True, text=True)
     draft = (r.stdout or '').strip()
+    # local-llm.sh down/busy/disabled (card 61873916): fall back to freellm-call.sh for this key
+    # rather than skipping it outright. See the FREELLM FALLBACK header comment for scope.
+    if r.returncode != 0 and freellm_usable:
+        fr = subprocess.run(
+            [freellm_sh], input=f"{FREELLM_SYSTEM}\n\n{task_prompt}", capture_output=True, text=True,
+            env={**os.environ, 'FREELLM_CALLER': 'i18n-draft', 'FREELLM_TASK_LABEL': 'i18n-draft'})
+        draft = (fr.stdout or '').strip()
+        if draft:
+            via_freellm += 1
     if not draft:
         continue
     node = out
@@ -122,5 +157,5 @@ for k, v in missing[:int(os.environ['LIMIT'])]:
     drafted += 1
 
 json.dump(out, open(os.environ['OUT_PATH'], 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-print(f"candidates={len(missing)} drafted={drafted} out={os.environ['OUT_PATH']}")
+print(f"candidates={len(missing)} drafted={drafted} via_freellm={via_freellm} out={os.environ['OUT_PATH']}")
 PY

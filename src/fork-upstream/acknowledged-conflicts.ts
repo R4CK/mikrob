@@ -1461,7 +1461,42 @@ export const ACKNOWLEDGED_CONFLICTS = {
     "file's history (RESENDGATE826 etc.), unrelated to and does not touch the TECHNICAL/NAME_MASK " +
     "apparatus Round 17 is about; outgoing-copy-gate.selftest.py full suite re-run green after it. " +
     "Escalated to MikroB alongside this round's channel-poller-reap.ts finding, recommending both get " +
-    "the same dedicated plan-grilling + WhiteHat pass rather than either being decided solo.",
+    "the same dedicated plan-grilling + WhiteHat pass rather than either being decided solo." +
+    " Round 18 (2026-11-29, backend2, card a9417631, upstream wave 29-31/1, old-pin..2b33c4107): THREE " +
+    "hunks this round. (1) MAILGATESCRIPT1027 (script-file mail sends, ~400 new lines: " +
+    "script_run_sends/_head_runs_sender_script/_file_sends/_judge_candidates and friends) -- pure " +
+    "addition, HEAD side empty, fail-closed by construction, and already a hard dependency: " +
+    "scripts/hooks/email-approval-gate.py already calls outgoing-copy-gate.script_run_sends (its own " +
+    "_load_script_run_sends()) on a clean, non-conflicting merge, so without this function that " +
+    "already-merged call site would ImportError/AttributeError. ADOPTED in full, verbatim. (2) " +
+    "TECHNICAL/_TECH_SUFFIXED hyphenated-identifier branch (FLAGDASH1030) -- this is EXACTLY the class " +
+    "Round 17 escalated and explicitly left undecided ('this file should keep reporting as needing " +
+    "attention'). NOT adopted again this round, consistent with that standing instruction: kept " +
+    "TECHNICAL = re.compile(_TECH_COMMON) only. Upstream's own NEW test for this feature " +
+    "(scripts/__tests__/outgoing-copy-gate-flagdash1030.test.py) arrived as a non-conflicting file add " +
+    "and was REMOVED from this merge (git rm) rather than left in the tree failing red -- it asserts " +
+    "the rejected branch exists (S0/S1) and that two KONTROLL cases newly pass without it, so keeping " +
+    "it here would be a permanently-red test for a feature this fork deliberately does not have, not a " +
+    "real regression signal. (3) A packaging bug, not a content conflict: the merge's own conflict " +
+    "boundary split audit()/channel_gate()/collect_channel_body()/MANAGE_EMAIL_OUTBOUND_OPS/" +
+    "EMAIL_TOOL_RE/_AUDITED_MAIL_KINDS into TWO copies -- an upstream-positioned one inside this hunk " +
+    "(HEAD side empty) and the fork's own, already-evolved one ~800 lines further down (python's " +
+    "last-def-wins would have silently made the first copy dead code). Diffed the two directly rather " +
+    "than trusting the conflict-marker boundary (same lesson Round 17 already names for this file): " +
+    "the dead upstream copy called `except MixedScriptUnavailable` (not defined/imported anywhere in " +
+    "this fork -- would NameError the moment mixed_script_words ever actually raised) and `BAD_NAME." +
+    "search()` directly instead of the fork's ReDoS-budgeted `_name_search()`, so taking it wholesale " +
+    "would have been a real regression on two axes. But it ALSO had a live ENDASHGATE1030 call " +
+    "(`ed = spaced_en_dashes(prose)`) that the fork's later copy is MISSING entirely, even though " +
+    "spaced_en_dashes() itself is defined and has its own dedicated test (outgoing-copy-gate-" +
+    "endash1030.test.py), which failed end-to-end (B1-B9 red) before this fix, confirming it is a real " +
+    "gap, not an intentional removal. Resolution: deleted the whole duplicate upstream-positioned copy " +
+    "(dead code either way), then grafted ONLY the ENDASHGATE1030 call+comment into the fork's real, " +
+    "surviving audit(). Verified: full outgoing-copy-gate*.test.py set (9 files) + outgoing-copy-gate." +
+    "selftest.py all green after; endash1030.test.py specifically green (was erroring on the stray " +
+    "conflict markers, then would have been silently dead without the graft). Resolution at Round " +
+    "17's TECHNICAL/_TECH_SUFFIXED escalation UNCHANGED (still undecided, pin still not bumped to " +
+    "full current upstream for that reason).",
   // New conflict surfaced 2026-08-26 (card 72f5f13b F4 gate, NOTIFYVAK826, upstream advanced
   // past the merge point mid-integration): fork changed the message-body curl call to
   // --data-urlencode (card b43d6dfd security fix -- an `&` in the message must not start a
@@ -2493,7 +2528,8 @@ export const ACKNOWLEDGED_CONFLICTS = {
   // nonexistent tool name both left the old "script set only" test green). Losing that test
   // would silently reopen exactly the blind spot it was written to close.
   'src/__tests__/project-settings-hook-anchor.test.ts':
-    "KEEP the fork's test file WHOLESALE -- it accurately pins the fork's live .claude/settings.json (verified: 19 PreToolUse entries match today, consistent with that file's own c2aeefa5 decision that upstream's multi-channel additions are NOT adopted here). Do NOT adopt upstream's version: it would misdescribe the actual settings.json AND drop the Cybersec F1 (script,matcher)-pair test (card c00d5429) that closes a real measured blind spot (a narrowed matcher or a matcher on a nonexistent tool name both left the old test green). RE-VERIFIED 2026-10-17 (card 4aa87fdf): upstream's current blob still carries the same Slack/Discord multi-channel hooks (slack_progress.py, marveen-commands.py, memory-lookup-nudge.py, memory-frontmatter-gate.py, PostToolUseFailure) and still has no HookPair/preToolUsePairs mechanism -- reasoning unchanged. This fork's own test is confirmed currently green against the live settings.json (full fleet-test.sh run, 2026-10-17, exit 0). Blob re-pinned.",
+    "KEEP the fork's test file WHOLESALE -- it accurately pins the fork's live .claude/settings.json (verified: 19 PreToolUse entries match today, consistent with that file's own c2aeefa5 decision that upstream's multi-channel additions are NOT adopted here). Do NOT adopt upstream's version: it would misdescribe the actual settings.json AND drop the Cybersec F1 (script,matcher)-pair test (card c00d5429) that closes a real measured blind spot (a narrowed matcher or a matcher on a nonexistent tool name both left the old test green). RE-VERIFIED 2026-10-17 (card 4aa87fdf): upstream's current blob still carries the same Slack/Discord multi-channel hooks (slack_progress.py, marveen-commands.py, memory-lookup-nudge.py, memory-frontmatter-gate.py, PostToolUseFailure) and still has no HookPair/preToolUsePairs mechanism -- reasoning unchanged. This fork's own test is confirmed currently green against the live settings.json (full fleet-test.sh run, 2026-10-17, exit 0). Blob re-pinned." +
+    " AMENDED 2026-11-29 (backend2, card a9417631): this round's hunk is DIFFERENT in kind -- upstream's db-write-gate.mjs (APPROVALDBGATE1030, #2364) is actually wired into the live .claude/settings.json (verified line 96, same Bash|Write|Edit|MultiEdit|NotebookEdit matcher), unlike the Slack/Discord hooks the 'wholesale KEEP FORK' text above refers to. Added it to the fork's PreToolUse list (one line), kept everything else fork-side. 'Wholesale' in the text above describes the STANDING pattern (don't swap in upstream's whole list), not a ban on a single genuinely-adopted addition.",
 
   // New file, no fork-side predecessor. Describes a real, well-documented incident (inter-agent
   // messages to the main agent stayed pending because the router fired sendPromptToSession with
@@ -2520,6 +2556,35 @@ export const ACKNOWLEDGED_CONFLICTS = {
   // fork's own runMessageRouterTick still needs.
   'src/__tests__/router-no-silent-reinject.test.ts':
     "KEEP the fork's test file WHOLESALE -- upstream's version drops the fork-required getKanbanCardStateByIdPrefix/closeOtelSpanIfOpen db.js mocks (this fork's runMessageRouterTick still calls both) in favour of a getMessageStatus mock for a production function that does not exist here (grep-verified). The vi.fn() typed-generic-vs-untyped stylistic difference is not worth taking piecemeal.",
+
+  // Card a9417631 (2026-11-29, backend2). Upstream's #2246/#2248 additions ran into the SAME shape
+  // of gap as router-main-agent-wakeup.test.ts above: the test pins a production behaviour the
+  // fork has not built, measured by actually running it (26 real failures first pass), not assumed
+  // from the diff text. Two genuinely separate gaps, both NOT ADOPTED, both flagged as follow-ups:
+  // (1) #2246's channel-page confirmDialog pins (remove/revoke/disconnect) -- verified
+  // web/app-auth-channel.js still calls native confirm() for all three (grep + read); the i18n
+  // strings for them landed separately (web/lang/{hu,en}.js) but the UI wiring did not. (2) #2248's
+  // README.md/docs "no alfeladat" pin -- the fork's OWN README "Fleet-workflow" bullet uses
+  // "alfeladat" as the fleet's PROCESS terminology (same word as CLAUDE.md's Fázis/Feladat/
+  // alfeladat/al-alfeladat breakdown, a different layer than the kanban UI label
+  // kanban.modal.subtasks_title etc., which already says "részfeladat" from a prior round and is
+  // unaffected/kept). Renaming the fleet's own process vocabulary is a real, fleet-wide naming
+  // decision, not a merge side effect -- docs/kanban.md and docs/ideabox.md already say neither
+  // word, so only README.md's one bullet is affected; left as-is, pin narrowed to the two docs.
+  'src/__tests__/confirm-dialog.test.ts':
+    "MERGE, with two NOT-ADOPTED sub-decisions. Kept the fork's own file-split structure " +
+    "(web/app-modals.js / app-agent-detail.js / app-auth-channel.js, not a single monolithic APP) " +
+    "and re-homed the '\"no\" stops the action' describe's agent-stop/agent-delete cases onto " +
+    "app-agent-detail.js with the fork's actual ok/if(!ok) naming (upstream assumed " +
+    "confirmed/if(!confirmed)). Dropped that describe's three channel cases and the sibling " +
+    "'the agent actions use it' REMOVE/REVOKE/DISCONNECT behavioral pins -- NOT ADOPTED, " +
+    "app-auth-channel.js still uses native confirm() there, verified by reading the file, not by " +
+    "the test passing. Narrowed the '%s does not say \"alfeladat\"' pin to docs/kanban.md and " +
+    "docs/ideabox.md only -- NOT ADOPTED for README.md, see the comment above for why that one " +
+    "collides with the fleet's own process vocabulary. Everything else (i18n-key-exists checks, " +
+    "the unsaved-input-guard/kanban/skill/connector describes further down) is untouched and " +
+    "depends on web/app.js + web/index.html + web/lang/*.js, which this card resolves separately " +
+    "-- re-run this file once those land, do not treat it as fully green from this entry alone.",
 
   // Pure comment reformatting (line-wrap only) -- diffed byte-for-byte against the substance,
   // zero functional change, verified green after taking upstream's wrapping wholesale.
@@ -3405,6 +3470,32 @@ export const ACKNOWLEDGED_CONFLICTS = {
     'NOT ADOPTED -- same premise as bash-egress-parser.test.ts above: tests ' +
     "ensureMainScopeBashEgressParser/bashEgressHostAllowEnabled/bashEgressParserCovers, which this " +
     "koteg stripped from agent-scaffold.ts (duplicate-wire hazard, card 965b0b2b).",
+  // bash-egress-measure.test.ts (upstream #2259, EGRESSMEASURE1025, part of the Hullam 29-31 batch,
+  // card a9417631): adds a measure-only host class (anonymous GET/HEAD header reads against one
+  // named product host, no body/header/cookie) to the SAME scripts/hooks/bash-egress-parser.mjs
+  // module this file already records as NOT ADOPTED. The import line
+  // (`from '../../scripts/hooks/bash-egress-parser.mjs'`) alone makes this un-adoptable without
+  // first adopting the hook it tests, which the entries above already decided against.
+  'src/__tests__/bash-egress-measure.test.ts':
+    'NOT ADOPTED -- same premise as bash-egress-parser.test.ts above: it imports measureOnly/' +
+    "loadMeasureHosts/classify directly from scripts/hooks/bash-egress-parser.mjs, the hook this " +
+    "file already records as un-adopted. The fork's bash-egress-guard.py has no equivalent " +
+    "measure-only host class; porting just that feature to the allowlist hook (if ever wanted) is " +
+    "a separate, deliberate feature card, not a merge obligation.",
+  // connector-install-scripts.test.ts (upstream #1877, card a9417631): the TEST for
+  // tryHandleConnectors()'s GitHub-connector npm-install step (skip lifecycle scripts by default,
+  // opt-in runScripts, ignore the repo's own .npmrc). This fork's connectors.ts has NO npm-install
+  // call at all -- confirmed by grep, zero hits for 'npm install'/'ignore-scripts' in
+  // src/web/routes/connectors.ts. The underlying vulnerability upstream is patching (arbitrary
+  // lifecycle-script execution on an unreviewed cloned repo) does not exist here: card 3f576e55
+  // (Cybersec NO-GO cm#6148) already removed automatic `npm install` for GitHub connector repos
+  // entirely (src/web/dashboard-settings.ts only DETECTS/REPORTS pending deps, never installs) --
+  // a stronger fix than upstream's skip-scripts-by-default, applied earlier. Nothing to port.
+  'src/__tests__/connector-install-scripts.test.ts':
+    'NOT ADOPTED -- tests tryHandleConnectors() npm-install-scripts-skip behavior for a code path ' +
+    "that does not exist in this fork: connectors.ts has no npm install call at all. Card 3f576e55 " +
+    "already closed the underlying vulnerability with a stronger fix (dashboard-settings.ts never " +
+    "auto-installs, only detects/reports pending deps). Nothing to port.",
   // hook-fail-closed.test.ts: fork's current file already asserts security.length === 17 (vs
   // upstream's 15) because Köteg 17 ported Discord reply|edit_message plus a broader gmail regex
   // and draft_email ALONGSIDE the fork's existing narrower patterns (union, not replacement, per
@@ -3566,15 +3657,21 @@ export const ACKNOWLEDGED_CONFLICTS = {
     'deliberately does not call stays un-adopted too.',
 
   // GROUP B -- both sides have the file, content differs.
+  // STALE PREMISE, CORRECTED 2026-11-29 (backend2, card a9417631, Hullam 29-31 part 1): the
+  // original note below assumed OSS_INVENTORY_*/AGENT_TOKENS were upstream-only, unbuilt features.
+  // That is no longer true -- THIS merge batch adopts both (scripts/opensource-inventory.py,
+  // src/web/agent-tokens.ts + src/__tests__/agent-tokens-scope.test.ts are staged elsewhere in it),
+  // plus MEMORY_CONTENT_FILTER_STRICT_COMMANDS. The conflict hunk in THIS round documented exactly
+  // those three rows, fork side empty -- adopted wholesale, not re-refused on the stale premise.
+  // Reason (b) below (the insecure curl recipe) was in a DIFFERENT hunk of this same file from an
+  // earlier round and is untouched by this round's conflict; re-check it directly before ever
+  // reusing this key's old text for a future round instead of assuming it still applies.
   'docs/config-reference.md':
-    'NOT ADOPTED -- two reasons: (a) most of the diff documents upstream-only features the ' +
-    'fork has not built (extra-hooks.json, OSS_INVENTORY_* settings, AGENT_TOKENS, agent-config ' +
-    'profileId rename from securityProfile, PERMISSION_ALERT_MARKS, daily-log memory mirror) -- ' +
-    'adopting the docs without the features would describe nonexistent functionality; (b) the ' +
-    'GET/POST /api/settings curl recipe hunk reverts the fork\'s own piped-bearer-token idiom ' +
-    "(printf ... | curl -H @-) to the insecure inline-argv form (curl -H \"Authorization: " +
-    'Bearer $(cat ...)\"), the exact anti-pattern this file\'s own existing entry requires ' +
-    'rewriting OUT of adopted upstream content, not into it. Pure docs, no anchor possible.',
+    'ADOPTED (2026-11-29 round only, OSS_INVENTORY_*/MEMORY_CONTENT_FILTER_STRICT_COMMANDS/' +
+    'AGENT_TOKENS rows) -- all three features are built in this same merge batch; fork side of ' +
+    'the hunk was empty. See the superseded-premise note above for the EARLIER NOT-ADOPTED text ' +
+    'this key used to carry (profileId rename, PERMISSION_ALERT_MARKS, daily-log mirror, and the ' +
+    'insecure curl-recipe hunk) -- those were a DIFFERENT hunk/round and were not re-examined now.',
   'scripts/channel-outage-alarm.sh':
     "NOT ADOPTED (deferred, card 363339b4, LOW) -- upstream adds a real small hardening on top " +
     "of the same safe piped-curl idiom the fork already uses: rejects a bot token containing a " +
@@ -3781,7 +3878,12 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'src/web/context-restart-gate-runner.ts': '588c35241193764152514a9ecdd196622b2fd377',
   'src/web.ts': 'cc00ef2535cb6d21698207cb2169b855e6457173',
   'src/web/keychain.ts': '1e1730ee0d8f6b1d4b51c5c254f3fab56acfa376',
-  'scripts/hooks/bash-egress-parser.mjs': 'd49a230d1baf6fc45a1e612a3534a84a4052e8d9',
+  // Re-measured 2026-11-29 (backend2, card a9417631, Hullam 29-31 part 1): upstream added the
+  // measure-only host class (EGRESSMEASURE1025, #2259) on top. NOT ADOPTED decision unchanged
+  // (see ACKNOWLEDGED_CONFLICTS entry above); blob bumped to track it.
+  'scripts/hooks/bash-egress-parser.mjs': 'a8e35d820f787852f6c5f982150545984c575b0a',
+  'src/__tests__/bash-egress-measure.test.ts': '37b52fc3f97c4ab252be48b6badcf20d21f555e9',
+  'src/__tests__/connector-install-scripts.test.ts': 'a20eba1b0d727a8f0e7e5b8d26d540f08c94f37d',
   'src/web/agent-scaffold.ts': '351cb47f5c60aa7e7cd41f6f1c3aca937a771a7b',
   'src/db.ts': 'a0e29d89865e34ed4b7a1c8c13027dd00d71faae',
   'src/memory.ts': 'af9f66316bd85499a8bafe47444a9b9e0ab779bd',
@@ -4036,7 +4138,12 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'src/web/claude-plans.ts': '548f996dbe82ae1062e94ced4acb5a670bfd2bf9',
   'src/__tests__/channel-monitor-resume-recovery.test.ts': 'e7850cae42ac213af8bcb18dfc9d8c72acae9370',
   // Card 39b32ac6, 2026-09-04 (B-wave 2/6): both sides appended a SEEDREFRESH826 block at the tail.
-  'src/__tests__/seed-refresh-untouched-only.test.ts': 'db592152fd319865336fe07aa0ee184d1790a192',
+  'src/__tests__/confirm-dialog.test.ts': '05e2e906a2097b0eabd0f945bdb15b0da28a26db',
+  // Re-measured 2026-11-29 (backend2, card a9417631): FUNCS array conflict only this round --
+  // upstream's render_seeded_task_config/render_seed_stream added to the union alongside the
+  // fork's prune_seedbaks/seed_copy_try_merge; both pairs confirmed present in update.sh. Decision
+  // unchanged, blob bumped.
+  'src/__tests__/seed-refresh-untouched-only.test.ts': '79f11c13fcbade6c1d1c47d4a287cc2078aea525',
   // NEW 2026-09-09 (card 9812ee33 upstream re-pin):
   'mcp-catalog.json': 'de20a2adfdc4801dab7b6b177a40825ee288868f',
   'src/__tests__/context-guard.test.ts': 'eb72d23420fda9f45deb49af3a0394c238c693d7',
@@ -4048,7 +4155,9 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'web/index.html': '0b5d14a391cc65689c62dffbf61a3ec1d21a7677',
   // Six new pins, card 3602c2ae (backend3, 2026-09-15) -- see the matching ACKNOWLEDGED_CONFLICTS
   // entries above for the reasoning each was read against.
-  'README.md': '27eccf3fd2869e59360e3a7e3230546ecd61b4c3',
+  // Re-measured 2026-11-29 (backend2, card a9417631): same "Funkciók" section decision as above,
+  // upstream moved its generic feature list again -- resolution unchanged, blob bumped.
+  'README.md': '6b3d044f73c4c3beccdb7d19b2f6c30ec8455d4f',
   // Merge of card/bb562959 into origin/develop (2026-11-06), corrected (MikroB 16683): this map
   // pins each file to its UPSTREAM blob (the module's own header: "ACKNOWLEDGED_UPSTREAM_BLOBS
   // pins each rule to an UPSTREAM blob, so a re-measure round bumps the pin whenever UPSTREAM
@@ -4078,7 +4187,10 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   // tesztek 2/2" -- see the matching ACKNOWLEDGED_CONFLICTS entries above for the reasoning.
   'src/__tests__/memory-search-tier-goes-into-the-query.test.ts': 'a72bb28deed866a7c9224f90583fc423990762ea',
   'src/__tests__/model-suggest.test.ts': 'b0014b2840c6239182369492038e1ec6dda2fbb9',
-  'src/__tests__/project-settings-hook-anchor.test.ts': '6699cfff5a6b0d09e57c921a57f21af39d4238e3',
+  // Re-measured 2026-11-29 (backend2, card a9417631): upstream added db-write-gate.mjs
+  // (APPROVALDBGATE1030, #2364) -- adopted this round (wired in the live settings.json), merged
+  // into the fork's PreToolUse list rather than re-refused wholesale. Blob bumped.
+  'src/__tests__/project-settings-hook-anchor.test.ts': 'c10b963c96273e0bb61d15243d9f8a9aaf9e055a',
   'src/__tests__/router-main-agent-wakeup.test.ts': '712ace38d04fddc564e4b8a416549af297be5ca9',
   'src/__tests__/router-no-silent-reinject.test.ts': 'cc8b2834a0462164d0ee3fbcb0df995fe659406a',
   'src/__tests__/token-prune-lag.test.ts': '2291117eb61bbc973d7796b45d0c1c481740e911',
@@ -4152,7 +4264,8 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'src/__tests__/email-gate-matcher-drift.test.ts': '9874aa64605991a42a2416af87e9ac87775c4d3e',
   'src/web/routes/fleet.ts': 'e2a89a8fd215b77c16a9c5c5fe8dd2e1990e24fa',
   'src/__tests__/fixtures/app-js-html-allowlist.json': 'b4083ea9bf35f9b93516a8f334b4df6f17bb20f2',
-  'src/__tests__/bash-egress-parser.test.ts': 'a99286a6fece459f6ade51dffb97cfa5cddfb360',
+  // Re-measured 2026-11-29 (backend2, card a9417631): bumped alongside the .mjs hook's own blob.
+  'src/__tests__/bash-egress-parser.test.ts': '73bfec2ab10467163394143c0a911683f60eacb0',
   'src/__tests__/bash-egress-host-allow.test.ts': 'bc9a00b4f9354d8628919c2a439c047c79b4e599',
   'src/__tests__/hook-fail-closed.test.ts': '71f2eed6b8bf16a9b97fd308819496a7b46cdda4',
   'src/__tests__/egress-allowlist-selfedit.test.ts': '4729d8baf78a6fb10084078338a674769e0e8e5f',

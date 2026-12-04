@@ -188,13 +188,18 @@ else
   fail "fake-root apply, directory matches but not root-owned: rc=$rc out=$out"
 fi
 
-# --- 7. preflight owner check (F-6): rootless, via the script's own `preflight lock|unlock` mode ---
+# --- 7. preflight owner+mode/immutable end-state check (F-6, widened per 3758d895 R-1/F-9):
+# rootless, via the script's own `preflight lock|unlock` mode ---
 # A `stat` shim on PATH fakes the ownership reading for specific basenames ONLY -- the python3
 # helper's own status probe (symlink/type/hard-link safety) is untouched: it reads the real file
 # directly via Python's os.stat, never shells out to the `stat` binary, so it still exercises the
 # genuine code path against a genuine regular file. Only the shell's own `stat -c '%u' "$path"` call
 # inside `preflight` sees the faked uid. $STORE itself is never matched by the shim, so AGENT_UID
 # (computed once, early, via `stat -c '%u' "$STORE"`) is still the real test-runner uid.
+#
+# Card 3758d895 R-1/F-9: preflight's predicate now also reads gid/mode (real `stat`, since a real
+# chmod needs no root) and the immutable bit (via `lsattr`, shimmed the same way as uid -- a REAL
+# immutable flag needs root, same reason uid 0 needs a shim rather than a real chown).
 PF_STUBDIR="$WORK/pf-stubs"
 mkdir -p "$PF_STUBDIR"
 REAL_STAT="$(command -v stat)"
@@ -209,22 +214,39 @@ fi
 exec "$REAL_STAT" "\$@"
 STATEOF
 chmod +x "$PF_STUBDIR/stat"
+REAL_LSATTR="$(command -v lsattr)"
+cat > "$PF_STUBDIR/lsattr" <<LSATTREOF
+#!/usr/bin/env bash
+last="\${@: -1}"
+case "\$last" in
+  */egress-vendor-hosts.json|*/bash-sandbox-write-paths.json) echo "----i---------------- \$last"; exit 0 ;;
+esac
+exec "$REAL_LSATTR" "\$@"
+LSATTREOF
+chmod +x "$PF_STUBDIR/lsattr"
 
 # Case B (idempotent re-apply) / Case C (mixed-state rollback), MikroB decision 41049: two targets
-# already locked (shimmed to uid 0 -- stand-in for a real prior `apply`) and one never-locked
-# target (genuinely agent-owned, e.g. just created by its own feature). This is exactly the ongoing
-# state the runbook describes (step 6: targets appear one by one, re-run apply) and exactly what
-# CYBERSEC NO-GO 41043/41046 and CYBERED NO-GO 41050 reproduced against 1614400b0.
+# already FULLY locked (shimmed owner 0 + immutable, really chmod'd to 640 -- the real end state of
+# a prior `apply`) and one never-locked target (genuinely agent-owned, e.g. just created by its own
+# feature). This is exactly the ongoing state the runbook describes (step 6: targets appear one by
+# one, re-run apply) and exactly what CYBERSEC NO-GO 41043/41046 and CYBERED NO-GO 41050 reproduced
+# against 1614400b0.
 PF_STORE="$WORK/pf-store"
 mkdir -p "$PF_STORE"
-echo '{}' > "$PF_STORE/egress-vendor-hosts.json"       # fake-locked (shim: owner 0)
-echo '{}' > "$PF_STORE/bash-sandbox-write-paths.json"  # fake-locked (shim: owner 0)
+echo '{}' > "$PF_STORE/egress-vendor-hosts.json"       # fake-locked (shim: owner 0 + immutable, real chmod 640)
+echo '{}' > "$PF_STORE/bash-sandbox-write-paths.json"  # fake-locked (shim: owner 0 + immutable, real chmod 640)
+chmod 640 "$PF_STORE/egress-vendor-hosts.json" "$PF_STORE/bash-sandbox-write-paths.json"
 echo '{}' > "$PF_STORE/email-standing-recipients.json" # real, agent-owned -- never locked
+# Deterministic mode regardless of this runner's umask: a never-locked JSON target is produced by
+# its own feature at the SAME 0664 unlock_mode_for() targets end up at (not 0640 -- that is ONLY
+# the lock mode) -- it is already at unlock's own end state, which is what makes case C's no-op
+# legitimate rather than an accident of whatever umask happened to create it with.
+chmod 664 "$PF_STORE/email-standing-recipients.json"
 set +e
 out="$(PATH="$PF_STUBDIR:$PATH" MARVEEN_STORE="$PF_STORE" "$SBX_SCRIPT" preflight lock 2>&1)"; rc=$?
 set -e
 if [[ "$rc" == 0 ]]; then
-  pass "case B: preflight lock passes with two already-locked (uid 0) targets plus one agent-owned target (idempotent re-apply)"
+  pass "case B: preflight lock passes with two already-locked (uid 0, mode 640, immutable) targets plus one agent-owned target (idempotent re-apply)"
 else
   fail "case B: preflight lock refused a mixed root/agent-owned store that a real re-apply must proceed past -- rc=$rc out=$out"
 fi
@@ -250,6 +272,133 @@ for action in lock unlock; do
     pass "control: preflight $action still refuses a foreign (uid 65534) target"
   else
     fail "control: preflight $action did not refuse the foreign-owned target -- rc=$rc out=$out"
+  fi
+done
+
+# --- 7b. card 3758d895 R-1/F-9: agent-owned target at a NON-canonical mode -- the exact bug
+# cybered measured (comment 41111). Real file, no shim needed at all: owner is genuinely the test
+# runner's own uid (== AGENT_UID, since $STORE is created by the same process), chmod'd to a mode
+# that is NEITHER lock's end state (0640) NOR unlock's end state (0664 for a JSON target).
+# preflight(lock) must still PASS (the owner matches lock's own expected pre-state, AGENT_UID,
+# regardless of its wrong mode) -- but preflight(unlock) must now REFUSE (owner AGENT_UID is not
+# unlock's expected pre-state 0, and the mode mismatch means it is not unlock's end state either).
+# Before this card's fix, preflight judged owner only and passed BOTH actions; the real helper then
+# refused unlock mid-run ("owned by uid <agent>, expected 0 before unlock"), already past the point
+# where earlier targets in the loop had been mutated.
+PF_MISMATCH_STORE="$WORK/pf-mismatch-store"
+mkdir -p "$PF_MISMATCH_STORE"
+echo '{}' > "$PF_MISMATCH_STORE/egress-vendor-hosts.json"
+chmod 644 "$PF_MISMATCH_STORE/egress-vendor-hosts.json"  # neither 640 (lock end-state) nor 664 (unlock end-state)
+set +e
+out="$(MARVEEN_STORE="$PF_MISMATCH_STORE" "$SBX_SCRIPT" preflight lock 2>&1)"; rc=$?
+set -e
+if [[ "$rc" == 0 ]]; then
+  pass "case R-1: preflight lock still passes for an agent-owned target at mode 644 (owner matches lock's own pre-state)"
+else
+  fail "case R-1: preflight lock refused an agent-owned 644 target -- rc=$rc out=$out"
+fi
+set +e
+out="$(MARVEEN_STORE="$PF_MISMATCH_STORE" "$SBX_SCRIPT" preflight unlock 2>&1)"; rc=$?
+set -e
+if [[ "$rc" != 0 ]] && echo "$out" | grep -qi "aborting before any mutation"; then
+  pass "case R-1: preflight unlock now REFUSES an agent-owned target at the wrong mode (644, neither unlock's end state nor its pre-state 0) -- the bug cybered measured (comment 41111) is closed"
+else
+  fail "case R-1: preflight unlock should have refused the agent-owned 644 target (it is not unlock's end state, and owner != 0) -- rc=$rc out=$out"
+fi
+
+# --- 8. card 3758d895 R-2/F-8: structural refusals (symlink, directory, extra hard link) were
+# only measured by hand before -- pin them, for BOTH actions, via the rootless `preflight
+# lock|unlock` seam. Each refusal must come from the status-probe branch (python3's
+# open_no_follow), not the owner/mode branch below it -- a mutant that removes the status-probe
+# call (cybersec2 M3: "if false", cybered P3/P9: status-probe replaced/swallowed) would otherwise
+# let a symlink/dir/hard-link target fall through to the owner check and get judged on whatever
+# uid happens to own the thing it points at, instead of being refused outright.
+R2_SYM_STORE="$WORK/r2-sym-store"
+mkdir -p "$R2_SYM_STORE"
+echo '{}' > "$WORK/r2-sym-target.json"
+ln -s "$WORK/r2-sym-target.json" "$R2_SYM_STORE/egress-vendor-hosts.json"
+
+R2_DIR_STORE="$WORK/r2-dir-store"
+mkdir -p "$R2_DIR_STORE/egress-vendor-hosts.json"  # a directory where a file is expected
+
+R2_HARDLINK_STORE="$WORK/r2-hardlink-store"
+mkdir -p "$R2_HARDLINK_STORE"
+echo '{}' > "$R2_HARDLINK_STORE/egress-vendor-hosts.json"
+ln "$R2_HARDLINK_STORE/egress-vendor-hosts.json" "$WORK/r2-hardlink-extra.json"  # nlink now 2
+
+for r2 in "symlink:$R2_SYM_STORE" "directory:$R2_DIR_STORE" "extra hard link:$R2_HARDLINK_STORE"; do
+  r2_label="${r2%%:*}"; r2_store="${r2#*:}"
+  for action in lock unlock; do
+    set +e
+    out="$(MARVEEN_STORE="$r2_store" "$SBX_SCRIPT" preflight "$action" 2>&1)"; rc=$?
+    set -e
+    if [[ "$rc" != 0 ]] && echo "$out" | grep -q "failed the read-only status probe"; then
+      pass "case R-2: preflight $action refuses a $r2_label target via the status-probe branch"
+    else
+      fail "case R-2: preflight $action should have refused the $r2_label target via the status-probe branch -- rc=$rc out=$out"
+    fi
+  done
+done
+
+# --- 9. card 3758d895 R-2/F-8: apply/rollback actually CALL preflight before any mutation
+# (cybered P6/P7: the call removed from apply/rollback respectively). A real (non-dry-run) run
+# needs root; faked here the same way section 6 fakes it (an `id` stub on PATH) plus a `stat`
+# shim making SELF/SELF_DIR/HELPER look root-owned to require_installed_self, with
+# PROTECTED_LOCK_INSTALL_DIR pointed at $WORK (where SBX_SCRIPT already lives). The target is the
+# SAME symlink case as section 8: if preflight runs, apply/rollback die with preflight's own
+# "failed the read-only status probe" message, BEFORE touching run_helper at all; if the
+# preflight call were removed, the loop would instead reach run_helper, which shells out to the
+# REAL python helper and dies with ITS OWN, differently-worded message ("FAIL open ...") instead
+# -- so this distinguishes "preflight ran" from "preflight was skipped", not just "something
+# failed".
+ROOT_STUBDIR="$WORK/root-stubs"
+mkdir -p "$ROOT_STUBDIR"
+printf '#!/bin/sh\necho 0\n' > "$ROOT_STUBDIR/id"
+chmod +x "$ROOT_STUBDIR/id"
+cat > "$ROOT_STUBDIR/stat" <<STATEOF
+#!/usr/bin/env bash
+if [[ "\$1" == "-c" && "\$2" == "%u" ]]; then
+  case "\$3" in
+    "$SBX_SCRIPT"|"$WORK"|"$SBX_HELPER") echo 0; exit 0 ;;
+  esac
+fi
+exec "$REAL_STAT" "\$@"
+STATEOF
+chmod +x "$ROOT_STUBDIR/stat"
+
+for wiring in "apply" "rollback"; do
+  set +e
+  out="$(PATH="$ROOT_STUBDIR:$PATH" PROTECTED_LOCK_INSTALL_DIR="$WORK" MARVEEN_STORE="$R2_SYM_STORE" "$SBX_SCRIPT" "$wiring" 2>&1)"; rc=$?
+  set -e
+  if [[ "$rc" != 0 ]] && echo "$out" | grep -q "preflight refuse: .*failed the read-only status probe"; then
+    pass "case R-2 wiring: $wiring calls preflight before any mutation (refused on preflight's own message, not run_helper's)"
+  elif [[ "$rc" != 0 ]] && echo "$out" | grep -q "FAIL open"; then
+    fail "case R-2 wiring: $wiring reached run_helper's real mutation attempt instead of being stopped by preflight -- preflight call is missing or not reached: $out"
+  else
+    fail "case R-2 wiring: $wiring -- rc=$rc out=$out"
+  fi
+done
+
+# --- N. _dir_write_bits permission-math (card 55c40908): drives the REAL function body from the
+# sandboxed script copy, not a reimplementation -- restoring the old decimal /10 % 10 arithmetic
+# turns this red. 755/750/700 must be accepted (both bits 0); 775/757/777 and any non-root/group
+# writable mode must be flagged (at least one bit nonzero). ---
+func_src="$(sed -n '/^_dir_write_bits()/,/^}/p' "$SBX_SCRIPT")"
+eval "$func_src"
+for mode in 755 750 700; do
+  read -r gw ow <<< "$(_dir_write_bits "$mode")"
+  if (( (gw & 2) == 0 && (ow & 2) == 0 )); then
+    pass "_dir_write_bits $mode: not flagged writable (gw=$gw ow=$ow)"
+  else
+    fail "_dir_write_bits $mode: expected not-writable, got gw=$gw ow=$ow"
+  fi
+done
+for mode in 775 757 777; do
+  read -r gw ow <<< "$(_dir_write_bits "$mode")"
+  if (( (gw & 2) != 0 || (ow & 2) != 0 )); then
+    pass "_dir_write_bits $mode: flagged writable (gw=$gw ow=$ow)"
+  else
+    fail "_dir_write_bits $mode: expected writable, got gw=$gw ow=$ow"
   fi
 done
 

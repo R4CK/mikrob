@@ -396,6 +396,10 @@ fi
 # --- optional advisory local-LLM summary --------------------------------------------------------
 if [[ "$EXPLAIN" == "1" ]]; then
   HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # Overridable for tests only (same convention as offload-dispatch.sh's OFFLOAD_FREELLM_CALL):
+  # production always uses the real scripts next to this one.
+  _LOCAL_LLM_BIN="${GATE_PRETRIAGE_LOCAL_LLM_OVERRIDE:-$HERE/local-llm.sh}"
+  _FREELLM_CALL_BIN="${GATE_PRETRIAGE_FREELLM_CALL_OVERRIDE:-$HERE/freellm-call.sh}"
   echo
   echo "-- ADVISORY local-model summary (DRAFT, not evidence, not a verdict) --"
   # Card 090ab223: the dispatcher's own direct VRAM pre-check (card 108c7b10) was removed here
@@ -410,9 +414,19 @@ if [[ "$EXPLAIN" == "1" ]]; then
   if ! local_first_draft_enabled; then
     echo "(local model not asked -- local-first-draft is OFF (dashboard switch); the mechanical report above stands on its own)"
   else
-    git diff --stat "$BASE" "$HEAD_REF" 2>/dev/null | tail -40 \
-      | "$HERE/local-llm.sh" --task summarize --caller gate-pretriage 2>/dev/null \
-      || echo "(local model unavailable -- the mechanical report above stands on its own)"
+    _DIFFSTAT="$(git diff --stat "$BASE" "$HEAD_REF" 2>/dev/null | tail -40)"
+    if ! printf '%s\n' "$_DIFFSTAT" | "$_LOCAL_LLM_BIN" --task summarize --caller gate-pretriage 2>/dev/null; then
+      # FREELLM FALLBACK (card 7c1182f6, freellmapi routine call-site): the local 7B is down/busy
+      # -- try the SAME "local -> freellm -> give up" chain offload-dispatch.sh already uses for
+      # kanban-leaf drafts, before giving up here too. freellm-call.sh owns its own enabled-switch
+      # (store/freellm-enabled.json) and content gate; a missing/disabled switch is a cheap,
+      # fail-closed exit 2 with no network attempt (see freellm-call.sh's own header), so this is
+      # a no-op everywhere freellm is not explicitly turned on. Advisory-only either way: this
+      # never becomes a check result or a verdict, same as the local-only call it replaces.
+      printf '%s\n' "$_DIFFSTAT" \
+        | FREELLM_CALLER=gate-pretriage FREELLM_TASK_LABEL=gate-pretriage-explain "$_FREELLM_CALL_BIN" 2>/dev/null \
+        || echo "(local model unavailable -- the mechanical report above stands on its own)"
+    fi
   fi
 fi
 exit 0

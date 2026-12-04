@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { PROJECT_ROOT, MAIN_AGENT_ID, TELEGRAM_BOT_TOKEN, CHANNEL_PROVIDER, APP_TZ } from '../../config.js'
+import { PROJECT_ROOT, MAIN_AGENT_ID, TELEGRAM_BOT_TOKEN, CHANNEL_PROVIDER, APP_TZ, DASHBOARD_PUBLIC_URL, WEB_PORT } from '../../config.js'
 import {
   consumeEmailSendApproval,
   consumeApproval,
@@ -11,8 +11,9 @@ import {
 } from '../../db.js'
 import { logger } from '../../logger.js'
 import { readBody, json } from '../http-helpers.js'
+import { approvalGranteeOf, approvalNotGrantedReason, identityDenialBody } from '../auth-gate.js'
 import { resolveOwnerChatId } from '../../owner-chat.js'
-import { sendOwnerMessage } from '../../notify.js'
+import { sendOwnerMessage, sendOwnerSlackDm } from '../../notify.js'
 import { sendTelegramMessage } from '../telegram.js'
 import { mayIssueCredentials, OWNER_SESSION_REQUIRED } from './auth.js'
 import type { RouteContext } from './types.js'
@@ -141,8 +142,22 @@ export function isMessageId(v: unknown): v is string {
   return typeof v === 'string' && v.length <= 250 && /^<[^<>\s@]+@[^<>\s@]+>$/.test(v)
 }
 
-// Owner-facing Telegram text. Pure + exported for tests. Plain text (no
-// markdown escaping concerns), proper accents: this is outgoing copy.
+// for_agent names one fleet agent. Same alphabet as sanitizeAgentIdent
+// (prompt-safety.ts) and the 64-char cap of the X-Agent-Id claim, so the stored
+// value is exactly what an agent token resolves to.
+export function isForAgentName(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)
+}
+
+// The dashboard's Approvals page as the BROWSER reaches it (DASHBOARD_PUBLIC_URL, else this host's port), for the
+// owner's message (APPROVALSLACK1030: the decision is one tap away). Exported for tests.
+export function approvalsPageUrl(publicUrl: string = DASHBOARD_PUBLIC_URL, port: number = WEB_PORT): string {
+  return `${publicUrl.trim().replace(/\/+$/, '') || `http://localhost:${port}`}/#approvals`
+}
+
+// Owner-facing text (Slack DM or the channel provider). Pure + exported for
+// tests. Plain text (no markdown escaping concerns), proper accents: this is
+// outgoing copy.
 export function buildOwnerApprovalText(approval: Approval): string {
   const expires = approval.timeout_at
     ? new Date(approval.timeout_at * 1000).toLocaleString('hu-HU', { timeZone: APP_TZ })
@@ -152,6 +167,7 @@ export function buildOwnerApprovalText(approval: Approval): string {
     approval.action_description,
     `Lejárat: ${expires}`,
     `Döntés: Dashboard -> Jóváhagyások (id: ${approval.id})`,
+    approvalsPageUrl(),
   ].join('\n')
 }
 
@@ -214,6 +230,32 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     ? buildOwnerChatApprovedText(approval, chatApprovedMessageId)
     : buildOwnerApprovalText(approval)
   void (async () => {
+    // APPROVALSLACK1030: an owner who moved to Slack (NOTIFY_SLACK_TARGET set) while the channel provider stays
+    // Telegram got the request on Telegram (measured 2026-10-30: both of the day's requests logged this function's
+    // Telegram branch, its messageId and no provider). The owner asked for Slack only: the request goes to the owner's
+    // Slack DM, and a miss falls back in-band, never to Telegram.
+    const slack = await sendOwnerSlackDm(text)
+    if (slack.attempted) {
+      if (slack.sent) {
+        logger.info({ approvalId: approval.id, provider: 'slack', informative }, 'approval owner notification sent')
+        return
+      }
+      if (slack.error === 'no_slack_token') {
+        logger.warn({ approvalId: approval.id, provider: 'slack', informative }, 'approval owner notification suppressed: no channel token')
+        if (!informative) fallbackInBand(approval, 'no-token')
+        return
+      }
+      if (slack.error?.startsWith('unresolved_target')) {
+        logger.warn({ approvalId: approval.id, provider: 'slack', informative }, 'approval owner notification suppressed: no owner chat')
+        if (!informative) fallbackInBand(approval, 'no-owner-chat')
+        return
+      }
+      logger.warn({ approvalId: approval.id, provider: 'slack', error: slack.error, informative },
+        'approval owner notification FAILED -- the request is only visible on the dashboard')
+      if (!informative) fallbackInBand(approval, 'send-failed')
+      return
+    }
+
     // APPROVALVAK821 fixed this path so the request reaches the OWNER and not
     // only the main agent's queue -- but the fix went out Telegram-only, so on
     // any install that speaks another provider the old silence came straight
@@ -356,6 +398,10 @@ export function createAndNotifyApproval(params: {
   // Threaded through here (not left as inline-only POST-handler logic) so every caller of
   // this shared function gets the same born-approved behaviour, not just the HTTP route.
   chatApprovedMessageId?: number | string | null
+  // Grants the row to ONE sub-agent, whose own token (AGENT_TOKENS) may then consume it
+  // (auth-gate.ts binding on POST /api/approvals/:id/consume). Threaded through here for the
+  // same reason as chatApprovedMessageId: one creation path, not a duplicate at the HTTP route.
+  for_agent?: string | null
 }): Approval {
   const chatApprovedMessageId = params.chatApprovedMessageId ?? null
   // P8/H1/B1 fix, centralized (QA non-verdict 27981, Cybered NO-GO 27974 B1, Cybersec NO-GO
@@ -378,6 +424,7 @@ export function createAndNotifyApproval(params: {
     action_payload: params.action_payload ?? null,
     timeout_at,
     content_hash: params.content_hash ?? null,
+    for_agent: params.for_agent ?? null,
   })
   if (chatApprovedMessageId != null) {
     // Same resolve path as PATCH, so the row is indistinguishable from a
@@ -388,7 +435,7 @@ export function createAndNotifyApproval(params: {
   }
   notifyOwner(approval, chatApprovedMessageId)
   notifyMainAgent(approval)
-  logger.info({ id, agent_id: params.agent_id, category: params.category, chatApprovedMessageId },
+  logger.info({ id, agent_id: params.agent_id, category: params.category, chatApprovedMessageId, forAgent: params.for_agent ?? null },
     chatApprovedMessageId != null ? 'Approval created as already approved in chat' : 'Approval request created')
   return approval
 }
@@ -398,7 +445,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
   // POST /api/approvals -- create new approval request
   if (path === '/api/approvals' && method === 'POST') {
-    let body: { agent_id?: unknown; category?: unknown; action_description?: unknown; action_payload?: unknown; timeout_seconds?: unknown; content_hash?: unknown; owner_approved_message_id?: unknown }
+    let body: { agent_id?: unknown; category?: unknown; action_description?: unknown; action_payload?: unknown; timeout_seconds?: unknown; content_hash?: unknown; owner_approved_message_id?: unknown; for_agent?: unknown }
     try {
       body = JSON.parse((await readBody(req)).toString())
     } catch {
@@ -406,7 +453,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       return true
     }
 
-    const { agent_id, category, action_description, action_payload, timeout_seconds, content_hash, owner_approved_message_id } = body
+    const { agent_id, category, action_description, action_payload, timeout_seconds, content_hash, owner_approved_message_id, for_agent } = body
     if (typeof agent_id !== 'string' || !agent_id.trim()) {
       json(res, { error: 'agent_id is required' }, 400)
       return true
@@ -430,6 +477,24 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     if (content_hash !== undefined && (typeof content_hash !== 'string' || !/^[0-9a-f]{64}$/.test(content_hash))) {
       json(res, { error: 'content_hash must be a 64-char lowercase sha256 hex string if provided' }, 400)
       return true
+    }
+
+    // for_agent grants the row to ONE sub-agent, whose own token (AGENT_TOKENS)
+    // may then consume it (auth-gate.ts binding on POST /api/approvals/:id/consume).
+    // Granting is the main agent's lane: the gate already refuses the field from
+    // a sub-agent token (owner-lane field, 403); this repeats it at the route so
+    // the grant never rests on the gate table alone.
+    let forAgent: string | null = null
+    if (for_agent !== undefined && for_agent !== null) {
+      if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent) {
+        json(res, { error: 'for_agent is set only by the main agent; a sub-agent token cannot grant an approval' }, 403)
+        return true
+      }
+      if (!isForAgentName(for_agent)) {
+        json(res, { error: 'for_agent, if given, must be one agent name (1-64 chars: letters, digits, _ or -)' }, 400)
+        return true
+      }
+      forAgent = for_agent
     }
 
     // The main agent may file an approval for an action the
@@ -486,6 +551,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         timeout_seconds,
         content_hash: typeof content_hash === 'string' ? content_hash : null,
         chatApprovedMessageId,
+        for_agent: forAgent,
       })
     } catch (err) {
       if (err instanceof ApprovalFailClosedError) {
@@ -521,6 +587,17 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   // exists to stop.
   const consumeMatch = path.match(/^\/api\/approvals\/([^/]+)\/consume$/)
   if (consumeMatch && method === 'POST') {
+    // A sub-agent's own token (AGENT_TOKENS) reaches this route only for its
+    // own request or a row the main agent granted to it with for_agent (the
+    // gate's identity binding). The route repeats the check so the rule never
+    // rests on the gate table alone; agent_id and for_agent are written once at
+    // creation and never updated. Same uniform 403 as the gate: no consume,
+    // and nothing said about whether the id exists.
+    const caller = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
+    if (caller && approvalGranteeOf(getApproval(consumeMatch[1])) !== caller) {
+      json(res, identityDenialBody(caller, MAIN_AGENT_ID, approvalNotGrantedReason(caller)), 403)
+      return true
+    }
     let body: { content_hash?: unknown; consumer?: unknown; message_id?: unknown }
     try {
       body = JSON.parse((await readBody(req)).toString())

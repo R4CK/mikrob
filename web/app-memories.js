@@ -4,13 +4,18 @@
 // Globals used at call time (defined in app.js): t, escapeHtml, openModal, closeModal,
 //   showToast, mainAgentId -- all defined before the app.js init section that calls loadMemAgents().
 
-// Shared overlay-close-guard helpers (upstream fix, ported card 72f5f13b): live here,
-// topically unrelated to memories, ONLY because this is the first script index.html loads
-// -- every overlay across every later-loading slice (kanban, wizard, agent-detail,
-// connectors, memories itself) calls attachOverlayCloseGuard() at its own top level, so the
-// definition must execute before all of them. Data-loss bug reported 2026-08-19: clicking a
-// modal's backdrop closed it UNCONDITIONALLY, silently discarding typed input. Fix: empty
-// form -> backdrop click closes freely; form has typed input -> confirm() gates the close.
+// Shared overlay-close-guard helpers (upstream fix, ported card 72f5f13b, upgraded this round
+// to upstream's requestOverlayClose/per-modal check shape): live here, topically unrelated to
+// memories, ONLY because this is the first script index.html loads -- every overlay across
+// every later-loading slice (kanban, wizard, agent-detail, connectors, memories itself, skills)
+// calls attachOverlayCloseGuard() at its own top level, so the definition must execute before
+// all of them. Data-loss bug reported 2026-08-19: clicking a modal's backdrop closed it
+// UNCONDITIONALLY, silently discarding typed input. Fix: empty form -> backdrop click closes
+// freely; form has typed input -> confirmDialog gates the close -- and now (same fix extended
+// to the close button and Escape, which used to bypass this entirely) every way of closing a
+// guarded modal goes through requestOverlayClose, and a modal that knows better than the
+// generic "any text field has a value" heuristic (the skill editor: unsaved means "differs
+// from what was loaded or saved", not "is non-empty") can register its own check.
 function overlayHasUnsavedInput(overlay) {
   const fields = overlay.querySelectorAll(
     'input[type="text"]:not([list]), input[type="date"], input[type="email"], input[type="url"], textarea',
@@ -21,11 +26,36 @@ function overlayHasUnsavedInput(overlay) {
   return false
 }
 
-function attachOverlayCloseGuard(overlay) {
-  overlay.addEventListener('click', (e) => {
+// The default question before a guarded modal closes: none for an empty form; with typed input, a
+// confirm dialog, so the close has to be deliberate. The dialog opens on top of this modal; its own
+// backdrop click and Escape are a "no".
+async function confirmUnsavedInputClose(overlay) {
+  if (!overlayHasUnsavedInput(overlay)) return true
+  return confirmDialog({
+    title: t('common.confirm.unsaved_title'),
+    message: t('common.confirm.unsaved'),
+    okLabel: t('common.confirm.unsaved_ok'),
+    danger: true,
+  })
+}
+
+// Every way of closing a guarded modal goes through here: the backdrop click, its own close button,
+// and Escape. Before, only the backdrop asked, so the close button or Escape still dropped the input.
+async function requestOverlayClose(overlay) {
+  const check = overlay._closeCheck
+  if (check && !(await check())) return
+  closeModal(overlay)
+}
+
+// Registers the modal's question (by default the unsaved-input one; a modal that knows better, like
+// the skill editor, passes its own) and wires the backdrop click. The question is kept on the element
+// itself: the first modals are guarded near the top of this file, long before a module-level Map
+// declared here would be initialized.
+function attachOverlayCloseGuard(overlay, check = () => confirmUnsavedInputClose(overlay)) {
+  overlay._closeCheck = check
+  overlay.addEventListener('click', async (e) => {
     if (e.target !== overlay) return
-    if (overlayHasUnsavedInput(overlay) && !confirm('Van be nem mentett szöveg -- biztosan bezárod mentés nélkül?')) return
-    closeModal(overlay)
+    await requestOverlayClose(overlay)
   })
 }
 
@@ -123,7 +153,7 @@ document.getElementById('memAddBtn').addEventListener('click', () => {
 })
 
 // Close memory modal
-document.getElementById('memModalClose').addEventListener('click', () => closeModal(memModalOverlay))
+document.getElementById('memModalClose').addEventListener('click', () => requestOverlayClose(memModalOverlay))
 attachOverlayCloseGuard(memModalOverlay)
 
 // Save memory (create or edit)
@@ -294,7 +324,13 @@ function renderMemories(memories) {
     const delBtn = item.querySelector('.btn-danger')
     delBtn.addEventListener('click', async (e) => {
       e.stopPropagation()
-      if (!confirm('Biztosan torlod ezt az emleket?')) return
+      const confirmed = await confirmDialog({
+        title: t('memories.confirm.delete_title'),
+        message: t('memories.confirm.delete'),
+        okLabel: t('memories.confirm.delete_ok'),
+        danger: true,
+      })
+      if (!confirmed) return
       try {
         await fetch(`/api/memories/${mem.id}`, { method: 'DELETE' })
         showToast(t('memories.toast.deleted'))

@@ -63,9 +63,13 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(rules, "w", encoding="utf-8") as fh:
         json.dump({"bad_name_patterns": ["Kovacs Jozsef"], "correction": "Kovács József"}, fh)
 
-    # (2) a non-dict tool_input names the CAUSE, not an AttributeError
+    # (2) a non-dict tool_input names the CAUSE, not an AttributeError. Card
+    # 789bd586 req 1 (2026-12-01): this used to fail-open (rc 0); now fails
+    # closed (rc 2) -- see outgoing-copy-gate-failclosed.test.py for the full
+    # exit-code contract across shapes. This file still owns the LOG CONTENT
+    # assertion below, unaffected by which exit code wraps it.
     rc, err, lines = run({"tool_name": TELEGRAM, "tool_input": 7}, rules)
-    check("telegram + nem-szotar tool_input: fail-open marad", rc == 0, f"exit={rc}")
+    check("telegram + nem-szotar tool_input: fail-closed (card 789bd586)", rc == 2, f"exit={rc}")
     joined = "\n".join(lines)
     check("a naplo a valodi okot nevezi meg", "nem szotar" in joined and "int" in joined,
           f"naplo={joined!r}")
