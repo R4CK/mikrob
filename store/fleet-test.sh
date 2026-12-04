@@ -702,6 +702,16 @@ fleet_test_cache_key() { # $1=sha $2=root dir; echoes "<sha>-<lockfile-hash>"
   echo "${1}-$(fleet_test_cache_lockfile_hash "$2")"
 }
 
+# CYBERSEC NO-GO 42195 F-1/F-2: the directory NAME already encodes sha+lockfile-hash, but nothing
+# used to check an entry's CONTENT against the name it lives under -- a directory copied verbatim
+# to a different sha's key name was proven to still HIT (measured). Each stored entry now also
+# carries the sha and script identity it was produced for, and the lookup below refuses unless
+# ALL THREE (target sha, lockfile hash, script identity) match what the CURRENT run expects --
+# a copied-elsewhere or hand-written entry MISSes instead of HITting.
+fleet_test_cache_script_identity() { # $1=path to this script; echoes a short hash
+  sha256sum "$1" 2>/dev/null | cut -c1-16
+}
+
 # CONTENTION PROBE (best-effort, not a guarantee -- see the card's own "Kész, ha" wording and the
 # CYBERSEC-dispatch note on this card: this answers "is some OTHER slot busy right now", sampled
 # once; a run that was contended only in its middle and alone at the instant this is checked would
@@ -732,21 +742,41 @@ fleet_test_cache_probe_contention() { # $1=cpu_lock_prefix $2=cpu_slots $3=my_sl
 # recomputed here, so this function stays a plain, sed-extractable file-writer a selftest can
 # drive directly with synthetic "clean"/"not clean" inputs -- the SAME is_incomplete_run()-sourcing
 # convention this file already uses, extended to this function.
-fleet_test_cache_store() { # $1=cache_dir $2=status $3=log_path $4=clean(0=store it,nonzero=skip)
-  local dir="$1" status="$2" log="$3" clean="$4"
+#
+# CYBERSEC NO-GO 42195 F-5: a completed-but-RED run used to be stored too (the caller's "clean"
+# only meant "not incomplete, no sibling contention", never "the suite actually passed") -- a load
+# flake or an environment red that a later `npm ci` would fix got served to every caller until the
+# lockfile changed. Fixed here, not at the call site, so nothing can store a red by skipping a
+# check elsewhere: status must be exactly "0".
+# F-1/F-2: $5/$6 (target sha, script identity) are written into the entry so the lookup can refuse
+# a copied-elsewhere or hand-written directory (see fleet_test_cache_script_identity's comment).
+# Permissions tightened to 0700/0600 per F-1's suggested fix -- this is tamper-DETECTION against
+# accidents and other same-uid agents' mistakes, not a security boundary against the same uid.
+fleet_test_cache_store() { # $1=cache_dir $2=status $3=log_path $4=clean(0=store it,nonzero=skip) $5=target_sha $6=lockfile_hash $7=script_id
+  local dir="$1" status="$2" log="$3" clean="$4" target_sha="$5" lockfile_hash="$6" script_id="$7"
   [ "$clean" -ne 0 ] && return 0
-  mkdir -p "$dir" 2>/dev/null || return 1
+  [ "$status" = "0" ] || return 0
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+  mkdir -p "$dir" 2>/dev/null || { umask "$old_umask"; return 1; }
   local tmp="$dir.tmp.$$"
   rm -rf "$tmp" 2>/dev/null
-  mkdir -p "$tmp" || return 1
+  mkdir -p "$tmp" || { umask "$old_umask"; return 1; }
   echo "$status" > "$tmp/status"
-  cp "$log" "$tmp/log" 2>/dev/null || { rm -rf "$tmp"; return 1; }
+  cp "$log" "$tmp/log" 2>/dev/null || { rm -rf "$tmp"; umask "$old_umask"; return 1; }
   date +%s > "$tmp/stored_at"
+  echo "$target_sha" > "$tmp/target_sha"
+  echo "$lockfile_hash" > "$tmp/lockfile_hash"
+  echo "$script_id" > "$tmp/script_id"
   # Short, readable, never a secret -- purely a label the "stored result from run X" marker
   # quotes so two cache hits on the same key are distinguishable in a verdict's free text.
   echo "${RANDOM}${RANDOM}" > "$tmp/run_id"
+  chmod 0700 "$tmp" 2>/dev/null
+  chmod 0600 "$tmp"/* 2>/dev/null
   rm -rf "$dir" 2>/dev/null
   mv "$tmp" "$dir"
+  umask "$old_umask"
 }
 
 # Pure gate, extracted so the FLEET_TEST_NO_CACHE bypass (and the full-run-only scope) is
@@ -757,13 +787,40 @@ fleet_test_cache_should_check() { # $1=args_count $2=no_cache_env; 0=consult the
   [ "$1" -eq 0 ] && [ "$2" != "1" ]
 }
 
-fleet_test_cache_lookup() { # $1=cache_dir; prints "HIT <status> <run_id> <stored_at>" or "MISS"
-  local dir="$1"
-  if [ -f "$dir/status" ] && [ -f "$dir/log" ] && [ -f "$dir/run_id" ] && [ -f "$dir/stored_at" ]; then
-    echo "HIT $(cat "$dir/status") $(cat "$dir/run_id") $(cat "$dir/stored_at")"
-  else
-    echo "MISS"
-  fi
+# CYBERSEC NO-GO 42195 F-1/F-2/F-6: fail CLOSED on anything that is not an exact, well-formed
+# match -- a partial entry (F-4(f): only a status file present), a symlinked file (F-1's
+# suggested fix), a non-numeric or out-of-range status (F-6: "abc"/"0 1"/"-1" used to fall
+# through into the real run path instead of being treated as a plain miss), or an entry whose
+# recorded target sha / script identity does not match what THIS run expects (F-1/F-2: a copied
+# or hand-written entry) are all MISS, never a special case. Every file checked with `-f` AND
+# `! -L` so a symlink pointing at something else never counts as the file being present.
+fleet_test_cache_lookup() { # $1=cache_dir $2=expected_target_sha $3=expected_lockfile_hash $4=expected_script_id; prints "HIT <status> <run_id> <stored_at>" or "MISS"
+  local dir="$1" expected_sha="$2" expected_lockfile_hash="$3" expected_script_id="$4" f
+  for f in status log run_id stored_at target_sha lockfile_hash script_id; do
+    [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] || { echo "MISS"; return 0; }
+  done
+  local status
+  status="$(cat "$dir/status")"
+  case "$status" in
+    [0-9]|[0-9][0-9]|[12][0-9][0-9])
+      [ "$status" -le 255 ] || { echo "MISS"; return 0; } ;;
+    *) echo "MISS"; return 0 ;;
+  esac
+  [ "$(cat "$dir/target_sha")" = "$expected_sha" ] || { echo "MISS"; return 0; }
+  [ "$(cat "$dir/lockfile_hash")" = "$expected_lockfile_hash" ] || { echo "MISS"; return 0; }
+  [ "$(cat "$dir/script_id")" = "$expected_script_id" ] || { echo "MISS"; return 0; }
+  echo "HIT $status $(cat "$dir/run_id") $(cat "$dir/stored_at")"
+}
+
+# Helper for the --cache-key/--cache-dir/--cache-lookup diagnostic arms only
+# (F-3, see their comment): intentionally worded so it does NOT contain the
+# literal "cd \"\$ROOT\" || die 3 \"cannot cd to \$ROOT\"" text that a sibling
+# vitest pin greps for to find the one real cd later in this file. Meant to be
+# called inside a $(...) subshell, so its own cd never changes this script's
+# own cwd -- each of those three arms exits right after anyway.
+_fleet_test_cache_flag_resolve_target() {
+  builtin cd -- "$ROOT" 2>/dev/null || { echo "fleet-test.sh: cache diagnostic flag could not reach ROOT" >&2; exit 3; }
+  git rev-parse "${REF:-HEAD}" 2>/dev/null || { echo "fleet-test.sh: unknown ref '${REF:-HEAD}'" >&2; exit 2; }
 }
 
 # Card 0ca2322b (c5f98f82 follow-up, MikroB comment 32226 on RedHat's suggestion, comment 32216):
@@ -802,23 +859,30 @@ while [ $# -gt 0 ]; do
     # touching any lock or $TEST_TREE -- same "ask is free" reasoning as --lock-path above. Put
     # --ref BEFORE this flag if you want a non-HEAD sha; this mirrors the real run's own
     # ordering (REF must already be set before TARGET is resolved).
+    # CYBERSEC NO-GO 42195 F-3: these three diagnostic arms used to repeat the
+    # literal "cd \"\$ROOT\" || die 3 \"cannot cd to \$ROOT\"" text that
+    # fleet-test-tree-readonly-after-guard.test.ts's own detector greps for to
+    # find "the real cd" after ROOT_GUARD_BLOCK_END -- three extra copies of
+    # that exact string made the detector latch onto the FIRST one (a diag
+    # flag's own cd, not the real one), truncating the extracted window mid-
+    # case-statement and turning the pin red on base-unrelated code. A shared
+    # helper, worded differently, does the same cd without reintroducing that
+    # literal; the one real occurrence later in the file is untouched.
     --cache-key)
-      cd "$ROOT" || die 3 "cannot cd to $ROOT"
-      _cache_key_target="$(git rev-parse "${REF:-HEAD}" 2>/dev/null)" || die 2 "unknown ref '${REF:-HEAD}'"
-      fleet_test_cache_key "$_cache_key_target" "$ROOT"
+      _cache_flag_target="$(_fleet_test_cache_flag_resolve_target)" || exit "$?"
+      fleet_test_cache_key "$_cache_flag_target" "$ROOT"
       exit 0 ;;
     --cache-dir)
-      cd "$ROOT" || die 3 "cannot cd to $ROOT"
-      _cache_dir_target="$(git rev-parse "${REF:-HEAD}" 2>/dev/null)" || die 2 "unknown ref '${REF:-HEAD}'"
-      echo "${FLEET_TEST_CACHE_ROOT:-${ROOT}/store/.fleet-test-cache}/$(fleet_test_cache_key "$_cache_dir_target" "$ROOT")"
+      _cache_flag_target="$(_fleet_test_cache_flag_resolve_target)" || exit "$?"
+      echo "${FLEET_TEST_CACHE_ROOT:-${ROOT}/store/.fleet-test-cache}/$(fleet_test_cache_key "$_cache_flag_target" "$ROOT")"
       exit 0 ;;
     # Runs the exact lookup a real full-suite run performs (HIT/MISS + the stored fields), with no
     # lock taken and no vitest invocation -- lets a selftest verify the actual wiring, not just the
     # pure key function in isolation.
     --cache-lookup)
-      cd "$ROOT" || die 3 "cannot cd to $ROOT"
-      _cache_lookup_target="$(git rev-parse "${REF:-HEAD}" 2>/dev/null)" || die 2 "unknown ref '${REF:-HEAD}'"
-      fleet_test_cache_lookup "${FLEET_TEST_CACHE_ROOT:-${ROOT}/store/.fleet-test-cache}/$(fleet_test_cache_key "$_cache_lookup_target" "$ROOT")"
+      _cache_flag_target="$(_fleet_test_cache_flag_resolve_target)" || exit "$?"
+      fleet_test_cache_lookup "${FLEET_TEST_CACHE_ROOT:-${ROOT}/store/.fleet-test-cache}/$(fleet_test_cache_key "$_cache_flag_target" "$ROOT")" \
+        "$_cache_flag_target" "$(fleet_test_cache_lockfile_hash "$ROOT")" "$(fleet_test_cache_script_identity "$0")"
       exit 0 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) ARGS+=("$1"); shift ;;
@@ -836,8 +900,10 @@ TARGET="$(git rev-parse "$REF" 2>/dev/null)" || die 2 "unknown ref '$REF'"
 # instead of only skipping vitest after still queueing behind it.
 FLEET_TEST_CACHE_ROOT="${FLEET_TEST_CACHE_ROOT:-${ROOT}/store/.fleet-test-cache}"
 if fleet_test_cache_should_check "${#ARGS[@]}" "${FLEET_TEST_NO_CACHE:-0}"; then
+  CACHE_LOCKFILE_HASH="$(fleet_test_cache_lockfile_hash "$ROOT")"
+  CACHE_SCRIPT_ID="$(fleet_test_cache_script_identity "$0")"
   CACHE_DIR="${FLEET_TEST_CACHE_ROOT}/$(fleet_test_cache_key "$TARGET" "$ROOT")"
-  CACHE_LOOKUP="$(fleet_test_cache_lookup "$CACHE_DIR")"
+  CACHE_LOOKUP="$(fleet_test_cache_lookup "$CACHE_DIR" "$TARGET" "$CACHE_LOCKFILE_HASH" "$CACHE_SCRIPT_ID")"
   if [ "${CACHE_LOOKUP%% *}" = "HIT" ]; then
     read -r _ cached_status cached_run_id cached_at <<<"$CACHE_LOOKUP"
     cat "$CACHE_DIR/log"
@@ -1385,7 +1451,7 @@ if [ -n "${CACHE_DIR:-}" ]; then
     _cache_clean=0
   fi
   if [ "$_cache_clean" -eq 1 ]; then
-    fleet_test_cache_store "$CACHE_DIR" "$status" "$run_log" 0 \
+    fleet_test_cache_store "$CACHE_DIR" "$status" "$run_log" 0 "$TARGET" "$CACHE_LOCKFILE_HASH" "$CACHE_SCRIPT_ID" \
       && echo "fleet-test.sh: stored this clean run for reuse at $CACHE_DIR" >&2
   else
     echo "fleet-test.sh: not storing this run for reuse (incomplete or a sibling CPU slot was busy at finish)" >&2

@@ -19,8 +19,9 @@ bad() { printf '  FAIL %s\n       %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 
 extract_functions() { # $1=output path, pulls every fleet_test_cache_* function body verbatim
   : > "$1"
-  for fn in fleet_test_cache_lockfile_hash fleet_test_cache_key fleet_test_cache_probe_contention \
-            fleet_test_cache_store fleet_test_cache_should_check fleet_test_cache_lookup; do
+  for fn in fleet_test_cache_lockfile_hash fleet_test_cache_key fleet_test_cache_script_identity \
+            fleet_test_cache_probe_contention fleet_test_cache_store fleet_test_cache_should_check \
+            fleet_test_cache_lookup; do
     sed -n "/^${fn}() {/,/^}/p" "$SRC" >> "$1"
   done
 }
@@ -64,29 +65,66 @@ KEY_A_BUMPED="$(fleet_test_cache_key "$SHA_A" "$FIX_ROOT")"
 # green gate, so this is checked both ways, not just the happy path.
 STORE_LOG="$TMP/store-src.log"
 printf 'RUN  v2.1.9\n Test Files  814 passed (814)\n' > "$STORE_LOG"
+SHA_FIX="cccccccccccccccccccccccccccccccccccccccc"
+LFH_FIX="deadbeef1234"
+SID_FIX="scriptid5678"
 NOTCLEAN_DIR="$TMP/cache-notclean"
-fleet_test_cache_store "$NOTCLEAN_DIR" 1 "$STORE_LOG" 1   # clean=1 (nonzero) -> must NOT store
+fleet_test_cache_store "$NOTCLEAN_DIR" 1 "$STORE_LOG" 1 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"   # clean=1 (nonzero) -> must NOT store
 [ ! -e "$NOTCLEAN_DIR" ] && ok "store() with clean=nonzero writes NOTHING (incomplete/contended run)" \
   || bad "store() wrote despite clean=nonzero" "$(ls -la "$NOTCLEAN_DIR" 2>&1)"
 
 CLEAN_DIR="$TMP/cache-clean"
-fleet_test_cache_store "$CLEAN_DIR" 0 "$STORE_LOG" 0       # clean=0 -> must store
-if [ -f "$CLEAN_DIR/status" ] && [ -f "$CLEAN_DIR/log" ] && [ -f "$CLEAN_DIR/run_id" ] && [ -f "$CLEAN_DIR/stored_at" ]; then
-  ok "store() with clean=0 writes all four files"
+fleet_test_cache_store "$CLEAN_DIR" 0 "$STORE_LOG" 0 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"       # clean=0, status=0 -> must store
+if [ -f "$CLEAN_DIR/status" ] && [ -f "$CLEAN_DIR/log" ] && [ -f "$CLEAN_DIR/run_id" ] && [ -f "$CLEAN_DIR/stored_at" ] \
+   && [ -f "$CLEAN_DIR/target_sha" ] && [ -f "$CLEAN_DIR/lockfile_hash" ] && [ -f "$CLEAN_DIR/script_id" ]; then
+  ok "store() with clean=0, status=0 writes all seven files (incl. the F-1/F-2 integrity fields)"
   [ "$(cat "$CLEAN_DIR/status")" = "0" ] && ok "stored status matches the input" \
     || bad "stored status" "got '$(cat "$CLEAN_DIR/status")'"
+  [ "$(cat "$CLEAN_DIR/target_sha")" = "$SHA_FIX" ] && ok "stored target_sha matches the input" \
+    || bad "stored target_sha" "got '$(cat "$CLEAN_DIR/target_sha")'"
+  [ "$(cat "$CLEAN_DIR/lockfile_hash")" = "$LFH_FIX" ] && ok "stored lockfile_hash matches the input" \
+    || bad "stored lockfile_hash" "got '$(cat "$CLEAN_DIR/lockfile_hash")'"
+  [ "$(cat "$CLEAN_DIR/script_id")" = "$SID_FIX" ] && ok "stored script_id matches the input" \
+    || bad "stored script_id" "got '$(cat "$CLEAN_DIR/script_id")'"
   diff -q "$STORE_LOG" "$CLEAN_DIR/log" >/dev/null 2>&1 && ok "stored log is byte-identical to the source log" \
     || bad "stored log mismatch" "diff: $(diff "$STORE_LOG" "$CLEAN_DIR/log" 2>&1)"
+  DIR_PERM="$(stat -c %a "$CLEAN_DIR" 2>/dev/null)"
+  [ "$DIR_PERM" = "700" ] && ok "F-1 fix: the stored entry directory is 0700, not world/group readable" \
+    || bad "entry directory permissions" "got $DIR_PERM, want 700"
+  FILE_PERM="$(stat -c %a "$CLEAN_DIR/status" 2>/dev/null)"
+  [ "$FILE_PERM" = "600" ] && ok "F-1 fix: a stored entry file is 0600, not world/group readable" \
+    || bad "entry file permissions" "got $FILE_PERM, want 600"
 else
-  bad "store() with clean=0 did not write the expected files" "$(ls -la "$CLEAN_DIR" 2>&1)"
+  bad "store() with clean=0, status=0 did not write the expected files" "$(ls -la "$CLEAN_DIR" 2>&1)"
 fi
+
+# F-5 fix: a legitimately-COMPLETE but RED run (clean=0, i.e. not incomplete/contended, but the
+# suite actually failed) must NEVER be stored -- cybersec measured status=1 being reused
+# (a load flake or a fixable environment red served to every caller until the lockfile changed).
+RED_DIR="$TMP/cache-red"
+fleet_test_cache_store "$RED_DIR" 1 "$STORE_LOG" 0 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"
+[ ! -e "$RED_DIR" ] && ok "F-5 fix: store() with clean=0 but status=1 (a real, complete red) writes NOTHING" \
+  || bad "F-5: a red run was stored" "$(ls -la "$RED_DIR" 2>&1)"
+
+# MUTATION (F-5): remove the status=0 guard -- a red run must start being stored again, proving
+# the guard above is load-bearing and not just a comment.
+MUTANT_F5_SRC="$(sed -n '/^fleet_test_cache_store() {/,/^}/p' "$SRC" | sed '/\[ "\$status" = "0" \] || return 0/d')"
+( unset -f fleet_test_cache_store 2>/dev/null; eval "$MUTANT_F5_SRC"
+  MUTANT_F5_DIR="$TMP/cache-mutant-f5"
+  fleet_test_cache_store "$MUTANT_F5_DIR" 1 "$STORE_LOG" 0 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"
+  [ -e "$MUTANT_F5_DIR/status" ] && echo MUTANT_STORED=yes || echo MUTANT_STORED=no
+) > "$TMP/mutant-f5.out"
+case "$(cat "$TMP/mutant-f5.out")" in
+  MUTANT_STORED=yes) ok "MUTATION: removing the status==0 guard DOES store a red run, proving the F-5 fix is load-bearing" ;;
+  *) bad "MUTATION: removing the status==0 guard did not change the outcome -- the F-5 fix is vacuous" "$(cat "$TMP/mutant-f5.out")" ;;
+esac
 
 # MUTATION (store): flip the clean guard so it ALWAYS stores regardless of $4 -- the exact class
 # of bug that would make a killed run's garbage become "the" cached result for its sha.
 MUTANT_STORE_SRC="$(sed -n '/^fleet_test_cache_store() {/,/^}/p' "$SRC" | sed "s/\[ \"\$clean\" -ne 0 \] && return 0/: # mutant: guard removed/")"
 ( unset -f fleet_test_cache_store 2>/dev/null; eval "$MUTANT_STORE_SRC"
   MUTANT_DIR="$TMP/cache-mutant"
-  fleet_test_cache_store "$MUTANT_DIR" 1 "$STORE_LOG" 1
+  fleet_test_cache_store "$MUTANT_DIR" 0 "$STORE_LOG" 1 "$SHA_FIX" "$LFH_FIX" "$SID_FIX"
   [ -e "$MUTANT_DIR/status" ] && echo MUTANT_STORED=yes || echo MUTANT_STORED=no
 ) > "$TMP/mutant-store.out"
 case "$(cat "$TMP/mutant-store.out")" in
@@ -96,14 +134,76 @@ esac
 
 # A6: lookup() MISS vs HIT, and the HIT fields match what store() actually wrote
 LOOKUP_MISS_DIR="$TMP/never-stored"
-[ "$(fleet_test_cache_lookup "$LOOKUP_MISS_DIR")" = "MISS" ] && ok "lookup() on a never-stored dir reports MISS" \
-  || bad "lookup MISS case" "got '$(fleet_test_cache_lookup "$LOOKUP_MISS_DIR")'"
+[ "$(fleet_test_cache_lookup "$LOOKUP_MISS_DIR" "$SHA_FIX" "$LFH_FIX" "$SID_FIX")" = "MISS" ] \
+  && ok "lookup() on a never-stored dir reports MISS" \
+  || bad "lookup MISS case" "got '$(fleet_test_cache_lookup "$LOOKUP_MISS_DIR" "$SHA_FIX" "$LFH_FIX" "$SID_FIX")'"
 
-LOOKUP_HIT="$(fleet_test_cache_lookup "$CLEAN_DIR")"
+LOOKUP_HIT="$(fleet_test_cache_lookup "$CLEAN_DIR" "$SHA_FIX" "$LFH_FIX" "$SID_FIX")"
 case "$LOOKUP_HIT" in
-  "HIT 0 "*) ok "lookup() on a stored clean entry reports HIT with the stored status" ;;
+  "HIT 0 "*) ok "lookup() on a stored clean entry reports HIT with the stored status, when ALL THREE integrity fields match" ;;
   *) bad "lookup HIT case" "got '$LOOKUP_HIT'" ;;
 esac
+
+# F-1/F-2 fix: a stored entry is a HIT ONLY when the expected sha/lockfile_hash/script_id match
+# what is recorded inside it -- this is what makes "the same entry copied verbatim to another
+# sha's key name" (cybersec's exact measured attack) a MISS now, one dimension at a time.
+[ "$(fleet_test_cache_lookup "$CLEAN_DIR" "WRONG-SHA-NOT-$SHA_FIX" "$LFH_FIX" "$SID_FIX")" = "MISS" ] \
+  && ok "F-1/F-2 fix: a target_sha mismatch -> MISS, even with every file physically present" \
+  || bad "target_sha mismatch did not MISS" "$(fleet_test_cache_lookup "$CLEAN_DIR" "WRONG-SHA-NOT-$SHA_FIX" "$LFH_FIX" "$SID_FIX")"
+[ "$(fleet_test_cache_lookup "$CLEAN_DIR" "$SHA_FIX" "wronglockfilehash" "$SID_FIX")" = "MISS" ] \
+  && ok "F-1/F-2 fix: a lockfile_hash mismatch -> MISS" \
+  || bad "lockfile_hash mismatch did not MISS" "$(fleet_test_cache_lookup "$CLEAN_DIR" "$SHA_FIX" "wronglockfilehash" "$SID_FIX")"
+[ "$(fleet_test_cache_lookup "$CLEAN_DIR" "$SHA_FIX" "$LFH_FIX" "wrongscriptid")" = "MISS" ] \
+  && ok "F-1/F-2 fix: a script_id mismatch -> MISS (a different fleet-test.sh body can never HIT this entry)" \
+  || bad "script_id mismatch did not MISS" "$(fleet_test_cache_lookup "$CLEAN_DIR" "$SHA_FIX" "$LFH_FIX" "wrongscriptid")"
+
+# MUTATION (F-1/F-2): drop the target_sha comparison from lookup() -- a mismatched sha must start
+# HITting again, proving the comparison above is load-bearing and not just present as dead code.
+MUTANT_INTEGRITY_SRC="$(sed -n '/^fleet_test_cache_lookup() {/,/^}/p' "$SRC" | sed '/\[ "\$(cat "\$dir\/target_sha")" = "\$expected_sha" \]/d')"
+( unset -f fleet_test_cache_lookup 2>/dev/null; eval "$MUTANT_INTEGRITY_SRC"
+  fleet_test_cache_lookup "$CLEAN_DIR" "WRONG-SHA-NOT-$SHA_FIX" "$LFH_FIX" "$SID_FIX"
+) > "$TMP/mutant-integrity.out" 2>&1
+case "$(cat "$TMP/mutant-integrity.out")" in
+  "HIT"*) ok "MUTATION: removing the target_sha check makes a mismatched-sha lookup HIT again, proving the F-1/F-2 check is load-bearing" ;;
+  *) bad "MUTATION: removing the target_sha check did not change the outcome -- vacuous" "$(cat "$TMP/mutant-integrity.out")" ;;
+esac
+
+# F-1 fix: reject a SYMLINK standing in for any of the required files, even if it resolves to a
+# byte-identical real file elsewhere -- "present" must mean "a real file actually written here".
+SYMLINK_DIR="$TMP/cache-symlink"
+mkdir -p "$SYMLINK_DIR"
+for f in status log run_id stored_at target_sha lockfile_hash script_id; do
+  cp "$CLEAN_DIR/$f" "$SYMLINK_DIR/$f" 2>/dev/null || true
+done
+rm -f "$SYMLINK_DIR/status"
+ln -s "$CLEAN_DIR/status" "$SYMLINK_DIR/status"
+[ "$(fleet_test_cache_lookup "$SYMLINK_DIR" "$SHA_FIX" "$LFH_FIX" "$SID_FIX")" = "MISS" ] \
+  && ok "F-1 fix: a symlinked status file (even pointing at a byte-identical real entry) -> MISS" \
+  || bad "symlinked status file did not MISS" "$(fleet_test_cache_lookup "$SYMLINK_DIR" "$SHA_FIX" "$LFH_FIX" "$SID_FIX")"
+
+# F-4(f): a PARTIAL entry (only a status file, the exact case QA2/CYBERSEC's mutant survived)
+# must MISS, not HIT on whatever subset happens to be present.
+PARTIAL_DIR="$TMP/cache-partial"
+mkdir -p "$PARTIAL_DIR"
+echo 0 > "$PARTIAL_DIR/status"
+[ "$(fleet_test_cache_lookup "$PARTIAL_DIR" "$SHA_FIX" "$LFH_FIX" "$SID_FIX")" = "MISS" ] \
+  && ok "F-4(f) fix: an entry with only a status file (no log/run_id/stored_at/integrity fields) -> MISS" \
+  || bad "partial entry did not MISS" "$(fleet_test_cache_lookup "$PARTIAL_DIR" "$SHA_FIX" "$LFH_FIX" "$SID_FIX")"
+
+# F-6 fix: malformed status must fail CLOSED (a plain MISS), never fall through into a different
+# code path. Cybersec's exact probes: "" (shifted run_id), "256", "-1", "abc", "0 1" (multi-value).
+for bad_status in "" "256" "-1" "abc" "0 1" "999"; do
+  MALFORMED_DIR="$TMP/cache-malformed-$(echo -n "$bad_status" | md5sum | cut -c1-8)"
+  mkdir -p "$MALFORMED_DIR"
+  printf '%s' "$bad_status" > "$MALFORMED_DIR/status"
+  for f in log run_id stored_at target_sha lockfile_hash script_id; do echo x > "$MALFORMED_DIR/$f"; done
+  echo "$SHA_FIX" > "$MALFORMED_DIR/target_sha"
+  echo "$LFH_FIX" > "$MALFORMED_DIR/lockfile_hash"
+  echo "$SID_FIX" > "$MALFORMED_DIR/script_id"
+  RESULT="$(fleet_test_cache_lookup "$MALFORMED_DIR" "$SHA_FIX" "$LFH_FIX" "$SID_FIX" 2>&1)"
+  [ "$RESULT" = "MISS" ] && ok "F-6 fix: status='$bad_status' -> plain MISS, not a fallthrough" \
+    || bad "F-6: status='$bad_status' did not MISS cleanly" "got '$RESULT'"
+done
 
 # A7: should_check -- the FLEET_TEST_NO_CACHE bypass and the full-run-only scope, both directions,
 # WITHOUT ever letting the real CLI proceed past the point where it would take a real lock.
@@ -166,9 +266,13 @@ else
 
   # Pre-populate the scratch cache for the REAL current HEAD key via the extracted store()
   # function directly -- no real vitest run, no real lock, never touching the live cache root.
+  # Integrity fields must match what the REAL CLI will compute (real HEAD sha, real lockfile hash,
+  # real sha256 of fleet-test.sh itself) or this HIT would legitimately MISS under the F-1/F-2 fix.
   PREPOP_LOG="$TMP/prepop.log"
   printf 'RUN  v2.1.9\n Test Files  814 passed (814)\n' > "$PREPOP_LOG"
-  fleet_test_cache_store "$CLI_DIR" 0 "$PREPOP_LOG" 0
+  REAL_LOCKFILE_HASH="$(fleet_test_cache_lockfile_hash /home/neon/marveen)"
+  REAL_SCRIPT_ID="$(fleet_test_cache_script_identity "$SRC")"
+  fleet_test_cache_store "$CLI_DIR" 0 "$PREPOP_LOG" 0 "$HEAD_SHA" "$REAL_LOCKFILE_HASH" "$REAL_SCRIPT_ID"
 
   CLI_LOOKUP_HIT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" "$SRC" --cache-lookup 2>/dev/null)"
   case "$CLI_LOOKUP_HIT" in
@@ -200,6 +304,26 @@ else
   else
     bad "real invocation took ${ELAPSED_S}s" "a true cache hit should be near-instant; this suggests it fell through to a real run"
   fi
+
+  # F-4(e): a stored RED status must make the real CLI exit with THAT status, not hardcode exit 0
+  # on any HIT. store() itself now refuses to write a non-zero status (F-5 fix), so a scratch
+  # entry is written directly here -- this isolates the LOOKUP+exit WIRING from the store-side
+  # policy, proving the propagation itself is real and not just untested dead code.
+  RED_SCRATCH_ROOT="$TMP/scratch-cache-root-red"
+  RED_CLI_DIR="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" "$SRC" --cache-dir 2>/dev/null)"
+  mkdir -p "$RED_CLI_DIR"
+  printf 'RUN  v2.1.9\n Test Files  1 failed | 813 passed (814)\n' > "$RED_CLI_DIR/log"
+  echo 1 > "$RED_CLI_DIR/status"
+  date +%s > "$RED_CLI_DIR/stored_at"
+  echo "${RANDOM}${RANDOM}" > "$RED_CLI_DIR/run_id"
+  echo "$HEAD_SHA" > "$RED_CLI_DIR/target_sha"
+  echo "$REAL_LOCKFILE_HASH" > "$RED_CLI_DIR/lockfile_hash"
+  echo "$REAL_SCRIPT_ID" > "$RED_CLI_DIR/script_id"
+  chmod 0700 "$RED_CLI_DIR" 2>/dev/null; chmod 0600 "$RED_CLI_DIR"/* 2>/dev/null
+  RED_OUT="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" timeout 20 "$SRC" 2>&1)"
+  RED_RC=$?
+  [ "$RED_RC" -eq 1 ] && ok "F-4(e) fix: a stored status=1 entry makes the real CLI exit 1, not hardcode 0 on a HIT" \
+    || bad "F-4(e): stored-red exit code" "got rc=$RED_RC, want 1; out[0:200]='${RED_OUT:0:200}'"
 
   # FLEET_TEST_NO_CACHE=1's bypass is NOT re-tested via a real invocation here: letting it fall
   # through past the cache reaches the real tree lock / checkout / vitest, which this selftest

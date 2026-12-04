@@ -40743,3 +40743,64 @@ teljes-suite futásra (ARGS üres) vonatkozik, scope szerint.
 
 **Hivatkozás:** parent dd1cd810; kártya d9fdc25c; FINDING-terv komment 42160; dedup-ellenőrzés
 e99c3dc1 ellen (lock-sorrendezés, nem eredmény-cache -- nem ugyanaz a probléma).
+
+## 2026-12-04 -- Kártya d9fdc25c fix round: CYBERSEC NO-GO 42195, Fix-Direction 42196
+
+**F-1 (HIGH, a kötelező pont): a landolás SOHA nem fogyaszthatja a cache-t.** A merge sha
+kiszámítható módon (tree+parents+message+identity+timestamp) adódik, tehát egy másik ügynök --
+vagy egy elavult/véletlen bejegyzés -- előre elhelyezhetne egy zöld entryt, és a landolás (vagy az
+óránkénti `--all` sweep) ezt valódi futás helyett elfogadná. Megoldás: `export
+FLEET_TEST_NO_CACHE=1` a `land_one()` és a `land_batch()` függvény ELEJÉN, UGYANÚGY egyszer
+exportolva, mint a meglévő `FLEET_TEST_PRIORITY=land` (ugyanaz a minta, minden `run_fg_killable`
+hívás örökli). Önálló teszt (`fleet-test-no-cache-on-land.selftest.sh`): strukturálisan ellenőrzi,
+hogy az export a FUNKCIÓ TESTÉBEN, az ELSŐ fleet-test.sh hívás ELŐTT szerepel (mutáns: az export
+sor törlése a vizsgálatot hamisra fordítja), ÉS viselkedésileg lefuttatja a valódi export-sorokat
+egy subshellben, igazolva, hogy egy gyerek process TÉNYLEG látja `FLEET_TEST_NO_CACHE=1`-et.
+
+**F-1/F-2 (entry-integritás): a bejegyzés TARTALMA most saját magát igazolja, nem csak a mappa
+neve.** Cybersec mérése: egy entry szó szerint átmásolva egy MÁSIK sha kulcs-nevére is HIT-et adott
+-- semmi a bejegyzésben nem nevezte meg, melyik sha-hoz/lockfile-hoz/script-testhez tartozik. Fix:
+minden tárolt entry most tartalmazza a `target_sha`/`lockfile_hash`/`script_id` (a futó
+fleet-test.sh saját sha256-ja -- F-2: "a test-set identitás") mezőket, és a lookup MIND A HÁROMAT
+összeveti a jelenlegi futás elvárt értékeivel -- bármelyik eltérés MISS, akkor is, ha minden fájl
+fizikailag jelen van. Ez zárja az F-2 regressziót is (a dual-copy szabály: egy MÁSIK
+fleet-test.sh-testtel tárolt entry sosem HIT-elhet egy ELTÉRŐ testtel futó ellenőrzésnél).
+Jogosultság szigorítva F-1 javaslata szerint: a mappa 0700, a fájlok 0600 (umask 077 a store()
+belsejében, chmod a mentés után) -- ez tamper-DETEKCIÓ véletlen/más-ügynök-hiba ellen, NEM védelem
+ugyanazon uid ellen (cybersec saját megfogalmazása).
+
+**F-3 (regresszió, pre-existing pin): a `--cache-key`/`--cache-dir`/`--cache-lookup` három ága
+literálisan megismételte a `cd "$ROOT" || die 3 "cannot cd to $ROOT"` szöveget**, amire a
+`fleet-test-tree-readonly-after-guard.test.ts` saját detektora keres, hogy megtalálja "a VALÓDI
+cd"-t a ROOT_GUARD_BLOCK után -- a három extra előfordulás miatt a detektor az ELSŐ (egy diag-ág
+saját cd-je) után állt meg, a kinyert ablak a `case` közepén szakadt, és bash szintaxis-hibával
+halt el a tesztben. Fix: egy `_fleet_test_cache_flag_resolve_target()` segédfüggvény, MÁSKÉNT
+megfogalmazott szöveggel, veszi át a cd+rev-parse logikát mindhárom ágban -- a ténylegesen futó
+egyetlen valódi `cd "$ROOT"` (a fő folyamban, a flag-ek feldolgozása UTÁN) érintetlen marad. Mind
+a hat, cybersec által mért vitest-fájl (readonly-after-guard, no-test-tree-reassignment,
+relative-tree-is-root, refuses-test-tree-is-root, land-priority-verified, serialises-runs,
+store-shell-scripts-syntax-sweep) újra lefutva: 413/413 zöld, 0 piros (readonly-after-guard
+korábban 2/15 piros volt ezen az ágon).
+
+**F-4 (8 túlélő mutáns a card saját "Kész, ha" pontjára -- "megszakított/kontencionált futás nem
+tárolódik"):** a 8-ból ötöt ez a kör VALÓDI teszttel zár: (f) parciális entry (csak status fájl)
+MOST MISS; a lookup-integritás mutáns (target_sha-összevetés eltávolítva) bizonyítottan
+load-bearing; (e) egy VALÓDI CLI-híváson keresztül bizonyítva, hogy egy tárolt piros (status=1)
+entry a CLI-t 1-gyel lépteti ki, nem kódolja be a 0-t minden HIT-re; (g) már a korábbi körben
+javítva (mktemp+cp), újra megerősítve. A maradék három (a/b/c/d -- a hívási-oldal
+is_incomplete_run/kontencia-logika kikapcsolva/mindig-tárol/soha-nem-tárol) NYITVA MARADT: ezek a
+FŐ futási ág (checkout+build+vitest) belsejében élnek, valódi meghívásuk egy selftestből valódi
+suite-futást jelentene egy megosztott hoston -- ezt a fájl saját korábbi kommentje is kizárja. Ez
+ŐSZINTÉN kimondva marad a REVIEW-ban, nem elfedve.
+
+**F-5 (reds sosem évülnek el):** `fleet_test_cache_store()` most MAGA refuseálja a tárolást, ha
+`status != "0"` -- egy load-flake vagy egy később javuló környezeti piros többé nem szolgálódik ki
+minden hívónak a lockfile változásáig. Mutáns (a `status == "0"` guard eltávolítva) bizonyítottan
+load-bearing.
+
+**F-6 (malformed status fail-closed):** `""`, `"256"`, `"-1"`, `"abc"`, `"0 1"`, `"999"` MOST
+mind plain MISS-t ad, nem esik át egy fallthrough ágba (korábban `"abc"`/`"0 1"` a VALÓDI futási
+útra csúszott át, kiírva a hamis logot ÉS elindítva egy valódi futást is egyszerre).
+
+**Ki döntött:** mikrob Fix-Direction (42196), binding scope szerint; backend3 a megvalósítás.
+**Hivatkozás:** kártya d9fdc25c; CYBERSEC NO-GO 42195; parent dd1cd810.

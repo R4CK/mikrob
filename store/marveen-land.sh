@@ -1754,6 +1754,14 @@ land_one() {
   # fleet-test.sh's FLEET_TEST_PRIORITY/fleet_test_is_head for why. Exported once here, inherited
   # by every run_fg_killable subshell/eval in this function.
   export FLEET_TEST_PRIORITY=land
+  # CYBERSEC NO-GO 42195 F-1 (HIGH): the land path must NEVER consume the author-iteration result
+  # cache (card d9fdc25c) -- a merge sha is a predictable function of tree/parents/message/
+  # identity/timestamp, so another agent (or a stale/accidental entry) could pre-plant a green
+  # entry and make this landing's verdict skip the real suite entirely. The cache is for a lone
+  # author re-running the same unlanded sha repeatedly; a land always needs a fresh run. Exported
+  # once here, inherited by every run_fg_killable subshell/eval this function runs, same pattern
+  # as FLEET_TEST_PRIORITY above.
+  export FLEET_TEST_NO_CACHE=1
   KANBAN_COMMENT_AGENT="$agent"
 
   # card 2d27b27b: a distinct rc, not 0 -- 0 also means "genuinely landed, push verified" further
@@ -2618,6 +2626,9 @@ land_batch() {
   local batch_tag="batch-$$"
   export FLEET_TEST_AGENT="$batch_tag"
   export FLEET_TEST_PRIORITY=land
+  # CYBERSEC NO-GO 42195 F-1: same reasoning as land_one's export above -- the batch/hourly sweep
+  # must never consume the author-iteration result cache either.
+  export FLEET_TEST_NO_CACHE=1
   KANBAN_COMMENT_AGENT="mikrob"
 
   local cards_csv=""
