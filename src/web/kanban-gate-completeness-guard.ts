@@ -702,6 +702,21 @@ export function anchoredGateVerdict(content: string): AnchoredVerdict | null {
   return { agent, outcome: m[3].toUpperCase() as AnchoredVerdict['outcome'] }
 }
 
+// Presence-only (no capture, non-global): card 2e10de7c only needs to know WHETHER a Gate-SHA line
+// exists, never which sha -- GATE_SHA_LINE_RX above is a global/stateful regex used for extraction
+// elsewhere in this file, and reusing a global regex's .test() across calls without resetting
+// lastIndex is its own bug class, so this gets its own non-global instance instead.
+const GATE_SHA_PRESENT_RX = /^\s*Gate-SHA\s*:/im
+
+/** Card 2e10de7c (b): does this comment carry a round-opening REVIEW, a Gate-SHA line, or a gate
+ *  verdict -- the content subset the agent-key requirement protects when AGENT_TOKENS is on?
+ *  Reuses REVIEW_RX and anchoredGateVerdict, the SAME classifiers gate-closure-check.py and this
+ *  guard already read these comments with, so the auth gate's notion of "is this a gate-verdict
+ *  comment" cannot drift from what the rest of the pipeline treats as one. */
+export function isGateVerdictCommentContent(content: string): boolean {
+  return REVIEW_RX.test(content) || GATE_SHA_PRESENT_RX.test(content) || anchoredGateVerdict(content) !== null
+}
+
 // F2 (RedHat, latent on the live board: 0 of 2062 gate-rounds hit this order today, but the gap is
 // real): the OLD checks were independent `.some()` scans -- ANY positive comment anywhere in the
 // round satisfied commentOnlyFresh, and ANY negative anywhere satisfied commentHasFreshNegative,
