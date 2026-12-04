@@ -40653,3 +40653,48 @@ ledger-replay-reply-tool.test.py, ledger-agent-id.test.py, credential-gate.test.
 Cybersec GO 40984 R-1/L-5 nyitott leletei alapján).
 **Hivatkozás:** kártya d0b3f234; kártya fbeea522 (R-1/L-5 forrás, Cybersec GO 40984); Gate-SHA
 136ac71ad7ab7a333a814d72c23b12596ac18644 (a d0b3f234 branch ezen épül, még nem landolt alap).
+
+## 2026-12-01 -- Kártya 5ab2e7ec: Kilo AI / OpenCode Zen freellm providerek -- Kilo Peti jóváhagyásával él, OpenCode Zen nincs catalog-sora
+
+**Döntés:** nem írtam új provider-kódot a freellmapi-ba (store/freellm-call.sh, routing,
+skillek változatlanok, a kártya saját feltétele szerint). Vizsgálat helyett: a Kilo AI Gateway
+és az OpenCode Zen már regisztrált providerek a futó freellmapi pin-en (ae565be0,
+server/src/providers/index.ts 282-296. és 318-333. sor), a Kilo `keyless: true` (anonim
+hozzáférés). A catalog `models` tábla Kilo-sorai `enabled=1` voltak, `api_keys`/`requests`
+táblában nulla sor erre a két platformra -- tehát élesben SENKI nem hívta még. KORREKCIÓ
+(CYBERSEC NO-GO 40841, F-1): az eredeti állítás ("SEMMI nem állítja meg") téves volt -- a futó
+freellmapi forrás (services/router.ts isRoutable + selectKeyForModel) minden Kilo-hívást
+elutasít, amíg nincs `api_keys` sentinel-sor a platformra, és ilyen sor a DB-ben NEM volt;
+tehát a go-live-ig KÉT független kontroll állt fenn, nem nulla: (a) a catalog `models.enabled`
+mezője, (b) az `api_keys` sentinel hiánya. OpenCode Zen-nek ráadásul nincs catalog-sora sem.
+Az egyetlen valódi nyitott rés egy jövőbeli pin-bump vagy kulcs-import volt, nem egy sima hívás.
+**Miért:** a kártya saját elvárása ("Going live = Peti approval (outward data flow)") MÁR ma
+fennáll, csak még nem lett kihasználva -- ez nem az én munkám nyoma, az ae565be0 pin-nel jött be.
+A live-probe (döglött modell kiesése) és a 429/Retry-After kezelés sem hiányzik: a felső
+Retry-After-feldolgozás a providers/base.ts `parseRetryAfterMs`-ében és a kulcs-benching
+services/router.ts + health.ts-ben van, generikusan minden OpenAICompatProvider-alapú
+providerre (Kilo és OpenCode Zen is ezt az ősosztályt használja); a middleware/rateLimit.ts
+a proxy SAJÁT befelé irányuló korlátozója, nem az upstream breaker (CYBERSEC NO-GO 40841, F-1
+pontosítás).
+**Mit csináltam:** egy pinning-tesztet adtam a freellm-call.selftest.sh-hoz (Test 9d), amely
+bizonyítja, hogy a titok/PII-kapu FREELLM_MODEL=kilo-auto/free mellett is lefut, mielőtt bármilyen
+HTTP-hívás elindulna (63/63 zöld a 5c0ec45d9 sha-n). ToS-ellenőrzés: OpenCode saját ToS-a kimondja,
+hogy ingyenes fiókon a tartalom felhasználható a szolgáltatás fejlesztésére; Kilo-ra nem találtam
+saját, elsődleges ToS-szöveget, csak a futó freellmapi forrás (providers/index.ts Kilo blokk,
+V20 migration note) saját, egy lépés távolságra lévő (nem közvetlenül a vendortól származó)
+figyelmeztetését, hogy az Auto Free upstream naplózhat tanításra.
+**Ki döntött:** eszkalálva MikroB-nak (inter-agent), mert a megosztott freellmapi szerviz
+catalog-sorainak ki/bekapcsolása a teljes flottát érinti, nem csak ezt a worktree-t. MikroB
+(komment 40831) containmentként a 11 platform='kilo' sort `enabled=0`-ra állította a go-live
+döntésig. Peti ezt a Telegram 14995 (2026-12-01 05:22) "Igen, ha használja a rendszer" válasszal
+jóváhagyta -- MikroB ugyanezen kártya kommentjében (40842) visszaállította a 11 sort
+`enabled=1`-re; a provider-független titok/PII-szűrő (kártya 81eb57b5) továbbra is minden
+hívás előtt fut. OpenCode Zen-t ez a jóváhagyás NEM fedi, amíg nincs catalog-sora.
+**L-2 (cybersec2/cybersec L-2, mért):** a `kilo` platformra szóló `api_keys` sentinel-sor
+`created_at` mezője (élő DB, mode=ro, saját méréssel is megerősítve) `2026-12-01 17:34:40` --
+kb. 12 órával Peti jóváhagyása (05:22) UTÁN jelent meg. A sor LÉTREHOZÓJA ISMERETLEN (nincs
+`created_by` oszlop az `api_keys` táblában, és a kanban/inter-agent napló ezen a kártyán nem
+rögzíti, ki futtatta a Keys-page POST-ot) -- ez nyitott kérdés, nem ez a kártya oldja meg.
+**Hivatkozás:** kártya 5ab2e7ec; REVIEW komment 40822 (Gate-SHA 5c0ec45d957508bfe5fedb9f51e8cd16a1a37e97);
+CYBERSEC NO-GO komment 40841 (ez a korrekció); MikroB komment 40831/40842; kártya 81eb57b5
+(secret-shape gate); kártya 87564e7b (freellm pin bump, még planned).
