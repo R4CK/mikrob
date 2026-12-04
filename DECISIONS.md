@@ -40715,3 +40715,26 @@ install, smoke test, pin-frissítés).
 **Hivatkozás:** kártya 8ff3616e; kártya 0c9727f0 (KG-kivezetés, Peti 15014, nem ez a rendszer);
 kártya 3646bde7 (local-llm-rag graphify-kontextus); kártya 7fdb09b (raw shim eltávolítás); kártya
 fa4a875d / b7540305 / 2d5ad4d2 (korábbi graphifyy CVE-nyom és verzió-inkonzisztencia).
+
+
+## 2026-12-04 -- Kártya 8ff3616e fix round: QA FAIL 41886 / CYBERSEC GO 41882 F-1 zárva
+
+QA FAIL (41886) és CYBERSEC GO (41882, F-1 fix-before-done) ugyanazt a rést jelezte: store/graphify.sh
+39. sora ÉS a 2026-12-03-i bump-korben felolvasott, telepitett 0.9.125-os binaris kozott eltert a
+PINNED_VERSION konstans (a scriptben meg "0.9.67" allt, a GHSA-g6c9-j4vm-mwq4 sebezheto verzioja),
+ugy hogy a `graphify.sh doctor` a sebezheto verzio visszatelepiteset ajanlotta volna az uzemeltetonek
+a mar biztonsagos telepites mellett. MikroB Fix-Direction (41889): egysoros bump, doctor
+ujrafuttatasa, a pin: OK sor beillesztese.
+
+Javitas: PINNED_VERSION "0.9.67" -> "0.9.125" (graphify.sh 39. sor), ez volt az egyetlen sor ami
+valtozott -- a telepitett binaris mar korabban 0.9.125-re allt, csak a script sajat
+osszehasonlito konstansa maradt el. `graphify.sh doctor` most "pin: OK"-t ad.
+
+Uj teszt: store/graphify-pin.selftest.sh, a `PINNED_VERSION=` HOZZARENDELES sorara horgonyozva (nem
+kommentre), a watched-repos.json sajat regisztralt pinjevel keresztellenorizve, mutans-kontrollal
+(egy becsuletes szerkesztes az ertekadas soran MUST elbukjon).
+
+**Ki döntött:** QA (41886, a lelet) + CYBERSEC2 (41882, F-1 ugyanaz a lelet) + MikroB (41889,
+Fix-Direction), fullstack (a javitas + az uj, horgonyozott teszt).
+**Hivatkozás:** kártya 8ff3616e; kommentek 41818 (eredeti REVIEW), 41882 (CYBERSEC GO F-1), 41886
+(QA FAIL), 41889 (MikroB Fix-Direction).
