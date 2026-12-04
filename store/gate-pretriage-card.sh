@@ -28,6 +28,29 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 DASH="http://localhost:3420"
 TOKEN_FILE="$HERE/.dashboard-token"
 PRETRIAGE="$HERE/gate-pretriage.sh"
+# ADVISORY LOCAL-MODEL SUMMARY, opt-in (card 7c1182f6, freellmapi routine call-site). This is the
+# routine, unattended, ~30-minute caller named in that card's own "revive a routine caller" ask:
+# the gate-reconciler scheduled task calls THIS script already, every cycle, before any gate has
+# dispatched. OFF by default (missing/malformed switch file = OFF, same fail-closed convention as
+# every other switch file in this repo, e.g. freellm-enabled.json) so existing behaviour/tests are
+# completely unaffected until the switch file is deliberately created. When ON, this appends
+# gate-pretriage.sh's OWN `--explain` advisory text (local-model summary, now with a freellm
+# fallback -- see that script's own comment) to the posted comment, clearly labelled, never as a
+# check result or a verdict.
+EXPLAIN_SWITCH="${GATE_PRETRIAGE_EXPLAIN_SWITCH_OVERRIDE:-$HERE/gate-pretriage-explain-enabled.json}"
+explain_enabled() {
+  [[ -f "$EXPLAIN_SWITCH" ]] || return 1
+  local v
+  v="$(python3 -I -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("false"); sys.exit(0)
+print("true" if isinstance(d, dict) and d.get("enabled") is True else "false")
+' "$EXPLAIN_SWITCH" 2>/dev/null)" || return 1
+  [[ "$v" == "true" ]]
+}
 # The marker is greppable AND states plainly this is not a verdict; idempotency keys on "MARKER @ <sha>".
 MARKER="GATE PRE-TRIAGE (mechanikus, verdict:null)"
 CLEANCORE_REPO="/mnt/h/LM_Studio_Workdir/mopsion"
@@ -154,7 +177,18 @@ build_body() {
     fi
   fi
   json="$(bash "$PRETRIAGE" --repo "$repo" --base "$base" --head "$sha" "${trunk_args[@]}" --json 2>/dev/null)" || return 3
-  MARKER="$MARKER" SHA="$sha" BASE="$base" REPO="$repo" PT_JSON="$json" TITLE="$title" DESC="$desc" PEER_GATE_SHA="$peer_sha" python3 <<'PY'
+  # ADVISORY LOCAL-MODEL SUMMARY (card 7c1182f6, opt-in -- see explain_enabled() above). A SEPARATE
+  # call, not combined with --json above: gate-pretriage.sh's own --explain output is human text,
+  # not JSON, so it is captured on its own and only the part after its "ADVISORY local-model
+  # summary" marker line is kept. Best-effort: a failure here (local-first-draft OFF, local model
+  # down, freellm also unavailable/disabled) just means no advisory block gets appended -- it can
+  # never fail this function or change the resolved commit/exit code.
+  local explain_text=""
+  if explain_enabled; then
+    explain_text="$(bash "$PRETRIAGE" --repo "$repo" --base "$base" --head "$sha" --explain 2>/dev/null \
+      | awk '/-- ADVISORY local-model summary/{found=1; next} found{print}')" || explain_text=""
+  fi
+  MARKER="$MARKER" SHA="$sha" BASE="$base" REPO="$repo" PT_JSON="$json" TITLE="$title" DESC="$desc" PEER_GATE_SHA="$peer_sha" PT_EXPLAIN="$explain_text" python3 <<'PY'
 import json, os, re
 d = json.loads(os.environ["PT_JSON"])
 repo = os.path.basename(os.environ["REPO"].rstrip("/"))
@@ -263,6 +297,16 @@ else:
     out.append(f"Mechanikus leletek ({len(fs)}):")
     for f in fs:
         out.append(f'  [{f.get("severity","?")}] {f.get("check","?")}: {f.get("detail","")}')
+
+# ADVISORY LOCAL-MODEL SUMMARY (card 7c1182f6): opt-in, see gate-pretriage-card.sh's
+# explain_enabled(). Empty when the switch is off (today's default) or the call produced nothing
+# -- in both cases this appends nothing, byte-identical to the pre-card output.
+explain_text = os.environ.get("PT_EXPLAIN", "").strip()
+if explain_text:
+    out.append("")
+    out.append("-- ADVISORY local-model summary (DRAFT, not evidence, not a verdict; card 7c1182f6) --")
+    out.append(explain_text)
+
 print("\n".join(out))
 PY
 }
