@@ -19,8 +19,19 @@ from, already handles both comment orders via `_LEAD_SKIP`, already skips genera
 already honours a `VISSZAVONVA:`/`RETRACTED:` marker -- so this file imports and calls it instead
 of re-deriving any of that.
 
+CARD e4f493c2 ROUND 3 (CYBERSEC NO-GO 40763 F-3, CYBERSEC NO-GO 40774 F-1): `declared_shas()`
+returns [] both when a card has NO REVIEW/Gate-SHA line at all (nothing claimed -- marveen-land.sh's
+NONE-skips-the-check behaviour is correct) and when the LATEST REVIEW has a Gate-SHA line that is
+present but unreadable (`abc123`, too short; `pending, see branch`, no hex at all -- a claim was
+made and botched). The two used to both print NONE here, so a round-2 incident (the newest REVIEW's
+own Gate-SHA line has no hex token) let marveen-land.sh's `gate_sha_tip_check` skip the tip-vs-
+REVIEW comparison entirely (`[ "$_gsha_kind" = "OK" ] || return 0` treats NONE and this alike) --
+the opposite of the fail-closed behaviour MikroB's binding Fix-Direction (comment 40745) asked for.
+`gate-closure-check.py`'s own `_latest_review_gate_sha_unreadable()` already tells the two apart
+(it is what `check()`'s NOSHA answer uses for this exact case) -- reused here, not re-derived.
+
 Usage:  landing-review-gate-sha-parse.py < comments.json
-Prints exactly one line: OK|<sha>[,<sha>...]   or   NONE|<reason>
+Prints exactly one line: OK|<sha>[,<sha>...]  or  NONE|<reason>  or  UNREADABLE|<reason>
 """
 import importlib.util
 import json
@@ -54,12 +65,15 @@ def main():
     try:
         gcc = _load_gate_closure_check()
         shas = gcc.declared_shas(comments)
+        unreadable = gcc._latest_review_gate_sha_unreadable(comments)
     except Exception as exc:
         print(f"NONE|gate-closure-check.py import/call failed: {exc}")
         return 0
 
     if shas:
         print("OK|" + ",".join(shas))
+    elif unreadable:
+        print("UNREADABLE|the latest REVIEW's Gate-SHA line is present but unreadable")
     else:
         print("NONE|no REVIEW comment with a Gate-SHA line found")
     return 0

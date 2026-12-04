@@ -1196,6 +1196,48 @@ else
   echo "  FAIL a refused landing must never call POST /api/card-landings"; fail=1
 fi
 
+# Scenario 2b (card e4f493c2 round 3, CYBERSEC NO-GO 40763 F-3 / CYBERSEC NO-GO 40774 F-1): a
+# genuinely NEW landing (branch ahead of develop, not yet landed at all -- the 507e8167 stale-ref
+# check above does not even run here) whose LATEST REVIEW has a Gate-SHA line that is present but
+# unreadable. Before this fix, landing-review-gate-sha-parse.py printed NONE for this the same as
+# "no REVIEW at all", and gate_sha_tip_check's `[ = OK ] || return 0` skipped the tip-vs-REVIEW
+# comparison entirely -- a card whose newest REVIEW botched its own sha landed with no check at
+# all. A QA PASS on the current tip (so gate_verdict_check alone is satisfied and cannot explain
+# the refusal below) isolates that this NEW check, not the old verdict-sha check, is what fires.
+git -C "$MAIN" checkout -q develop
+git -C "$MAIN" checkout -q -b card/ccc991 develop
+echo "ccc991 content" > "$MAIN/ccc991.txt"
+git -C "$MAIN" add ccc991.txt
+git -C "$MAIN" -c user.email=s@s -c user.name=s commit -qm "card ccc991: add ccc991.txt"
+SHA_CCC991_TIP="$(git -C "$MAIN" rev-parse card/ccc991)"
+git -C "$MAIN" checkout -q develop
+printf '[{"author":"backend","content":"REVIEW: ready\\nGate-SHA: see the branch, nothing to paste here"},{"author":"qa","content":"QA PASS\\nGate-SHA: %s"}]' \
+  "$SHA_CCC991_TIP" > "$GET_DIR/ccc991.json"
+set_gate_line ccc991 "QA"
+
+n=$((n + 1))
+land_card ccc991 backend
+if [ "$rc" != 0 ] && grep -q "REFUSED -- card ccc991's latest REVIEW has a Gate-SHA line" "$OUT_FILE"; then
+  echo "  ok   a new landing whose latest REVIEW has an unreadable Gate-SHA line refuses, not a silent skip (card e4f493c2 round 3)"
+else
+  echo "  FAIL expected an unreadable-Gate-SHA refusal -> rc=$rc:"; tail -15 "$OUT_FILE" | sed 's/^/       /'; fail=1
+fi
+
+n=$((n + 1))
+if [ ! -f "$CAPTURE_DIR/landing-ccc991.ndjson" ]; then
+  echo "  ok   the unreadable-Gate-SHA refusal recorded NO card_landings row"
+else
+  echo "  FAIL a refused landing must never call POST /api/card-landings"; fail=1
+fi
+
+n=$((n + 1))
+land_card ccc991 backend --allow-ungated
+if [ "$rc" = 0 ] && grep -q "LANDED card/ccc991 -> origin/develop" "$OUT_FILE" && grep -q "TOLERATED by --allow-ungated" "$OUT_FILE"; then
+  echo "  ok   --allow-ungated tolerates the unreadable Gate-SHA line and lands anyway (card e4f493c2 round 3)"
+else
+  echo "  FAIL --allow-ungated should have let ccc991 land -> rc=$rc:"; tail -15 "$OUT_FILE" | sed 's/^/       /'; fail=1
+fi
+
 # Scenario 3: tip == Gate-SHA (the ordinary case), and tip == Gate-SHA + a DECISIONS.md-only commit
 # (per-landing churn gate-closure-check.py already accepts) -- both must PROCEED, not refuse.
 git -C "$MAIN" checkout -q develop

@@ -430,6 +430,14 @@ function gitIsRead(words) {
   return GIT_READ.has(words[i]?.value) && !words.some((w) => /^--(?:ext-diff|output)(?:=|$)/.test(w.value))
 }
 
+// Round 4 (MikroB decision 41209) added a shape-A carve-out here (gitArgsAreSafeReadOnly /
+// segmentIsSafeGitReadOnly): a NAME=$(<safe-looking read-only git call>) segment was treated
+// as a safe taint rather than a write. REMOVED (round 6, MikroB decision 41361, binding
+// fallback of decision 41270) -- see the comment at the removed call site in
+// installFileDeny() for why: the allow-list only inspected words that already started with
+// "-", so a tainted variable that expanded to a flag at run time (e.g. --output=<path>) was
+// invisible to it, and `git log --output=<path>` writes attacker-chosen text into that file.
+
 // Running a protected script is not writing it: `node <path>`, `python3 <path>`,
 // `bash <path>`, or the path as the command word, with the hit as the script.
 function isExecOf(words, name, hitWords) {
@@ -523,12 +531,111 @@ export function subshellParts(own) {
     if (m[0].startsWith('(')) opens++
     body = body.slice(m[0].length)
   }
+  // A trailing ")" that CLOSES a `$(...)`/`` `...` `` substitution inside `body`
+  // (e.g. `do n=$(git ... 2>/dev/null)`) is not a subshell-closing paren at all, even with
+  // opens=0 (no subshell was opened for THIS segment). An unconditional strip eats that
+  // character anyway, corrupting `body` one character short of balanced for every
+  // do/then/else/elif/if/while/until/!/{-prefixed segment whose last word ends in a command
+  // substitution -- this is what made the round-4 (shape A) read-only-git-in-substitution
+  // carve-out unreachable for the `while read ...; do n=$(git ... ); ...; done` shape.
+  // `skeleton` mirrors `body` 1:1 except every substitution's span (parens included) is
+  // blanked out, so the strip-loop's regex only ever matches a BARE closing paren -- one
+  // actually left over from an earlier/outer subshell -- never one that belongs to a
+  // substitution opened within this same body.
+  let skeleton = substitutionSkeleton(body)
   let closes = 0
-  for (let m; (m = /(?<!\\)\s*\)$/.exec(body));) {
+  for (let m; (m = /(?<!\\)\s*\)$/.exec(skeleton));) {
     closes++
     body = body.slice(0, m.index)
+    skeleton = skeleton.slice(0, m.index)
   }
   return { opens, body: body.trim(), closes }
+}
+
+// Same char-by-char scan as liveSubstitutions, but FILLS each matched span with
+// same-length 'X' instead of extracting it, so a position-based check (e.g. "does the
+// string end in a bare, unmatched paren?") can tell a substitution's own closing
+// character apart from a bare one, without losing the original length/positions.
+function substitutionSkeleton(s) {
+  const s2 = String(s ?? '')
+  let i = 0
+  let out = ''
+  while (i < s2.length) {
+    const c = s2[i]
+    if (c === '\\') { out += 'X'.repeat(Math.min(2, s2.length - i)); i += 2; continue }
+    if (c === "'") {
+      const e = s2.indexOf("'", i + 1)
+      const end = e < 0 ? s2.length : e + 1
+      out += 'X'.repeat(end - i); i = end; continue
+    }
+    if (c === '$' && s2[i + 1] === "'") {
+      let j = i + 2
+      while (j < s2.length && s2[j] !== "'") j += s2[j] === '\\' ? 2 : 1
+      j = Math.min(j + 1, s2.length)
+      out += 'X'.repeat(j - i); i = j; continue
+    }
+    if (c === '`') {
+      let j = i + 1
+      while (j < s2.length && s2[j] !== '`') j += s2[j] === '\\' ? 2 : 1
+      j = Math.min(j + 1, s2.length)
+      out += 'X'.repeat(j - i); i = j; continue
+    }
+    if (c === '$' && s2[i + 1] === '(' && s2[i + 2] !== '(') {
+      let j = i + 2
+      let depth = 1
+      while (j < s2.length && depth > 0) {
+        if (s2[j] === '\\') { j += 2; continue }
+        if (s2[j] === "'") { const e = s2.indexOf("'", j + 1); j = e < 0 ? s2.length : e + 1; continue }
+        if (s2[j] === '(') depth++
+        else if (s2[j] === ')') depth--
+        j++
+      }
+      out += 'X'.repeat(j - i); i = j; continue
+    }
+    out += c; i++
+  }
+  return out
+}
+
+const SCRIPT_RUN_INTERPRETERS = new Set(['python3', 'bash', 'node', 'sh'])
+const LITERAL_ARG_RX = /[$`]/
+
+// Round 4 (MikroB decision 41209, shape B), hardened in round 5 delta (CYBERSEC NO-GO 41272
+// F-2, cybersec2 NO-GO 41267 F-4b): 'allow'/'deny' when the WHOLE command is exactly
+// NAME=<absolute literal path>; <interpreter> $NAME/<literal relative path> [literal args], NAME
+// mentioned nowhere else -- null (no decision, fall through to the normal per-segment judging)
+// for anything else. No variable resolution needed: the assignment's own RHS is checked literal,
+// absolute, single-token and `..`-free, the interpreter word is checked literal, and then the
+// SECOND SEGMENT'S OWN TEXT -- not just the joined script path -- is resolved (NAME replaced by
+// its literal value) and classified by the SAME hitsIn/classifyWord rule the bare, literal
+// spelling of this command would get. Round 4's own version only ever looked at the joined
+// path; any further argument naming a protected file passed unexamined.
+function narrowScriptRunDecision(segs, ctx) {
+  if (segs.length !== 2) return null
+  const [seg1, seg2] = segs
+  if (seg1.bodies.length || seg2.bodies.length) return null
+  if (subshellParts(seg1.own).opens || subshellParts(seg2.own).opens) return null
+  const w1 = shellWords(seg1.own)
+  if (!w1 || w1.length !== 1 || w1.redirects.length || w1.hasInputRedirect) return null
+  const am = ASSIGN_RX.exec(w1[0].value)
+  if (!am) return null
+  const name = am[1]
+  const rhs = w1[0].value.slice(am[0].length)
+  if (!rhs.startsWith('/') || UNRESOLVED_RX.test(rhs) || GLOB_CHAR_RX.test(rhs)
+    || /\s/.test(rhs) || rhs.split('/').includes('..')) return null
+  const w2 = shellWords(seg2.own)
+  if (!w2 || w2.length < 2 || w2.redirects.length) return null
+  if (!SCRIPT_RUN_INTERPRETERS.has(w2[0].value)) return null
+  const argRx = new RegExp(`^\\$\\{?${name}\\}?/([^$\`*?\\[{]+)$`)
+  const am2 = argRx.exec(w2[1].value)
+  if (!am2 || am2[1].split('/').includes('..')) return null
+  if (w2.slice(2).some((w) => LITERAL_ARG_RX.test(w.value))) return null
+  const resolvedRx = new RegExp(`\\$\\{${name}\\}|\\$${name}(?!\\w)`, 'g')
+  const resolved = seg2.own.replace(resolvedRx, rhs)
+  if (hitsIn(resolved, ctx).some((h) => h.kind !== 'ancestor')) return 'deny'
+  const rw = shellWords(resolved)
+  if (!rw) return 'deny'
+  return rw.slice(1).some((w) => ['exact', 'under', 'unresolved'].includes(classifyWord(w.value, ctx))) ? 'deny' : 'allow'
 }
 
 // Bash: does the command write a protected install path? true = deny.
@@ -612,6 +719,14 @@ export function installFileDeny(command, opts = {}) {
     }
     return false
   }
+  // Round 4 (MikroB decision 41209, shape B): the one script-run shape that needs no variable
+  // tracking at all -- exactly NAME=<absolute literal path>; <python3|bash|node|sh>
+  // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command
+  // line. Checked once, on the whole command, before the per-segment loop below (which stays
+  // develop's conservative deny for anything this does not match structurally).
+  const narrowScript = narrowScriptRunDecision(segs, ctx)
+  if (narrowScript === 'allow') return false
+  if (narrowScript === 'deny') return true
   const tainted = new Set()
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
@@ -634,6 +749,17 @@ export function installFileDeny(command, opts = {}) {
         const g = gitWords(rough)
         if (g && gitDecision(g, ctx) === 'deny') return 'git'
       }
+      // Round 4 (MikroB decision 41209) added a shape-A carve-out here: `own` fails to parse
+      // because a kept-raw substitution mentions a protected/ancestor path, and if the whole
+      // segment was nothing but `NAME=$(<safe read-only git call>)` it was treated as a safe
+      // taint, not a write. REMOVED (round 6, MikroB decision 41361, binding fallback of
+      // decision 41270): CYBERSEC NO-GO 41362 / cybersec2 NO-GO 41353 both proved the allow-list
+      // gitArgsAreSafeReadOnly() used only inspects words that already START with "-" -- a
+      // tainted variable that EXPANDS to a flag (e.g. F=--output=<protected path>; git log $F)
+      // passes untouched, and git log --output writes attacker-chosen commit text into the
+      // named file. The fix is this deletion, not another allow-list patch: an unparseable
+      // segment now falls through to the existing conservative rules below (deny), exactly as
+      // on develop before round 4.
     }
     const name = words ? commandName(words) : ''
     const git = words && gitWords(words)

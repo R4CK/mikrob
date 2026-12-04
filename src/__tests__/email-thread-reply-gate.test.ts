@@ -10,6 +10,7 @@ import {
   extractParticipants,
   fetchThreadParticipants,
   buildThreadDenyMsg,
+  maskProseLiterals,
   // @ts-expect-error -- plain .mjs hook script, no types
 } from '../../scripts/email-send-gate.mjs'
 import {
@@ -437,11 +438,21 @@ describe('the timeout margin is pinned, not assumed (card bf2bf691)', () => {
    *  ignored, and it must be that declaration. A second RegExp line appearing here turns the control
    *  red instead of quietly widening what the guard cannot see. */
   const scannable = (): { code: string; ignored: string[] } => {
-    const noComments = GATE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    // MAILGATEHEREDOCFP1027 (card a9417631 F-2): a naive /\*...*\/ scan cannot tell a real
+    // comment from a STRING LITERAL that happens to contain the text '/*' or '*/' -- the gate's
+    // own maskProseLiterals() now has exactly such a literal (`at(i, '/*')`), which made the old
+    // version of this stripper eat everything up to the next coincidental '*/' substring further
+    // down the file (inside an unrelated regex-building string), silently swallowing
+    // CODE_NETWORK_CALL's declaration along with it. maskProseLiterals is a real tokenizer (quote-
+    // and comment-aware, one character at a time) rather than a regex guess, so reuse it here
+    // instead of duplicating a fragile one. It blanks comments AND string/template literals
+    // (newlines kept, so line numbers do not shift) but leaves bare /.../ regex literals alone,
+    // which is exactly what this scan needs to see.
+    const noComments = String(maskProseLiterals(GATE, 'js'))
     const ignored: string[] = []
     const code = noComments
       .split('\n')
-      .filter((line) => {
+      .filter((line: string) => {
         if (/^\s*const\s+\w+\s*=\s*\//.test(line)) {
           ignored.push(line.trim())
           return false
