@@ -179,6 +179,40 @@ def main():
             # isolates layer 2's own fail-closed behaviour on a command it cannot tokenize. Must
             # still contain an npm/pnpm/... token to pass the cheap pre-filter in main().
             (BLOCK, "npm ci 'unterminated", private),
+
+            # ---- CYBERED 41791 fix round: F-1 a '#' must not swallow what follows it -------------
+            (BLOCK, "echo x#y; timeout 60 npm ci", root),  # hash mid-word, no newline
+            (BLOCK, "true # c\ntimeout 60 npm ci", root),  # hash on its own line
+            (BLOCK, "env NODE_ENV=x npm ci # trailing comment", root),  # trailing comment, own ALLOW below
+            (ALLOW, "echo just a # comment, nothing else", root),
+
+            # ---- CYBERED 41791 fix round: F-2 compact (no-space) group/separator spellings -------
+            (BLOCK, "(true); env X=1 npm ci", root),
+            (BLOCK, "true;(env X=1 npm ci)", root),
+            (BLOCK, "true&&(env X=1 npm ci)", root),
+            (BLOCK, "true||(env X=1 npm ci)", root),
+            (BLOCK, "{ true; }; env X=1 npm ci", root),
+            (BLOCK, "(cd /tmp); timeout 5 npm ci", root),
+
+            # ---- CYBERED 41791 fix round: F-3 wrapper flags beyond the bare no-option form --------
+            (BLOCK, "sudo -n npm ci", root),
+            (BLOCK, "sudo -E npm ci", root),
+            (BLOCK, "sudo -u root npm ci", root),
+            (BLOCK, "env -u FOO npm ci", root),
+            (BLOCK, "env -C . npm ci", root),
+            (BLOCK, "bash -lc 'npm ci'", root),
+            (BLOCK, "bash -ec 'npm ci'", root),
+            (BLOCK, "sh -xc 'npm ci'", root),
+            (BLOCK, "sudo -H -u root bash -lc 'npm ci'", root),
+
+            # ---- CYBERED 41791 fix round: F-4 a split/escaped name must still reach the tokenizer -
+            (BLOCK, "n''pm ci", root),
+            (BLOCK, 'n""pm ci', root),
+            (BLOCK, "n\\pm ci", root),
+
+            # ---- CYBERED 41791 fix round: F-6 depth guard fails CLOSED past the limit, not open ---
+            (BLOCK, ("env " * 8) + "npm ci", root),  # at the boundary, resolves normally
+            (BLOCK, ("env " * 10) + "npm ci", root),  # past the boundary, fails closed
         ]
 
         failures = []
@@ -225,13 +259,73 @@ def main():
             ),
             (
                 "shell -c recursion (nested shell invocation)",
-                '    if head in _SHELL_C_BINS and "-c" in rest:',
-                '    if False and head in _SHELL_C_BINS and "-c" in rest:  # MUTANT: -c never recursed',
+                "    if head in _SHELL_C_BINS:",
+                "    if False and head in _SHELL_C_BINS:  # MUTANT: -c never recursed",
                 "bash -c \"sh -c 'npm ci'\"",
+            ),
+            (
+                "F-1 fix: shlex comment handling disabled",
+                '        lex.commenters = ""\n',
+                "",  # MUTANT: leave shlex's default '#'-starts-a-comment behaviour in place
+                "echo x#y; timeout 60 npm ci",
+            ),
+            (
+                "F-2 fix: mixed punctuation-run expansion",
+                "        return _expand_punctuation_runs(list(lex))",
+                "        return list(lex)  # MUTANT: compact \");\"/\"&&(\" runs stay one token",
+                "(true); env X=1 npm ci",
+            ),
+            (
+                "F-3 fix: sudo value-flag skip (-u/-g/-p/...)",
+                '        if head == "sudo":\n            rest = rest[_skip_flags(rest, _SUDO_VALUE_FLAGS) :]\n',
+                "",  # MUTANT: sudo's own flags no longer skipped
+                "sudo -u root npm ci",
+            ),
+            (
+                "F-3 fix: env value-flag skip (-u/-C/-S)",
+                '            if rest[j] in _ENV_VALUE_FLAGS and "=" not in rest[j]:\n                j += 2\n            else:\n                j += 1\n',
+                "            j += 1\n",  # MUTANT: env's value-taking flags no longer skip their value
+                "env -u FOO npm ci",
+            ),
+            (
+                "F-3 fix: combined shell -c flags (-lc/-ec/-xc)",
+                "            if _SHELL_C_FLAG_RX.match(rest[j]):",
+                '            if rest[j] == "-c":  # MUTANT: combined -lc/-ec/-xc no longer recognized',
+                "bash -lc 'npm ci'",
+            ),
+            (
+                "F-4 fix: de-quoted pre-filter scan",
+                '        dequoted = re.sub(r"[\\"\'\\\\]", "", raw)',
+                "        dequoted = raw  # MUTANT: split names never reach the tokenizer",
+                "n''pm ci",
+            ),
+            (
+                "F-5 fix: linear heredoc-to-shell scan still detects the shape",
+                "        m = _HEREDOC_START_LINE_RX.match(lines[i])",
+                "        m = None  # MUTANT: heredoc-fed-to-bare-shell never detected",
+                "bash <<'EOF'\nnpm ci\nEOF",
+            ),
+            (
+                "F-6 fix: depth guard fails closed, not open",
+                '        raise _TooDeep("wrapper/-c nesting exceeds 8 levels")',
+                "        return []  # MUTANT: silently stops instead of failing closed",
+                ("env " * 10) + "npm ci",
+            ),
+            (
+                "same-class fix: _strip_heredoc_bodies still finds the REAL closing tag",
+                "        j = i + 1\n        while j < n and lines[j].strip() != tag:\n            j += 1\n",
+                "        j = i + 1  # MUTANT: assumes the next line is the closing tag, never scans\n",
+                "cat > doc.md <<'EOF'\nsomething\nnpm ci inside body\nEOF",
+                BLOCK,
             ),
         ]
         mutant_failures = []
-        for label, needle, replacement, mutant_cmd in mutants:
+        for entry in mutants:
+            # Most mutants weaken a block into a miss (expected broken verdict: ALLOW); a few (the
+            # heredoc-body-stripping correctness one) weaken an allow into a false block instead --
+            # those name their own expected-broken verdict as a 5th tuple element.
+            label, needle, replacement, mutant_cmd = entry[:4]
+            broken_expect = entry[4] if len(entry) > 4 else ALLOW
             if needle not in mutant_src:
                 mutant_failures.append((label, "needle not found in source -- mutation test is stale"))
                 continue
@@ -239,9 +333,9 @@ def main():
             guard.write_text(mutated)
             got, _msg = verdict(guard, mutant_cmd, root)
             guard.write_text(mutant_src)  # restore before the next mutant or any later use of `guard`
-            if got != ALLOW:
-                mutant_failures.append((label, f"mutant still got {got!r} (expected it to break to allow)"))
-            print(f"  [{'killed' if got == ALLOW else 'SURVIVED'}] mutant: {label} ({mutant_cmd!r})")
+            if got != broken_expect:
+                mutant_failures.append((label, f"mutant still got {got!r} (expected it to break to {broken_expect!r})"))
+            print(f"  [{'killed' if got == broken_expect else 'SURVIVED'}] mutant: {label} ({mutant_cmd!r})")
 
         if mutant_failures:
             print()
@@ -250,6 +344,34 @@ def main():
                 print(f"  - {label}: {why}")
             return 1
         print(f"All {len(mutants)} mutants killed.")
+
+        # ---- CYBERED 41791 F-5: the heredoc-to-shell scan must stay LINEAR, not superlinear -------
+        # The original `.*?...$` regex re-scanned from every candidate start; a ~50 KB decoy of this
+        # shape blew past the hook's own 10s timeout (measured: 12.1s at 55 KB). The fixed, single
+        # forward-pass scan must handle a much larger decoy in a small fraction of that budget.
+        decoy_lines = ["bash <<EOF", "timeout 5 npm ci"] * 10000  # repeated, unclosed heredoc starts
+        decoy_cmd = "\n".join(decoy_lines)
+        t0 = time.monotonic()
+        got, _msg = verdict(guard, decoy_cmd, root)
+        decoy_elapsed = time.monotonic() - t0
+        print(f"  heredoc-to-shell decoy (20000 lines): {decoy_elapsed:.3f}s, verdict={got}")
+        if decoy_elapsed > 2.0:
+            print(f"FAIL: decoy took {decoy_elapsed:.3f}s (> 2.0s budget) -- F-5 regression (superlinear scan back)")
+            return 1
+
+        # Same class, a DIFFERENT pre-existing regex found while building the check above (not
+        # itself a CYBERED-named finding): _strip_heredoc_bodies used the same `.*?...$` shape for
+        # the ordinary "heredoc bodies are inert" stripping layer 1 relies on. A plain heredoc (no
+        # shell-fed semantics) repeated and never closed hit the exact same O(n^2) regex-rescan.
+        plain_decoy_lines = ["cat > doc.md <<EOF", "filler"] * 10000
+        plain_decoy_cmd = "\n".join(plain_decoy_lines)
+        t0 = time.monotonic()
+        got, _msg = verdict(guard, plain_decoy_cmd, root)
+        plain_decoy_elapsed = time.monotonic() - t0
+        print(f"  plain heredoc decoy (20000 lines): {plain_decoy_elapsed:.3f}s, verdict={got}")
+        if plain_decoy_elapsed > 2.0:
+            print(f"FAIL: plain decoy took {plain_decoy_elapsed:.3f}s (> 2.0s budget) -- _strip_heredoc_bodies regression")
+            return 1
 
         # ---- latency (card 5a7e32e1 "Kész, ha: latency per call measured") -----------------------
         # The hook runs on EVERY Bash tool call, so its cost is a tax on every agent, every command.

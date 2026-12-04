@@ -40666,3 +40666,71 @@ bármelyik blokkol), fullstack (a tokenizer megírása + a teszt-corpus + a mér
 (NOT-ADOPTED, 40428, a tanulság, hogy egy TELJES átírás regressziót nyit); kártya cbb66abf / 375a81c1
 (a DECISIONS.md tail-append mechanizmus, más kártya, de ugyanaz a "második, additív réteg"
 architektúra-minta).
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round: CYBERED NO-GO 41791 (F-1..F-6) zárva
+
+CYBERED (41791) NO-GO-t adott a layer-2 shell-tokenizerre a 4917fb75 shán: az additív ígéret
+(layer 1 nem gyengül) tartott, de maga a layer 2 hat ponton megkerülhető volt. Mind a hat zárva,
+mindegyikhez új, pin-elt HIT teszt + mutáns:
+
+**F-1 (HIGH, hash mid-word kikapcsolja a layer 2-t egészét).** A shlex alapértelmezett `#`
+commenter-je MÉG whitespace_split módban is megkezd egy kommentet szó KÖZEPÉN is (`"echo x#y;
+timeout 60 npm ci"` -> csak `['echo', 'x']` lett a token-lista, a `;`-tól kezdve semmi). Javítás:
+`lex.commenters = ""` -- a `#` egy sima karakter marad, a szegmentálás a `_PUNCT_CHARS`-ra épül,
+nem a shlex komment-logikájára.
+
+**F-2 (MEDIUM-HIGH, kompakt/szóköz-nélküli alakok nem törnek szegmenst).** A shlex
+punctuation_chars módja egy EGYBEFÜGGŐ írásjel-sorozatot (egy zárójel+pontosvesszó,
+egy és+nyitózárójel) EGY tokenbe von össze; a `_split_segments` csak a PONTOS egykarakteres
+zárás/pontosvesszó tokeneket ismerte fel, a vegyes tokenek átestek rajta szóként. Javítás:
+`_expand_punctuation_runs` minden csupa-írásjel tokent egyenkénti karakterekre bont a
+`_split_segments` elé, így két külön határ-eseményt ad a vegyes futásokból is.
+
+**F-3 (MEDIUM, wrapper-flag-ek csak flag nélküli alakban).** `sudo -u root npm ci` /
+`env -u FOO npm ci` / `env -C . npm ci` / `bash -lc '...'` / `bash -ec '...'` mind átment, mert a
+sudo-nak semmilyen flag-átlépés nem volt, az env csak az ÉRTÉK NÉLKÜLI flag-eket ugrotta át (a
+`-u FOO` eset a `FOO`-t vette parancsfejnek), és a `-c` keresés PONTOS token-egyezés volt (a
+kombinált `-lc`/`-ec`/`-xc` nem). Javítás: `_SUDO_VALUE_FLAGS` + `_ENV_VALUE_FLAGS` (érték-vevő
+flag-ek, kétszeres token-lépés), `_SHELL_C_FLAG_RX` a kombinált shell-flag-ekhez.
+
+**F-4 (MEDIUM, a split-name sosem ért el a tokenizerig).** A main() tetején lévő olcsó
+pre-filter a NYERS stringen keresett -- egy idézőjellel vagy backslash-sel szétszabdalt "npm" a
+tokenen BELÜLI idézőjel/backslash miatt a sima substring-keresésnél hamis, úgyhogy a hívás a
+tokenizer elérése ELŐTT kilépett, pedig a shlex posix módja maga helyesen "npm"-re oldaná fel.
+Javítás: a pre-filter egy idézőjel/backslash-mentes másolaton is keres, mielőtt kilép.
+
+**F-5 (MEDIUM, szuperlineáris futásidő egy adverzális bemeneten).** A heredoc-shellnek-alakot
+kinyerő regex (lusta pontszerű mintaillesztés + MULTILINE záróhorgony) minden heredoc-nyitásnál a
+TELJES hátralévő inputot újra-pásztázta, ha nem talált lezáró sort -- mért: N=5000 sor (55 KB)
+12.1s, a hook saját 10s timeout-ján túl (a timeout utáni viselkedés nem mért tény, hanem erős
+következtetés CYBERED szerint). Javítás: egyetlen előre-haladó sor-pásztázás, ami a lezáró taget
+EGYETLEN menetben keresi, sosem újra a már látott soroktól. UGYANEZT a hibaosztályt (nem CYBERED
+által nevezett lelet, a F-5 saját teljesítmény-tesztjének megírása közben találtam) hordozta a
+RÉGEBBI, az 1. réteg "a heredoc-test inert" sztrippelésére használt regex is -- ismételt, sosem
+lezáródó heredoc-indítókkal ugyanúgy négyzetes futásidő lett volna. A heredoc-sztrippelő
+ugyanazzal a módszerrel (egyetlen soronkénti menet) lett átírva.
+
+**F-6 (LOW-MEDIUM, a mélység-korlát FAIL-OPEN volt, nem FAIL-CLOSED).**
+A wrapper-kibontás 8 feletti mélységnél üres listát adott vissza -- csendes MISS, nem
+visszautasítás (`env` 10x egymás után + `npm ci` átment). Javítás: egy dedikált kivétel, elkapva a
+`main()`-ben a már meglévő, parsolhatatlan-bemenet FAIL-CLOSED ágához hasonlóan, leíró üzenettel
+(12. szabály).
+
+Mérve: a teljes selftest-corpus 109/109 zöld (64 régi eset + 45 új: F-1..F-6 mindegyikéhez 2-9
+pin-elt eset, szóközös ÉS kompakt alakban ahol releváns), 12/12 mutáns kilőve (a 3 régi + 9 új, a
+CYBERED-leletekhez és az F-5 melléklelethez egyenként), két teljesítmény-regressziós ellenőrzés
+(20000 soros decoy mindkét heredoc-útvonalra, kevesebb mint 0.05s, a korábbi négyzetes alak 2
+másodpercnél is tovább tartott volna).
+
+F-7 (LOW, a parancs-helyettesítés "külön kinyerés" állítás nem igaz -- idézett alakja átmegy),
+F-8 (LOW-MEDIUM, nem-listázott új téves-tiltások: ANSI-C idézés, kötőjeles/pontos
+heredoc-delimiter) és F-9 (LOW, az 1. réteg fail-open kivétel-ága megelőzi a 2. réteget) NEM
+lettek javítva ebben a körben -- CYBERED saját javaslata szerint (F-6-tól F-9-ig MikroB
+elfogadhatja reziduálisként, ha fel van sorolva a kártyán, ugyanúgy mint korábban az 5c44d8cf
+kártya F-2b és F-3b leletei) MikroB döntése, elfogadni reziduálisként vagy egy következő körben
+zárni.
+
+**Ki döntött:** CYBERED (41791, a lelet-sor), fullstack (a hat javítás + teszt-corpus + az
+F-5-tel azonos osztályú, nem-nevezett mellék-lelet önálló felfedezése és javítása).
+**Hivatkozás:** kártya 5a7e32e1; kommentek 41732 (eredeti REVIEW), 41791 (CYBERED NO-GO), 41827
+(cybered handoff); kártya f39ce778 / f7202e9b (a kártya-lánc előzménye).

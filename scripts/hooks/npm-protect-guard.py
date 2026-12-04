@@ -90,7 +90,11 @@ _WRAPPER_RX = re.compile(
     r"(?:^|[\n;&|(])\s*(?:bash|sh|zsh)\s+-c\s+(['\"])(.*?)\1|(?:^|[\n;&|(])\s*eval\s+(['\"])(.*?)\3",
     re.S,
 )
-_HEREDOC_RX = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1.*?^\s*\2\s*$", re.S | re.M)
+# Line-anchored marker search only (same O(n^2)-regex-rescan shape as CYBERED 41791 F-5, found
+# while verifying that fix's own performance test, not itself a named finding): the old
+# `<<TAG.*?^TAG$` form re-scanned from every "<<" occurrence. _strip_heredoc_bodies below finds
+# the matching end tag with a single forward line scan instead.
+_HEREDOC_MARKER_RX = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _QUOTED_RX = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S)
 
 
@@ -104,7 +108,24 @@ def _unwrapped_variants(cmd):
 
 
 def _strip_heredoc_bodies(cmd):
-    return _HEREDOC_RX.sub("<<HEREDOC-BODY-STRIPPED", cmd)
+    """Replace every heredoc's body (and its closing tag line) with an inert placeholder, one
+    forward pass over lines -- see _HEREDOC_MARKER_RX's comment."""
+    lines = cmd.split("\n")
+    out = []
+    i, n = 0, len(lines)
+    while i < n:
+        m = _HEREDOC_MARKER_RX.search(lines[i])
+        if not m:
+            out.append(lines[i])
+            i += 1
+            continue
+        tag = m.group(2)
+        j = i + 1
+        while j < n and lines[j].strip() != tag:
+            j += 1
+        out.append(lines[i][: m.start()] + "<<HEREDOC-BODY-STRIPPED" + lines[i][m.end() :])
+        i = j + 1
+    return "\n".join(out)
 
 
 def _strip_quoted_literals(cmd):
@@ -183,15 +204,25 @@ _SHELL_C_BINS = {"bash", "sh", "zsh", "dash", "ksh", "ksh93", "mksh"}
 # Flags that take a SEPARATE following token as their value (so skipping "a flag" must skip two
 # tokens, not one) -- timeout's -k/--kill-after and -s/--signal, nice's -n/--adjustment.
 _VALUE_FLAGS = {"-k", "--kill-after", "-s", "--signal", "-n", "--adjustment"}
+# sudo's own value-taking flags (CYBERED 41791 F-3): without this, "sudo -u root npm ci" walked
+# past "-u" and treated "root" as the command head, which is not a known wrapper/pm -> MISS.
+_SUDO_VALUE_FLAGS = {
+    "-u", "--user", "-g", "--group", "-p", "--prompt", "-U", "--other-user",
+    "-C", "--close-from", "-D", "--chdir", "-h", "--host", "-r", "--role", "-t", "--type",
+}
+# env's own value-taking flags (CYBERED 41791 F-3): "env -u FOO npm ci" / "env -C . npm ci" walked
+# past the flag and treated its value ("FOO" / ".") as the command head -> MISS.
+_ENV_VALUE_FLAGS = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
+_SHELL_C_FLAG_RX = re.compile(r"^-[A-Za-z]*c$")
 
 
-def _skip_flags(words):
+def _skip_flags(words, value_flags=_VALUE_FLAGS):
     """Index just past a leading run of `-x`/`--long` flags, accounting for the handful that take a
     separate value token (both `-k 5` and `-k5`/`--kill-after=5` forms)."""
     j = 0
     while j < len(words) and words[j].startswith("-"):
         flag = words[j].split("=", 1)[0]
-        if flag in _VALUE_FLAGS and "=" not in words[j]:
+        if flag in value_flags and "=" not in words[j]:
             j += 2
         else:
             j += 1
@@ -209,13 +240,18 @@ _PM_MUTATING_SUBCOMMANDS = {
 # deliberately not flagged here, same policy as npx.
 
 _BACKTICK_RX = re.compile(r"`((?:[^`\\]|\\.)*)`")
-_HEREDOC_TO_SHELL_RX = re.compile(
-    r"(?:^|[\n;&|(])\s*([\w./]+)\s+<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*\n(.*?)^\s*\3\s*$",
-    re.S | re.M,
-)
+# Line-anchored start marker only (CYBERED 41791 F-5): the matching end tag is then found by a
+# single forward scan, never by re-scanning from every candidate start the way a `.*?...$` regex
+# does. That regex was O(n^2) on adversarial input (a decoy of ~50 KB blew past the hook's own
+# 10s timeout); this is O(n) in the number of lines, always.
+_HEREDOC_START_LINE_RX = re.compile(r"^\s*([\w./]+)\s+<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*$")
 
 
 class _Unparseable(Exception):
+    pass
+
+
+class _TooDeep(Exception):
     pass
 
 
@@ -235,12 +271,43 @@ def _nested_strings(cmd):
     """Every ADDITIONAL command string bash would also execute that the main tokenizer below cannot
     walk directly: backtick substitutions (shlex has no notion of them) and the body of a heredoc fed
     to a bare shell invocation (layer 1 strips heredoc bodies as inert; a shell reading its script
-    from one is the opposite of inert)."""
+    from one is the opposite of inert). Single forward pass over lines, no regex re-scan (see
+    _HEREDOC_START_LINE_RX's comment)."""
     extra = [m.group(1).replace("\\`", "`") for m in _BACKTICK_RX.finditer(cmd)]
-    for shell_word, _q, _tag, body in _HEREDOC_TO_SHELL_RX.findall(cmd):
-        if _basename(shell_word) in _SHELL_C_BINS:
-            extra.append(body)
+    lines = cmd.split("\n")
+    i, n = 0, len(lines)
+    while i < n:
+        m = _HEREDOC_START_LINE_RX.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        shell_word, _q, tag = m.group(1), m.group(2), m.group(3)
+        j = i + 1
+        while j < n and lines[j].strip() != tag:
+            j += 1
+        if j < n and _basename(shell_word) in _SHELL_C_BINS:
+            extra.append("\n".join(lines[i + 1 : j]))
+        i = j + 1
     return extra
+
+
+def _expand_punctuation_runs(tokens):
+    """shlex's punctuation_chars mode merges a run of ADJACENT punctuation chars into one token
+    (it has to, to recognize real multi-char operators like `&&`/`||`). But a MIXED run such as
+    `");"` (subshell-close immediately followed by a separator, no space) comes back as a single
+    token that is neither a bare `_GROUP_CLOSE` char nor all-`_SEPARATOR_CHARS`, so `_split_segments`
+    fell through and treated it as an ordinary word -- CYBERED 41791 F-2: every compact spelling of
+    a subshell/brace-group/decoy ("(true);", "{ true; };", "true&&(...)") was missed while the
+    spaced form blocked. Splitting every punctuation-only token into single characters makes each
+    boundary explicit; a pure separator run like `&&` still closes the same (empty) segment twice,
+    which is a no-op, so this changes nothing for the forms that already worked."""
+    out = []
+    for tok in tokens:
+        if tok and set(tok) <= set(_PUNCT_CHARS):
+            out.extend(tok)
+        else:
+            out.append(tok)
+    return out
 
 
 def _tokenize(cmd):
@@ -255,7 +322,15 @@ def _tokenize(cmd):
     try:
         lex = shlex.shlex(flat, posix=True, punctuation_chars=_PUNCT_CHARS)
         lex.whitespace_split = True
-        return list(lex)
+        # shlex's default commenters=['#'] starts a comment on '#' even mid-word (CYBERED 41791
+        # F-1: "echo x#y; timeout 60 npm ci" truncated tokenization right after "x", hiding
+        # everything after it). Bash only starts a comment on an UNQUOTED '#' that begins a new
+        # word, not mid-word -- but this layer doesn't need that precision, it only needs to never
+        # let '#' hide a real command. Disabling comments entirely means '#' is just an ordinary
+        # character; the expanded _PUNCT_CHARS/separator decomposition below still finds every
+        # boundary that follows it.
+        lex.commenters = ""
+        return _expand_punctuation_runs(list(lex))
     except ValueError as exc:
         raise _Unparseable(str(exc))
 
@@ -321,7 +396,10 @@ def _unwrap_terminal_commands(words, cwd, depth_guard=0):
     even through the `-c` recursion, so the caller never has to special-case where a result came
     from."""
     if depth_guard > 8:
-        return []
+        # CYBERED 41791 F-6: returning [] here is a silent MISS past the depth limit, not a
+        # refusal -- it just stops looking and reports nothing to check. Fail CLOSED instead, same
+        # policy as an unparseable command: this depth of wrapper nesting is itself suspicious.
+        raise _TooDeep("wrapper/-c nesting exceeds 8 levels")
     words = _strip_leading_noise(words)
     if not words:
         return []
@@ -329,6 +407,8 @@ def _unwrap_terminal_commands(words, cwd, depth_guard=0):
     rest = words[1:]
 
     if head in _WRAPPER_PREFIX_BINS:
+        if head == "sudo":
+            rest = rest[_skip_flags(rest, _SUDO_VALUE_FLAGS) :]
         return _unwrap_terminal_commands(rest, cwd, depth_guard + 1)
 
     if head in _NICE_BINS:
@@ -343,15 +423,21 @@ def _unwrap_terminal_commands(words, cwd, depth_guard=0):
     if head == "env":
         j = 0
         while j < len(rest) and (rest[j].startswith("-") or _is_env_assignment(rest[j])):
-            j += 1
+            if rest[j] in _ENV_VALUE_FLAGS and "=" not in rest[j]:
+                j += 2
+            else:
+                j += 1
         return _unwrap_terminal_commands(rest[j:], cwd, depth_guard + 1)
 
-    if head in _SHELL_C_BINS and "-c" in rest:
-        ci = rest.index("-c")
-        if ci + 1 < len(rest):
-            inner = rest[ci + 1]
-            return _collect_terminal_commands(inner, cwd, depth_guard + 1)
-        return []
+    if head in _SHELL_C_BINS:
+        j = 0
+        while j < len(rest) and rest[j].startswith("-"):
+            if _SHELL_C_FLAG_RX.match(rest[j]):
+                if j + 1 < len(rest):
+                    inner = rest[j + 1]
+                    return _collect_terminal_commands(inner, cwd, depth_guard + 1)
+                return []
+            j += 1
 
     return [(words, cwd)]
 
@@ -437,9 +523,17 @@ def main():
     raw = ti.get("command") if isinstance(ti, dict) else None
     if not isinstance(raw, str):
         sys.exit(0)
-    # Cheap pre-filter: nothing here can match without one of these tokens.
-    if not any(tok in raw for tok in ("npm", "pnpm", "yarn", "node_modules", "bun", "deno")):
-        sys.exit(0)
+    # Cheap pre-filter: nothing here can match without one of these tokens. CYBERED 41791 F-4: a
+    # split name like `n''pm ci` or `n\pm ci` does NOT contain the literal substring "npm" (the
+    # quote/backslash chars sit in between), so this check exited before layer 2's tokenizer ever
+    # ran -- even though shlex (posix mode) resolves the split back to "npm" just fine once it
+    # gets the chance. Also scan a de-quoted copy (quotes/backslashes stripped) so the pre-filter
+    # can't be defeated by exactly the obfuscation layer 2 exists to catch.
+    _PREFILTER_TOKENS = ("npm", "pnpm", "yarn", "node_modules", "bun", "deno")
+    if not any(tok in raw for tok in _PREFILTER_TOKENS):
+        dequoted = re.sub(r"[\"'\\]", "", raw)
+        if dequoted == raw or not any(tok in dequoted for tok in _PREFILTER_TOKENS):
+            sys.exit(0)
 
     cwd = payload.get("cwd") or os.getcwd()
 
@@ -499,6 +593,13 @@ def main():
             "nehezen-elemezheto alakokat figyeli, nem enged at ellenorzes nelkul. Javitsd az "
             "idezojelezest, vagy ha tudatosan kell igy futnia: "
             f"`{ALLOW_ENV}=1 ...`."
+        )
+        sys.exit(2)
+    except _TooDeep as exc:
+        sys.stderr.write(
+            "NPM-PROTECT-GUARD (layer 2, fail-closed): a wrapper/-c beagyazas tul mely "
+            f"({exc}) -- ez a melyseg maga gyanus, nem engedem at ellenorzes nelkul. Ha tudatosan "
+            f"kell igy futnia: `{ALLOW_ENV}=1 ...`."
         )
         sys.exit(2)
     except Exception:
