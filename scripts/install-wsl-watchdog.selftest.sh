@@ -45,6 +45,87 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
 
+# Shared real-PowerShell-interop staging area for every behavioral probe in
+# this file (fix round, Fix-Direction 42168/42170 point 5 / CYBERED R-4 /
+# QA2 FAIL 42165 L-3): staging used to go under /mnt/c/Users/Public, which
+# CYBERED measured as writable by ANY interactive logon account on the host,
+# not just this one -- a second local principal could swap a staged file
+# between the cp and the dot-source. %LOCALAPPDATA%\MikroB-selftest-scratch
+# is writable only by SYSTEM, Administrators and the account itself (same
+# ACL class CYBERSEC2 measured for %LOCALAPPDATA%\MikroB itself), which is
+# the same "same-account access is a different, already-accepted risk class"
+# boundary every other finding on this card already draws.
+REAL_PWSH="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+SELFTEST_SCRATCH_WSL=""
+if [ -x "$REAL_PWSH" ]; then
+  REAL_LOCALAPPDATA_WIN="$("$REAL_PWSH" -NoProfile -Command "[Environment]::GetFolderPath('LocalApplicationData')" 2>/dev/null | tr -d '\r')"
+  if [ -n "$REAL_LOCALAPPDATA_WIN" ]; then
+    REAL_LOCALAPPDATA_WSL="$(wslpath -u "$REAL_LOCALAPPDATA_WIN" 2>/dev/null)"
+    if [ -n "$REAL_LOCALAPPDATA_WSL" ] && [ -d "$REAL_LOCALAPPDATA_WSL" ]; then
+      SELFTEST_SCRATCH_WSL="${REAL_LOCALAPPDATA_WSL}/MikroB-selftest-scratch"
+      mkdir -p "$SELFTEST_SCRATCH_WSL" 2>/dev/null || SELFTEST_SCRATCH_WSL=""
+    fi
+  fi
+fi
+
+# round 5 (MikroB Fix-Direction 42320 pt.1 + pt.5, CYBERSEC NO-GO 42312 /
+# CYBERED NO-GO 42316 B-3): a POSITIVE allowlist of call shapes, checked
+# FIRST, before any probe below runs -- not a denylist scanned after the
+# fact against the files a run happened to generate (CYBERED measured that
+# the old denylist caught 1 of 26 realistic mutating shapes, and it only
+# ever ran at the END of the suite, after every probe had already reached
+# the elevated interop once). This scans THIS SCRIPT'S OWN SOURCE statically
+# for every "$REAL_PWSH" call site: each one must be either (a) a
+# parse-only call (its -File target is ast-check.ps1, which does nothing
+# but [Parser]::ParseFile on a -Path argument and Write-Output a count), or
+# (b) the read-only %LOCALAPPDATA% path-discovery -Command call directly
+# above (no file execution, no mutating cmdlet), or (c) one of the four
+# named b736f51a-origin files (classifier/cooldown probe + mutant) --
+# MikroB's own named, accepted exception "until card 300e6cb0 removes
+# them", not e137f8fd's. Every behavioral check e137f8fd itself needs is a
+# pure python port now (see the ace_port.py section below) and never
+# appears here at all. A hit on anything else aborts the WHOLE suite
+# immediately (exit 1), before a single probe has run.
+SELF_SRC="${BASH_SOURCE[0]}"
+# Only lines that actually INVOKE $REAL_PWSH as a command (the -NoProfile
+# flag only ever appears on a real invocation, never on an "-x" executable
+# test or an "if" guard) -- excludes the PLANTED_LINE mutant fixture text
+# below, which deliberately contains the same literal shape as data, not
+# as a call this script itself makes.
+PWSH_CALL_SITES="$(grep -n '"\$REAL_PWSH" -NoProfile' "$SELF_SRC" | grep -v 'PLANTED_LINE=')"
+PWSH_UNAPPROVED=""
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  case "$line" in
+    *'ast-check.ps1'*) : ;;
+    *"GetFolderPath('LocalApplicationData')"*) : ;;
+    *'CLASSIFIER_PROBE_WIN'*|*'classifier-probe.ps1'*|*'classifier-mutant-probe.ps1'*|*'cooldown-probe.ps1'*|*'cooldown-mutant-probe.ps1'*) : ;;
+    *) PWSH_UNAPPROVED="$PWSH_UNAPPROVED
+$line" ;;
+  esac
+done <<< "$PWSH_CALL_SITES"
+if [ -n "$PWSH_UNAPPROVED" ]; then
+  echo "  FAIL e137f8fd guard (round 5, pre-launch): this selftest's own source invokes \$REAL_PWSH outside the approved call shapes (parse-only ast-check.ps1, the read-only LocalApplicationData lookup, or the 4 named b736f51a probe files):$PWSH_UNAPPROVED"
+  echo "FAIL"
+  exit 1
+fi
+echo "  ok   e137f8fd guard (round 5, pre-launch): every \$REAL_PWSH call site in this selftest's own source is an approved shape (parse-only, read-only discovery, or a named b736f51a exception) -- checked before any probe ran"
+
+# Mutant: a NEW, unapproved \$REAL_PWSH call shape must be caught by the
+# same classifier used above -- proves the allowlist is load-bearing, not
+# vacuous, against the one thing this guard exists to catch (a future
+# behavioral call added back in).
+PLANTED_LINE='FOO="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/some-new-probe.ps1")" 2>/dev/null)"'
+case "$PLANTED_LINE" in
+  *'ast-check.ps1'*|*"GetFolderPath('LocalApplicationData')"*|*'classifier-probe.ps1'*|*'classifier-mutant-probe.ps1'*|*'cooldown-probe.ps1'*|*'cooldown-mutant-probe.ps1'*)
+    echo "  FAIL e137f8fd guard mutant (round 5, pre-launch): a planted new call shape was classified as approved -- the allowlist above is vacuous"
+    fail=1
+    ;;
+  *)
+    echo "  ok   e137f8fd guard mutant (round 5, pre-launch): a planted new, unapproved \$REAL_PWSH call shape is NOT classified as approved, proving the allowlist above is load-bearing"
+    ;;
+esac
+
 check() { case "$3" in *"$2"*) echo "  ok   $1" ;; *) echo "  FAIL $1 -> needle '$2' not in '$3'"; fail=1 ;; esac; }
 check_absent() { case "$3" in *"$2"*) echo "  FAIL $1 -> needle '$2' unexpectedly present"; fail=1 ;; *) echo "  ok   $1" ;; esac; }
 # Matches $2 as a COMPLETE line of $3 (grep -F: no regex metachars to escape).
@@ -59,6 +140,25 @@ check_line_absent() {
 # PowerShell comments run '#' to end of line; this generated file never puts a
 # literal '#' inside a string, so line-based stripping is exact here.
 strip_ps1_comments() { sed -E 's/#.*$//'; }
+
+# Addendum fix (CYBERSEC NO-GO on 592f909a, Fix-Direction 42269 N-2): line
+# selection by CONTENT MARKER, not absolute line number. A number silently
+# drifts to whatever is now AT that position after any edit of the pasted
+# block, with nothing forcing the drift into view; a marker that stops
+# matching fails loudly here instead. $2 must match exactly ONE line of $3;
+# zero or more than one is a hard failure (fail=1, empty echo), never a
+# guess at which line was meant.
+extract_marked_line() { # $1=label $2=grep -F pattern $3=file
+  local n matches
+  matches="$(command grep -F -- "$2" "$3")"
+  n="$(printf '%s\n' "$matches" | grep -c .)"
+  if [ "$n" -ne 1 ]; then
+    echo "  FAIL $1: expected exactly 1 line matching '$2', found $n in $3" >&2
+    fail=1
+    return 1
+  fi
+  printf '%s\n' "$matches"
+}
 
 # --- hermetic fake binaries (defense layer 2, see header) -------------------
 FAKEBIN="$TMP/fakebin"
@@ -87,7 +187,16 @@ EOF
 cat > "$FAKEBIN/powershell.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "powershell $*" >> "__CALL_LOG__"
-echo "${FAKE_PS_LOCALAPPDATA:-C:\\FAKE-ISOLATED-LOCALAPPDATA}"
+case "$*" in
+  *-File*)
+    # card e137f8fd: the grant-check script's own output is controllable
+    # per-case, separate from the ordinary LOCALAPPDATA-resolution call.
+    echo "${FAKE_GRANT_STATE:-not-granted}"
+    ;;
+  *)
+    echo "${FAKE_PS_LOCALAPPDATA:-C:\\FAKE-ISOLATED-LOCALAPPDATA}"
+    ;;
+esac
 exit 0
 EOF
 sed -i "s#__CALL_LOG__#$CALL_LOG#" "$FAKEBIN/powershell.sh"
@@ -823,14 +932,23 @@ if [ -f "$PS1_PATH" ]; then
   # on the regex cannot prove the function actually matches real,
   # NUL-corrupted wsl.exe output (measured live: every character of
   # wsl.exe's own error print arrives followed by a literal NUL byte).
-  # Gracefully SKIPS (not FAIL) when the Windows PowerShell interop this
-  # host happens to have is not present elsewhere -- the text-pin checks
-  # above still cover the regex' presence unconditionally.
+  #
+  # L-1 fix (Fix-Direction 42168/42170 point 5, QA2 FAIL 42165): "rendered"
+  # and "interop available" used to be ONE combined condition, so an
+  # installer regression that stopped rendering CLASSIFIERS_PATH fell into
+  # the SAME branch as "this host just lacks interop" and printed an
+  # indistinguishable "ok ... SKIPPED" -- a real bug would have passed
+  # silently. Split: rendering is asserted FIRST and FAILS loudly on its own,
+  # independent of whether interop happens to be available; only interop
+  # availability itself may legitimately skip, and that skip is worded so it
+  # cannot be mistaken for a pass at a glance.
   CLASSIFIERS_PATH="$(dirname "$PS1_PATH")/mikrob-wsl-watchdog-classifiers.ps1"
-  REAL_PWSH="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-  if [ -f "$CLASSIFIERS_PATH" ] && [ -x "$REAL_PWSH" ] && [ -d "/mnt/c/Users/Public" ]; then
+  if [ ! -f "$CLASSIFIERS_PATH" ]; then
+    echo "  FAIL b736f51a F-1: the classifier file was not rendered at all ($CLASSIFIERS_PATH missing) -- this must FAIL, not be read as an interop skip (L-1)"
+    fail=1
+  elif [ -x "$REAL_PWSH" ] && [ -n "$SELFTEST_SCRATCH_WSL" ]; then
     CLASSIFIER_PROBE_WIN="$TMP/classifier-probe.ps1"
-    CLASSIFIER_STAGE_WIN="/mnt/c/Users/Public/mikrob-watchdog-classifiers-selftest-$$.ps1"
+    CLASSIFIER_STAGE_WIN="${SELFTEST_SCRATCH_WSL}/mikrob-watchdog-classifiers-selftest-$$.ps1"
     cp "$CLASSIFIERS_PATH" "$CLASSIFIER_STAGE_WIN"
     cat > "$CLASSIFIER_PROBE_WIN" <<EOF
 . "$(wslpath -w "$CLASSIFIER_STAGE_WIN" 2>/dev/null)"
@@ -847,7 +965,7 @@ EOF
     # CreateInstance sample's verdict to False, proving the test above is
     # load-bearing (a classifier that forgot to strip NULs would stay green
     # on a text-only pin, since the regex itself is still correct).
-    MUTANT_STAGE_WIN="/mnt/c/Users/Public/mikrob-watchdog-classifiers-mutant-$$.ps1"
+    MUTANT_STAGE_WIN="${SELFTEST_SCRATCH_WSL}/mikrob-watchdog-classifiers-mutant-$$.ps1"
     sed "s/\$clean = \$combinedText -replace \[char\]0, ''/\$clean = \$combinedText/" \
       "$CLASSIFIERS_PATH" > "$TMP/classifier-mutant.ps1"
     cp "$TMP/classifier-mutant.ps1" "$MUTANT_STAGE_WIN"
@@ -864,7 +982,7 @@ EOF
     esac
     rm -f "$CLASSIFIER_STAGE_WIN" "$MUTANT_STAGE_WIN"
   else
-    echo "  ok   b736f51a F-1 (real behavioral): SKIPPED, real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover the regex unconditionally"
+    echo "  SKIP (not a pass) b736f51a F-1 (real behavioral): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover the regex unconditionally, rendering itself was already asserted above"
   fi
 
   # Ordering: the CreateInstance check must run BEFORE the $MaxFails/$restarts
@@ -948,6 +1066,78 @@ EOF
   COOLDOWN_GUARD_COUNT="$(grep -c 'not (Test-EscalationCooldownElapsed)' "$PS1_PATH")"
   [ "$COOLDOWN_GUARD_COUNT" = "2" ] && echo "  ok   b736f51a F-4: cool-down guard present at both escalation sites (count=2)" \
     || { echo "  FAIL b736f51a F-4: cool-down guard count=$COOLDOWN_GUARD_COUNT (want 2)"; fail=1; }
+
+  # L-2 fix (Fix-Direction 42168/42170 point 5, QA2 FAIL 42165): converts the
+  # F-4 cool-down checks above from TEXT pins to a real behavioral pin.
+  # Test-EscalationCooldownElapsed/Set-EscalationActionTime take no explicit
+  # params (they close over script-scope $StateDir/$EscalationActionTimeFile/
+  # $EscalationCooldownSec), so they are extracted verbatim from the REAL
+  # rendered watchdog .ps1 and run in a real PowerShell process with those
+  # three variables pre-set to a scratch dir -- genuine file-timestamp
+  # behavior, not a reimplementation. PARTIAL, stated honestly: the
+  # give-up-latch (GiveUpAlertedFile) and restart-failure-detection logic
+  # (F-2/F-3) stay text-pinned above -- they are not standalone functions,
+  # extracting just their lines would mean re-executing large chunks of the
+  # main tick loop (schtasks/wsl.exe calls, infinite-loop structure) outside
+  # a real Task Scheduler context, which is not a safe or meaningful thing
+  # for a selftest to do.
+  if [ -x "$REAL_PWSH" ] && [ -n "$SELFTEST_SCRATCH_WSL" ]; then
+    COOLDOWN_FUNCS="$(awk '
+      /^function Test-EscalationCooldownElapsed\(\)/ { grab=1 }
+      grab { print }
+      /^function Set-EscalationActionTime\(\)/ && grab==1 { afterfirst=1 }
+      grab && /^}$/ { if (afterfirst) exit }
+    ' "$PS1_PATH")"
+    REAL_COOLDOWN_SEC="$(grep -oE '\$EscalationCooldownSec = [0-9]+' "$PS1_PATH" | grep -oE '[0-9]+' | head -1)"
+    case "$COOLDOWN_FUNCS" in
+      *"function Test-EscalationCooldownElapsed()"*"function Set-EscalationActionTime()"*) : ;;
+      *) echo "  FAIL b736f51a L-2: could not extract both cooldown functions verbatim from the rendered PS1 -- the generator was edited without updating this test"; fail=1 ;;
+    esac
+    if [ -z "$REAL_COOLDOWN_SEC" ]; then
+      echo "  FAIL b736f51a L-2: could not read the real \$EscalationCooldownSec value from the rendered PS1"
+      fail=1
+    else
+      mkdir -p "$TMP/cooldown-state"
+      COOLDOWN_STATE_WIN="$(wslpath -w "$TMP/cooldown-state" 2>/dev/null)"
+      cat > "$TMP/cooldown-probe.ps1" <<EOF
+\$StateDir = '$COOLDOWN_STATE_WIN'
+\$EscalationActionTimeFile = "\$StateDir\\action-time.txt"
+\$EscalationCooldownSec = $REAL_COOLDOWN_SEC
+$COOLDOWN_FUNCS
+Write-Output "NO_FILE_YET=\$(Test-EscalationCooldownElapsed)"
+Set-EscalationActionTime
+Write-Output "JUST_SET=\$(Test-EscalationCooldownElapsed)"
+\$past = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $REAL_COOLDOWN_SEC - 10
+Set-Content -Path \$EscalationActionTimeFile -Value "\$past"
+Write-Output "LONG_AGO=\$(Test-EscalationCooldownElapsed)"
+EOF
+      COOLDOWN_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/cooldown-probe.ps1")" 2>/dev/null)"
+      check "b736f51a L-2 (real behavioral): no action-time file yet -> cooldown already elapsed" "NO_FILE_YET=True" "$COOLDOWN_OUT"
+      check "b736f51a L-2 (real behavioral): an action taken just now -> cooldown NOT elapsed" "JUST_SET=False" "$COOLDOWN_OUT"
+      check "b736f51a L-2 (real behavioral): an action time far in the past -> cooldown elapsed again" "LONG_AGO=True" "$COOLDOWN_OUT"
+
+      # Mutant: flip -ge to -gt in the extracted copy -- at the EXACT boundary
+      # (elapsed == cooldown) this must change the verdict, proving the
+      # behavioral check is load-bearing against an off-by-one, not vacuous.
+      MUTANT_COOLDOWN_FUNCS="$(printf '%s\n' "$COOLDOWN_FUNCS" | sed 's/-ge \$EscalationCooldownSec/-gt \$EscalationCooldownSec/')"
+      cat > "$TMP/cooldown-mutant-probe.ps1" <<EOF
+\$StateDir = '$COOLDOWN_STATE_WIN'
+\$EscalationActionTimeFile = "\$StateDir\\action-time-mutant.txt"
+\$EscalationCooldownSec = $REAL_COOLDOWN_SEC
+$MUTANT_COOLDOWN_FUNCS
+\$exact = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $REAL_COOLDOWN_SEC
+Set-Content -Path \$EscalationActionTimeFile -Value "\$exact"
+Write-Output "AT_BOUNDARY=\$(Test-EscalationCooldownElapsed)"
+EOF
+      COOLDOWN_MUTANT_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/cooldown-mutant-probe.ps1")" 2>/dev/null)"
+      case "$COOLDOWN_MUTANT_OUT" in
+        "AT_BOUNDARY=True") echo "  FAIL b736f51a L-2 mutant (-ge to -gt): the boundary case did NOT change -- the real test above is vacuous at the edge"; fail=1 ;;
+        *) echo "  ok   b736f51a L-2 mutant (-ge to -gt): flipping the boundary operator changes the at-exact-cooldown verdict, proving the real test is load-bearing" ;;
+      esac
+    fi
+  else
+    echo "  SKIP (not a pass) b736f51a L-2 (real behavioral): real Windows PowerShell interop not reachable on this host -- the text-pin checks above still cover presence unconditionally"
+  fi
   check "b736f51a F-2: tier 2 restart failure is detected and reported, not swallowed" \
     'this task is unelevated by design' "$PS1_RAW_B"
   check_absent "b736f51a F-2: never claims a restart happened without knowing it succeeded" \
@@ -1345,6 +1535,680 @@ else
   echo "  FAIL wsl-watchdog-holder-ensure.sh not found or not executable at $HOLDER_SCRIPT"
   fail=1
 fi
+
+# --- e137f8fd: tier-2 WslService privilege grant (Peti approval, Telegram
+#     15148).
+#
+#     FIX ROUND (Fix-Direction 42168/42170, after CYBERSEC2 NO-GO 42162 /
+#     QA2 FAIL 42165 / CYBERED NO-GO 42166 on d69ce566): the previous version
+#     rendered a SEPARATE elevated .ps1 FILE. R-1 (rollback dead: dot-source
+#     preceded the param block, so -Rollback silently landed in $args and
+#     took the grant branch while printing a green success line) and R-2
+#     (that file lived under a user-writable, same-account-writable
+#     directory, so a compromised process of the SAME account could swap it
+#     between render and Peti's elevated run) killed that shape. 42168's own
+#     stated preference, adopted here: NO elevated FILE at all -- the
+#     instructions now contain two fully self-contained PowerShell blocks
+#     Peti pastes directly into an elevated prompt. There is no file for
+#     anything to tamper with between "rendered" and "run" (R-2 gone by
+#     construction), and there is no separate rollback SCRIPT whose
+#     statement order can be wrong (R-1 gone by construction -- rollback is
+#     its own equally self-contained pasted block, tested below the same
+#     way). --------------------------------------------------------------
+mkdir -p "$TMP/run_grant"
+: > "$CALL_LOG"
+OUT_GRANT="$(FAKE_GRANT_STATE=not-granted run_dry "$TMP/run_grant")"
+GRANTLIB_PATH="$TMP/run_grant/MikroB/wsl-watchdog-sdset-lib.ps1"
+INSTR_PATH="$TMP/run_grant/MikroB/GRANT-WSLSERVICE-RIGHTS-INSTRUCTIONS.txt"
+
+# Extract the two self-contained "& { ... }" blocks from the rendered
+# instructions VERBATIM (not a reimplementation) -- block 1 is the grant,
+# block 2 is the rollback. This is what Peti actually pastes, so this is
+# what must be tested, not the library functions alone (the pasted text
+# duplicates the SDDL logic inline rather than calling them, precisely so
+# nothing needs to be dot-sourced from a file in the elevated step).
+extract_ps_block() { # $1=block number (1-indexed) $2=source file
+  awk -v n="$1" '
+    /^     & \{$/ { c++; if (c==n) { grab=1 } }
+    grab { print }
+    /^     \}$/ { if (c==n) { grab=0; exit } }
+  ' "$2"
+}
+GRANT_BLOCK_PATH="$TMP/grant-block.ps1"
+ROLLBACK_BLOCK_PATH="$TMP/rollback-block.ps1"
+
+if [ ! -f "$GRANTLIB_PATH" ] || [ ! -f "$INSTR_PATH" ]; then
+  echo "  FAIL e137f8fd: a rendered file is missing (lib=$GRANTLIB_PATH instr=$INSTR_PATH)"
+  fail=1
+else
+  echo "  ok   e137f8fd: dry-run renders the grant library + instructions"
+  assert_no_real_calls "e137f8fd: dry-run never touches a real binary while rendering the grant files"
+
+  extract_ps_block 1 "$INSTR_PATH" > "$GRANT_BLOCK_PATH"
+  extract_ps_block 2 "$INSTR_PATH" > "$ROLLBACK_BLOCK_PATH"
+  if [ ! -s "$GRANT_BLOCK_PATH" ] || [ ! -s "$ROLLBACK_BLOCK_PATH" ]; then
+    echo "  FAIL e137f8fd: could not extract the two self-contained pasted blocks from the instructions (grant=$(wc -l <"$GRANT_BLOCK_PATH") rollback=$(wc -l <"$ROLLBACK_BLOCK_PATH") lines)"
+    fail=1
+  else
+    GRANT_CONTENT="$(cat "$GRANT_BLOCK_PATH")"
+    ROLLBACK_CONTENT="$(cat "$ROLLBACK_BLOCK_PATH")"
+
+    check "e137f8fd: the pasted grant block self-checks for Administrator before doing anything" \
+      'IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)' "$GRANT_CONTENT"
+    check_absent "e137f8fd: the pasted block never shells out to re-launch itself elevated (no Start-Process -Verb RunAs)" \
+      'RunAs' "$GRANT_CONTENT"
+    check "e137f8fd: F-3/R-5 fix -- the account is resolved from the task XML's UserId, not the English 'Run As User' label" \
+      'Principals.Principal.UserId' "$GRANT_CONTENT"
+    check "e137f8fd: F-3/R-5 fix -- a resolved SID must be a single USER account (SidType -eq 1), not a group or well-known SID" \
+      'SidType -ne 1' "$GRANT_CONTENT"
+    check_absent "e137f8fd: no \$env:USERNAME fallback anywhere (F-3/R-5: fail closed, never guess)" \
+      '$env:USERNAME' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERSEC F-4) -- the sdshow shape check is anchored to the start of the string, not a bare substring an error message could also contain" \
+      "currentSddl -notmatch '^D:'" "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERSEC F-2) -- the backup directory lockdown uses SIDs, not localized account names that fail on a non-English host" \
+      '*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERSEC F-2) -- the icacls lockdown's own exit code is checked and the backup is never written on failure" \
+      'if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: icacls could not lock' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERED N-4) -- a leftover explicit Users grant is removed so the admin-only claim is actually true" \
+      'icacls $backupDir /remove:g "*S-1-5-32-545"' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERED N-4) -- the resulting backup-dir ACL is printed, not just claimed" \
+      'Backup directory ACL after lockdown:' "$GRANT_CONTENT"
+    check "e137f8fd: the original SDDL is backed up BEFORE any sdset call, and only if no backup exists yet" \
+      'Set-Content -Path $backupFile -Value $currentSddl' "$GRANT_CONTENT"
+    check "e137f8fd: idempotent -- an already-granted account returns before touching anything" \
+      'Already granted:' "$GRANT_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC N-3, parsed-DACL exact-ACE) -- both the already-granted check and the post-apply verification go through the shared ACE-counting helper, not a substring match" \
+      '$aceCountForSid $currentSddl $sid' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (Fix-Direction 42225 pt.1) -- the resulting ACE is printed after applying it" \
+      'Write-Host "Resulting ACE: $ace"' "$GRANT_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC N-3) -- the grant refuses unless the post-apply sdshow shows EXACTLY ONE ace for this SID with exactly RPWP, not just a loose RP+WP substring match" \
+      '$afterCheck.Count -eq 1 -and $afterCheck.ExactRpwp' "$GRANT_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC N-1) -- every refusal in the pasted block throws instead of exiting the whole elevated console" \
+      'throw "' "$GRANT_CONTENT"
+    check_absent "e137f8fd: addendum fix (CYBERSEC N-1) -- the pasted grant block never exits the host process on refusal" \
+      'exit 1' "$GRANT_CONTENT"
+    check_absent "e137f8fd: addendum fix (CYBERSEC N-1) -- the already-granted early-out uses return, not exit 0" \
+      'exit 0' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix -- instructions tell Peti to paste the block from MikroB's Telegram message, not from this local file" \
+      'DO NOT PASTE THE BLOCKS BELOW FROM THIS FILE' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: round-3 fix (Fix-Direction 42225 pt.1 / CYBERSEC F-1 / CYBERED N-1) -- instructions name the landed git blob path and the exact hash recipe" \
+      'git show origin/develop:scripts/install-wsl-watchdog.sh | sha256sum' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: round-3 fix (CYBERED N-2) -- rollback refusal is an allowlist of safe rights, not a WD/WO/DC denylist" \
+      "\$safeRights = @('CC','LC','SW','RP','WP','DT','LO','CR','RC')" "$ROLLBACK_CONTENT"
+    check "e137f8fd: round-5 fix (CYBERSEC N-2) -- RP/WP are refused outright for a 2-letter alias (well-known) SID, independent of the generic safe-rights allowlist, so WD/AU/IU/BU cannot carry them through rollback" \
+      "if (\$aceSid -match '^[A-Z]{2}\$' -and (\$rights -match 'RP' -or \$rights -match 'WP')) { \$dangerous = \$true; break }" "$ROLLBACK_CONTENT"
+    check "e137f8fd: round-5 fix (CYBERSEC N-1 / CYBERED B-1) -- the rollback allowlist scans the D: (DACL) section only, cutting the string at S: before the ACE loop" \
+      '$saclIndex = $restored.IndexOf(' "$ROLLBACK_CONTENT"
+    check "e137f8fd: round-5 fix (CYBERSEC N-3 / CYBERED L-1) -- the grant refuses a pre-existing non-exact ACE for the SID BEFORE taking a backup or calling sc.exe sdset" \
+      'if ($before.Count -ge 1) { Write-Host "FAILED:' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERED N-2) -- rollback refuses a hex rights mask outright" \
+      "rights -match '^(0x[0-9A-Fa-f]+)\$'" "$ROLLBACK_CONTENT"
+    check "e137f8fd: R-1 fix -- rollback refuses a backup SDDL carrying a non-builtin SID right outside the safe allowlist" \
+      'REFUSING:' "$ROLLBACK_CONTENT"
+    check "e137f8fd: rollback restores from the admin-only backup file" \
+      'env:ProgramData\MikroB\wslservice-sddl-original-backup.txt' "$ROLLBACK_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC F-3, flags-field ACEs) -- the rollback ACE regex captures type and flags, not just rights+sid, so a flagged or non-Allow ACE cannot silently skip the loop" \
+      '\(([A-Z]{1,2});([^;]*);([^;]*);;;([^)]+)\)' "$ROLLBACK_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC F-3) -- any ACE for a non-exempt SID that is not type A with empty flags is refused outright" \
+      'if ($aceType -ne '"'"'A'"'"' -or $aceFlags -ne '"'"''"'"') { $dangerous = $true; break }' "$ROLLBACK_CONTENT"
+    check "e137f8fd: addendum fix (CYBERSEC N-1) -- rollback refusals throw instead of exiting the whole elevated console" \
+      'throw "' "$ROLLBACK_CONTENT"
+    check_absent "e137f8fd: addendum fix (CYBERSEC N-1) -- the pasted rollback block never exits the host process" \
+      'exit 1' "$ROLLBACK_CONTENT"
+
+    # Ordering: the elevation self-check must be the FIRST real action.
+    ADMIN_CHECK_LINE="$(grep -n 'IsInRole' "$GRANT_BLOCK_PATH" | head -1 | cut -d: -f1)"
+    FIRST_SC_LINE="$(grep -n 'sc\.exe' "$GRANT_BLOCK_PATH" | head -1 | cut -d: -f1)"
+    if [ -n "$ADMIN_CHECK_LINE" ] && [ -n "$FIRST_SC_LINE" ] && [ "$ADMIN_CHECK_LINE" -lt "$FIRST_SC_LINE" ]; then
+      echo "  ok   e137f8fd: the Administrator self-check precedes every sc.exe call in the pasted block"
+    else
+      echo "  FAIL e137f8fd: the Administrator self-check (line $ADMIN_CHECK_LINE) does not precede the first sc.exe call (line $FIRST_SC_LINE)"
+      fail=1
+    fi
+
+    # R-1 fix, GENUINE (not text-pin): AST-parse BOTH pasted blocks exactly
+    # as rendered. This is the direct, general-purpose version of the bug
+    # class R-1 actually was (a statement-ordering mistake that produced
+    # syntactically-valid-but-wrong PowerShell) -- a parse-error count is
+    # the one signal that cannot be faked by rewording a comment.
+    if [ -x "$REAL_PWSH" ]; then
+      cat > "$TMP/ast-check.ps1" <<'ASTEOF'
+param([string]$Path)
+$errors = $null
+$tokens = $null
+[void][System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
+Write-Output "PARSEERRORS=$($errors.Count)"
+ASTEOF
+      AST_OUT_GRANT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/ast-check.ps1")" -Path "$(wslpath -w "$GRANT_BLOCK_PATH")" 2>/dev/null)"
+      check "e137f8fd (real AST parse): the pasted GRANT block is syntactically valid PowerShell, 0 parse errors" \
+        "PARSEERRORS=0" "$AST_OUT_GRANT"
+      AST_OUT_ROLLBACK="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/ast-check.ps1")" -Path "$(wslpath -w "$ROLLBACK_BLOCK_PATH")" 2>/dev/null)"
+      check "e137f8fd (real AST parse): the pasted ROLLBACK block is syntactically valid PowerShell, 0 parse errors" \
+        "PARSEERRORS=0" "$AST_OUT_ROLLBACK"
+
+      # Mutant: break the GRANT block's opening brace the same way a
+      # statement-ordering slip would -- must raise the parse-error count,
+      # proving the AST check above is load-bearing, not vacuous.
+      sed '1s/& {/\& /' "$GRANT_BLOCK_PATH" > "$TMP/grant-block-mutant.ps1"
+      AST_OUT_MUTANT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/ast-check.ps1")" -Path "$(wslpath -w "$TMP/grant-block-mutant.ps1")" 2>/dev/null)"
+      case "$AST_OUT_MUTANT" in
+        "PARSEERRORS=0") echo "  FAIL e137f8fd mutant (broken brace): parse errors did NOT increase -- the AST check above is vacuous"; fail=1 ;;
+        *) echo "  ok   e137f8fd mutant (broken brace): breaking the block's structure raises the parse-error count, proving the AST check is load-bearing" ;;
+      esac
+    else
+      echo "  SKIP (not a pass) e137f8fd (real AST parse): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover presence unconditionally, rendering itself was already asserted above"
+    fi
+
+    # round 5 (MikroB Fix-Direction 42320 pt.1, on CYBERSEC NO-GO 42312 +
+    # CYBERED NO-GO 42316): this used to run the PASTED block's own
+    # extracted lines for real through the elevated WSL interop PowerShell
+    # (R-3 found that interop here is ALREADY elevated, so it would call the
+    # REAL sc.exe/icacls against synthetic input through a genuinely
+    # elevated process -- CYBERED B-3 and CYBERSEC's own gate-bounce showed
+    # a denylist guard around that execution cannot be trusted to catch
+    # every future mutating shape). The behavioral logic below is now a
+    # PURE PYTHON PORT (no interop, no $REAL_PWSH call, runs identically
+    # with or without WSL on this host): it reimplements the four
+    # algorithms the extensive text-pin checks above already pin character-
+    # for-character in the REAL shipped PowerShell (aceCountForSid, the
+    # newSddl splice, the sdshow DACL-shape check, the rollback allowlist).
+    # The split of concerns is deliberate: a text pin catches the real
+    # source drifting away from the documented regex/structure; this port
+    # proves THAT algorithm behaves correctly on edge cases a human would
+    # not think to paste by hand. Real syntax validity of the pasted blocks
+    # is still checked above via the actual powershell.exe AST parser
+    # (parse-only, [Parser]::ParseFile on text -- no execution).
+    PYPORT="$TMP/ace_port.py"
+    cat > "$PYPORT" <<'PYEOF'
+import re, sys
+
+ACE_RE = re.compile(r'\(([A-Z]{1,2});([^;]*);([^;]*);;;([^)]+)\)')
+SAFE_RIGHTS = ('CC', 'LC', 'SW', 'RP', 'WP', 'DT', 'LO', 'CR', 'RC')
+EXEMPT_SIDS = ('SY', 'BA', 'S-1-5-18', 'S-1-5-32-544')
+ALIAS_SID_RE = re.compile(r'^[A-Z]{2}$')
+
+def ace_count_for_sid(sddl, sid):
+    count, exact = 0, None
+    for m in ACE_RE.finditer(sddl):
+        if m.group(4) != sid:
+            continue
+        count += 1
+        exact = (m.group(1) == 'A' and m.group(2) == '' and m.group(3) == 'RPWP')
+    return count, exact
+
+def splice_ace(current_sddl, ace):
+    m = re.search(r'(S:.*)$', current_sddl)
+    if m:
+        sacl = m.group(1)
+        return current_sddl[:len(current_sddl) - len(sacl)] + ace + sacl
+    return current_sddl + ace
+
+def rollback_dangerous(restored):
+    s_idx = restored.find('S:')
+    dacl_text = restored[:s_idx] if s_idx >= 0 else restored
+    for m in ACE_RE.finditer(dacl_text):
+        ace_type, ace_flags, rights, ace_sid = m.groups()
+        if ace_type != 'A' or ace_flags != '':
+            return True
+        if ace_sid in EXEMPT_SIDS:
+            continue
+        if ALIAS_SID_RE.match(ace_sid) and ('RP' in rights or 'WP' in rights):
+            return True
+        if re.match(r'^0x[0-9A-Fa-f]+$', rights):
+            return True
+        if len(rights) % 2 != 0:
+            return True
+        for i in range(0, len(rights), 2):
+            if rights[i:i + 2] not in SAFE_RIGHTS:
+                return True
+    return False
+
+def main():
+    cmd = sys.argv[1]
+    if cmd == 'onecase':
+        current_sddl, sid, ace = sys.argv[2], sys.argv[3], sys.argv[4]
+        count, exact = ace_count_for_sid(current_sddl, sid)
+        if count == 1 and exact:
+            print("Already granted:")
+            return
+        if count >= 1:
+            print("FAILED: pre-existing non-exact ACE for this SID -- refusing, no change made.")
+            return
+        print("NEWSDDL=" + splice_ace(current_sddl, ace))
+    elif cmd == 'postapply':
+        after, sid, ace = sys.argv[2], sys.argv[3], sys.argv[4]
+        print("Resulting ACE: " + ace)
+        count, exact = ace_count_for_sid(after, sid)
+        if count == 1 and exact:
+            print("GRANTED: " + sid + " can now start/stop (exactly " + ace + ", and it is the only ACE for this SID).")
+        else:
+            print("FAILED: sdset reported success but sdshow does not show EXACTLY one " + ace + " for " + sid + " (found " + str(count) + " ACE(s)).")
+            sys.exit(1)
+    elif cmd == 'shape':
+        sddl = sys.argv[2]
+        if sddl.startswith('D:'):
+            print("PASSED_SHAPE_CHECK=True")
+        else:
+            print("did not return a DACL")
+    elif cmd == 'dangerous':
+        print("DANGEROUS=" + ("True" if rollback_dangerous(sys.argv[2]) else "False"))
+    elif cmd == 'sdset-already':
+        sddl, sid = sys.argv[2], sys.argv[3]
+        pat1 = r'\(A;;[A-Z]*RP[A-Z]*WP[A-Z]*;;;' + re.escape(sid) + r'\)'
+        pat2 = r'\(A;;[A-Z]*WP[A-Z]*RP[A-Z]*;;;' + re.escape(sid) + r'\)'
+        print("RESULT=" + ("True" if (re.search(pat1, sddl) or re.search(pat2, sddl)) else "False"))
+
+if __name__ == '__main__':
+    main()
+PYEOF
+    {
+      # Addendum fix (N-2): every line below is now selected by an exact
+      # content marker (extract_marked_line), not an absolute line number --
+      # a drifted or missing marker is a hard failure (fail=1) from the
+      # helper itself, not a silent wrong-line substitution.
+      ACE_LINE="$(extract_marked_line "e137f8fd" '$ace = "(A;;RPWP;;;$sid)"' "$GRANT_BLOCK_PATH")"
+      BEFORE_LINE="$(extract_marked_line "e137f8fd" '$before = & $aceCountForSid' "$GRANT_BLOCK_PATH")"
+      ALREADY_GRANTED_LINE="$(extract_marked_line "e137f8fd" 'Already granted:' "$GRANT_BLOCK_PATH")"
+      NEWSDDL_LINE="$(extract_marked_line "e137f8fd" '$sacl = $Matches[1];' "$GRANT_BLOCK_PATH")"
+      POSTAPPLY_WRITEHOST_LINE="$(extract_marked_line "e137f8fd" 'Write-Host "Resulting ACE:' "$GRANT_BLOCK_PATH")"
+      POSTAPPLY_AFTERCHECK_LINE="$(extract_marked_line "e137f8fd" '$afterCheck = & $aceCountForSid' "$GRANT_BLOCK_PATH")"
+      POSTAPPLY_DECISION_LINE="$(extract_marked_line "e137f8fd" 'GRANTED: $sid can now start/stop' "$GRANT_BLOCK_PATH")"
+      # The shared ACE-counting scriptblock itself: extracted between its own
+      # unique start marker and the unique line that is its last statement,
+      # inclusive, with a manually-appended closing brace -- same
+      # exit-on-match safety as extract_ps_block, bounded to a short, fixed
+      # function body rather than a global line range.
+      ACE_FN_BLOCK="$(awk '
+        /\$aceCountForSid = \{ param/ { grab=1 }
+        grab { print }
+        grab && /return @\{ Count = \$count; ExactRpwp = \$exactRights \}/ { print "       }"; exit }
+      ' "$GRANT_BLOCK_PATH")"
+      case "$ACE_LINE$ACE_FN_BLOCK$NEWSDDL_LINE" in
+        *'$ace = "(A;;RPWP;;;$sid)"'*'$aceCountForSid = { param'*'$sacl = $Matches[1];'*) : ;;
+        *) echo "  FAIL e137f8fd: the content markers no longer bracket the expected SDDL logic -- the grant block changed shape"; fail=1 ;;
+      esac
+      SID1='S-1-5-21-1111111111-2222222222-3333333333-1000'
+      SID2='S-1-5-21-9999999999-8888888888-7777777777-2000'
+      SDDL_NO_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)"
+      SDDL_WITH_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
+      SDDL_ALREADY_GRANTED="${SDDL_NO_SACL}(A;;RPWP;;;$SID1)"
+      SDDL_WIDENED_GRANTED="${SDDL_NO_SACL}(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;$SID1)"
+
+      # round 5: ONE python3 process PER case against the pure port above.
+      # The already-granted / wrong-sid / widened cases that used to prove
+      # "this proceeds instead of silently trusting an over-broad ACE" now
+      # exercise ace_count_for_sid() directly; the exact text of the REAL
+      # pasted block is pinned separately by the extract_marked_line checks
+      # above and the text-pin checks further up this file.
+      onecase_probe() { # $1=currentSddl $2=sid $3=ace $4=pyport(optional override)
+        python3 "${4:-$PYPORT}" onecase "$1" "$2" "$3" 2>&1
+      }
+
+      OUT_NO_GRANT="$(onecase_probe "$SDDL_NO_SACL" "$SID1" "(A;;RPWP;;;$SID1)")"
+      check "e137f8fd (pure port): no grant present -> proceeds to compute the new SDDL (does not early-return)" \
+        "NEWSDDL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)" "$OUT_NO_GRANT"
+
+      OUT_ALREADY="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID1" "(A;;RPWP;;;$SID1)")"
+      check "e137f8fd (pure port): an existing EXACT grant for this SID early-exits with 'Already granted', never reaching the newSddl computation" \
+        "Already granted:" "$OUT_ALREADY"
+      case "$OUT_ALREADY" in
+        *"NEWSDDL="*) echo "  FAIL e137f8fd: the already-granted case reached the newSddl computation -- the early return above is not actually stopping execution"; fail=1 ;;
+        *) echo "  ok   e137f8fd: the already-granted case never reaches the newSddl computation" ;;
+      esac
+
+      OUT_WRONG_SID="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID2" "(A;;RPWP;;;$SID2)")"
+      check "e137f8fd (pure port): a grant for a DIFFERENT SID is not mistaken for this one (proceeds, does not early-exit)" \
+        "NEWSDDL=$SDDL_ALREADY_GRANTED(A;;RPWP;;;$SID2)" "$OUT_WRONG_SID"
+
+      # round 3 (CYBERED N-1) originally asked that a WIDENED existing
+      # grant "proceeds instead of silently trusting an over-broad ACE" --
+      # round 5 (CYBERSEC N-3 / CYBERED L-1, below) sharpens this further:
+      # a pre-existing non-exact ACE for the SID (count>=1, not exact) must
+      # refuse BEFORE the backup/sdset step runs at all, not merely
+      # "proceed" to compute a newSddl that a later post-apply check would
+      # then have to catch. The refuse-before-write behavior supersedes the
+      # old proceed-then-catch-later behavior for this exact case.
+      OUT_WIDENED_REFUSES="$(onecase_probe "$SDDL_WIDENED_GRANTED" "$SID1" "(A;;RPWP;;;$SID1)")"
+      check "e137f8fd round-5 (pure port, N-3/L-1): a pre-existing non-exact ACE for the SID is refused BEFORE any backup/sdset would run, not just caught afterward" \
+        "FAILED: pre-existing non-exact ACE" "$OUT_WIDENED_REFUSES"
+      case "$OUT_WIDENED_REFUSES" in
+        *"NEWSDDL="*) echo "  FAIL e137f8fd round-5 (N-3/L-1): the pre-existing-non-exact-ACE case reached the newSddl computation -- it should refuse before ever getting there"; fail=1 ;;
+        *) echo "  ok   e137f8fd round-5 (N-3/L-1): the pre-existing-non-exact-ACE case never reaches the newSddl computation" ;;
+      esac
+
+      OUT_WITH_SACL="$(onecase_probe "$SDDL_WITH_SACL" "$SID1" "(A;;RPWP;;;$SID1)")"
+      check "e137f8fd (pure port): inserts the ACE BEFORE the SACL, never after" \
+        "NEWSDDL=D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)(A;;RPWP;;;$SID1)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)" \
+        "$OUT_WITH_SACL"
+
+      # Port mutant: patch a COPY of ace_port.py to drop the exact-rights
+      # requirement (treat ANY count==1 match as exact) -- the widened-grant
+      # case above must flip from "proceeds" to "Already granted", proving
+      # these assertions are load-bearing against the port's own code.
+      sed "s/exact = (m.group(1) == 'A' and m.group(2) == '' and m.group(3) == 'RPWP')/exact = True/" "$PYPORT" > "$TMP/ace_port_mutant1.py"
+      OUT_PORT_MUTANT1="$(onecase_probe "$SDDL_WIDENED_GRANTED" "$SID1" "(A;;RPWP;;;$SID1)" "$TMP/ace_port_mutant1.py")"
+      case "$OUT_PORT_MUTANT1" in
+        *"Already granted:"*) echo "  ok   e137f8fd mutant (port, exact-rights check): dropping the exact-rights requirement flips the widened case to 'Already granted', proving the check above is load-bearing" ;;
+        *) echo "  FAIL e137f8fd mutant (port, exact-rights check): dropping the exact-rights requirement did NOT change the outcome -- the check above may be vacuous"; fail=1 ;;
+      esac
+
+      # Addendum fix (CYBERSEC N-1 + N-3): post-apply verification must
+      # fail (python3 exit 1) unless sdshow shows EXACTLY ONE ace for this
+      # SID with exactly RPWP.
+      postapply_case() { # $1=synthetic $after $2=expected-exit(0|nonzero) $3=label
+        PPOUT="$(python3 "$PYPORT" postapply "$1" "$SID1" "(A;;RPWP;;;$SID1)" 2>&1)"
+        PPRC=$?
+        if [ "$2" = "0" ]; then
+          if [ "$PPRC" -eq 0 ] && case "$PPOUT" in *"GRANTED:"*) true;; *) false;; esac; then
+            echo "  ok   e137f8fd (pure port, exit code): $3 -> exit 0, GRANTED printed"
+          else
+            echo "  FAIL e137f8fd: $3 -> expected exit 0 + GRANTED, got rc=$PPRC out='$PPOUT'"
+            fail=1
+          fi
+        else
+          if [ "$PPRC" -ne 0 ] && case "$PPOUT" in *"FAILED:"*) true;; *) false;; esac; then
+            echo "  ok   e137f8fd (pure port, exit code): $3 -> non-zero exit ($PPRC), refusal printed, refuses to trust it"
+          else
+            echo "  FAIL e137f8fd: $3 -> expected non-zero exit + FAILED, got rc=$PPRC out='$PPOUT'"
+            fail=1
+          fi
+        fi
+      }
+      postapply_case "D:$SDDL_ALREADY_GRANTED" "0" "exact ACE present in sdshow output"
+      postapply_case "D:$SDDL_WIDENED_GRANTED" "1" "only a WIDENED ACE present (RP+WP exist as a substring of a bigger mask)"
+      postapply_case "$SDDL_NO_SACL" "1" "ACE absent entirely"
+      # Addendum (CYBERSEC N-3, the actual bug reported): a pre-existing
+      # WIDE ace for the SID plus our own freshly-appended exact ace means
+      # TWO aces for the SID -- the old substring match found the exact
+      # text and claimed GRANTED while the wide ace silently stayed; the
+      # parsed-DACL count must now see 2 and refuse.
+      postapply_case "D:${SDDL_WIDENED_GRANTED}(A;;RPWP;;;$SID1)" "1" "N-3: a pre-existing WIDE ace for the SID plus the freshly-appended exact ace -- two aces for the same SID, must not be reported GRANTED"
+
+      # Round-3 (CYBERSEC F-4): the sdshow shape check must be anchored to
+      # the START of the string -- an error string that merely CONTAINS
+      # "D:" somewhere must still be rejected, not mistaken for a real DACL.
+      shape_case() { # $1=synthetic sddl $2=expect(pass|abort) $3=label
+        SHOUT="$(python3 "$PYPORT" shape "$1" 2>&1)"
+        if [ "$2" = "pass" ]; then
+          case "$SHOUT" in
+            *"PASSED_SHAPE_CHECK=True"*) echo "  ok   e137f8fd round-3 (pure port, F-4): $3 -> accepted as a real DACL" ;;
+            *) echo "  FAIL e137f8fd round-3 (F-4): $3 -> expected to pass the shape check, got '$SHOUT'"; fail=1 ;;
+          esac
+        else
+          case "$SHOUT" in
+            *"did not return a DACL"*) echo "  ok   e137f8fd round-3 (pure port, F-4): $3 -> correctly rejected, not mistaken for a real DACL" ;;
+            *) echo "  FAIL e137f8fd round-3 (F-4): $3 -> expected to be rejected, got '$SHOUT'"; fail=1 ;;
+          esac
+        fi
+      }
+      shape_case "D:(A;;RPWP;;;$SID1)" "pass" "a real sdshow DACL string"
+      shape_case "(Error D: 5)" "abort" "an sc.exe error string that merely contains the substring 'D:' (not anchored)"
+      # Port mutant: unanchor the check (startswith -> 'D:' in s) -- the
+      # error-string case above must flip from "rejected" to "accepted".
+      sed "s/sddl.startswith('D:')/'D:' in sddl/" "$PYPORT" > "$TMP/ace_port_mutant2.py"
+      SHMOUT="$(python3 "$TMP/ace_port_mutant2.py" shape "(Error D: 5)" 2>&1)"
+      case "$SHMOUT" in
+        *"PASSED_SHAPE_CHECK=True"*) echo "  ok   e137f8fd round-3 mutant (port, F-4): un-anchoring the check lets the error string pass, proving the anchor is load-bearing" ;;
+        *) echo "  FAIL e137f8fd round-3 mutant (port, F-4): un-anchoring did not change the outcome -- the anchor check above may be vacuous"; fail=1 ;;
+      esac
+
+      # Round-3 (CYBERED N-2 / Fix-Direction 42225 pt.3), round 5 (CYBERSEC
+      # N-1 / CYBERED B-1, N-2): rollback refusal allowlist, pure port.
+      refusal_case() { # $1=synthetic backup sddl $2=expect(refuse|allow) $3=label
+        RFOUT="$(python3 "$PYPORT" dangerous "$1" 2>&1)"
+        if [ "$2" = "refuse" ]; then
+          case "$RFOUT" in
+            *"DANGEROUS=True"*) echo "  ok   e137f8fd round-3 (pure port, N-2): $3 -> refused" ;;
+            *) echo "  FAIL e137f8fd round-3 (N-2): $3 -> expected DANGEROUS=True, got '$RFOUT'"; fail=1 ;;
+          esac
+        else
+          case "$RFOUT" in
+            *"DANGEROUS=False"*) echo "  ok   e137f8fd round-3 (pure port, N-2): $3 -> allowed (control case, the guard is not blanket-refusing)" ;;
+            *) echo "  FAIL e137f8fd round-3 (N-2): $3 -> expected DANGEROUS=False, got '$RFOUT'"; fail=1 ;;
+          esac
+        fi
+      }
+      refusal_case "D:(A;;GA;;;$SID1)" "refuse" "GA (generic all) for a non-builtin SID"
+      refusal_case "D:(A;;0xf01ff;;;$SID1)" "refuse" "a hex rights mask for a non-builtin SID"
+      refusal_case "D:(A;;GRGWGX;;;$SID1)" "refuse" "GR/GW/GX generic rights for a non-builtin SID"
+      refusal_case "D:(A;;RPWP;;;$SID1)" "allow" "control: the intended RPWP grant for a non-builtin SID is on the allowlist"
+      refusal_case "D:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)" "allow" "control: a wide grant for the builtin SY SID is exempt, not scanned"
+      refusal_case "D:(A;CI;GA;;;$SID1)" "refuse" "addendum F-3: a FLAGGED allow ACE (A;CI;...) for a non-builtin SID -- the old empty-flags-only regex never matched this at all and silently skipped it"
+      refusal_case "D:(OA;;GA;;;$SID1)" "refuse" "addendum F-3: a non-Allow ACE type (OA, object-allow) for a non-builtin SID -- also silently skipped by the old regex"
+      refusal_case "D:(A;CI;GA;;;SY)" "refuse" "addendum F-3 (RPWP for well-known SIDs): a FLAGGED ACE for a WELL-KNOWN SID (SY) is still refused -- the shape check runs before the well-known-SID exemption, which only waives the rights-mask check"
+      refusal_case "D:(A;;RPWP;;;WD)" "refuse" "round-5 (CYBERSEC N-2): RPWP for WD (Everyone), a well-known SID that is NOT in the SY/BA/S-1-5-18/S-1-5-32-544 exemption -- RP/WP are no longer on the generic safe-rights list for any SID"
+      refusal_case "D:(A;;RPWP;;;AU)" "refuse" "round-5 (CYBERSEC N-2): RPWP for AU (Authenticated Users)"
+      refusal_case "D:(A;;RPWP;;;IU)" "refuse" "round-5 (CYBERSEC N-2): RPWP for IU (Interactive Users)"
+      refusal_case "D:$SDDL_WITH_SACL" "allow" "round-5 (CYBERSEC N-1 / CYBERED B-1): the LIVE-shaped backup with its S: audit ACE (AU;FA;...;;;WD) is allowed -- the SACL is outside the scanned D: section, never inspected, never refused, and the DACL entries here (SY/IU) are exempt/safe"
+      # Port mutant: remove the allowlist membership check from the port --
+      # the GA case above must flip from refused to allowed.
+      sed "s/if rights\[i:i + 2\] not in SAFE_RIGHTS:/if False:/" "$PYPORT" > "$TMP/ace_port_mutant3.py"
+      RFMOUT="$(python3 "$TMP/ace_port_mutant3.py" dangerous "D:(A;;GA;;;$SID1)" 2>&1)"
+      case "$RFMOUT" in
+        *"DANGEROUS=True"*) echo "  FAIL e137f8fd round-3 mutant (port, N-2): removing the allowlist check did NOT flip GA to allowed -- the guard above may be vacuous"; fail=1 ;;
+        *) echo "  ok   e137f8fd round-3 mutant (port, N-2): removing the allowlist membership check lets GA through, proving the guard is load-bearing" ;;
+      esac
+      # Port mutant: scan the WHOLE restored string (not just the D:
+      # section) -- the live-shaped SACL case above must flip from allowed
+      # to refused, proving the D:-only cut is load-bearing (round 5, N-1/B-1).
+      sed "s/dacl_text = restored\[:s_idx\] if s_idx >= 0 else restored/dacl_text = restored/" "$PYPORT" > "$TMP/ace_port_mutant4.py"
+      SACLMUT="$(python3 "$TMP/ace_port_mutant4.py" dangerous "D:$SDDL_WITH_SACL" 2>&1)"
+      case "$SACLMUT" in
+        *"DANGEROUS=True"*) echo "  ok   e137f8fd round-5 mutant (port, N-1/B-1): scanning the whole string instead of cutting at S: flips the live-shaped SACL case to refused, proving the D:-only cut above is load-bearing" ;;
+        *) echo "  FAIL e137f8fd round-5 mutant (port, N-1/B-1): scanning the whole string did not change the outcome -- the D:-only cut above may be vacuous"; fail=1 ;;
+      esac
+
+      # Addendum fix (CYBERSEC N-2, kill mutant M5): a pre-existing backup
+      # file must NEVER be refreshed/overwritten by a later run. This used
+      # to run the real Set-Content line through the elevated interop
+      # against a scratch file on every suite run -- exactly the second
+      # category fleet rule 28155/28158 bans (not just icacls). Rewritten
+      # the same way as the icacls check below: a PURE bash model of the
+      # "if (-not (Test-Path $backupFile)) { Set-Content ... }" semantics,
+      # evaluated against the REAL extracted line's text, no interop call,
+      # no file written anywhere on the host.
+      BACKUP_WRITE_LINE="$(extract_marked_line "e137f8fd" 'Set-Content -Path $backupFile -Value $currentSddl' "$GRANT_BLOCK_PATH")"
+      backup_write_would_write() { # $1=1 if the backup file already exists, else 0
+        case "$BACKUP_WRITE_LINE" in
+          *'if (-not (Test-Path $backupFile)) { Set-Content'*) [ "$1" = "0" ] && return 0 || return 1 ;;
+          *) return 0 ;; # unrecognized shape: assume it writes, so the assertions below fail loudly
+        esac
+      }
+      if backup_write_would_write 1; then
+        echo "  FAIL e137f8fd (F-3/M5): the backup-write line would write even when a backup already exists"
+        fail=1
+      else
+        echo "  ok   e137f8fd (F-3/M5): on an existing backup file, the Test-Path guard means the line does not write"
+      fi
+      if backup_write_would_write 0; then
+        echo "  ok   e137f8fd (F-3/M5): on no existing backup file, the line does write"
+      else
+        echo "  FAIL e137f8fd (F-3/M5): the Test-Path guard refuses to write even when there is no existing backup -- the original SDDL would never be captured"
+        fail=1
+      fi
+      # Mutant: strip the Test-Path guard from a COPY of the line's text
+      # (never the real file) -- must flip "existing backup -> would not
+      # write" to "would write", proving the check reads the real line.
+      BACKUP_WRITE_PAT='if (-not (Test-Path $backupFile)) { Set-Content -Path $backupFile -Value $currentSddl -NoNewline; Write-Host "Backed up original SDDL -> $backupFile" }'
+      BACKUP_WRITE_REPL='Set-Content -Path $backupFile -Value $currentSddl -NoNewline; Write-Host "Backed up original SDDL -> $backupFile"'
+      BACKUP_WRITE_LINE_SAVED="$BACKUP_WRITE_LINE"
+      BACKUP_WRITE_LINE="${BACKUP_WRITE_LINE_SAVED/$BACKUP_WRITE_PAT/$BACKUP_WRITE_REPL}"
+      if [ "$BACKUP_WRITE_LINE" = "$BACKUP_WRITE_LINE_SAVED" ]; then
+        echo "  FAIL e137f8fd mutant (F-3/M5): stripping the Test-Path guard text did not change the line -- the pattern above does not match the real line, the checks above may be vacuous"
+        fail=1
+      elif backup_write_would_write 1; then
+        echo "  ok   e137f8fd mutant (F-3/M5): stripping the Test-Path guard makes the line write even over an existing backup, proving the check above is load-bearing"
+      else
+        echo "  FAIL e137f8fd mutant (F-3/M5): stripping the Test-Path guard did NOT flip the outcome -- the check above may be vacuous"
+        fail=1
+      fi
+      BACKUP_WRITE_LINE="$BACKUP_WRITE_LINE_SAVED"
+
+      # Round-3 (CYBERSEC F-2 / CYBERED N-4), rewritten per fleet rule
+      # 28155/28158 (MikroB 28180): the WSL interop PowerShell on this host
+      # is ELEVATED, so a real icacls.exe call through it is a state change
+      # on the host -- no exception, not even against a throwaway scratch
+      # directory (the earlier version of this test did exactly that; it is
+      # replaced here, it is not kept as an alternative path). This is now
+      # a PURE bash check: it extracts the REAL icacls line and its
+      # exit-code guard from the actual grant block (not a hand-typed
+      # copy), evaluates their content and logic directly, and spawns no
+      # process named icacls, sc.exe or schtasks anywhere.
+      ICACLS_LOCKDOWN_LINE="$(extract_marked_line "e137f8fd" 'icacls $backupDir /inheritance:r /grant:r' "$GRANT_BLOCK_PATH")"
+      ICACLS_EXITCHECK_LINE="$(extract_marked_line "e137f8fd" 'FAILED: icacls could not lock' "$GRANT_BLOCK_PATH")"
+
+      # Resolved argument list: must grant exactly the two SIDs
+      # (SYSTEM, Administrators), never a localized name -- the localized
+      # form is what measured 1332 on this host before fleet rule 28155.
+      case "$ICACLS_LOCKDOWN_LINE" in
+        *'"*S-1-5-18:(OI)(CI)F"'*'"*S-1-5-32-544:(OI)(CI)F"'*) : ;;
+        *)
+          echo "  FAIL e137f8fd round-3 (F-2): the icacls lockdown line no longer grants exactly the SYSTEM/Administrators SIDs: '$ICACLS_LOCKDOWN_LINE'"
+          fail=1
+          ;;
+      esac
+      case "$ICACLS_LOCKDOWN_LINE" in
+        *'BUILTIN\Administrators'*|*'"SYSTEM:'*)
+          echo "  FAIL e137f8fd round-3 (F-2): the icacls lockdown line uses a localized account name again -- this is exactly the form that fails with 1332 on a non-English host"
+          fail=1
+          ;;
+        *)
+          echo "  ok   e137f8fd round-3 (F-2): the icacls lockdown line's resolved argument list is SID-only (*S-1-5-18, *S-1-5-32-544), no localized name"
+          ;;
+      esac
+
+      # Exit-code contract, as a pure bash function -- no PowerShell, no
+      # icacls.exe, no interop call of any kind. Models the exact branch
+      # the extracted line declares ("if ($LASTEXITCODE -ne 0) { ...; exit
+      # 1 }"): given a candidate exit code, does the guard refuse (and so
+      # skip the backup write)? If the line's shape has drifted, this
+      # returns "does not refuse" so the assertions below fail loudly
+      # instead of silently trusting an unrecognized shape.
+      icacls_exitcheck_refuses() { # $1 = candidate $LASTEXITCODE
+        case "$ICACLS_EXITCHECK_LINE" in
+          *'$LASTEXITCODE -ne 0'*'throw "FAILED'*) [ "$1" != "0" ] && return 0 || return 1 ;;
+          *) return 1 ;;
+        esac
+      }
+      if icacls_exitcheck_refuses 0; then
+        echo "  FAIL e137f8fd round-3 (F-2): the exit-code guard refuses even on success (exit 0) -- would always skip the backup"
+        fail=1
+      else
+        echo "  ok   e137f8fd round-3 (F-2): on icacls success (exit 0) the guard does not refuse"
+      fi
+      if icacls_exitcheck_refuses 1332; then
+        echo "  ok   e137f8fd round-3 (F-2): on icacls failure (exit 1332, the measured case) the guard refuses before the backup is written"
+      else
+        echo "  FAIL e137f8fd round-3 (F-2): the exit-code guard does NOT refuse on a non-zero exit code (1332) -- the backup would be written after a failed lockdown"
+        fail=1
+      fi
+
+      # Mutant: flip -ne to -eq in a COPY of the extracted line text (never
+      # the real file) -- the anchored shape the function matches on
+      # disappears, so it must stop refusing on a failing exit code,
+      # proving the check reads the real line's content, not an assumption.
+      ICACLS_EXITCHECK_LINE_SAVED="$ICACLS_EXITCHECK_LINE"
+      ICACLS_EXITCHECK_PAT='-ne 0'
+      ICACLS_EXITCHECK_REPL='-eq 0'
+      ICACLS_EXITCHECK_LINE="${ICACLS_EXITCHECK_LINE_SAVED/$ICACLS_EXITCHECK_PAT/$ICACLS_EXITCHECK_REPL}"
+      if icacls_exitcheck_refuses 1332; then
+        echo "  FAIL e137f8fd round-3 mutant (F-2): flipping -ne to -eq did NOT change the evaluated outcome for exit 1332 -- the check above is vacuous"
+        fail=1
+      else
+        echo "  ok   e137f8fd round-3 mutant (F-2): flipping -ne to -eq makes the guard stop refusing on exit 1332, proving the check reads the real line, not a fixed assumption"
+      fi
+      ICACLS_EXITCHECK_LINE="$ICACLS_EXITCHECK_LINE_SAVED"
+    }
+
+    # Round-3 (Fix-Direction 42225 pt.1 / CYBERSEC F-1 / CYBERED N-1): the
+    # documented hash recipe must actually be runnable and must hash the
+    # file named in the instructions -- a prose-only recipe that silently
+    # drifted (wrong path, wrong command) would be worse than none, since
+    # Peti would trust a verification step that cannot succeed.
+    if git -C "$HERE" rev-parse HEAD >/dev/null 2>&1; then
+      BLOB_HASH="$(git -C "$HERE" show HEAD:scripts/install-wsl-watchdog.sh 2>/dev/null | sha256sum | cut -d' ' -f1)"
+      if [ -n "$BLOB_HASH" ] && [ "${#BLOB_HASH}" -eq 64 ]; then
+        echo "  ok   e137f8fd round-3: the documented hash recipe (git show <ref>:scripts/install-wsl-watchdog.sh | sha256sum) is runnable against this checkout and produces a real sha256 ($BLOB_HASH)"
+      else
+        echo "  FAIL e137f8fd round-3: the documented hash recipe did not produce a 64-char sha256 against this checkout (got '$BLOB_HASH')"
+        fail=1
+      fi
+    else
+      echo "  SKIP (not a pass) e137f8fd round-3 (hash recipe): $HERE is not inside a git checkout on this host"
+    fi
+
+    # F-7 reassessment (card text): instructions must note the token-exposure
+    # item is unchanged by this grant, not silently dropped.
+    check "e137f8fd: instructions note the F-7 token-exposure item is still open (unchanged by this grant)" \
+      'readable by any WSL process' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: instructions tell Peti to run the grant elevated via UAC, never to bypass it" \
+      'Run as administrator' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: instructions include the controlled-test step (unelevated Restart-Service)" \
+      'Restart-Service -Name WslService -Force' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: N-4 fix -- instructions warn the controlled test restarts the whole WSL VM, not just a service" \
+      'restarts the whole WSL VM' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: R-3 fix -- instructions tell Peti to use a Start-menu shell, not one opened from WSL" \
+      'not from inside WSL' "$(cat "$INSTR_PATH")"
+  fi
+fi
+
+# ACTION NEEDED banner: shown only on a real (non-dry) run when the grant is
+# missing; absent when already granted; never shown (and the grant-check
+# powershell call never made) during dry-run.
+: > "$CALL_LOG"
+OUT_NOTGRANTED="$(FAKE_TASK_MODE=enabled FAKE_GRANT_STATE=not-granted WSL_DISTRO_NAME="Ubuntu" run_isolated)"
+check "e137f8fd: ACTION NEEDED banner shown when the grant check reports not-granted" \
+  "ACTION NEEDED (one-time, Peti only)" "$OUT_NOTGRANTED"
+
+OUT_GRANTED="$(FAKE_TASK_MODE=enabled FAKE_GRANT_STATE=granted WSL_DISTRO_NAME="Ubuntu" run_isolated)"
+check_absent "e137f8fd: no banner when the grant check reports granted" \
+  "ACTION NEEDED" "$OUT_GRANTED"
+
+: > "$CALL_LOG"
+OUT_DRY_NOBANNER="$(run_dry "$TMP/run_grant_banner_dry")"
+check_absent "e137f8fd: dry-run never shows the ACTION NEEDED banner" "ACTION NEEDED" "$OUT_DRY_NOBANNER"
+case "$(cat "$CALL_LOG")" in
+  *"-File"*) echo "  FAIL e137f8fd: dry-run invoked powershell -File (the grant-check call) -- should be skipped entirely"; fail=1 ;;
+  *) echo "  ok   e137f8fd: dry-run never invokes the grant-check powershell call at all" ;;
+esac
+
+# N-3 (Fix-Direction 42170): Add-SddlServiceGrant/Remove-SddlServiceGrant had
+# no caller left after the pasted-block redesign (the grant/rollback actions
+# duplicate the match inline instead of dot-sourcing the library -- see
+# install-wsl-watchdog.sh's own comment above GRANTLIB_WSL) and were deleted
+# from the rendered library; the behavioral+mutant test that used to cover
+# them is deleted here for the same reason, not just left to rot. Only
+# Test-SddlHasServiceGrant survives (still used by the read-only grant-check
+# script) -- round 5 (Fix-Direction 42320 pt.1): pure-port coverage against
+# SYNTHETIC SDDL, same reasoning as the grant/rollback ports above. This
+# used to stage a COPY of the library onto a Windows path (/mnt/c) and
+# dot-source it through the elevated interop -- removed entirely, no
+# mkdir/cp/rm on a Windows path here any more (round 5, B-2).
+if [ ! -f "$GRANTLIB_PATH" ]; then
+  echo "  FAIL e137f8fd: the grant library was not rendered at all ($GRANTLIB_PATH missing) -- must FAIL, not be read as an interop skip (L-1)"
+  fail=1
+else
+  SID1='S-1-5-21-1111111111-2222222222-3333333333-1000'
+  SID2='S-1-5-21-9999999999-8888888888-7777777777-2000'
+  SDDL_NO_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)"
+  SDDL_ALREADY_GRANTED="${SDDL_NO_SACL}(A;;RPWP;;;$SID1)"
+  PROBE_ALREADY_FALSE="$(python3 "$PYPORT" sdset-already "$SDDL_NO_SACL" "$SID1" 2>&1)"
+  PROBE_ALREADY_TRUE="$(python3 "$PYPORT" sdset-already "$SDDL_ALREADY_GRANTED" "$SID1" 2>&1)"
+  PROBE_WRONG_SID="$(python3 "$PYPORT" sdset-already "$SDDL_ALREADY_GRANTED" "$SID2" 2>&1)"
+  check "e137f8fd (pure port): no grant present is correctly detected as False" "RESULT=False" "$PROBE_ALREADY_FALSE"
+  check "e137f8fd (pure port): an existing grant for this exact SID is detected True" "RESULT=True" "$PROBE_ALREADY_TRUE"
+  check "e137f8fd (pure port): a grant for a DIFFERENT SID is not mistaken for this one" "RESULT=False" "$PROBE_WRONG_SID"
+fi
+
+# round 5 (Fix-Direction 42320 pt.1 + pt.5, CYBERED B-3): the end-of-suite
+# denylist guard that used to live here is REMOVED, not kept alongside the
+# new one. CYBERED measured it caught 1 of 26 realistic mutating shapes
+# (aliases, redirects, .NET IO, sc.exe stop, Invoke-Expression, ...) and it
+# only ever ran after every probe had already reached the interop once --
+# exactly the two failure modes a denylist-after-the-fact has. The
+# pre-launch POSITIVE call-shape guard near the top of this file (right
+# after $REAL_PWSH is defined) replaces it: it runs BEFORE any probe, and
+# it allowlists approved shapes instead of denylisting known-bad ones.
 
 if [ "$fail" -eq 0 ]; then
   echo "PASS"
