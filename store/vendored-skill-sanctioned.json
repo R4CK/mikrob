@@ -312,10 +312,6 @@
       "changed:SKILL.md@359b22460045583b0233ec3f80223459c4096b0fa513f5c29ade9c3985207d65"
     ],
     "~/marveen/agents/fron-teddy/.claude/skills/domain-modeling": [],
-    "~/marveen/agents/fron-teddy/.claude/skills/doubt-driven-development": [
-      "changed:SKILL.md@2fe3beb2e8e3eaaa45efe214a1b381ae341dfea2f21fd5fa3d4f27d41e98be47",
-      "extra:references/orchestration-patterns.md@61e543d86f19f86b83074f8c1c769455c7085a2c72dd47b1da21a8c63785be4a"
-    ],
     "~/marveen/agents/fron-teddy/.claude/skills/emil-design-eng": [],
     "~/marveen/agents/fron-teddy/.claude/skills/evaluating-new-technology": [],
     "~/marveen/agents/fron-teddy/.claude/skills/evaluating-trade-offs": [],
