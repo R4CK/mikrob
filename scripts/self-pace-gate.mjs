@@ -5171,7 +5171,7 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
 
   // Shell code: the top level, $(...), `...` and <(...). From i, until its closer (or the end).
   function scanCode(i, close) {
-    const f = { atCmd: true, wrapped: null, wraps: 0, assigned: false, redirected: false, timeKw: false, valueNext: false, operandNext: false, afterFunction: false, dbl: false, afterFor: false, eval: false, shell: null, hereString: false, hereSubst: false, cmdHeredocs: [], target: false, paren: 0, word: null, reader: false, heredocs: [] }
+    const f = { atCmd: true, wrapped: null, wraps: 0, assigned: false, redirected: false, timeKw: false, valueNext: false, operandNext: false, afterFunction: false, dbl: false, afterFor: false, eval: false, shell: null, hereString: false, hereSubst: false, cmdHeredocs: [], target: false, inputTarget: false, paren: 0, word: null, reader: false, heredocs: [] }
     let ended = false
     const word = () => (f.word ??= newWord())
     // Card 29206a91 (CONTROL regression, card 84e31b40 F-8's own CONTROL "...and when the
@@ -5225,9 +5225,32 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       // 'dynamic-command' (backend2 already hit this label-only gap trying to reorder the two
       // checks, msg 26873/comment 40650, and broke 15 CONTROL cases doing it; left as a named,
       // non-security residual rather than re-attempting that reorder here).
-      if (f.reader && w.proc) return
+      // Card 4d2ad3ad (fail-open, cybered-tracked): the exemption above is for a reader's OWN
+      // SCRIPT OPERAND (`source <(ls)`, `bash <(echo hi)`) -- that content genuinely reaches
+      // `bodies` for recursion a few lines below, so a blanket skip there is safe. A REDIRECT
+      // TARGET (f.inputTarget: a plain `<` feeding the reader's STDIN, not a here-string, not an
+      // output redirect) is a different shape: `source lib.sh < <(ls)` and
+      // `/bin/bash run.sh --flag < <(printf ...)` give the reader its OWN script/argv already
+      // (lib.sh, run.sh) -- what that script does with its redirected stdin is invisible to this
+      // scanner, so the proc-sub's own (possibly benign-looking) content proves nothing. Deny the
+      // same way an unmodelled dynamic source would be denied, instead of exempting it.
+      if (f.reader && w.proc && !f.inputTarget) {
+        // Card 4d2ad3ad: narrower than the comment above describes -- this ALSO intercepts every
+        // later argument word of a reader (not just its first), before `argumentWord()` ever sees
+        // it (the `!f.atCmd` routing below never runs when this returns first). For `source`/`.`
+        // (no f.shell) or an unmodelled shell (zsh/ksh/no SHELL_C_RX modelling) keep the original,
+        // unconditional exemption -- untouched by this card. For a MODELLED shell (bash/sh/dash),
+        // only the proc-sub reached before any real OPTION was consumed (`sh.optSeen` still false,
+        // the exact "bash <(echo echo hi)" shape 29206a91 pins) stays exempt; once an option came
+        // first (`bash -n <(sed ... lib.sh)`), fall through so argumentWord()'s own sh.opts/optSeen
+        // check (same file, a few lines down) judges it -- it now denies that shape (dynamic-command).
+        const sh = f.shell
+        if (!sh || !sh.modelled || !sh.optSeen) return
+      }
+      if (f.reader && f.inputTarget && w.proc) found = true
       if (f.target) {
         f.target = false
+        f.inputTarget = false
         // the target of a here-string: if the command turns out to be a shell without -c, it is the script
         if (f.hereString && w.subst) f.hereSubst = true
         f.hereString = false
@@ -5288,7 +5311,7 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       if (base === 'case') caseStack.push({ state: 'word' })
       else if (base === 'esac' && caseStack.length) caseStack.pop()
       f.eval = base === 'eval' || base === 'trap' // eval parses ALL its words again; so does the action word of trap, when the signal fires
-      f.shell = SHELL_NAMES.has(base) ? { c: false, opts: true, optValue: 0, code: false, skip: 0, modelled: DYN_MODELLED_SHELLS.has(base) } : null
+      f.shell = SHELL_NAMES.has(base) ? { c: false, opts: true, optValue: 0, code: false, skip: 0, modelled: DYN_MODELLED_SHELLS.has(base), optSeen: false } : null
     }
     // a word after the command word. eval parses its words again after the outer shell expanded them, so a
     // substitution anywhere in them is code. A shell's -c code string is parsed again, too: a substitution in the
@@ -5321,10 +5344,19 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       // substitution as the program source" cases (verified). An ordinary $(...)/backtick
       // substitution in option position is NOT excluded here: its runtime VALUE could resolve to
       // `-c` itself, which content-recursion cannot predict, so that stays fail-closed as before.
-      if (w.subst && (!sh.modelled || (sh.opts && !w.proc))) found = true
+      // Card 4d2ad3ad (fail-open, cybered-tracked): the exemption above only covers a proc-sub
+      // reached as the VERY FIRST word after the shell name (`sh.optSeen` still false) -- the exact
+      // "bash <(echo echo hi)" shape the comment names. `bash -n <(sed ... lib.sh)` reaches this
+      // same branch with sh.opts STILL true (nothing has ended options scanning yet) but AFTER a
+      // real option (`-n`) was already consumed, which the old `!w.proc` carve-out could not tell
+      // apart -- so it escaped too, even though it is no longer adjacent to the shell name. Once a
+      // real option has been seen (`sh.optSeen`), a later proc-sub operand is denied the same as any
+      // other dynamic shell-script source.
+      if (w.subst && (!sh.modelled || (sh.opts && (!w.proc || sh.optSeen)))) found = true
       if (sh.optValue > 0) { sh.optValue--; return }
       if (sh.opts) {
         if (!/^[-+]/.test(t) || t === '--') { sh.opts = false; return } // the script operand, or the end of the options
+        sh.optSeen = true
         if (/^-[A-Za-z]*c[A-Za-z]*$/.test(t)) { sh.c = true; sh.opts = false; sh.code = true; sh.skip = (t.match(/[oO]/g) ?? []).length; return } // each o / O in the bundle takes the next word
         // each o / O of an option bundle (-xo pipefail, -oo a b) takes the next word as its value, and so does --rcfile / --init-file
         sh.optValue = /^[-+][A-Za-z]+$/.test(t) ? (t.match(/[oO]/g) ?? []).length : /^--(?:rcfile|init-file)$/.test(t) ? 1 : 0
@@ -5364,6 +5396,7 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       f.hereSubst = false
       f.cmdHeredocs = []
       f.target = false
+      f.inputTarget = false
       f.reader = false
     }
     const bodyRunsSubst = (body, h) => substitutionInCommandPosition(body, { heredoc: true, any: h.shellScript, bodies })
@@ -5464,11 +5497,15 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
         else finish()
         const opStart = i
         while (i < s.length && '<>&|'.includes(s[i])) i++
-        f.hereString = s.slice(opStart, i) === '<<<'
+        const opText = s.slice(opStart, i)
+        f.hereString = opText === '<<<'
         // 2>&1, <&0, >&-: an fd dup or close names no file, so the next word is not a target
         const dup = s[i - 1] === '&' && /[\d-]/.test(s[i] ?? '')
         while (dup && i < s.length && /[\d-]/.test(s[i])) i++
         f.target = !dup
+        // Card 4d2ad3ad: a plain INPUT redirect (`<`, not a here-string, not an output `>`/`&>`)
+        // feeding the target word to the reader's stdin -- see the f.inputTarget use above.
+        f.inputTarget = f.target && !f.hereString && opText.includes('<') && !opText.includes('>')
         continue
       }
       // Card 29206a91 (F-8 parity): a case PATTERN's `|` joins alternatives -- it is not a pipe, and

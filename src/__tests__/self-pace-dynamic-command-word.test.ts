@@ -117,21 +117,31 @@ describe('self-pace-gate: a substitution in the command position', () => {
     }
   })
 
-  // KNOWN GAP, FAIL-OPEN (29206a91, tracked in card 4d2ad3ad -- NOT fixed on this card, MikroB
-  // decision): these 3 ALLOW when the file's own header (D3) says they should deny -- a `<(...)`
-  // read by a shell/source not directly adjacent to the shell name, or behind an option other
-  // than the ones this gate's option-grammar models. This is a REAL miss, not a cosmetic label
-  // difference: pre-existing on origin/develop (sha 3f136098e) too, so not a port regression, but
-  // it is a genuine bypass, not an accepted trade-off. Asserts CURRENT (wrong) behaviour so the
-  // suite stays honest about what the gate actually does -- do not read `.toBe(false)` here as an
-  // endorsement.
-  it('KNOWN GAP, fail-open (29206a91, tracked in card 4d2ad3ad): WRONGLY allowed today', () => {
+  // FIXED (card 4d2ad3ad): these 3 used to ALLOW -- a `<(...)` read by a shell/source not directly
+  // adjacent to the shell name, or fed to it via a stdin redirect while it ALSO has its own script
+  // operand, escaped both the regex-based content scan (the proc-sub content here is benign on its
+  // face, or opaque -- extracted from an external file the gate never reads) and the parser's own
+  // substitutionInCommandPosition logic. Root cause, two shapes:
+  // (1) `bash -n <(...)`: the shell's own option-scan (`sh.opts`/argumentWord in self-pace-gate.mjs)
+  //     exempted ANY process substitution reached while still scanning options, regardless of
+  //     whether a real option (`-n`) had already been consumed -- conflating "adjacent to the
+  //     shell name" with "still in the option range". Fixed by tracking `sh.optSeen`: once a real
+  //     option has been read, a later proc-sub operand is no longer exempt.
+  // (2) `cmd < <(...)` / `source lib.sh < <(...)`: the reader-exemption in `finish()` (meant only
+  //     for a reader's OWN script operand, which already reaches `bodies` for recursion) also
+  //     covered every REDIRECT TARGET of a reader, including a plain stdin redirect feeding a
+  //     process substitution while the reader has (or reads) its own separate script -- content
+  //     this scanner cannot see. Fixed with a new `f.inputTarget` flag narrowing the exemption to
+  //     exclude plain input redirects.
+  // Both now deny with reason 'dynamic-command', mutation-verified (see commit message / REVIEW).
+  it('fixed (29206a91 fail-open, card 4d2ad3ad): a <(...) not adjacent to the shell name, or fed via stdin redirect to a reader with its own script, now denies', () => {
     for (const cmd of [
       "/bin/bash run.sh --cmd-stdin < <(printf 'python3 x.py')",
       "bash -n <(sed -n '/^f() {/,/^}/p' lib.sh)",
       'source lib.sh < <(ls)',
     ]) {
-      expect(verdict(cmd).deny, cmd).toBe(false)
+      const v = verdict(cmd)
+      expect({ cmd, deny: v.deny, reason: v.reason }).toEqual({ cmd, deny: true, reason: 'dynamic-command' })
     }
   })
 
