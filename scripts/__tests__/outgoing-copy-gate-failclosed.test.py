@@ -131,6 +131,39 @@ if not ok:
     failed.append(name)
 print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {combined!r}")
 
+# F-4 (MikroB decision 41024, from the now-removed var-cache-hardening test, preserved here
+# since it is unrelated to the removed cache): an internal-error FAIL line names the real
+# tool_name, hook_event_name and a session-id HASH (never the raw id), so the origin is
+# readable from the log alone without leaking the raw session id.
+import hashlib  # noqa: E402
+
+proc = subprocess.run(
+    [sys.executable, GATE],
+    input=json.dumps({
+        "tool_name": "mcp__plugin_telegram_telegram__reply",
+        "hook_event_name": "PreToolUse",
+        "session_id": "sess-f4-abcdef",
+        "tool_input": 12345,
+    }).encode(),
+    capture_output=True, env=_GATE_ENV,
+)
+log_text = ""
+if os.path.exists(_log_path):
+    with open(_log_path, encoding="utf-8") as fh:
+        log_text = fh.read()
+combined = proc.stderr.decode() + log_text
+session_hash = hashlib.sha256(b"sess-f4-abcdef").hexdigest()[:12]
+for name, ok in [
+    ("F-4: the FAIL line names the real tool_name",
+     "mcp__plugin_telegram_telegram__reply" in combined),
+    ("F-4: the FAIL line names the hook_event_name", "PreToolUse" in combined),
+    ("F-4: the FAIL line carries a session-id HASH, not the raw id",
+     session_hash in combined and "sess-f4-abcdef" not in combined),
+]:
+    if not ok:
+        failed.append(name)
+    print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {combined!r}")
+
 print()
 if failed:
     print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)

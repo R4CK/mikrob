@@ -41,7 +41,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import threading
 import time
 
@@ -2374,206 +2373,23 @@ def _ia_segment(cmd: str):
 # else stays unresolved and is warned about.
 _IA_ASSIGN = re.compile(r"""(?:^|[;&|\n(]\s*|\s)(?:export\s+)?([A-Za-z_]\w*)=(?:"([^"$`]*)"|'([^']*)'|([^\s;&|$`'"()]+))""")
 
-# Card 789bd586 req 2 (self-audit 1e1ba781 round 2: ~10/day "body not inspectable", every
-# MikroB dispatch): the everyday fleet pattern is `D=<scratchpad path>` set in an EARLIER,
-# SEPARATE Bash tool call (e.g. `mkdir -p "$D"`), then `--data-binary @$D/msg.json` in a
-# LATER call. Each hook invocation only ever sees its OWN command string, so a variable
-# assigned in a prior call was previously unresolvable by construction -- not a bug in the
-# regex, a missing cross-call memory. This persists literal VAR=value assignments seen on
-# ANY Bash call in the session (see _record_session_vars in main()), so a later @$VAR/file
-# ref can still resolve. Best-effort only: a write/read failure degrades to "unresolved"
-# (the existing loud, fail-open-with-warning path), never to a crash or a silent skip.
-_VAR_CACHE_ROOT = os.environ.get("OUTGOING_COPY_GATE_VAR_CACHE_DIR") or os.path.join(
-    tempfile.gettempdir(), f"outgoing-copy-gate-vars-{os.getuid()}")
-_VAR_CACHE_MAX_AGE_S = 24 * 3600
-
-# 789bd586 fix round (MikroB decision 41024, CYBERSEC NO-GO 41020/41021 F-2): the cache
-# exists only to resolve @$VAR/file PATHS. Anything secret-looking, or that is not itself
-# a path, must never be persisted to /tmp.
-# 789bd586 LAST round (MikroB decision 41288 item 4, CYBERSEC NO-GO 41286 F-4): the plain
-# name regex missed "CREDS" (not KEY/TOKEN/SECRET/PASS/AUTH), and a credential embedded as
-# userinfo inside a path-shaped VALUE (e.g. "//user:hunter2@db/x") slipped through under an
-# innocent-looking name ("DBU"). Both are checked now: the name filter below, and
-# _VALUE_HAS_CREDENTIAL_RX against the value itself, regardless of its name.
-# 789bd586 delta re-gate (QA FAIL 41831): the "//" prefix requirement missed a single-slash
-# DSN variant ("/user:hunter2@db/x", still path-like per _is_path_like_value's bare "/"
-# check) -- the credential was byte-identical, only the leading-slash count differed. Dropped
-# the "//" requirement: a userinfo-shaped `word:word@` run with no slash in either half is
-# itself the credential signal, regardless of how many slashes precede it. A colon-separated
-# PATH LIST (e.g. "/a:/b") never matches -- it has no "@" at all; a filename with a literal
-# ":" and no credential intent (a timestamp) only matches if an "@" also follows within the
-# same slash-free run, which the hardening test below pins as a non-match.
-_SECRET_NAME_RX = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CRED", re.IGNORECASE)
-_VALUE_HAS_CREDENTIAL_RX = re.compile(r"[^/\s@]+:[^/\s@]+@")
-
-
-def _is_path_like_value(value: str) -> bool:
-    return value.startswith("/") or value.startswith("~") or value.startswith("$")
-
-
-# 789bd586 LAST round (MikroB decision 41288 item 1, CYBERSEC NO-GO 41286 F-2 / cybered
-# 41025 N-2): the previous guard (_cmd_reassigns_name) was an ALLOW-LIST of the reassignment
-# shapes someone had thought of (D=$(...), read D, declare/typeset/local D, for D in,
-# ${D:=}) -- CYBERSEC then found 8 more unlisted shapes (printf -v D, mapfile/readarray D,
-# D+=, D[0]=, getopts ... D, select D in, eval, source/the dot builtin) that still answered
-# SILENTLY from the stale cache, the exact "next spelling beats the list" trap already named
-# in decisions on b13ff4f8 and 5c44d8cf. INVERTED here instead (guards-that-pin-behaviour
-# principle 4): a cached value for NAME may answer only when the command's SOLE mention of
-# the bare word NAME is exactly one plain `NAME=literal` assignment (what _IA_ASSIGN parses)
-# and the command contains no construct that can rewrite ANY variable without naming it
-# (eval, source, the dot builtin). Every other shape -- known or not yet invented -- falls
-# through to the existing loud "not inspectable" warning, never a silent answer.
-_UNSAFE_REASSIGN_CONSTRUCT_RX = re.compile(r"\beval\b|\bsource\b|(?:^|[;&|\n(]\s*)\.\s+\S")
-
-
-def _non_read_name_positions(cmd: str, name: str) -> list:
-    """Every occurrence of the bare word NAME in `cmd` that is not a $NAME / ${NAME...}
-    READ. A default-assign form (${NAME:=...} or ${NAME=...}) still counts as an
-    occurrence -- it is itself an assignment-capable position, not a read."""
-    n = re.escape(name)
-    positions = []
-    for m in re.finditer(rf"\b{n}\b", cmd):
-        start, end = m.start(), m.end()
-        before = cmd[max(0, start - 2):start]
-        after = cmd[end:end + 2]
-        if before.endswith("${"):
-            if re.match(r"^:?=", after):
-                positions.append(start)  # ${NAME:= / ${NAME= -- an assignment, not a read
-            continue
-        if before.endswith("$"):
-            continue  # plain $NAME -- a read
-        positions.append(start)
-    return positions
-
-
-def _name_cache_disqualified(cmd: str, name: str, *, require_assignment: bool) -> bool:
-    """True when `cmd` must NOT be answered (for NAME) from the earlier-recorded cache --
-    either because it carries a construct that could rewrite any variable without textually
-    naming it (eval/source/the dot builtin), or because the bare word NAME shows up anywhere
-    that isn't a plain $NAME/${NAME} read.
-
-    `require_assignment=True` is the RECORD-time use: a NAME=value candidate is only persisted
-    when `cmd`'s SOLE mention of NAME is exactly that one literal assignment (decision 41288
-    item 1's "exactly one plain NAME=literal assignment"). `require_assignment=False` is the
-    RESOLVE-time use: the common case is that the later command never mentions NAME in an
-    assignment-capable way at all (zero occurrences, cache used as-is); a same-command literal
-    reassignment is also left un-disqualified here because `_ia_resolve_local_vars` always
-    applies it as an override afterwards regardless of this check."""
-    if _UNSAFE_REASSIGN_CONSTRUCT_RX.search(cmd):
-        return True
-    literal_positions = [m.start(1) for m in _IA_ASSIGN.finditer(cmd) if m.group(1) == name]
-    if require_assignment and len(literal_positions) != 1:
-        return True
-    if not require_assignment and len(literal_positions) > 1:
-        return True  # ambiguous: this command assigns NAME more than once
-    return _non_read_name_positions(cmd, name) != literal_positions
-
-
-def _var_cache_ttl_s() -> float:
-    try:
-        return float(os.environ.get("OUTGOING_COPY_GATE_VAR_CACHE_TTL_S", _VAR_CACHE_MAX_AGE_S))
-    except (TypeError, ValueError):
-        return _VAR_CACHE_MAX_AGE_S
-
-
-def _purge_expired_cache_files() -> None:
-    """F-2: TTL is enforced on WRITE too, not only on read -- an old session's file
-    otherwise sits in /tmp forever (cybersec2 41020 P1: 'nothing deletes old files')."""
-    ttl = _var_cache_ttl_s()
-    try:
-        now = time.time()
-        for name in os.listdir(_VAR_CACHE_ROOT):
-            if not name.endswith(".json"):
-                continue
-            fp = os.path.join(_VAR_CACHE_ROOT, name)
-            try:
-                if now - os.path.getmtime(fp) > ttl:
-                    os.remove(fp)
-            except OSError:
-                pass
-    except OSError:
-        pass
-
-
-def _session_var_cache_path(session_id: str) -> str:
-    key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
-    return os.path.join(_VAR_CACHE_ROOT, f"{key}.json")
-
-
-def _record_session_vars(session_id: str, cmd: str) -> None:
-    if not session_id:
-        return  # F-5 (decision 41024 item 3): no session id, no record -- a shared
-        # "nosession" bucket would let an id-less call's vars leak across unrelated callers.
-    found = {}
-    for m in _IA_ASSIGN.finditer(cmd):
-        name = m.group(1)
-        value = next(g for g in m.groups()[1:] if g is not None)
-        if _SECRET_NAME_RX.search(name) or not _is_path_like_value(value):
-            continue  # F-2: never cache a secret-looking name or a non-path value
-        if _VALUE_HAS_CREDENTIAL_RX.search(value):
-            continue  # F-4: never cache a credential embedded as URL userinfo either
-        if _name_cache_disqualified(cmd, name, require_assignment=True):
-            continue  # last round F-2: the assignment itself must be unambiguous
-        found[name] = value
-    if not found:
-        return
-    path = _session_var_cache_path(session_id)
-    try:
-        os.makedirs(_VAR_CACHE_ROOT, exist_ok=True)
-        os.chmod(_VAR_CACHE_ROOT, 0o700)  # F-2: explicit mode, independent of process umask
-        _purge_expired_cache_files()
-        existing = {}
-        if os.path.exists(path):
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    existing = json.load(fh)
-            except (OSError, ValueError):
-                existing = {}
-        # F-1 (QA FAIL 41290, same bug class as the read-side fix for cybered N-1): a
-        # non-dict cache file crashed HERE too (existing.update on a list/str/int raises
-        # AttributeError/TypeError), fail-closing any command with a plain NAME=/path
-        # literal in it. The read side already had this guard; now so does this one.
-        if not isinstance(existing, dict):
-            existing = {}
-        existing.update(found)
-        existing["_ts"] = time.time()
-        tmp = path + f".{os.getpid()}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(existing, fh)
-        os.replace(tmp, path)
-    except OSError:
-        pass  # best-effort cache; a write failure must not block the real gate
-
-
-def _cached_session_vars(session_id: str) -> dict:
-    if not session_id:
-        return {}  # F-5: no session id, no read either
-    path = _session_var_cache_path(session_id)
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        # N-1 (cybered NO-GO 41025, cybersec 41021 F-1): a non-dict cache file
-        # (planted, corrupted, or from a future format) must not crash the
-        # hook -- data.pop("_ts", 0) on a list/str/int raises TypeError, which
-        # is uncaught above and fail-closes every Bash call in the victim
-        # session. Treated as unreadable: same as a missing/corrupt file.
-        return {}
-    ts = data.pop("_ts", 0)
-    if not isinstance(ts, (int, float)) or time.time() - ts > _var_cache_ttl_s():
-        return {}
-    return {k: v for k, v in data.items() if isinstance(v, str)}
-
-
-def _ia_resolve_local_vars(cmd: str, ref: str, extra_vars: dict = None) -> str:
+# 789bd586 (MikroB decision 41288's own binding fallback, triggered by CYBERSEC NO-GO 41876):
+# a cross-call variable cache lived here across three fix rounds (789bd586 F-1/F-2/F-5, the
+# LAST round's F-1/F-2/F-4, and the single-slash delta fix). Every round closed the shapes it
+# knew and CYBERSEC kept finding more it didn't -- 8, then 13 of 13 unlisted reassignment
+# shapes (computed names, quote-split eval/source, the dot builtin after a keyword) still made
+# the cache answer SILENTLY instead of the loud "not inspectable" warning develop gives
+# without any cache at all. This is the "next spelling beats the list" trap (guards-that-pin-
+# behaviour principle 4) applied to the guard itself, not just to one shape family -- no
+# allow-list or inversion rule closes it, because the thing being inverted (is this command's
+# only mention of NAME a plain literal assignment?) cannot see a NAME computed at runtime.
+# MikroB's decision was binding: if the delta gate still finds a silent cache answer on any
+# reassignment, remove the cache entirely. Resolution of $VAR/${VAR} is now SAME-COMMAND
+# ONLY, via the plain literal _IA_ASSIGN match below -- exactly develop's behaviour before any
+# of this card's cache rounds. A $VAR set in an earlier, separate Bash call is unresolved
+# again (loud "not inspectable" warning), which is correct: fail loud, not fail silent.
+def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
     local = {}
-    for name, value in (extra_vars or {}).items():
-        if _name_cache_disqualified(cmd, name, require_assignment=False):
-            continue  # this command reassigns/mentions NAME in a way the cache can't trust
-        local[name] = value
     for m in _IA_ASSIGN.finditer(cmd):
         local[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
     def sub(m):
@@ -2582,7 +2398,7 @@ def _ia_resolve_local_vars(cmd: str, ref: str, extra_vars: dict = None) -> str:
     return re.sub(r"\$\{(\w+)\}|\$(\w+)", sub, ref)
 
 
-def _curl_payload_raw(cmd: str, toks, all_flags: bool = False, extra_vars: dict = None):
+def _curl_payload_raw(cmd: str, toks, all_flags: bool = False):
     """(raw_body, unreadable_reason) of a curl data flag, from the three shapes
     (inline -d, @file, quoted heredoc via @-). raw_body is None when the call
     carries no data flag at all. Shared by the inter-agent homoglyph gate and
@@ -2618,7 +2434,7 @@ def _curl_payload_raw(cmd: str, toks, all_flags: bool = False, extra_vars: dict 
                     return None, "a heredoc NEM idezett, es shell-behelyettesitest tartalmaz"
                 raw = m.group(2)
             else:
-                path = os.path.expandvars(os.path.expanduser(_ia_resolve_local_vars(cmd, ref, extra_vars)))
+                path = os.path.expandvars(os.path.expanduser(_ia_resolve_local_vars(cmd, ref)))
                 if "$" in path:
                     return None, f"a torzs fel nem oldhato @utvonalrol jon (@{ref})"
                 try:
@@ -2638,9 +2454,9 @@ def _curl_payload_raw(cmd: str, toks, all_flags: bool = False, extra_vars: dict 
     return raw, None
 
 
-def _ia_payload(cmd: str, toks, extra_vars: dict = None):
+def _ia_payload(cmd: str, toks):
     """(text, unreadable_reason) of the message body, from the three shapes."""
-    raw, unreadable = _curl_payload_raw(cmd, toks, extra_vars=extra_vars)
+    raw, unreadable = _curl_payload_raw(cmd, toks)
     if unreadable:
         return None, unreadable
     if raw is None:
@@ -2661,13 +2477,13 @@ def _ia_payload(cmd: str, toks, extra_vars: dict = None):
     return "\n".join(strings), None
 
 
-def inter_agent_homoglyph_gate(cmd: str, extra_vars: dict = None) -> None:
+def inter_agent_homoglyph_gate(cmd: str) -> None:
     """Exit 2 on a homoglyph, exit 0 otherwise (loudly when unreadable).
     Only called for a command that is NOT an email send."""
     toks = _ia_segment(cmd)
     if toks is None:
         sys.exit(0)
-    text, unreadable = _ia_payload(cmd, toks, extra_vars)
+    text, unreadable = _ia_payload(cmd, toks)
     if unreadable:
         msg = ("outgoing-copy-gate (inter-agent, homoglifa): a torzs NEM vizsgalhato -- "
                f"{unreadable}. Az uzenet ATMENT, homoglifa-ellenorzes NELKUL. "
@@ -3558,11 +3374,6 @@ def main():
                 sys.exit(0)
     elif tool == "Bash":
         cmd = str(tool_input.get("command") or "")
-        # Card 789bd586 req 2: record this call's literal VAR=value assignments for the
-        # session BEFORE any branch below, so a LATER, separate Bash call's @$VAR/file.json
-        # can still resolve $VAR even though that later hook invocation never sees this
-        # command's text. Unconditional and best-effort -- see _record_session_vars.
-        _record_session_vars(session_id, cmd)
         # Card 74181db2: a Bot API send written in Bash is the ONLY Telegram route a role
         # agent has (see telegram_bash_gate).
         #
@@ -3594,7 +3405,7 @@ def main():
             telegram_bash_gate(cmd)  # exits; never falls through
         else:
             http_channel_gate(cmd)  # exits if a covered HTTP channel send; else returns
-            inter_agent_homoglyph_gate(cmd, _cached_session_vars(session_id))  # exits; never falls through
+            inter_agent_homoglyph_gate(cmd)  # exits; never falls through
             sys.exit(0)
     else:
         sys.exit(0)
