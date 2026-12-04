@@ -41869,3 +41869,47 @@ a baseline-ból. Plain futás utána: `ALERT:no unsanctioned=0` (378/378).
 kiegészítés 42131).
 **Hivatkozás:** kártya 4a8c6e4d; REVIEW 41729/42258; QA FAIL 41790; CYBERSEC GO 41795; MikroB
 Fix-Direction 41801; MikroB 42131.
+
+## 2026-12-04 -- Kártya e096564f: mattpocock/skills follow-up 58af1d77 -> 5da0a43 (4a8c6e4d utóélete)
+
+Peti 15144 ("mindig a legújabbra") szabály szerinti follow-up kör, MikroB kérésére (üzenet 28368,
+"the e4d08bbd mattpocock follow-up round"). A clone-ban e4d08bb volt a kérés időpontjában a tip,
+de a kör futtatásakor az upstream már tovább lépett -- a szabály szerint a TÉNYLEGES tipig
+(`5da0a4333732cf4228a9a8cdb3559d0032ae96ef`) néztem a diffet, nem csak az e4d08bb-ig.
+
+Diffstat a vendorolt hatókörre (skills/productivity, skills/engineering/{grill-with-docs,
+domain-modeling,wizard}) 58af1d77..5da0a43: 2 fájl.
+- `domain-modeling/SKILL.md`: 1 soros prózai bővítés (Fowler bounded-context link).
+- `wizard/template.sh`: 4 soros tput-robusztusság javítás (#1540): `tput dim` hibájára fallback
+  ANSI escape-re, a többi `tput` hívásra `|| true`, hogy a wizard ne álljon le olyan terminálon,
+  ami a `dim` attribútumot nem támogatja.
+
+Nincs exec/hálózat/függőség-változás, mindkettő próza illetve terminál-kompatibilitási javítás.
+
+Resync `store/vendor-skill.sh`-val (saját worktree, NEM az élő checkout -- a live-checkout-write-
+guard jelezte, hogy az élő fán futtattam volna elsőre, visszaálltam onnan `git checkout --`-tal,
+mielőtt commitolás történt volna). A resync két meglévő, a scriptből eredő regressziót is
+visszaállított utólag, kézzel:
+1. `seed-skills/wizard/SKILL.md` elvesztette a `version: "1.0.0"` mezőt -- ezt a 69699ab7 kártya
+   vette fel eredetileg (fleet-test által elvárt mező), a vendor-skill.sh friss futása nem tudja
+   róla, mert az upstream SKILL.md-ben ez sosem volt benne. Visszaírva.
+2. `seed-skills/wizard/VENDORED.md` a "watch clone" és a "Re-vendor" parancs `--dest` mezőjében
+   a FUTTATÓ worktree literális abszolút útját írta ki, nem a `{{INSTALL_DIR}}` placeholdert
+   (ami a 69699ab7 fix szerint a helyes forma egy repóba commitolt vendorolt másolatnál).
+   Kézzel visszaírva `{{INSTALL_DIR}}`-ra.
+Mindkettő script-eredetű, nem kártya-specifikus hiba -- a vendor-skill.sh maga nem ismeri ezt a
+két, kézzel utólag bevezetett konvenciót. Követő kártyaként érdemes lenne a scriptbe építeni
+(nincs ide nyitva, mert a hatókör ettől a kártyától nagyobb volna).
+Harmadik regresszió: a `template.sh` executable bit-je (100755) 100644-re esett a friss
+másolásnál -- `chmod 755`-tel visszaállítva, ellenőrizve `git diff --stat` után (mode nem
+szerepel többé a diffben).
+
+Ellenőrzés: mindhárom célmásolat (`~/.claude/skills/domain-modeling`, `~/.claude/skills/wizard`,
+`seed-skills/wizard`) byte-egyezik a store/adopted/mattpocock__skills klón 5da0a43 tartalmával
+(`diff -q`, mindhárom csendes). `vendored-skill-integrity.py --record` után plain futás:
+`ALERT:no unsanctioned=0` (378/378).
+
+**Ki döntött:** MikroB (28368, a follow-up kör kiadása), backend2 (a diff-felmérés, a resync és a
+két script-eredetű regresszió visszaállítása).
+**Hivatkozás:** kártya e096564f; kártya 4a8c6e4d; MikroB üzenet 28368; kártya 69699ab7 (a
+`version` mező és a `{{INSTALL_DIR}}` konvenció eredeti forrása).
