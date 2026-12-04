@@ -41883,3 +41883,24 @@ QA + QA2 (independent reproduction of the gap).
 
 **Hivatkozás:** kártya 988e18f3; komment 42623/42631/42632/42633/42635; Gate-SHA
 49917384115b9eb13b532870f90d9904aa38cc3c.
+
+## 2026-12-04 -- mcp-compress doctor: getent lookup fail-open-under-set-e regression fix (988e18f3)
+
+QA2 FAIL 42668 on the prior round's `~name[/rest]` getent fix (comment 42643/42644): `getent passwd
+<unknown-name>` exits non-zero, and under `set -euo pipefail` that aborted the whole doctor script
+mid-run (truncated report, exit 2) instead of leaving the entry literal as the round's own code
+comment promised. Fixed by appending `|| true` to the `tilde_home="$(getent ... | cut ...)"`
+assignment; `cut` on getent's empty stdout already yields an empty string, so the literal-fallback
+behaviour for a genuine lookup failure is otherwise unchanged. Added one selftest case
+(`~nosuchuser_zz/.npm-tools/bin`, expecting the doctor to COMPLETE with `PATH: OK`), mutation-
+verified: removing `|| true` turns exactly this 1 case red (13 passed, 1 failed), nothing else.
+
+**Miért:** mikrob's Fix-Direction (comment 42695): QA2 found a regression this round's own fix
+introduced (not a pre-existing gap), and QA PASS 42666 on the same sha does not lift it -- the
+whole doctor must keep producing its full report even for an unresolvable PATH entry, since its
+purpose is to be gate-able automation, not just correct in the happy path.
+
+**Ki döntött:** mikrob (Fix-Direction); backend (fix + measurement); qa2 (regression finding
+42668).
+
+**Hivatkozás:** kártya 988e18f3; komment 42668/42695; Gate-SHA 012c0ba238d081c93d3422c9c979583daad94062.
