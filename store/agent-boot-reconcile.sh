@@ -73,6 +73,7 @@ TELEGRAM_RECORDER="${AGENT_BOOT_RECONCILE_TELEGRAM_BIN:-}"
 DRAIN_CLOSE_RECORDER="${AGENT_BOOT_RECONCILE_DRAIN_CLOSE_BIN:-}"
 HARDSTOP_FILE="${AGENT_BOOT_RECONCILE_HARDSTOP_FILE:-$ROOT/store/weekly-hard-stop.json}"
 PAUSE_FILE="${AGENT_BOOT_RECONCILE_PAUSE_FILE:-$ROOT/store/manual-dispatch-pause.json}"
+DRAIN_STATE_FILE="${AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE:-$ROOT/store/fleet-drain-state.json}"
 GATECLOSURE_BIN="${AGENT_BOOT_RECONCILE_GATECLOSURE_BIN:-$ROOT/store/gate-closure-check.py}"
 # F2 (card 481b6aed, Restart protocol F1's narrowest slice, comment 41735 on 2658f4f8): the role
 # selector above only ever starts an agent that is a card's ASSIGNEE. A gate agent (qa/qa2/cybersec/
@@ -248,6 +249,16 @@ printf '%s' "$AGENTS_JSON" > "$agents_f"
 # EVERY known agent, not only ones with qualifying kanban work below -- a drain-tagged message to
 # an agent with no other reason to be running today is exactly the stale-order case this closes.
 # Untagged messages are never touched here; they deliver exactly as before.
+#
+# CYBERSEC NO-GO 42567/F-1: this script is not boot-only (install-guard-timers.sh runs it on a
+# 5-minute backstop cadence too), so an unscoped sweep would close a LIVE, still-pending
+# safe-point order the instant a tick fires, silently defeating the drain it was meant to enforce.
+# Fixed: a tagged row is closed ONLY when src/web/fleet-drain-state.ts's own staleness rule says
+# so -- the agent's fleet-drain-state.json row carries the SAME drain_id and
+# started_at + ttl_sec is already in the past (the exact definition that file's own header
+# comment states). No matching row, a different drain_id, or an unreadable/corrupt state file all
+# fail CLOSED toward "do not close" -- a row we cannot prove stale is left for delivery, never
+# guessed stale.
 DRAIN_CLOSED=""
 ALL_AGENT_NAMES="$(python3 -c '
 import json
@@ -257,10 +268,11 @@ for a in agents:
     if n:
         print(n)
 ' 2>/dev/null)"
+NOW_EPOCH="$(date +%s)"
 while IFS= read -r dagent; do
   [ -z "$dagent" ] && continue
   pending_json="$(_get "/api/messages?agent=$dagent&status=pending")"
-  drain_mids="$(printf '%s' "$pending_json" | python3 -c '
+  drain_rows="$(printf '%s' "$pending_json" | python3 -c '
 import json, sys
 try:
     rows = json.load(sys.stdin)
@@ -270,17 +282,54 @@ if not isinstance(rows, list):
     sys.exit(0)
 for r in rows:
     if isinstance(r, dict) and r.get("drain_id"):
-        print(r.get("id"))
+        print(str(r.get("id")) + "|" + str(r.get("drain_id")))
 ' 2>/dev/null)"
-  for mid in $drain_mids; do
+  [ -z "$drain_rows" ] && continue
+  while IFS='|' read -r mid mdrain; do
+    [ -z "$mid" ] && continue
     case "$mid" in
       ''|*[!0-9]*) continue ;;
     esac
+    is_stale="$(DRAIN_STATE_FILE="$DRAIN_STATE_FILE" DAGENT="$dagent" MDRAIN="$mdrain" NOW_EPOCH="$NOW_EPOCH" python3 -c '
+import json, os
+path = os.environ["DRAIN_STATE_FILE"]
+agent = os.environ["DAGENT"]
+drain_id = os.environ["MDRAIN"]
+now = int(os.environ["NOW_EPOCH"])
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        raw = f.read()
+except FileNotFoundError:
+    state = {}
+except Exception:
+    state = None
+else:
+    try:
+        parsed = json.loads(raw)
+        state = parsed if isinstance(parsed, dict) else None
+    except Exception:
+        state = None
+if state is None:
+    print("0")  # unreadable/corrupt state file -- fail closed, do not close
+else:
+    row = state.get(agent)
+    if not isinstance(row, dict) or row.get("drain_id") != drain_id:
+        print("0")  # no matching row -- cannot prove staleness, do not close
+    else:
+        try:
+            started_at = float(row.get("started_at"))
+            ttl_sec = float(row.get("ttl_sec"))
+        except (TypeError, ValueError):
+            print("0")
+        else:
+            print("1" if (started_at + ttl_sec) < now else "0")
+' 2>/dev/null)"
+    [ "$is_stale" != "1" ] && continue
     close_code="$(_close_drain_message "$mid")"
     case "$close_code" in
       2??) DRAIN_CLOSED="$DRAIN_CLOSED $dagent#$mid" ;;
     esac
-  done
+  done <<<"$drain_rows"
 done <<<"$ALL_AGENT_NAMES"
 
 # F2: the allowlist of agent names this run may ever start/message -- EXACTLY the names this same

@@ -53,6 +53,10 @@ describe('agent_messages DDL parity (card 26ad5302)', () => {
         // for a federated inbound row. Same reasoning -- the coordinator winning the boot race
         // must create the column too.
         'remote_ref',
+        // Card cbeccdfc (restart protocol F3): drain_id, the structural safe-point tag. Same
+        // reasoning -- a column createAgentMessage writes to, and the coordinator winning the
+        // boot race must create it too.
+        'drain_id',
       ].sort(),
     )
     const indexes = handle
