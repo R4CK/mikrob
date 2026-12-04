@@ -11,6 +11,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GRAPHIFY_SH="$HERE/graphify.sh"
 REGISTRY_JSON="$HERE/watched-repos.json"
 fail=0
+checks=0
 
 assign_line="$(grep -E '^PINNED_VERSION=' "$GRAPHIFY_SH")"
 if [ -z "$assign_line" ]; then
@@ -29,6 +30,7 @@ print(e.get('pinned_version', '') if e else '')
     fail=1
   elif [ "$script_pin" = "$registry_pin" ]; then
     echo "  ok   graphify.sh PINNED_VERSION ($script_pin) matches watched-repos.json pinned_version ($registry_pin)"
+    checks=$((checks + 1))
   else
     echo "  FAIL graphify.sh PINNED_VERSION ($script_pin) != watched-repos.json pinned_version ($registry_pin)"
     fail=1
@@ -43,13 +45,14 @@ sed -E 's/^PINNED_VERSION="[^"]*"/PINNED_VERSION="0.0.0-mutant"/' "$GRAPHIFY_SH"
 mutant_pin="$(grep -E '^PINNED_VERSION=' "$TMP" | sed -E 's/^PINNED_VERSION="([^"]*)".*/\1/')"
 if [ "$mutant_pin" = "0.0.0-mutant" ] && [ "$mutant_pin" != "$registry_pin" ]; then
   echo "  ok   mutant (wrong pin) would be caught -- guard is not vacuous"
+  checks=$((checks + 1))
 else
   echo "  FAIL mutant check itself is broken -- guard cannot be trusted"
   fail=1
 fi
 
 if [ "$fail" = 0 ]; then
-  echo "All checks pass."
+  echo "All $checks checks pass."
   exit 0
 else
   echo "FAILURES PRESENT."
