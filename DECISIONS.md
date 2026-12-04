@@ -40078,3 +40078,59 @@ leletéből jött, nem MikroB-döntés-kör -- egysoros regex-javítás, nem új
 **Hivatkozás:** kártya 789bd586; QA FAIL 41831 (delta re-gate Gate-SHA `91398ab4f` ellen);
 korábbi F-4 MikroB döntés 41288/4. tétel; cybered NO-GO 41025 (N-1/N-2, a "lista legyőzhető"
 mintázat eredeti felvetése).
+
+## 2026-12-04 -- Kártya 789bd586: a cross-call var-cache TELJES eltávolítása (MikroB 41288 binding fallback)
+
+**Mi:** CYBERSEC NO-GO 41876 (delta re-gate a3a5934e ellen) megtalálta, hogy a reassignment-
+inverziós védelem (`_name_cache_disqualified`) 13-ból 13 fel-nem-sorolt alakra ÉS NÉGY FORDULÓ
+UTÁN is csendben válaszol a cache-ből: futásidőben számolt névre (`printf -v "SUBST(...)"`),
+idézet-tört `ev''al`/`sou''rce`-ra, és a dot-builtin négy, kulcsszó utáni alakjára (`then .`,
+`{ .`, `builtin .`, `command .`). Ez pontosan a "következő alak legyőzi a listát" csapda
+([[guards-that-pin-behaviour]]) magán az inverziós szabályon, nem csak egy alak-családon --
+nincs olyan allow-list vagy inverzió, ami egy FUTÁSIDŐBEN kiszámolt nevet szöveg-egyezéssel
+látna. MikroB 41288 döntése ezt kötötte: ha a delta gate MÉG EGYSZER csendes cache-választ
+talál bármely reassignment-en, a cache TELJESEN eltávolítandó.
+
+**Döntés:** a teljes cross-call var-cache mechanizmus kivezetve a `scripts/hooks/outgoing-
+copy-gate.py`-ból: `_record_session_vars`, `_cached_session_vars`, `_session_var_cache_path`,
+`_var_cache_ttl_s`, `_purge_expired_cache_files`, `_name_cache_disqualified`,
+`_non_read_name_positions`, `_UNSAFE_REASSIGN_CONSTRUCT_RX`, `_SECRET_NAME_RX`,
+`_VALUE_HAS_CREDENTIAL_RX`, `_is_path_like_value`, `_VAR_CACHE_ROOT`, `_VAR_CACHE_MAX_AGE_S` --
+mind törölve. `_ia_resolve_local_vars`/`_curl_payload_raw`/`_ia_payload`/
+`inter_agent_homoglyph_gate` mind elvesztette az `extra_vars` paramétert (árva lett volna a
+cache nélkül). A `$VAR`/`${VAR}` feloldás most KIZÁRÓLAG ugyanazon a parancson belüli, sima
+literál `_IA_ASSIGN`-találatból megy -- ez develop viselkedése volt a kártya ELSŐ fordulója
+előtt is. Egy korábbi, KÜLÖN Bash hívásban beállított `$VAR` a hívó kártya requirement 2-je
+által megoldott eset megszűnt: megint a hangos "NEM vizsgálható" választ adja, ami helyes --
+hangosan hibázni jobb, mint csendben.
+
+Megőrzött, a cache-hez NEM kötődő rész (a NO-GO saját kérése): a Telegram fail-closed ág, az
+`@fájl` hivatkozás abszolút útról, a hermetikus failclosed teszt, a FAIL-CLOSED log-szöveg, a
+DECISIONS tail-append -- egyik sem változott.
+
+Teszt-takarítás: `outgoing-copy-gate-var-cache-hardening.test.py` és `-var-cache-last-round
+.test.py` (+ a két TS wrapper) törölve -- kizárólag a törölt cache-belsőt tesztelték. Az F-4
+(FAIL-sor tool_name/hook_event_name/session-hash névvel) nem a cache-hez tartozott, ezért a
+`outgoing-copy-gate-failclosed.test.py`-be áttelepítve, nem elveszett. `outgoing-copy-gate-ia-
+var-cache.test.py` teljesen átírva: most az ELLENKEZŐJÉT pinneli, amit korábban bizonyított --
+soha nem jön létre cache-fájl/könyvtár, és a cross-call feloldás hangosan sikertelen, egy
+13-ból-13 alak (futásidő-számolt név) mintapéldájával is.
+
+Mutáció-ellenőrizve: a cache teljes eltávolítása után NINCS mit mutálni rajta (a kód maga
+törölve) -- a bizonyíték a negatív teszt (nincs cache-fájl) + a pozitív kontroll (same-command
+literál még felold). Mindkettő friss futásban PASS, 10/10 érintett python-teszt + mindkét
+vitest-wrapper + a selftest zölden, regresszió nélkül.
+
+F-3 (CYBERSEC NO-GO 41876, PRE-EXISTING, develop-n is megvan, NEM ennek a kártyának a hibája):
+a SAME-command literál feloldás (`_ia_resolve_local_vars`) az ELSŐ literál `NAME=value`-t
+tekinti érvényesnek akkor is, ha a SAME parancs később egy `_IA_ASSIGN` számára láthatatlan
+alakkal (futásidő-számolt név, `printf -v` bare, `ev''al`, "then . set.sh") újraírja NAME-et.
+Ez a cache-eltávolítás UTÁN is megvan, és NEM ez a kártya hozta be -- önálló kártyára nyitva:
+`6821cde8`, nem blokkolja ezt a landolást (a NO-GO re-gate bar v. pontja szerint elég
+megnyitni és hivatkozni, a cache-eltávolítás nem köteles lezárni).
+
+**Ki döntött:** MikroB (41288 binding fallback, kimondva a cache bevezetésekor); backend
+végrehajtotta, mert a delta gate (CYBERSEC NO-GO 41876) a feltételt (még egy csendes válasz)
+mérte.
+**Hivatkozás:** kártya 789bd586; MikroB döntés 41288 (binding fallback); CYBERSEC NO-GO 41876;
+kártya 6821cde8 (F-3 külön nyitva, nem blokkoló).
