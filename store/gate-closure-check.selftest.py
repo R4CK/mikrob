@@ -2216,6 +2216,180 @@ print("%s %-9s <- %-9s %s" % (
 if not _ok_n2:
     failures.append(("N2: forged author stays single-line", "UNSUPERSEDED, no newline", _n2_out))
 
+# --- L1 (card dd8a9939, CYBERSEC GO 29676): a REVIEW-opening comment from a DIFFERENT author
+# than the one who posted this card's REVIEW must not supply or reset the judged sha. Before the
+# fix, declared_shas() took the LATEST REVIEW-opening comment of any non-generated author, so
+# qa2's unrelated "REVIEW (addendum)" below (naming a sha the gates never verdicted on) became
+# the declaring review and the real builder's aaaa1111 -- the sha both gates actually verdicted --
+# read as STALE instead of AGREE. CYBERSEC's own P3 probe hit the mirror-image direction (a
+# foreign REVIEW naming a sha that IS landed turning a genuinely stale ref into a false
+# "already landed"); this pins the effect directly on declared_shas()/check() instead of the
+# landing script. NOTE: uses run(), not case() -- the corpus loop above reassigns `case` to a
+# plain dict for the rest of this module's execution (Python for-loops do not scope their
+# variable), the same reason every case below that point already uses this manual pattern.
+n += 1
+_l1_got = run([c("backend", "REVIEW: done\nGate-SHA: aaaa1111"),
+               c("qa", V % "aaaa1111"), c("cybersec", S % "aaaa1111"),
+               c("qa2", "REVIEW (addendum)\nGate-SHA: bbbb2222")])
+_l1_kind = _l1_got.split("|", 1)[0]
+_l1_ok = _l1_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _l1_ok else "FAIL", "AGREE", _l1_kind,
+    "L1 (card dd8a9939, CYBERSEC GO 29676): a foreign-author REVIEW-opening comment must not "
+    "override the real builder's declared sha"))
+if not _l1_ok:
+    failures.append(("L1: foreign-author REVIEW must not override", "AGREE", _l1_got))
+
+# A REVIEW from the SAME author as the card's first REVIEW still updates the declared sha, same
+# as before this fix -- the restriction is "different author", not "only the first comment ever".
+n += 1
+_l1c_got = run([c("backend", "REVIEW: done\nGate-SHA: aaaa1111"),
+                c("backend", "REVIEW: round 2\nGate-SHA: bbbb2222"),
+                c("qa", V % "bbbb2222"), c("cybersec", S % "bbbb2222")])
+_l1c_kind = _l1c_got.split("|", 1)[0]
+_l1c_ok = _l1c_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _l1c_ok else "FAIL", "AGREE", _l1c_kind,
+    "L1 CONTROL: a LATER REVIEW from the SAME author still updates the declared sha"))
+if not _l1c_ok:
+    failures.append(("L1 CONTROL: same-author later REVIEW still updates", "AGREE", _l1c_got))
+
+# --- L1 F-1 (CYBERSEC NO-GO 42602): the FIRST author-anchored version of L1 hid a genuinely NEW
+# sha from a different BUILDER's legitimate second round -- gates verdicted the old sha, a second
+# builder declared a different, never-verdicted one, and the card still read AGREE instead of
+# STALE. Fixed by excluding only GATE-SEAT authors from candidacy, not every later-different
+# author -- a builder's later REVIEW (same or different builder) must still be able to update the
+# declaration and trip a mismatch.
+n += 1
+_f1a_got = run([c("backend", "REVIEW: done\nGate-SHA: aaaa1111"),
+                c("qa", V % "aaaa1111"), c("cybersec", S % "aaaa1111"),
+                c("backend3", "REVIEW: round 2\nGate-SHA: cccc3333")])
+_f1a_kind = _f1a_got.split("|", 1)[0]
+_f1a_ok = _f1a_kind in ("STALE", "UNRESOLVED")
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _f1a_ok else "FAIL", "STALE/UNRESOLVED", _f1a_kind,
+    "L1 F-1 (CYBERSEC NO-GO 42602): a DIFFERENT builder's genuinely new, never-verdicted sha "
+    "must still trip a mismatch, not read AGREE"))
+if not _f1a_ok:
+    failures.append(("L1 F-1: different-builder new sha must not read AGREE", "STALE/UNRESOLVED", _f1a_got))
+
+# --- L1 F-1 CONTROL (CYBERSEC2 NO-GO 42624, probe S3): a LEGITIMATE different-builder handoff,
+# where the gates DID verdict the second builder's sha, must still read AGREE -- the fix must not
+# over-correct into refusing every different-builder takeover.
+n += 1
+_f1b_got = run([c("backend", "REVIEW: done\nGate-SHA: aaaa1111"),
+                c("backend2", "REVIEW: round 2\nGate-SHA: cccc3333"),
+                c("qa", V % "cccc3333"), c("cybersec", S % "cccc3333")])
+_f1b_kind = _f1b_got.split("|", 1)[0]
+_f1b_ok = _f1b_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _f1b_ok else "FAIL", "AGREE", _f1b_kind,
+    "L1 F-1 CONTROL (CYBERSEC2 NO-GO 42624, probe S3): a legitimate different-builder handoff "
+    "the gates DID verdict must still read AGREE"))
+if not _f1b_ok:
+    failures.append(("L1 F-1 CONTROL: legitimate handoff must still read AGREE", "AGREE", _f1b_got))
+
+# --- L1 F-2 (CYBERSEC2 NO-GO 42624, probe S2): an EARLIER REVIEW-opening comment from a GATE
+# seat -- even one that DOES carry a Gate-SHA line -- must not become the anchor and silence the
+# real builder's later declaration. Gate-SHA line present on purpose: this is what makes the
+# gate-role exclusion (not just dropping the anchoring scheme) load-bearing for this case.
+n += 1
+_f1c_got = run([c("qa2", "REVIEW note: pre-read\nGate-SHA: zzzz9999"),
+                c("backend", "REVIEW: done\nGate-SHA: aaaa1111"),
+                c("qa", V % "bbbb2222"), c("cybersec", S % "bbbb2222")])
+_f1c_kind = _f1c_got.split("|", 1)[0]
+_f1c_ok = _f1c_kind in ("STALE", "UNRESOLVED")
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _f1c_ok else "FAIL", "STALE/UNRESOLVED", _f1c_kind,
+    "L1 F-2 (CYBERSEC2 NO-GO 42624, probe S2): an earlier sha-less gate comment must not silence "
+    "the builder's later declaration"))
+if not _f1c_ok:
+    failures.append(("L1 F-2: earlier sha-less gate comment must not silence builder", "STALE/UNRESOLVED", _f1c_got))
+
+# --- L1 F-3 (CYBERSEC2 NO-GO 42624, probe S4): same shape as F-2, but the earlier sha-less
+# REVIEW-opener is a DIFFERENT gate seat (cybersec) -- must not be special-cased per-seat.
+n += 1
+_f1d_got = run([c("cybersec", "REVIEW of scope\nGate-SHA: zzzz9999"),
+                c("backend", "REVIEW: done\nGate-SHA: aaaa1111"),
+                c("qa", V % "bbbb2222"), c("cybersec", S % "bbbb2222")])
+_f1d_kind = _f1d_got.split("|", 1)[0]
+_f1d_ok = _f1d_kind in ("STALE", "UNRESOLVED")
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _f1d_ok else "FAIL", "STALE/UNRESOLVED", _f1d_kind,
+    "L1 F-3 (CYBERSEC2 NO-GO 42624, probe S4): an earlier sha-less REVIEW from a DIFFERENT gate "
+    "seat must not silence the builder's later declaration either"))
+if not _f1d_ok:
+    failures.append(("L1 F-3: earlier sha-less cybersec comment must not silence builder", "STALE/UNRESOLVED", _f1d_got))
+
+# --- L1 F-1 PROBE I (CYBERSEC NO-GO 42678 F-1): when the card's BUILDER is itself a gate seat,
+# excluding every gate-seat author leaves NOTHING declaring at all once the normal pass runs --
+# the fallback must then allow the gate-seat builder's OWN later REVIEW to supply the declaration,
+# so a genuinely new, never-verdicted sha from that builder still trips a mismatch instead of a
+# false AGREE (probes I/J/K in 42678; this is probe I's shape).
+n += 1
+_gsf_got = run([c("cybersec", "REVIEW: done\nGate-SHA: aaaa1111"),
+                c("qa", V % "aaaa1111"), c("cybered", D % "aaaa1111"),
+                c("cybersec", "REVIEW: round 2\nGate-SHA: cccc3333")])
+_gsf_kind = _gsf_got.split("|", 1)[0]
+_gsf_ok = _gsf_kind in ("STALE", "UNRESOLVED")
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _gsf_ok else "FAIL", "STALE/UNRESOLVED", _gsf_kind,
+    "L1 F-1 PROBE I (CYBERSEC NO-GO 42678 F-1): a gate-seat BUILDER's own new, never-verdicted "
+    "sha must still trip a mismatch via the gate-seat fallback, not read AGREE"))
+if not _gsf_ok:
+    failures.append(("gate-seat fallback (probe I): gate-seat builder's new sha must not read AGREE", "STALE/UNRESOLVED", _gsf_got))
+
+# --- L-1 (CYBERSEC NO-GO 42678 OBSERVATION MC): a REVIEW-opening comment with NO reliable author
+# (blank) must never supply a declaration, in EITHER pass (normal or the gate-seat fallback) --
+# unmeasured before this pin (42678's own mutant that let a blank author declare stayed
+# 239/239 PASS). A blank-author REVIEW is the ONLY comment on the card, so if it wrongly counted
+# the result would mismatch the gates' real verdict (STALE/UNRESOLVED, since aaaa1111 and
+# bbbb2222 are both fabricated shas that resolve in no clone); correctly skipped, nothing ever
+# declares and the card reads the default unchecked-silence AGREE. Gate-SHA value is a READABLE
+# hex token on purpose, so this exercises the author-exclusion branch, not the separate
+# "unreadable Gate-SHA line" branch _latest_review_gate_sha_unreadable() already covers.
+n += 1
+_blank_got = run([c("", "REVIEW: done\nGate-SHA: aaaa1111"),
+                   c("qa", V % "bbbb2222"), c("cybersec", S % "bbbb2222")])
+_blank_kind = _blank_got.split("|", 1)[0]
+_blank_ok = _blank_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _blank_ok else "FAIL", "AGREE", _blank_kind,
+    "L-1 (CYBERSEC NO-GO 42678 OBSERVATION MC): a blank-author REVIEW-opener must never supply "
+    "the declaration, in either pass"))
+if not _blank_ok:
+    failures.append(("L-1: blank-author REVIEW-opener must not supply the declaration", "AGREE", _blank_got))
+
+# --- L2 (card dd8a9939, CYBERSEC GO 29676): verdict_of() shares _LEAD_SKIP with the REVIEW
+# detector, so a gate that writes `Skills:` before its own verdict word still parses -- a previous
+# version of the code comment above _LEAD_SKIP's definition claimed the opposite ("never applies
+# to verdict_of()'s match"). Measured live on comment 29169 (qa2 on 1ce1059a): "Skills: ...\n\nQA2
+# PASS" was not a recognized verdict before the skip existed. Direct pin on verdict_of() itself,
+# not just the closure outcome, per the gate's own ask for a case that is not only reachable via
+# the lander's V1/V2 mutation (CYBERSEC GO 29676 L2).
+n += 1
+_l2_got = _gcc.verdict_of("Skills: karpathy-guidelines\n\nQA2 PASS\nGate-SHA: aaaa1111")
+_l2_ok = _l2_got == ("QA", "PASS", ("aaaa1111",))
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _l2_ok else "FAIL", "QA/PASS", str(_l2_got),
+    "L2: verdict_of() parses a verdict comment with Skills: BEFORE the verdict word"))
+if not _l2_ok:
+    failures.append(("L2: verdict_of() with Skills: lead", "('QA', 'PASS', ('aaaa1111',))", str(_l2_got)))
+
+# End-to-end companion: the same Skills-first shape reaching check() (not just verdict_of() in
+# isolation) still closes AGREE, pinning what CYBERSEC measured on the live board (closure line
+# unchanged on the card this shape actually occurs on).
+n += 1
+_l2e_got = run([c("qa2", "Skills: karpathy-guidelines\n\nQA2 PASS\nGate-SHA: aaaa1111"),
+                c("cybersec", S % "aaaa1111")])
+_l2e_kind = _l2e_got.split("|", 1)[0]
+_l2e_ok = _l2e_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _l2e_ok else "FAIL", "AGREE", _l2e_kind,
+    "L2: a Skills-first verdict comment still closes AGREE end-to-end"))
+if not _l2e_ok:
+    failures.append(("L2: Skills-first verdict closes AGREE end-to-end", "AGREE", _l2e_got))
+
 print()
 print("selftest: %d case(s), %s" % (n, "PASS" if not failures else "FAIL"))
 for f in failures:
