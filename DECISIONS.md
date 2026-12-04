@@ -40731,3 +40731,66 @@ mandatory-label SID-re, kimeneti kódok 0 NOT-ELEVATED, 1 ELEVATED, 2 UNKNOWN, 3
 selftest `store/wsl-interop-elevation-check.selftest.sh` (16 eset, 11 mutáns). Heartbeatbe kötése
 külön, MikroB által jóváhagyandó lépés.
 **Hivatkozás:** kártya 048ab6bc; CYBERED NO-GO komment 42166 (R-3, e137f8fd); MikroB üzenet 28093.
+
+## 2026-12-04 -- Kártya 048ab6bc, 2. kör (CYBERSEC GO 42209, QA2 PASS 42191, MikroB kötelező feltételei 42212): fail-closed ellenőrző + teljes futtatási lista Peti számára
+**Mi változott az 1. körhöz képest (mért, csak olvasás a hoston):** (HC-1) az ellenőrző
+(`store/wsl-interop-elevation-check.sh`) mostantól fail-closed: egy halott, lejárt időkorlátú vagy
+nem nulla kilépési kódú socket egyszeri újrapróbálás után `dead`, és ha semmi nem emelt, de van
+`dead` socket, a verdikt `UNKNOWN` (kilépési kód 2), SOHA nem `NOT-ELEVATED`; `NOT-ELEVATED` (0)
+csak akkor jár, ha MINDEN socket válaszolt és egyik sem emelt. A címke RID-je csak 1-6 számjegy
+lehet, különben a válasz hibás (egy 20 számjegyű RID korábban LOW-nak számított). Selftest: 20
+viselkedés-eset, 13 mutáns, mind elhal. Ára: egy lezárt session tartósan ottmaradt, halott socketje
+`UNKNOWN`-t ad, amíg el nem tűnik; ez szándékos (egy akadozó emelt socket ugyanígy néz ki).
+**Pontosítás az 1. kör bejegyzéséhez (CYBERSEC F-6, saját méréssel megerősítve):** a flotta azért
+kapja az emelt `1_interop`-ot, mert a folyamatai NEM kapnak `WSL_INTEROP` változót (140
+olvasható folyamatból 2-nek van), így az alapértelmezett socketet használják; nem a
+`wsl-interop-resolve.sh` bejárási sorrendje miatt.
+**Futtatási lista Peti számára (Windows asztal, a flotta NEM hajtja végre, csak Start menüből indított,
+NEM rendszergazdai PowerShellben kezdd; a WSL-ből indított PowerShell most emelt jogú, azt ne használd):**
+Ismert függőségek, ezeket tudnod kell, mielőtt jóváhagyod:
+ - A VM-indítás a boot-időről a BEJELENTKEZÉSRE tolódik: a `MikroB-WSL-Preboot` (bejelentkezés
+   nélküli, boot-kori indítás) kiesik. Ezen a gépen a bejelentkezés a boot után ~1 s-cal
+   megtörténik, mert a NEON fiók jelszó nélküli (CYBERSEC mérése, komment 42210: PasswordRequired
+   False, nincs AutoAdminLogon). Ha jelszót állítasz be, vagy a gép bejelentkező képernyőn áll meg,
+   a VM és a flotta a bejelentkezésig nem indul el.
+ - A második bejelentkezéskori indító, a `MikroB Autostart` (S4U, `wsl.exe -d Ubuntu -u neon -e bash
+   -lc ".../startup.sh"`, a 4672 szerint teljes rendszergazdai jogkészlettel), ugyanabban a
+   változtatásban lecserélendő, különben ő is létrehozhatja a VM-et emelten.
+ 1. Normál (nem rendszergazdai) PowerShellben, a két új task, mindkettő Limited + Interactive:
+    $a = New-ScheduledTaskAction -Execute 'C:\WINDOWS\System32\wsl.exe' -Argument '--exec /bin/true'
+    $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $p = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName 'MikroB-WSL-Preboot-Limited' -Action $a -Trigger $t -Principal $p
+    $a2 = New-ScheduledTaskAction -Execute 'C:\Windows\System32\wsl.exe' -Argument '-d Ubuntu -u neon -e bash -lc "/home/neon/marveen/scripts/startup.sh"'
+    $s2 = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'MikroB Autostart (Limited)' -Action $a2 -Trigger $t -Principal $p -Settings $s2
+    (Ha a normál shell nem engedi a regisztrációt, ugyanez rendszergazdai shellből is jó: a jogszint a
+    task principaljában van, nem a regisztráló shellben. Nem kipróbált, ISMERETLEN.)
+ 2. Rendszergazdai PowerShellben (UAC), a két régi task LETILTÁSA, nem törlése:
+    Disable-ScheduledTask -TaskName 'MikroB-WSL-Preboot'
+    Disable-ScheduledTask -TaskName 'MikroB Autostart'
+    Get-ScheduledTask | Where-Object { $_.TaskName -like 'MikroB*' } | Select-Object TaskName, State
+    (a listában a két régi task Disabled, a két új Ready legyen; a watchdog és a GPU-driver task
+    változatlan.)
+ 3. Egy csendes pillanatban (ez leállítja az egész flottát): wsl --shutdown, majd jelentkezz ki és be,
+    vagy indítsd újra a gépet.
+ 4. Ellenőrzés a WSL-ben, KÉTSZER: közvetlenül a bejelentkezés után, majd ~60 s-cal később (a Startup
+    keepalive ~40 s-cal a bejelentkezés után hoz létre újabb socketet):
+    bash /home/neon/marveen/store/wsl-interop-elevation-check.sh
+    SIKERES csak akkor, ha mindkétszer a kilépési kód 0 (NOT-ELEVATED) ÉS a kiírt sorban nincs
+    `=dead`. Ha ELEVATED (1) vagy UNKNOWN (2): a változtatás nem működött vagy nem bizonyított,
+    következik a visszaállítás.
+ Visszaállítás (rendszergazdai PowerShell): Unregister-ScheduledTask -TaskName
+ 'MikroB-WSL-Preboot-Limited' -Confirm:$false; Unregister-ScheduledTask -TaskName 'MikroB Autostart (Limited)'
+ -Confirm:$false; Enable-ScheduledTask -TaskName 'MikroB-WSL-Preboot'; Enable-ScheduledTask -TaskName
+ 'MikroB Autostart'; majd wsl --shutdown és újraindítás. Az eredeti két task definíciója a lenti
+ mért kulcsokkal pótolható: Preboot = BootTrigger, NEON, Password logon, HighestAvailable,
+ ExecutionTimeLimit PT0S, IgnoreNew, StartWhenAvailable; Autostart = LogonTrigger, NEON, S4U,
+ Limited, ExecutionTimeLimit PT1H, IgnoreNew.
+ Megjegyzések: egy rendszergazdaként megnyitott `wsl` terminál később újra létrehoz egy emelt
+ socketet, az ellenőrző akkor is ELEVATED-et jelez (ez igaz állítás, nem hiba). Az e137f8fd
+ (WslService jog) vezérelt tesztje előtt futtasd az ellenőrzőt: amíg ELEVATED, a teszt semmit nem
+ bizonyít. Az ellenőrzőt heartbeatbe vagy cronba csak MikroB jóváhagyásával, a 2. kör landolása után
+ szabad kötni.
+**Hivatkozás:** kártya 048ab6bc; CYBERSEC GO 42209; CYBERSEC mérések és feltételek 42210; QA2 PASS
+42191; MikroB döntés 42212 és üzenet 28121; kártya e137f8fd (sorrend: előbb R-3 lezárása, utána a grant).

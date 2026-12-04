@@ -46,6 +46,7 @@ newcase() {
     printf 'n="$(basename "$(readlink -f "${WSL_INTEROP:-none}")")"\n'
     printf 'echo "$n" >> "$FIX/calls.log"\n'
     printf 'echo "$*" >> "$FIX/args.log"\n'
+    printf '[ -f "$FIX/out/$n.failfirst" ] && [ ! -f "$FIX/out/$n.seen" ] && { : > "$FIX/out/$n.seen"; exit 1; }\n'
     printf '[ -f "$FIX/out/$n.sleep" ] && exec sleep "$(cat "$FIX/out/$n.sleep")"\n'
     printf 'rc=0; [ -f "$FIX/out/$n.rc" ] && rc="$(cat "$FIX/out/$n.rc")"\n'
     printf '[ -f "$FIX/out/$n.txt" ] && cat "$FIX/out/$n.txt"\n'
@@ -89,11 +90,35 @@ c_all_dead() {  # nothing answered is UNKNOWN, never NOT-ELEVATED
   newcase; sockdead 1; sockdead 2; run_bin
   want "all dead" 2 "UNKNOWN" "1_interop=dead"
 }
-c_dead_does_not_mask() {  # a dead socket neither proves nor hides anything
+c_dead_blocks_not_elevated() {  # fail closed (CYBERSEC F-1 / MikroB HC-1): a dead socket may be the elevated one
   newcase; sockdead 1; sock 2 8192; run_bin
-  want "dead + medium" 0 "NOT-ELEVATED" "1_interop=dead" "2_interop=MEDIUM"
+  want "dead + medium is UNKNOWN, not NOT-ELEVATED" 2 "UNKNOWN" "1_interop=dead" "2_interop=MEDIUM"
   newcase; sockdead 1; sock 2 12288; run_bin
-  want "dead + high" 1 "ELEVATED" "2_interop=HIGH"
+  want "dead + high stays ELEVATED" 1 "ELEVATED" "2_interop=HIGH"
+}
+c_stalled_elevated() {  # P1: the elevated socket answers slower than --timeout, another socket is Medium
+  newcase; sock 1 12288; echo 30 > "$FIX/out/1_interop.sleep"; sock 2579 8192; run_bin --timeout 1
+  want "stalled elevated socket + medium" 2 "UNKNOWN" "1_interop=dead" "2579_interop=MEDIUM"
+}
+c_nonzero_high_label() {  # P2: the answer carries the High label but the probe exits non-zero
+  newcase; sock 1 12288; echo 1 > "$FIX/out/1_interop.rc"; sock 2 8192; run_bin
+  want "High label with non-zero exit" 2 "UNKNOWN" "1_interop=dead"
+}
+c_oversized_rid() {  # P3: a label that is not 1-6 plain digits is a bad answer, never a level
+  newcase; sock 1 99999999999999999999; run_bin
+  want "20-digit rid alone" 2 "UNKNOWN" "1_interop=dead"
+  newcase; sock 1 99999999999999999999; sock 2 8192; run_bin
+  want "20-digit rid + medium" 2 "UNKNOWN" "1_interop=dead"
+  newcase; sock 1 1234567; run_bin
+  want "7-digit rid" 2 "UNKNOWN" "1_interop=dead"
+  newcase; sock 1 999999; run_bin
+  want "6-digit rid is still a level" 1 "ELEVATED" "1_interop=SYSTEM"
+}
+c_retry_transient() {  # one retry: a single transient failure is not a dead socket
+  newcase; sock 1 12288; : > "$FIX/out/1_interop.failfirst"; run_bin
+  want "transient failure then High" 1 "ELEVATED" "1_interop=HIGH"
+  newcase; sock 1 8192; : > "$FIX/out/1_interop.failfirst"; run_bin
+  want "transient failure then Medium" 0 "NOT-ELEVATED" "1_interop=MEDIUM"
 }
 c_no_label() {  # output without a mandatory label is not evidence
   newcase; socktxt 1 '"x","y","S-1-5-4","z"'; run_bin
@@ -163,7 +188,7 @@ c_static_readonly() {  # text pin WITH a swap control: the code must not contain
   if grep -E -i -q "$rx" "$TMP/control.txt"; then _ok "control: the pin does flag schtasks"; else _fail "control: pin pattern is vacuous"; fi
 }
 
-CASES="c_basic_medium c_default_high c_nondefault_high c_all_dead c_dead_does_not_mask c_no_label c_multi_label c_system_and_low c_boundary c_empty_dir c_env_poison c_dedupe c_timeout c_args_readonly c_usage c_static_readonly"
+CASES="c_basic_medium c_default_high c_nondefault_high c_all_dead c_dead_blocks_not_elevated c_stalled_elevated c_nonzero_high_label c_oversized_rid c_retry_transient c_no_label c_multi_label c_system_and_low c_boundary c_empty_dir c_env_poison c_dedupe c_timeout c_args_readonly c_usage c_static_readonly"
 
 run_case() { FAILS=0; "$1"; return "$FAILS"; }
 
@@ -186,10 +211,12 @@ mut() { # id, killer case, old, new
 }
 mut MA c_boundary          'elif [ "$rid" -ge 12288 ]' 'elif [ "$rid" -gt 12288 ]'
 mut MB c_nondefault_high   'HIGH|SYSTEM) elevated=$((elevated + 1)); answered=$((answered + 1)) ;;' 'HIGH|SYSTEM) [ "$name" = "1_interop" ] && elevated=$((elevated + 1)); answered=$((answered + 1)) ;;'
-mut MC c_all_dead          'MEDIUM|LOW) answered=$((answered + 1)) ;;' 'MEDIUM|LOW|dead) answered=$((answered + 1)) ;;'
+mut MC c_dead_blocks_not_elevated 'MEDIUM|LOW) answered=$((answered + 1)) ;;' 'MEDIUM|LOW|dead) answered=$((answered + 1)) ;;'
+mut MM c_oversized_rid     '[[ "$rid" =~ ^[0-9]{1,6}$ ]] || return 1' 'true'
+mut MN c_retry_transient   'for attempt in 1 2; do' 'for attempt in 1; do'
+mut MO c_stalled_elevated  'elif [ "$unproven" -gt 0 ]; then state="UNKNOWN"; rc=2' 'elif [ "$unproven" -gt 99 ]; then state="UNKNOWN"; rc=2'
 mut MD c_env_poison        'WHOAMI="/mnt/c/Windows/System32/whoami.exe"' 'WHOAMI="${WHOAMI:-/mnt/c/Windows/System32/whoami.exe}"'
 mut MF c_dedupe            'cache[$real]="$level"' 'true'
-mut MG c_multi_label       "[ \"\$(printf '%s\\n' \"\$sids\" | wc -l)\" -eq 1 ] || return 1" 'true'
 mut MH c_timeout           'timeout "$PROBE_TIMEOUT" "$WHOAMI"' '"$WHOAMI"'
 mut MI c_default_high      'if [ "$elevated" -gt 0 ]; then state="ELEVATED"; rc=1' 'if [ "$elevated" -gt 99 ]; then state="ELEVATED"; rc=1'
 mut MJ c_args_readonly     '"$WHOAMI" /groups /fo csv /nh 2>/dev/null' '"$WHOAMI" /all /fo csv /nh 2>/dev/null'
