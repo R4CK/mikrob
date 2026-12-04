@@ -40006,3 +40006,32 @@ pirosra, semmi más; visszaállítva mind a 123 zöld.
 a subshell-levágás és a pinek).
 **Hivatkozás:** kártya 5c44d8cf; CYBERSEC NO-GO 42003; MikroB döntés 42005; Gate-SHA
 2a9ff900eff9b8b4f621a5ec60fb5a6a7fa2a47b.
+
+## 2026-12-04: self-pace-gate -- protectedPatternWord be a hozzárendelés-helyettesítő ciklusba (kártya 5c44d8cf, CYBERSEC NO-GO 42309 F-1)
+
+A round 6 (2a9ff900e) visszaállította a develop-féle helyettesítő ciklust, de a
+`protectedPatternWord(src, ctx)` hívás a cikluson KÍVÜL maradt, csak a fel-nem-oldott
+szövegen futott. Develop ezt a hívást minden HELYETTESÍTETT variánson is lefuttatja. Ez akkor
+számít, ha a vezető-szó hozzárendelés-összegyűjtés nem tudja elkapni a hozzárendelést, mert a
+szegmens első szava egy kulcsszó, nem a hozzárendelés maga (`then a=egress-`, `f() {
+a=egress-`) -- a ciklus így is helyettesíti azokat a darabokat, amiket EL tudott kapni, egy
+részlegesen feloldott variánst adva (`store/$aallowlist.json`), és csak a
+`protectedPatternWord` fel-nem-oldott-glob logikája ismeri fel ezt egy védett névre illő
+mintaként. A ciklusbeli hívás nélkül ez a variáns soha nem készül el a minta-ellenőrzéshez, így
+109 valódi if-test/function-body alakzat nyitva maradt a round 6 után is.
+
+**Döntés:** `protectedPatternWord(t, ctx)` hívás bekerül a `substituteAssignments` ciklusba is,
+a meglévő `protectedPatternWord(src, ctx)` hívás a cikluson kívül marad (unió). Pinek: az
+if/then és function-body alakzatok mindhárom névcsaládra (egress-allowlist, local-hooks,
+extra-hooks), plusz a glob-végű `store/$a*` alakzat.
+
+**Mért számok (ezen a sháján, 6c58fac34):** célzott teszt (egress-allowlist-selfedit +
+self-pace-protected-store-files) 344/344 zöld; `tsc --noEmit` tiszta. Mutáns-ellenőrzés: a
+cikluson belüli hívás eltávolítva pontosan a 7 új pin buktatott pirosra, semmi más;
+visszaállítva mind a 130 zöld.
+
+**Ki döntött:** cybersec2 (NO-GO 42309) + MikroB (Fix-Direction 42310), backend (a javítás és a
+pinek).
+**Hivatkozás:** kártya 5c44d8cf; CYBERSEC NO-GO 42309; MikroB Fix-Direction 42310; a kódjavítás
+commitja 6c58fac34da6f8919ff3422cc7a7d8ecb4bf1b7e, a végső Gate-SHA ennek a DECISIONS-bejegyzésnek
+a commitja (lásd a REVIEW-ban).
