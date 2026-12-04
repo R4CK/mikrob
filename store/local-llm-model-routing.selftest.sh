@@ -70,7 +70,7 @@ for _ in $(seq 1 30); do
   curl -fsS -m1 "$STUB_OLLAMA_HOST/api/tags" >/dev/null 2>&1 && break
   sleep 0.1
 done
-cleanup_stub() { kill "$STUB_PID" 2>/dev/null; wait "$STUB_PID" 2>/dev/null; rm -f "$STUB_PY"; }
+cleanup_stub() { kill "$STUB_PID" 2>/dev/null; wait "$STUB_PID" 2>/dev/null; rm -f "$STUB_PY" "$FAKE_USAGE_LOG"; }
 trap cleanup_stub EXIT
 
 TMPCFG="$(mktemp)"
@@ -78,6 +78,13 @@ FAKE_MODEL="nonexistent-routing-selftest-model:latest"
 cat > "$TMPCFG" <<JSON
 {"overrides": {"board-reconcile": "$FAKE_MODEL"}}
 JSON
+
+# card 35ca2aae: without this, every run() call below (deliberately driving FAKE_MODEL/
+# explicit-override-model against the real board-reconcile task) wrote straight into the LIVE
+# production store/local-llm-usage.log -- measured as the direct cause of board-reconcile/
+# morning-brief/summarize/daily-log showing a 140/152 "fail" rate in the fleet's weekly usage
+# signal. Isolate this selftest's rows in a throwaway file instead.
+FAKE_USAGE_LOG="$(mktemp)"
 
 # card 368395d4: local-llm.sh's `generate` mode runs vram-guard-check.sh as a choke point BEFORE
 # it ever reaches the routing/model-pull-check logic this file is actually testing (see the "this
@@ -97,7 +104,8 @@ if bash -n "$SCRIPT" 2>/dev/null; then ok "local-llm.sh parses (bash -n)"; else 
 
 run() { # $1 = extra env (space-separated VAR=val), rest = args to local-llm.sh
   local envs="$1"; shift
-  env $envs OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" bash "$SCRIPT" "$@" 2>&1
+  env $envs OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \
+    LOCAL_LLM_USAGE_LOG="$FAKE_USAGE_LOG" bash "$SCRIPT" "$@" 2>&1
 }
 
 # --- 1. a --task with a routing-config override picks that model, not the plain default -------
@@ -159,6 +167,16 @@ elif echo "$out" | grep -q "$FAKE_MODEL"; then
   bad "missing routing config still routed to the override" "$out"
 else
   ok "missing routing config fails open (no crash, no stale route)"
+fi
+
+# --- 5. LEDGER ISOLATION (card 35ca2aae): the FAKE_MODEL run above must have logged into our own
+# throwaway file, never the live production store/local-llm-usage.log. A non-empty FAKE_USAGE_LOG
+# proves LOCAL_LLM_USAGE_LOG was actually honored (if the override in local-llm.sh were removed,
+# log_usage would fall back to the hardcoded live path and this file would stay empty: RED).
+if [[ -s "$FAKE_USAGE_LOG" ]]; then
+  ok "selftest usage rows landed in the isolated FAKE_USAGE_LOG, not the live production ledger"
+else
+  bad "LOCAL_LLM_USAGE_LOG override not honored -- rows may have leaked into the live ledger" ""
 fi
 
 echo
