@@ -31,6 +31,11 @@ cat > "$TMP/telegram-recorder.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "TELEGRAM: $1" >> "$TELEGRAM_CALLS"
 EOF
+cat > "$TMP/drain-close-recorder.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "CLOSE: $1" >> "$DRAIN_CLOSE_CALLS"
+echo "${DRAIN_CLOSE_RECORDER_CODE:-200}"
+EOF
 chmod +x "$TMP"/*.sh
 
 # No hard-stop / no priority-restriction by default (both files absent -> inactive, matching the
@@ -45,16 +50,20 @@ common_env() { # $1 = case name
   export AGENT_BOOT_RECONCILE_START_BIN="$TMP/start-recorder.sh"
   export AGENT_BOOT_RECONCILE_MESSAGE_BIN="$TMP/message-recorder.sh"
   export AGENT_BOOT_RECONCILE_TELEGRAM_BIN="$TMP/telegram-recorder.sh"
+  export AGENT_BOOT_RECONCILE_DRAIN_CLOSE_BIN="$TMP/drain-close-recorder.sh"
   export AGENT_BOOT_RECONCILE_HARDSTOP_FILE="$NO_HARDSTOP"
   export AGENT_BOOT_RECONCILE_PRIORITY_CONFIG="$NO_PRIORITY"
   export AGENT_BOOT_RECONCILE_PAUSE_FILE="$NO_PAUSE"
   export START_CALLS="$TMP/start-calls-$case_name.txt"
   export MESSAGE_CALLS="$TMP/message-calls-$case_name.txt"
   export TELEGRAM_CALLS="$TMP/telegram-calls-$case_name.txt"
-  unset START_RECORDER_CODE MESSAGE_RECORDER_CODE MESSAGE_RECORDER_STOPPED
+  export DRAIN_CLOSE_CALLS="$TMP/drain-close-calls-$case_name.txt"
+  unset START_RECORDER_CODE MESSAGE_RECORDER_CODE MESSAGE_RECORDER_STOPPED DRAIN_CLOSE_RECORDER_CODE
   : > "$START_CALLS"
   : > "$MESSAGE_CALLS"
   : > "$TELEGRAM_CALLS"
+  : > "$DRAIN_CLOSE_CALLS"
+  rm -f "$TMP/fixtures"/pending-*.json
 }
 
 echo "agent-boot-reconcile controls"
@@ -802,6 +811,72 @@ else
 fi
 unset AGENT_BOOT_RECONCILE_GATEPENDING_BIN
 unset PYTHONPATH
+
+# ===========================================================================
+# Card cbeccdfc (Restart protocol F3, parent 2658f4f8, plan 41735 R7): drain-id sweep.
+# ===========================================================================
+
+# --- 33. a pending message carrying a drain_id IS closed before boot-reconcile does anything
+#         else, for an agent with NO OTHER qualifying kanban work at all ---------------------------
+common_env drainclosed
+echo '[]' > "$TMP/fixtures/kanban.json"
+json_agents='[{"name":"backend","running": false}]'
+echo "$json_agents" > "$TMP/fixtures/agents.json"
+echo '[{"id": 999001, "drain_id": "drain-abc", "status": "pending"}]' > "$TMP/fixtures/pending-backend.json"
+OUT="$(bash "$BIN" 2>&1)"
+check "drain-closed: close call recorded for the tagged message id" "CLOSE: 999001" "$(cat "$DRAIN_CLOSE_CALLS")"
+check "drain-closed: reported in the output" "backend#999001" "$OUT"
+
+# --- 34. an ORDINARY pending message (no drain_id) for the same agent is NEVER closed by the
+#         sweep -- only tagged rows are touched ----------------------------------------------------
+common_env draintaggedonly
+echo '[]' > "$TMP/fixtures/kanban.json"
+echo "$json_agents" > "$TMP/fixtures/agents.json"
+echo '[{"id": 999002, "status": "pending"}, {"id": 999003, "drain_id": null, "status": "pending"}]' > "$TMP/fixtures/pending-backend.json"
+OUT="$(bash "$BIN" 2>&1)"
+check_absent "drain-tagged-only: no close call for the untagged row" "CLOSE: 999002" "$(cat "$DRAIN_CLOSE_CALLS")"
+check_absent "drain-tagged-only: no close call for the explicit-null row" "CLOSE: 999003" "$(cat "$DRAIN_CLOSE_CALLS")"
+
+# --- 35. MUTANT PROOF: deleting the drain-sweep block (found by its own markers) makes a
+#         tagged message survive -- proves case 33 is load-bearing, not vacuous ------------------
+common_env drainmutant
+MUTANT_DRAIN="$TMP/agent-boot-reconcile.mutant-drain.sh"
+awk '
+  /^DRAIN_CLOSED=""$/ { skip=1; next }
+  skip && /^done <<<"\$ALL_AGENT_NAMES"$/ { skip=0; next }
+  skip { next }
+  { print }
+' "$BIN" > "$MUTANT_DRAIN"
+chmod +x "$MUTANT_DRAIN"
+if ! diff -q "$BIN" "$MUTANT_DRAIN" >/dev/null 2>&1; then
+  echo "  ok   drain mutant: the sweep block was actually found and stripped from the mutant"
+else
+  echo "  FAIL drain mutant: the mutant is byte-identical to the original -- the awk markers did not match, nothing was mutated"
+  fail=1
+fi
+echo '[]' > "$TMP/fixtures/kanban.json"
+echo "$json_agents" > "$TMP/fixtures/agents.json"
+echo '[{"id": 999004, "drain_id": "drain-xyz", "status": "pending"}]' > "$TMP/fixtures/pending-backend.json"
+MUT_OUT="$(bash "$MUTANT_DRAIN" 2>&1)"
+if printf '%s' "$(cat "$DRAIN_CLOSE_CALLS")" | grep -q 'CLOSE: 999004'; then
+  echo "  FAIL drain mutant: removing the sweep should have left the tagged message unclosed, but it was closed anyway -> $MUT_OUT"
+  fail=1
+else
+  echo "  ok   drain mutant: with the sweep removed, the tagged message is never closed -- case 33 would catch this regression"
+fi
+
+# --- 36. the sweep closes a tagged message even though PAUSE is active -- the pause/hard-stop
+#         "nothing started" behavior is about AGENT STARTS, not about this hygiene sweep ----------
+common_env drainwithpause
+echo '{"active": true, "reason": "test"}' > "$TMP/fixtures/pause-drain.json"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-drain.json"
+echo '[]' > "$TMP/fixtures/kanban.json"
+echo "$json_agents" > "$TMP/fixtures/agents.json"
+echo '[{"id": 999005, "drain_id": "drain-pause", "status": "pending"}]' > "$TMP/fixtures/pending-backend.json"
+OUT="$(bash "$BIN" 2>&1)"
+check "drain-with-pause: still closed under an active pause" "CLOSE: 999005" "$(cat "$DRAIN_CLOSE_CALLS")"
+check_absent "drain-with-pause: still no agent start" "START" "$(cat "$START_CALLS")"
+unset AGENT_BOOT_RECONCILE_PAUSE_FILE
 
 if [ "$fail" -eq 0 ]; then
   echo "selftest: PASS"

@@ -218,6 +218,18 @@ export const SYSTEM_SENDER_IDS = env['SYSTEM_SENDER_IDS'] ?? ''
 // Read at module load -- a change needs a dashboard restart.
 export const MESSAGE_URGENT_DEVICE_IDS = env['MESSAGE_URGENT_DEVICE_IDS'] ?? ''
 
+// Card cbeccdfc (Restart protocol F3): the enrolled device keys that may tag a row with a
+// drain_id over POST /api/messages (a structural "this agent is being asked to stop at a safe
+// point" marker, matched by agent-boot-reconcile.sh to CLOSE the row instead of letting a fresh
+// boot deliver a stale stop order). Same shape and same reasoning as MESSAGE_URGENT_DEVICE_IDS
+// above, deliberately a SEPARATE list (a key authorized to interrupt a pane with an urgent row
+// is not automatically authorized to broadcast a fleet-wide drain): install-specific, empty by
+// default (no HTTP caller may set drain_id until a key is listed), not in the settings registry.
+// Comma-separated, same format as MESSAGE_URGENT_DEVICE_IDS:
+//   MESSAGE_DRAIN_DEVICE_IDS=8
+// Read at module load -- a change needs a dashboard restart.
+export const MESSAGE_DRAIN_DEVICE_IDS = env['MESSAGE_DRAIN_DEVICE_IDS'] ?? ''
+
 // Pure parse rule for SYSTEM_SENDER_IDS, so the default (unset => empty set) is
 // provable without a live .env. Entries are normalized with the SAME function
 // the route matches on, keeping this guard symmetric with the coordinator and
