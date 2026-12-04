@@ -29,7 +29,7 @@ vi.mock('../logger.js', () => ({
   logger: { warn: () => {}, info: (o: Record<string, unknown>) => infoLogs.push(o) },
 }))
 
-const { gateCompletenessGuardVerdict, extractGateLine, parseGateDesignation, anchoredGateVerdict } = await import(
+const { gateCompletenessGuardVerdict, extractGateLine, parseGateDesignation, anchoredGateVerdict, isGateVerdictCommentContent } = await import(
   '../web/kanban-gate-completeness-guard.js'
 )
 
@@ -1594,6 +1594,38 @@ describe('gateCompletenessGuardVerdict', () => {
   describe('anchoredGateVerdict recognises SKIP (CLAUDE.md: PASS/GO/SKIP, TS-only convention)', () => {
     it('CYBERED SKIP: ... is a recognised positive verdict', () => {
       expect(anchoredGateVerdict('CYBERED SKIP: nem az en hataskorom')).toEqual({ agent: 'cybered', outcome: 'SKIP' })
+    })
+  })
+
+  // Card 2e10de7c (b): the content classifier the auth gate's new agent-key requirement composes
+  // from these SAME exports (REVIEW_RX, anchoredGateVerdict), plus a presence-only Gate-SHA line
+  // check -- so a comment this guard would itself read as round-opening/Gate-SHA/verdict is
+  // exactly the set the write-side gate narrows, never a larger or smaller one.
+  describe('isGateVerdictCommentContent', () => {
+    it('a round-opening REVIEW comment matches, with or without a leading Gate-SHA/Skills header', () => {
+      expect(isGateVerdictCommentContent('REVIEW: kesz, lasd a diffet')).toBe(true)
+      expect(isGateVerdictCommentContent('Gate-SHA: abc1234\n\nREVIEW: kesz')).toBe(true)
+      expect(isGateVerdictCommentContent('Gate-SHA: abc1234\nSkills: karpathy-guidelines\n\nREVIEW: kesz')).toBe(true)
+    })
+    it('a Gate-SHA line alone (no REVIEW word, no verdict) matches', () => {
+      expect(isGateVerdictCommentContent('Gate-SHA: abc1234\n\nsima kommentar, nincs verdikt szo')).toBe(true)
+    })
+    it('a gate verdict alone (no REVIEW word, no Gate-SHA line) matches, including a SKIP marker', () => {
+      expect(isGateVerdictCommentContent('QA PASS: minden teszt zold')).toBe(true)
+      expect(isGateVerdictCommentContent('CYBERSEC NO-GO: lasd a leletet')).toBe(true)
+      // SKIP is itself a recognised gate verdict (anchoredGateVerdict, tested above), so it is
+      // part of the protected subset too -- a forged "gate already looked, SKIP" is exactly the
+      // kind of record this card protects, same as a forged PASS/FAIL/GO/NO-GO.
+      expect(isGateVerdictCommentContent('QA SKIP: nem az en hataskorom')).toBe(true)
+    })
+    it('a plain, non-gate comment (FINDING, status ping) does NOT match', () => {
+      expect(isGateVerdictCommentContent('FINDING: ez egy koztes eszrevetel')).toBe(false)
+      expect(isGateVerdictCommentContent('meg dolgozom rajta, kesz lesz holnap')).toBe(false)
+      expect(isGateVerdictCommentContent('a review mondja meg a reszleteket kesobb')).toBe(false)
+    })
+    it('"REVIEW" or "Gate-SHA" merely MENTIONED mid-sentence, not line-initial, does not match on that alone', () => {
+      expect(isGateVerdictCommentContent('a korabbi REVIEW-ban mar leirtam ezt')).toBe(false)
+      expect(isGateVerdictCommentContent('lasd a Gate-SHA-t a masik kartyan (nem ide tartozik)')).toBe(false)
     })
   })
 

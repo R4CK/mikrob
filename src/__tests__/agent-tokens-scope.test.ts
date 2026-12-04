@@ -907,6 +907,31 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expect((await call('POST', `/api/kanban/${id}/comments`, MAIN_TOKEN, { author: AGENT, content: 'fo irja' })).status).toBe(200)
   })
 
+  // Card 2e10de7c (b): AGENT_TOKENS is ON throughout this describe block (agentTokensSwitch.value
+  // stays '1' until the later off-switch block sets and restores it), so this is the real EK1/EK2
+  // end-to-end proof through the actual route, not just the pure gateVerdictCommentDenial unit.
+  it('gate-verdict comment agent-key requirement: the shared token is refused for a REVIEW/Gate-SHA comment while AGENT_TOKENS is on; a per-agent token with matching author still works; a non-gate comment is unaffected', async () => {
+    const card = await call('POST', '/api/kanban', MAIN_TOKEN, { title: '[marveen] gate-verdict comment kartya' })
+    const id = String(card.json.id)
+    // EK1: shared token, round-opening REVIEW content -> 403, new rule
+    const r1 = await call('POST', `/api/kanban/${id}/comments`, MAIN_TOKEN, { author: AGENT, content: 'REVIEW: kesz, lasd a diffet' })
+    expect(r1.status, JSON.stringify(r1.json)).toBe(403)
+    expect(r1.json.rule).toBe('gate-comment-agent-key-required')
+    // EK1: shared token, a bare Gate-SHA line (no REVIEW word) -> 403 too
+    const r1b = await call('POST', `/api/kanban/${id}/comments`, MAIN_TOKEN, { author: AGENT, content: 'Gate-SHA: abc1234\n\nsima szoveg' })
+    expect(r1b.status).toBe(403)
+    expect(r1b.json.rule).toBe('gate-comment-agent-key-required')
+    // EK2: a per-agent token, author = its own name, same REVIEW content -> 200, comment created
+    const r2 = await call('POST', `/api/kanban/${id}/comments`, agentTok, { author: AGENT, content: 'REVIEW: kesz, lasd a diffet' })
+    expect(r2.status, JSON.stringify(r2.json)).toBe(200)
+    // EK3: a per-agent token, author = someone else, same content -> 403 (the EXISTING identity
+    // binding, not this card's new check -- proves the two do not conflict)
+    expectBinding403(await call('POST', `/api/kanban/${id}/comments`, agentTok, { author: MAIN_AGENT_ID, content: 'REVIEW: kesz' }), 'gate-verdict comment as main')
+    // EK4: shared token, a NON-gate comment -> still 200, this card narrows only the gate-verdict subset
+    const r4 = await call('POST', `/api/kanban/${id}/comments`, MAIN_TOKEN, { author: AGENT, content: 'csak egy sima megjegyzes' })
+    expect(r4.status).toBe(200)
+  })
+
   it('unknown or missing token -> 401, exactly as before', async () => {
     for (const tok of ['nope', '0'.repeat(64), null]) {
       for (const [method, path] of [['GET', '/api/schedules'], ['POST', '/api/schedules'], ['POST', '/api/messages']] as const) {
@@ -1225,6 +1250,18 @@ describe('shared-token-only install (AGENT_TOKENS off, no agent token on disk) i
         expect(r.auth, `${m} ${p}`).toStrictEqual(plain)
         expect((r.auth as { tokenAgent?: string }).tokenAgent).toBeUndefined()
       }
+    }
+  })
+
+  // Card 2e10de7c (b), EK0: with the switch off (set '0' by the test above, still off here --
+  // the describe's afterAll only resets it to '1' once this whole block finishes), a round-
+  // opening REVIEW / Gate-SHA comment with the shared token passes the gate exactly as every
+  // other shape in this block does -- today's behaviour, no regression.
+  it('EK0: a REVIEW / Gate-SHA comment with the shared token passes the gate when AGENT_TOKENS is off', async () => {
+    const resolver = createAgentTokenResolver({ baseDir: base })
+    for (const content of ['REVIEW: kesz, lasd a diffet', 'Gate-SHA: abc1234\n\nsima szoveg']) {
+      const r = await gateStatus('POST', '/api/kanban/abc123/comments', MAIN_TOKEN, resolver, { author: OTHER, content })
+      expect(r.status, content).toBe(200)
     }
   })
 

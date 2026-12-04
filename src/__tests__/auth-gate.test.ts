@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
 import type http from 'node:http'
 import { initDatabase, createDashboardUser } from '../db.js'
-import { resolveAuth, requiresAuth, parseCookies, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
+import { resolveAuth, requiresAuth, parseCookies, SESSION_COOKIE_NAME, gateVerdictCommentDenial } from '../web/auth-gate.js'
 import { createSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
 import { MAIN_AGENT_ID } from '../config.js'
 
@@ -219,5 +219,50 @@ describe('self-asserted caller id (X-Agent-Id, card 29c8cf33)', () => {
     )
     expect(r.kind).toBe('session')
     expect((r as { agent?: string }).agent).toBeUndefined()
+  })
+})
+
+describe('gateVerdictCommentDenial (card 2e10de7c b: gate-verdict comment agent-key requirement)', () => {
+  const REVIEW_BODY = { author: 'backend', content: 'REVIEW: kesz, lasd a diffet' }
+  const PLAIN_BODY = { author: 'backend', content: 'sima kommentar, nincs verdikt' }
+  const PATH = '/api/kanban/abc123/comments'
+
+  it('EK0: switch OFF -> always null, whatever the auth kind or content (today\'s behaviour)', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token' }, PATH, 'POST', REVIEW_BODY, false)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', REVIEW_BODY, false)).toBeNull()
+  })
+
+  it('EK1: switch ON, shared token (no tokenAgent), gate-verdict content -> 403 naming the rule', () => {
+    const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', REVIEW_BODY, true)
+    expect(d?.status).toBe(403)
+    expect(d?.body.rule).toBe('gate-comment-agent-key-required')
+    expect(d?.body.error).toMatch(/agent key/i)
+  })
+
+  it('EK2/EK3: switch ON, a per-agent token (tokenAgent set) -> always null here, whatever the content; the existing AGENT_IDENTITY_BINDINGS author-match check (not this function) judges it', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend', tokenAgent: 'backend' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend', tokenAgent: 'qa' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+  })
+
+  it('EK4: switch ON, shared token, a NON-gate-verdict comment -> null (no regression, only the gate-verdict subset is narrowed)', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', PLAIN_BODY, true)).toBeNull()
+  })
+
+  it('switch ON, shared token, gate-verdict content, but GET (not POST) or a different path -> null', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'GET', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, '/api/kanban/abc123/move', 'POST', REVIEW_BODY, true)).toBeNull()
+  })
+
+  it('switch ON, shared token, gate-verdict content, but a non-token auth kind (session/device/federation) -> null', () => {
+    expect(gateVerdictCommentDenial({ kind: 'session', user: 'op' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'device', device: 'd', deviceId: 1, scope: 'full' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'federation', peer: 'p' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'none' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+  })
+
+  it('switch ON, shared token, an unparseable or non-object body -> null (the handler answers that 400, not this gate)', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', undefined, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', 'not-an-object', true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', { author: 'backend' }, true)).toBeNull()
   })
 })
