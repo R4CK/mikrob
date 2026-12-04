@@ -167,10 +167,16 @@ else
   echo "  ok   land_one mutant (N-5): inserting 'unset FLEET_TEST_NO_CACHE' before the last call flips the check to false, proving it load-bearing"
 fi
 
+# d9fdc25c round (store-selftests-all-run.test.ts > store-selftests-all-run.test.ts, cards
+# 711a7e57/2003e04b): discovered pre-existing -- this file's bare "PASS"/"FAIL" tail matched none
+# of that test's OK_SHAPES, so a full fleet-test.sh run never actually verified this selftest ran
+# (the harness read exit 0 and moved on, same "green but never checked" class the OK_SHAPES
+# mechanism exists to close). Matching the established "ok ...\nselftest: PASS" shape (several
+# other selftests already use it) instead of inventing a new one-off regex for the checker.
 if [ "$fail" -eq 0 ]; then
-  echo "PASS"
+  echo "selftest: PASS"
   exit 0
 else
-  echo "FAIL"
+  echo "selftest: FAIL"
   exit 1
 fi
