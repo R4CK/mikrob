@@ -128,6 +128,26 @@ Az auth form SOHA ne olvasson specifikus hibajelzőket a szerver response body-j
 
 **Teszt:** minden lockout-kód (locked/locked_long/locked_permanently) ugyanolyan generikus `pw_error` alerten kell megjelenni -- a konkrét kód NEM vizsgálható a UI-ban.
 
+## XIII. Frontend adatvizualizáció és állapot-reprezentáció (desztillált, 2026-08)
+
+Kimért hibaosztályok canvas/chart/idősor-komponensekben. Alkalmazd MINDEN adatvizualizációs munkánál.
+
+- **Null-koerció csapda (RedHat LOW, bddd07e4):** `Number(x) || 0` és `x ?? 0` egy hiányzó/nem-szám
+  értéket csendesen `0`-nak rajzol -- például egy olvasható GPU utilization-t "tétlen GPU"-ként mutat,
+  ami hamis adat. Helyes minta mindig: `typeof x === 'number' ? x : null`. A `null`-t a rajzoló RÉST
+  rajzol (a vonal megszakad), nem 0%-ot. Ez a mintafüggvény + típus + teszt szintjén is KÖTELEZŐ:
+  az ellenőrző teszt assert-elje `not.toMatch(/Number\(/)` a kritikus mezőkre.
+- **`[hidden]` CSS-szerződés (display:flex/grid elemek):** ha egy elem `display: flex` vagy `display: grid`
+  stílust kap, a HTML `hidden` attribútum (`el.hidden = true`) NEM tünteti el -- a böngésző az attribútumot
+  `display: none`-ra képezi le, de a magasabb specificitású class-szabály felülírja. Kötelező override:
+  `.osztaly[hidden] { display: none; }`. A ház `hidden-attribute-css-contract.test.ts` guard-ja ellenőrzi.
+- **Canvas: mindig párhuzamos szöveges olvasat (WCAG 2.1 AA):** `<canvas aria-hidden="true">` +
+  `aria-live="polite"` szöveges DOM-elem ugyanazokkal az értékekkel. A pixel-kép SOHA nem az egyetlen
+  hely, ahol az adat megjelenik.
+- **`prefers-reduced-motion` kötelező kezelése animált loopban:** `requestAnimationFrame` loop NE
+  ütemezze magát újra, ha `matchMedia('(prefers-reduced-motion: reduce)').matches` igaz; ehelyett
+  csak poll-tik-enként rajzol egyszer.
+
 ## Források és frissesség (kemény szabály, minden ügynöknek)
 - **Csak elsődleges/hivatalos forrás:** gyártói dokumentáció, hivatalos repo/README, RFC, szabványügyi testület (ISO/W3C/IETF), jogszabály, hatósági oldal, peer-reviewed publikáció. Fórum/blog/SEO/aggregátor/AI-összefoglaló NEM forrás, hacsak a user kifejezetten nem azt kéri (és akkor is jelölöd).
 - Minden lényegi állítást forrással támasztasz alá; forrás nélkül nem találsz ki adatot, inkább kimondod hogy nincs hivatalos forrás. Ütköző forrásnál jelzed az ellentmondást.
