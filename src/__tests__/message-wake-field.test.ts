@@ -183,9 +183,21 @@ describe('the HTTP endpoint still does NOT accept a quiet request (7d47ca16 kept
     // swaps this call for an unrelated one, cannot pass by accident.
     expect(opts).toMatch(/urgent\s*:/)
     expect(opts).toMatch(/priority\s*:/)
-    // The actual pin: no wake or quietClass key, whatever else the options object
-    // carries now or later.
+    // The actual pin, call-site-scoped: no wake or quietClass key, whatever else
+    // the options object carries now or later. The options object also may not
+    // be a spread of some other object (CYBERSEC2 42806 M3) -- a spread hides a
+    // wake/quietClass key defined elsewhere from this literal-text check.
     expect(opts).not.toMatch(/wake\s*:/)
     expect(opts).not.toMatch(/quietClass/)
+    expect(opts).not.toMatch(/\.\.\./)
+    // WHOLE-FILE, independent of this one call's shape (CYBERSEC2 42806, finding
+    // N-1): restores the two assertions the call-scoped rewrite dropped. These
+    // never depended on the argument list, so a wake/quietClass key reached via a
+    // spread of a locally-defined object, a nested "})" inside the options that
+    // ends the call-scoped regex's lazy capture early, or a SECOND
+    // createAgentMessage call elsewhere in the route still fails this -- each of
+    // those passed the call-scoped checks alone (measured: M3, M4, M6 in 42806).
+    expect(src).not.toMatch(/wake\s*:/)
+    expect(src).not.toMatch(/quietClass/)
   })
 })
