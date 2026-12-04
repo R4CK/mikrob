@@ -3065,5 +3065,6 @@
   "llmLedger.budget.save_error": "Failed to save budget:",
   "llmLedger.budget.input_label": "Daily budget for {agent}",
   "llmLedger.budget.source.platform": "(platform default)",
-  "llmLedger.budget.source.override": "(override)"
+  "llmLedger.budget.source.override": "(override)",
+  "settings.desc.FREELLM_FIRST_SUMMARIES_ENABLED": "The freellm-first attempt before the local model, ONLY for fleet-technical --task templates (card/REVIEW/verdict text, build/test logs -- local-llm.sh's LOCAL_LLM_FREELLM_FIRST_TASKS list). morning-brief/daily-log are NOT on this list (the owner's personal data). OFF by default: the text goes out to a third-party free provider, even behind the owner-PII gate (store/owner-pii-gate.py) and freellm-call.sh's secret/PII filter."
 }

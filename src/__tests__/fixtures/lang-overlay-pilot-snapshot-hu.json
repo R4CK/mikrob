@@ -3065,5 +3065,6 @@
   "llmLedger.budget.save_error": "Nem sikerült menteni a büdzsét:",
   "llmLedger.budget.input_label": "{agent} napi büdzséje",
   "llmLedger.budget.source.platform": "(platform alapértelmezés)",
-  "llmLedger.budget.source.override": "(egyedi)"
+  "llmLedger.budget.source.override": "(egyedi)",
+  "settings.desc.FREELLM_FIRST_SUMMARIES_ENABLED": "A freellm-első próbálkozás a lokális modell előtt, KIZÁRÓLAG a flotta-technikai --task sablonokra (kártya/REVIEW/verdikt szöveg, build/teszt log -- local-llm.sh LOCAL_LLM_FREELLM_FIRST_TASKS listája). A morning-brief/daily-log NINCS ezen a listán (tulajdonos személyes adata). Alapból KI: a szöveg egy harmadik fél ingyenes szolgáltatójához megy ki, a saját owner-PII kapu (store/owner-pii-gate.py) és a freellm-call.sh titok/PII szűrője mellett is."
 }
