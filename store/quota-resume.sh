@@ -16,9 +16,31 @@
 # (EARLY_PROBE_WINDOW_SEC in store/quota-switchback.py), in case the reset landed a little early.
 set -u
 STORE="/home/neon/marveen/store"
-CD="$STORE/quota-reset-countdown.json"
-BACKOFF="$STORE/quota-resume-backoff.json"
+# fa57aa48: env-overridable (default unchanged) so a selftest can sandbox state instead of
+# writing into the live countdown/backoff files or invoking the live quota-check.sh.
+CD="${QUOTA_RESUME_COUNTDOWN_FILE:-$STORE/quota-reset-countdown.json}"
+BACKOFF="${QUOTA_RESUME_BACKOFF_FILE:-$STORE/quota-resume-backoff.json}"
+QUOTA_CHECK_BIN="${QUOTA_RESUME_QUOTA_CHECK_BIN:-$STORE/quota-check.sh}"
 TOK="$(cat "$STORE/.dashboard-token" 2>/dev/null)"
+
+# fa57aa48 F3 (WhiteHat CYBERSEC GO comment 22347 on a4689243, Gate-SHA bba55036): this script
+# also starts agents (below) and used to never check manual-dispatch-pause at all -- only
+# agent-boot-reconcile.sh did. Same shared predicate, same fail-closed direction: a missing pause
+# file is the normal no-pause state, anything else unreadable/schema-invalid/directory/dangling-
+# symlink is "active" (see store/manual-dispatch-pause-check.py). While a pause is active, this
+# script never calls /api/agents/*/start -- auto-resume must not fight a deliberate manual pause.
+PAUSE_FILE="${QUOTA_RESUME_PAUSE_FILE:-$STORE/manual-dispatch-pause.json}"
+PAUSE_PREDICATE_BIN="${QUOTA_RESUME_PAUSE_PREDICATE_BIN:-$STORE/manual-dispatch-pause-check.py}"
+PAUSE_ACTIVE=0
+[ "$(python3 "$PAUSE_PREDICATE_BIN" "$PAUSE_FILE" 2>/dev/null)" = "active" ] && PAUSE_ACTIVE=1
+
+_start_agent() { # $1 = agent name
+  if [ -n "${QUOTA_RESUME_START_BIN:-}" ]; then
+    bash "$QUOTA_RESUME_START_BIN" "$1"
+    return
+  fi
+  curl -s --max-time 15 -X POST "http://localhost:3420/api/agents/$1/start" -H @"$hdr_file" -d '{}' >/dev/null 2>&1
+}
 # Canonical phrase source, shared with src/model-fallback.ts and 5 other scripts (card 115c21e7).
 # Was a hand-typed 3-phrase subset before -- e.g. it never matched "hit your session limit"
 # (upstream aefa693) or "N-hour limit reached", so a stale modal in one of those exact shapes would
@@ -46,13 +68,21 @@ early_probe=0
 [ "$due" != "1" ] && early_probe=1
 
 echo "STATE:due -- attempting resume"
+if [ "$PAUSE_ACTIVE" = "1" ]; then
+  echo "STATE:manual-dispatch-pause active -- not starting anyone"
+fi
 resumed=()
+paused=()
 for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep -E '^agent-'); do
   pane=$(tmux capture-pane -t "$s" -p -S -8 2>/dev/null)
   if echo "$pane" | grep -qiE "$SESSION_LIMIT_RX"; then
-    tmux send-keys -t "$s" Escape 2>/dev/null
     name="${s#agent-}"
-    curl -s --max-time 15 -X POST "http://localhost:3420/api/agents/$name/start" -H @"$hdr_file" -d '{}' >/dev/null 2>&1
+    if [ "$PAUSE_ACTIVE" = "1" ]; then
+      paused+=("$name")
+      continue
+    fi
+    tmux send-keys -t "$s" Escape 2>/dev/null
+    _start_agent "$name"
     resumed+=("$name")
   fi
 done
@@ -63,16 +93,21 @@ done
 # (Peti 2026-07-06 fix).
 for s in $(python3 -c "import json;print(' '.join(json.load(open('$CD')).get('limited',[])))" 2>/dev/null); do
   name="${s#agent-}"
-  case " ${resumed[*]:-} " in *" $name "*) continue ;; esac
-  curl -s --max-time 15 -X POST "http://localhost:3420/api/agents/$name/start" -H @"$hdr_file" -d '{}' >/dev/null 2>&1
+  case " ${resumed[*]:-} ${paused[*]:-} " in *" $name "*) continue ;; esac
+  if [ "$PAUSE_ACTIVE" = "1" ]; then
+    paused+=("$name")
+    continue
+  fi
+  _start_agent "$name"
   resumed+=("$name")
 done
 echo "ATTEMPTED:${resumed[*]:-none}"
+[ -n "${paused[*]:-}" ] && echo "PAUSED:${paused[*]}"
 # small settle window so panes update before re-scan
 for i in 1 2 3; do :; done
 sleep 3 2>/dev/null || true
 # re-check: quota-check.sh deletes the countdown when CURRENT is empty
-out=$(bash "$STORE/quota-check.sh" 2>/dev/null)
+out=$(bash "$QUOTA_CHECK_BIN" 2>/dev/null)
 echo "$out"
 if echo "$out" | grep -q '^CURRENT:$'; then
   echo "RESULT:RESUMED"

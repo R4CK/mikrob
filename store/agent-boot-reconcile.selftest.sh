@@ -374,6 +374,82 @@ check "pause-corrupt: fail-closed, would-start marker (not a normal start)" "man
 check_absent "pause-corrupt: no start call" "START" "$(cat "$START_CALLS")"
 unset AGENT_BOOT_RECONCILE_PAUSE_FILE
 
+# --- 18b. fa57aa48 F1: pause file present, valid JSON OBJECT, but the "active" key is MISSING
+#          entirely ({}) -> fail-closed, treated as active (NOT the same claim as {"active":false}) -
+common_env pauseschemaempty
+echo '{}' > "$TMP/fixtures/pause-empty.json"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-empty.json"
+python3 -c "
+import json
+cards = [{'id':'a0000015','status':'in_progress','assignee':'backend'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+OUT="$(bash "$BIN" 2>&1)"
+check "pause-schema-empty ({}): fail-closed, would-start marker" "manual-dispatch-pause active -- would start:" "$OUT"
+check_absent "pause-schema-empty ({}): no start call" "START" "$(cat "$START_CALLS")"
+unset AGENT_BOOT_RECONCILE_PAUSE_FILE
+
+# --- 18c. fa57aa48 F1: pause file present, valid JSON object, has OTHER keys but no "active" key -
+common_env pauseschemanokey
+echo '{"reason": "Peti 11965", "set_at": "2026-12-01"}' > "$TMP/fixtures/pause-nokey.json"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-nokey.json"
+python3 -c "
+import json
+cards = [{'id':'a0000016','status':'in_progress','assignee':'backend'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+OUT="$(bash "$BIN" 2>&1)"
+check "pause-schema-no-active-key: fail-closed, would-start marker" "manual-dispatch-pause active -- would start:" "$OUT"
+check_absent "pause-schema-no-active-key: no start call" "START" "$(cat "$START_CALLS")"
+unset AGENT_BOOT_RECONCILE_PAUSE_FILE
+
+# --- 18d. fa57aa48 F2: a DIRECTORY sits at the pause path instead of a file -> fail-closed --------
+common_env pauseisdir
+mkdir -p "$TMP/fixtures/pause-is-a-dir.json"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-is-a-dir.json"
+python3 -c "
+import json
+cards = [{'id':'a0000017','status':'in_progress','assignee':'backend'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+OUT="$(bash "$BIN" 2>&1)"
+check "pause-is-a-dir: fail-closed, would-start marker" "manual-dispatch-pause active -- would start:" "$OUT"
+check_absent "pause-is-a-dir: no start call" "START" "$(cat "$START_CALLS")"
+unset AGENT_BOOT_RECONCILE_PAUSE_FILE
+
+# --- 18e. fa57aa48 F2: a DANGLING symlink sits at the pause path -> fail-closed --------------------
+common_env pausedangling
+ln -sfn "$TMP/fixtures/nonexistent-target.json" "$TMP/fixtures/pause-dangling.json"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-dangling.json"
+python3 -c "
+import json
+cards = [{'id':'a0000018','status':'in_progress','assignee':'backend'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+OUT="$(bash "$BIN" 2>&1)"
+check "pause-dangling-symlink: fail-closed, would-start marker" "manual-dispatch-pause active -- would start:" "$OUT"
+check_absent "pause-dangling-symlink: no start call" "START" "$(cat "$START_CALLS")"
+unset AGENT_BOOT_RECONCILE_PAUSE_FILE
+
+# --- 18f. control: pause file present, explicit {"active": false, "reason": "..."} with EXTRA
+#          keys still resolves inactive -- proves 18b/18c are not just "any extra key -> active" --
+common_env pauseschemafalseextra
+echo '{"active": false, "reason": "lifted"}' > "$TMP/fixtures/pause-false-extra.json"
+export AGENT_BOOT_RECONCILE_PAUSE_FILE="$TMP/fixtures/pause-false-extra.json"
+python3 -c "
+import json
+cards = [{'id':'a0000019','status':'in_progress','assignee':'backend'}]
+json.dump(cards, open('$TMP/fixtures/kanban.json','w'))
+json.dump([{'name':'backend','running': False}], open('$TMP/fixtures/agents.json','w'))
+"
+OUT="$(bash "$BIN" 2>&1)"
+check "pause-false-with-extra-keys: started (control, not vacuously fail-closed)" "started:" "$OUT"
+unset AGENT_BOOT_RECONCILE_PAUSE_FILE
+
 # --- 19. mutation test: a copy of the script with the ENTIRE pause-check block deleted (simulating
 #          "the pause-ellenorzes kivetele", exactly the acceptance criterion) must turn case 16 RED --
 #          i.e. under the mutant, the paused agent gets started anyway. Proves case 16 is load-bearing,
