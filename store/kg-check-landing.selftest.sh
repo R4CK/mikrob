@@ -68,7 +68,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+# Bound permissively (not just 127.0.0.1) so a probe aimed at 127.0.0.2 (case 1d, a
+# non-allowlisted loopback address) can still reach this same stub if the script's guard lets
+# the request through -- the point is to prove a real request never leaves, not merely that it
+# misses a narrower bind.
+http.server.HTTPServer(("0.0.0.0", port), Handler).serve_forever()
 PYEOF
 SERVER_PID=$!
 
@@ -146,6 +150,17 @@ if [ -z "$OUT1C" ]; then ok "KG_ENABLED unset, platform setting OFF -> no output
 grep -q '^/api/settings$' "$HIT_LOG" || bad "expected a hit on /api/settings (platform OFF case), log: $(cat "$HIT_LOG")"
 : > "$HIT_LOG"
 printf '1' > "$SETTINGS_FILE"
+
+# --- case 1d (CYBERSEC GO 42582 L-1 / CYBERSEC2 NO-GO 42589 L-1): KG_ENABLED unset, but
+# KG_CHECK_LANDING_API points at 127.0.0.2 -- a loopback address, reachable, and served by the
+# SAME stub (bound to 0.0.0.0 above) -- yet NOT on the localhost/127.0.0.1 allowlist. The new
+# guard must refuse to send the dashboard token there: zero hits on the stub even though the
+# stub would gladly answer, proving the refusal is the guard, not an unreachable host. The
+# fail-closed KG_ENABLED default still applies -> no output, same as platform OFF. ---
+OUT1D="$(KG_CHECK_LANDING_API="http://127.0.0.2:$PORT" "$SCRIPT" --repo marveen --repo-dir "$REPO" --base "$BASE_SHA" --sha "$NEW_SHA" --kg-db-dir "$KG_DIR" --main-dist "$MAIN/dist" 2>&1)"
+if [ -z "$OUT1D" ]; then ok "non-allowlisted 127.0.0.2 KG_CHECK_LANDING_API -> no output (fail-closed)"; else bad "non-allowlisted 127.0.0.2 KG_CHECK_LANDING_API printed: $OUT1D"; fi
+if [ ! -s "$HIT_LOG" ]; then ok "non-allowlisted 127.0.0.2 KG_CHECK_LANDING_API: zero hits on the reachable stub"; else bad "non-allowlisted 127.0.0.2 KG_CHECK_LANDING_API unexpectedly hit the stub: $(cat "$HIT_LOG")"; fi
+: > "$HIT_LOG"
 
 # --- case 2: with the gate open (explicit env), the same landing marks the anchor drifted, and
 # the settings stub is never hit at all (explicit env is still the fast, zero-network path). A

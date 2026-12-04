@@ -38,7 +38,15 @@ else
   KG_API="${KG_CHECK_LANDING_API:-http://localhost:3420}"
   TOKEN_FILE="$HERE/.dashboard-token"
   EFFECTIVE_ENABLED=""
-  if [ -f "$TOKEN_FILE" ]; then
+  # CYBERSEC GO 42582 L-1 / CYBERSEC2 NO-GO 42589 L-1: kg-for-card-block.sh pins its own API base
+  # to localhost/127.0.0.1 before sending the shared dashboard token anywhere -- this script did
+  # not, so an env-chosen KG_CHECK_LANDING_API could send the real token to an arbitrary host.
+  # Same guard, same convention: a non-matching value exits the settings lookup silently (the
+  # fail-closed KG_ENABLED default still applies below).
+  if ! [[ "$KG_API" =~ ^https?://(localhost|127\.0\.0\.1)(:[0-9]+)?$ ]]; then
+    KG_API=""
+  fi
+  if [ -n "$KG_API" ] && [ -f "$TOKEN_FILE" ]; then
     SETTINGS_RESPONSE="$(printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" \
       | curl -s -H @- --max-time 5 "$KG_API/api/settings" 2>/dev/null)" || SETTINGS_RESPONSE=""
     EFFECTIVE_ENABLED="$(printf '%s' "$SETTINGS_RESPONSE" | python3 -c '
