@@ -406,7 +406,12 @@ if [ "$SELFTEST" = "1" ]; then
     local label="$1" json="$2" want_marker="$3"
     rm -f "$FAKE_MARKER5" "$SUBPROC_STATE5"
     : > "$SUBPROC_LOG5"
-    timeout 3 env SHUTDOWN_EXE="$FAKE_SHUTDOWN_SHAPE" _QSG_NO_TELEGRAM=1 \
+    # Card 4aca2f73 (flake 2): the subprocess forks bash + 2 python3 calls (JSON parse for
+    # running_flotta, JSON parse for percent/idempotency); under heavy concurrent CPU load
+    # (full-suite run) that can exceed a 3s wall-clock budget before trigger_shutdown() reaches
+    # the fake shutdown script, so the YES-expecting positive-control cases below can false-NO.
+    # Widened only here (not every `timeout 3` in this file) since this is the one flaking case.
+    timeout 10 env SHUTDOWN_EXE="$FAKE_SHUTDOWN_SHAPE" _QSG_NO_TELEGRAM=1 \
       _QSG_STATE_OVERRIDE="$SUBPROC_STATE5" _QSG_LOG_OVERRIDE="$SUBPROC_LOG5" \
       _QSG_TOKEN_FILE_OVERRIDE="$READABLE_TOKEN_FILE" _QSG_HARDSTOP_OVERRIDE="$HARDSTOP_99" \
       _QSG_AGENTS_JSON_OVERRIDE="$json" \
