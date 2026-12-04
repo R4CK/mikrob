@@ -41841,3 +41841,26 @@ time/command/exec/xargs/setsid/ionice/stdbuf/flock wrapperek) NEM ebben a körbe
 fullstack (a pin-ek felvétele, a már meglévő fix hatókörének igazolása).
 **Hivatkozás:** kártya 5a7e32e1; komment 41945 (cybersec önálló mérés); 41930/41931 (az eredeti
 R-1/R-2 kör).
+
+## 2026-12-04 -- mcp-compress doctor: tilde PATH, node_modules/package.json coverage, SKIPPED fail-closed (988e18f3)
+
+Three non-blocking LOW findings from RedHat's CYBERED GO on 1bb57483 (msg 14534). The doctor
+subcommand in `store/mcp-compress.sh` is a supply-chain integrity check for the pinned
+`@atlassian/mcp-compressor` install: (1) `realpath -m` does not expand a leading `~`, so a literal
+`~/.npm-tools/bin` PATH entry bypassed the PATH-bypass check even though bash itself would still
+run the bin from there -- fixed by expanding `~` before comparing; (2) the installed-tree sha256
+only covered `dist/` and `native/`, missing the package's own `node_modules/` (78 sub-dependency
+dirs) and `package.json` -- extended the hashed scope and recomputed `PINNED_TREE_SHA256`; (3) both
+SKIPPED branches (integrity check offline, tree hash uncomputable) exited 0, reading "could not
+verify" as "verified OK" -- both now set `doctor_fail=1`.
+
+**Scope:** only the three named findings, all inside `store/mcp-compress.sh`'s `doctor` subcommand
+and its selftest. Does not change the compression call path (`compressToolListing`) or the
+version pin (still 0.36.0).
+
+**Miért:** RedHat's own non-blocking findings on an already-gated card, picked up as a follow-up
+rather than reopening the gated card.
+
+**Ki döntött:** backend (fix + measurement); cybered/RedHat (original findings, msg 14534).
+
+**Hivatkozás:** kártya 988e18f3; forrás 1bb57483; Gate-SHA d3f33af2ef48a91113189ae74ac81bd4cd6523ad.
