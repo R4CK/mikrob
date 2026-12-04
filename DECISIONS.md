@@ -41841,3 +41841,28 @@ time/command/exec/xargs/setsid/ionice/stdbuf/flock wrapperek) NEM ebben a körbe
 fullstack (a pin-ek felvétele, a már meglévő fix hatókörének igazolása).
 **Hivatkozás:** kártya 5a7e32e1; komment 41945 (cybersec önálló mérés); 41930/41931 (az eredeti
 R-1/R-2 kör).
+
+
+## 2026-12-04 -- Kártya fa57aa48: manual-dispatch-pause fail-closed séma + quota-resume/quota-check pause-olvasás
+
+WhiteHat CYBERSEC GO lelete a4689243-on (komment 22347, Gate-SHA bba55036): F1 LOW -- egy
+séma-érvénytelen pause-fájl ({} vagy hiányzó "active" kulcs) inaktívnak számított a fail-closed
+elv helyett. F2 INFO -- könyvtár vagy lógó szimlink a pause-fájl helyén ugyanígy inaktívnak
+számított (a check teljesen kimaradt). F3 INFO/LOW -- csak a boot-reconcile olvasta a pause-t;
+a store/quota-resume.sh és store/quota-check.sh is indít/újraindít ügynököt, de nem olvasta.
+
+Megoldás: egyetlen megosztott predikátum (store/manual-dispatch-pause-check.py), amit mind a
+három ügynök-indító útvonal azonosan hív. Fail-closed hiányzó "active" kulcsra, rossz JSON-alakra,
+corrupt JSON-ra, könyvtárra vagy lógó szimlinkre; fail-open KIZÁRÓLAG a valóban hiányzó fájlra
+(a normál, nincs-pause állapot) vagy az explicit {"active": false}-ra. quota-resume.sh és
+quota-check.sh mindkettő a predikátum ellen fut az agent-start/restart-probe hívás előtt.
+
+Mért: 4 selftest-fájl (1 új a predikátumra, 1 új quota-resume.sh-ra, 1 új quota-check.sh-ra,
+6 új eset a meglévő agent-boot-reconcile.sh selftestben), mindegyik mutáns-álló (a guard
+eltávolítása pirosra fordítja az adott esetet). A teljes store-selftests-all-run.test.ts
+198/198 teszttel zöld (1 fájl, 1084s).
+
+**Ki döntött:** WhiteHat (22347, a4689243-on, a javítás iránya), fullstack (a megosztott
+predikátum + a két hiányzó caller bekötése + a teszt-corpus).
+**Hivatkozás:** kártya fa57aa48 (a4689243 követő); kártya a4689243, komment 22347 (WhiteHat
+eredeti lelet, Gate-SHA bba55036).
