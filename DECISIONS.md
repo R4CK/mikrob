@@ -42289,3 +42289,66 @@ hozott, ettől független $ROOT-félreazonosítási hiba a meglévő H3b mutáns
 fullstack (a javítás + a teszt-corpus kiterjesztése).
 **Hivatkozás:** kártya fa57aa48 (a4689243 követő); QA FAIL komment 42615; CYBERED NO-GO komment
 42618; MikroB Fix-Direction komment 42620; Gate-SHA cbb2c9ece896f9c7f4cf9c4f9359101a3a8d6a08.
+
+## 2026-12-04 -- mcp-compress doctor: tilde PATH, node_modules/package.json coverage, SKIPPED fail-closed (988e18f3)
+
+Three non-blocking LOW findings from RedHat's CYBERED GO on 1bb57483 (msg 14534). The doctor
+subcommand in `store/mcp-compress.sh` is a supply-chain integrity check for the pinned
+`@atlassian/mcp-compressor` install: (1) `realpath -m` does not expand a leading `~`, so a literal
+`~/.npm-tools/bin` PATH entry bypassed the PATH-bypass check even though bash itself would still
+run the bin from there -- fixed by expanding `~` before comparing; (2) the installed-tree sha256
+only covered `dist/` and `native/`, missing the package's own `node_modules/` (78 sub-dependency
+dirs) and `package.json` -- extended the hashed scope and recomputed `PINNED_TREE_SHA256`; (3) both
+SKIPPED branches (integrity check offline, tree hash uncomputable) exited 0, reading "could not
+verify" as "verified OK" -- both now set `doctor_fail=1`.
+
+**Scope:** only the three named findings, all inside `store/mcp-compress.sh`'s `doctor` subcommand
+and its selftest. Does not change the compression call path (`compressToolListing`) or the
+version pin (still 0.36.0).
+
+**Miért:** RedHat's own non-blocking findings on an already-gated card, picked up as a follow-up
+rather than reopening the gated card.
+
+**Ki döntött:** backend (fix + measurement); cybered/RedHat (original findings, msg 14534).
+
+**Hivatkozás:** kártya 988e18f3; forrás 1bb57483; Gate-SHA d3f33af2ef48a91113189ae74ac81bd4cd6523ad.
+
+## 2026-12-04 -- mcp-compress doctor: ~user PATH form delta fix (988e18f3, GATE-BOUNCE override)
+
+CYBERSEC2 NO-GO 42623 + QA FAIL 42632 + QA2 FAIL 42633 on the prior round's tilde fix: it covered
+only the bare `~` and `~/...` forms, not `~name[/rest]` -- bash's own command lookup resolves that
+form via the named user's home directory, which the doctor's realpath-based comparison did not.
+Fixed via `getent passwd <name>` (field 6, the same source bash consults); a lookup failure leaves
+the entry literal, matching bash's own fallback. Added one selftest case
+(`~$(id -un)/.npm-tools/bin`), mutation-verified.
+
+**Miért:** mikrob's GATE-BOUNCE override (comment 42635): the three verdicts were one finding seen
+three times, confirmed independently by QA, so blocking stands even though CYBERSEC's own GO
+(42616) had scored it non-blocking LOW.
+
+**Ki döntött:** mikrob (override decision, Fix-Direction); backend (fix + measurement); cybersec2 +
+QA + QA2 (independent reproduction of the gap).
+
+**Hivatkozás:** kártya 988e18f3; komment 42623/42631/42632/42633/42635; Gate-SHA
+49917384115b9eb13b532870f90d9904aa38cc3c.
+
+## 2026-12-04 -- mcp-compress doctor: getent lookup fail-open-under-set-e regression fix (988e18f3)
+
+QA2 FAIL 42668 on the prior round's `~name[/rest]` getent fix (comment 42643/42644): `getent passwd
+<unknown-name>` exits non-zero, and under `set -euo pipefail` that aborted the whole doctor script
+mid-run (truncated report, exit 2) instead of leaving the entry literal as the round's own code
+comment promised. Fixed by appending `|| true` to the `tilde_home="$(getent ... | cut ...)"`
+assignment; `cut` on getent's empty stdout already yields an empty string, so the literal-fallback
+behaviour for a genuine lookup failure is otherwise unchanged. Added one selftest case
+(`~nosuchuser_zz/.npm-tools/bin`, expecting the doctor to COMPLETE with `PATH: OK`), mutation-
+verified: removing `|| true` turns exactly this 1 case red (13 passed, 1 failed), nothing else.
+
+**Miért:** mikrob's Fix-Direction (comment 42695): QA2 found a regression this round's own fix
+introduced (not a pre-existing gap), and QA PASS 42666 on the same sha does not lift it -- the
+whole doctor must keep producing its full report even for an unresolvable PATH entry, since its
+purpose is to be gate-able automation, not just correct in the happy path.
+
+**Ki döntött:** mikrob (Fix-Direction); backend (fix + measurement); qa2 (regression finding
+42668).
+
+**Hivatkozás:** kártya 988e18f3; komment 42668/42695; Gate-SHA 012c0ba238d081c93d3422c9c979583daad94062.
