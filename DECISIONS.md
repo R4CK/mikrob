@@ -41841,3 +41841,29 @@ time/command/exec/xargs/setsid/ionice/stdbuf/flock wrapperek) NEM ebben a körbe
 fullstack (a pin-ek felvétele, a már meglévő fix hatókörének igazolása).
 **Hivatkozás:** kártya 5a7e32e1; komment 41945 (cybersec önálló mérés); 41930/41931 (az eredeti
 R-1/R-2 kör).
+
+## 2026-12-04 -- gate-closure-check REVIEW-detection: author-scoped declaring review + Skills-skip comment fix (dd8a9939)
+
+Follow-up of 507e8167 (CYBERSEC GO 29676, two LOWs). `_latest_declaring_review()` in
+`store/gate-closure-check.py` used to accept a REVIEW-opening comment from ANY non-generated
+author as the authoritative source of the card's declared sha. CYBERSEC's P3 probe measured this
+letting a later, unrelated comment from a DIFFERENT author (e.g. a gate's own "REVIEW
+(addendum)") re-declare or reset the judged sha -- a stale ref plus such a foreign comment could
+read as "already landed". Fixed by scoping the selection to the author of the card's EARLIEST
+REVIEW-opening comment; a later REVIEW-opening comment from a different author is now ignored for
+this purpose, same as a non-REVIEW comment already was. Also corrected a code comment that
+claimed the `Skills:`-line skip never reaches `verdict_of()`'s own match -- it does, measured live
+(comment 29169) -- and added a direct selftest pin for that shape (previously only reachable via
+mutation testing of a different script).
+
+**Scope:** only `_latest_declaring_review()`'s author-scoping and one code comment + new selftest
+cases. Does NOT touch the Skills-skip's own parsing logic (already landed, 507e8167) or any of
+the other declared_shas()/check() branches.
+
+**Miért:** CYBERSEC's own finding on an already-landed card, left as a non-blocking LOW for
+follow-up rather than reopening the gated card.
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (the original finding, comment
+29676).
+
+**Hivatkozás:** kártya dd8a9939; parent 507e8167; Gate-SHA 71534047e922817a2f6fe50d600ab53b95912ed8.
