@@ -41028,3 +41028,39 @@ végrehajtotta, mert a delta gate (CYBERSEC NO-GO 41876) a feltételt (még egy 
 mérte.
 **Hivatkozás:** kártya 789bd586; MikroB döntés 41288 (binding fallback); CYBERSEC NO-GO 41876;
 kártya 6821cde8 (F-3 külön nyitva, nem blokkoló).
+## 2026-12-03 -- Kártya f6a62b70: DECISIONS.md tail-append auto-union már létezett, a hiányzó réteg az end-to-end teszt volt land_one-on, nem a logika
+
+Mérve (2026-12-03, kártya f6a62b70 kezdetekor): a kártya 5 valós incidenst nevezett meg
+(a9417631, 5c44d8cf, 55c40908, 595c8f7c, 0c9727f0), ahol egy DECISIONS.md farok-ütközés kézi
+re-merge + QA/CYBERSEC delta-gate kört igényelt. Vizsgálat előtt feltételeztem, hogy az
+auto-feloldás (try_append_union, decisions-append-union.sh) nincs megírva -- TÉNY: már megvan,
+`marveen-land.sh` `land_one()` (a `--card` és `agent/<x>/work` út, sor ~2055) ÉS `land_batch()`
+(sor ~2825) is hívja, és a 595c8f7c valódi ütközését (base 0329209a1, develop 07de35430) egy
+izolált repróban lefuttatva az auto-union MA sikeresen feloldja -- a kártya leírásában kért
+viselkedés a kódban már élt, mielőtt ez a kártya elindult.
+
+A valós hiányosság: `decisions-append-union.sh` saját --selftest-je (függvényszinten) és
+`marveen-land.sh --selftest-land-batch` is csak a `land_batch()` útra épít végpontig-teszt-eket
+(case P/Q/R) -- `land_one()` saját, azonos drótozású auto-union ága (a tényleges `--card`
+landolási útvonal, amin az 595c8f7c-szerű esetek valójában mennek) soha nem futott át egy VALÓS
+git-ütközésen semmilyen tesztben, csak a `--dry-run` fixturecard eseteken, amik sosem érnek el
+tényleges merge-et. Ez a 5 incidens mögötti tényleges ok: nem hiányzó logika, hanem hiányzó
+bizonyíték arra, hogy a logika a valódi landolási útvonalon is működik -- ezért nem bíztak
+benne, és kézi re-merge + delta-gate kört futottak helyette.
+
+Hozzáadva (surgical, a meglévő `--selftest-land-batch-inner` fixture/env újrahasznosításával,
+nem új harness): case U (két kártya ugyanarról a develop-tövetről mindkettő appendel, az első
+tisztán landol, a második valós DECISIONS.md-ütközésbe fut és az auto-union kézi re-merge
+nélkül landol -- land_one kimenete tartalmazza a "both sides purely appended -- auto-unioned"
+sort) és case V (egy kártya, ami egy MEGLÉVŐ bejegyzést szerkeszt append helyett, a
+decisions_tail_append_ok előszűrőn átfut land_one-on keresztül is, CONFLICTS-szal visszautasítva,
+soha nem landolva). Mindkettő zöld a teljes `--selftest-land-batch` suite-on (23/23 PASS) és a
+fő `--selftest` suite-on (121/121 PASS, érintetlen). A duplikált-blokk visszautasítás már
+függvényszinten pin-elve (decisions-append-union.sh selftest, F-3 dup check) -- nem ismételve
+egy harmadik, drága git-fixture-rel, mert ugyanazt a kódutat futtatná, mint case V.
+
+**Ki döntött:** fullstack (mérés + teszt-hozzáadás), dispatch MikroB 27764 (2026-12-03, heti
+kvóta-reset utáni első kártya).
+**Hivatkozás:** kártya f6a62b70; kártya cbb66abf (try_append_union eredeti megírása); kártya
+375a81c1 (decisions_tail_append_ok előszűrő); kártya 595c8f7c (a kézi re-merge, amit ez a kártya
+feleslegesnek bizonyít a jövőre).
