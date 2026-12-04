@@ -1526,17 +1526,35 @@ else
       'SidType -ne 1' "$GRANT_CONTENT"
     check_absent "e137f8fd: no \$env:USERNAME fallback anywhere (F-3/R-5: fail closed, never guess)" \
       '$env:USERNAME' "$GRANT_CONTENT"
-    check "e137f8fd: N-2 fix -- the sdshow output is shape-validated (must contain a DACL) before being trusted" \
-      "currentSddl -notmatch 'D:'" "$GRANT_CONTENT"
-    check "e137f8fd: the backup directory is locked down to SYSTEM+Administrators only (F-3: admin-only location)" \
-      'BUILTIN\Administrators:(OI)(CI)F' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERSEC F-4) -- the sdshow shape check is anchored to the start of the string, not a bare substring an error message could also contain" \
+      "currentSddl -notmatch '^D:'" "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERSEC F-2) -- the backup directory lockdown uses SIDs, not localized account names that fail on a non-English host" \
+      '*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERSEC F-2) -- the icacls lockdown's own exit code is checked and the backup is never written on failure" \
+      'if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: icacls could not lock' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERED N-4) -- a leftover explicit Users grant is removed so the admin-only claim is actually true" \
+      'icacls $backupDir /remove:g "*S-1-5-32-545"' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERED N-4) -- the resulting backup-dir ACL is printed, not just claimed" \
+      'Backup directory ACL after lockdown:' "$GRANT_CONTENT"
     check "e137f8fd: the original SDDL is backed up BEFORE any sdset call, and only if no backup exists yet" \
       'Set-Content -Path $backupFile -Value $currentSddl' "$GRANT_CONTENT"
     check "e137f8fd: idempotent -- an already-granted account returns before touching anything" \
       'Already granted:' "$GRANT_CONTENT"
-    check "e137f8fd: the grant verifies the change actually took via sdshow, not just the exit code" \
-      '$after -match' "$GRANT_CONTENT"
-    check "e137f8fd: R-1 fix -- rollback refuses a backup SDDL carrying WD/WO/DC for a non-builtin SID" \
+    check "e137f8fd: round-3 fix (CYBERED N-1) -- the already-granted check and the post-apply verification both require the EXACT ace string, not a widened match" \
+      '$currentSddl -match [regex]::Escape($ace)' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (Fix-Direction 42225 pt.1) -- the resulting ACE is printed after applying it" \
+      'Write-Host "Resulting ACE: $ace"' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix (Fix-Direction 42225 pt.1 / CYBERED N-1) -- the grant refuses (non-zero exit) unless the post-apply sdshow shows exactly the one ACE, not just a loose RP+WP match" \
+      '$after -match [regex]::Escape($ace)' "$GRANT_CONTENT"
+    check "e137f8fd: round-3 fix -- instructions tell Peti to paste the block from MikroB's Telegram message, not from this local file" \
+      'DO NOT PASTE THE BLOCKS BELOW FROM THIS FILE' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: round-3 fix (Fix-Direction 42225 pt.1 / CYBERSEC F-1 / CYBERED N-1) -- instructions name the landed git blob path and the exact hash recipe" \
+      'git show origin/develop:scripts/install-wsl-watchdog.sh | sha256sum' "$(cat "$INSTR_PATH")"
+    check "e137f8fd: round-3 fix (CYBERED N-2) -- rollback refusal is an allowlist of safe rights, not a WD/WO/DC denylist" \
+      "\$safeRights = @('CC','LC','SW','RP','WP','DT','LO','CR','RC')" "$ROLLBACK_CONTENT"
+    check "e137f8fd: round-3 fix (CYBERED N-2) -- rollback refuses a hex rights mask outright" \
+      "rights -match '^(0x[0-9A-Fa-f]+)\$'" "$ROLLBACK_CONTENT"
+    check "e137f8fd: R-1 fix -- rollback refuses a backup SDDL carrying a non-builtin SID right outside the safe allowlist" \
       'REFUSING:' "$ROLLBACK_CONTENT"
     check "e137f8fd: rollback restores from the admin-only backup file" \
       'env:ProgramData\MikroB\wslservice-sddl-original-backup.txt' "$ROLLBACK_CONTENT"
@@ -1591,70 +1609,314 @@ ASTEOF
     # ALREADY elevated, so invoking the full pasted block for real through
     # this same interop would not be refused and would call the REAL
     # sc.exe/schtasks.exe/icacls against the REAL WslService -- unacceptable
-    # for a selftest. The two lines extracted below (the "already granted"
-    # match and the $ace/$newSddl computation) do ONLY string/regex work, no
-    # external command of any kind, so running exactly THOSE lines for real
-    # is safe regardless of elevation; the lines that do touch the host
-    # (icacls/Test-Path/sc.exe) stay text-pin-only above, by necessity.
+    # for a selftest. The lines extracted below (round 3: $ace / the exact-
+    # match already-granted check / the newSddl splice / the exact-match
+    # post-apply verification) do ONLY string/regex work, no external
+    # command of any kind, so running exactly THOSE lines for real is safe
+    # regardless of elevation; the lines that do touch the host
+    # (icacls/Test-Path/sc.exe) are covered separately below, against a
+    # scratch directory, never the real backup dir or WslService.
     if [ -x "$REAL_PWSH" ]; then
-      ALREADY_GRANTED_LINE="$(sed -n '14p' "$GRANT_BLOCK_PATH")"
-      ACE_LINE="$(sed -n '20p' "$GRANT_BLOCK_PATH")"
-      NEWSDDL_LINE="$(sed -n '21p' "$GRANT_BLOCK_PATH")"
-      case "$ALREADY_GRANTED_LINE$ACE_LINE$NEWSDDL_LINE" in
-        *'Already granted:'*'$ace = "(A;;RPWP;;;$sid)"'*'$newSddl'*) : ;;
-        *) echo "  FAIL e137f8fd: the extracted line numbers (14/20/21) no longer hold the expected SDDL logic -- the grant block was edited without updating this test's line numbers"; fail=1 ;;
+      ACE_LINE="$(sed -n '14p' "$GRANT_BLOCK_PATH")"
+      ALREADY_GRANTED_LINE="$(sed -n '15p' "$GRANT_BLOCK_PATH")"
+      NEWSDDL_LINE="$(sed -n '25p' "$GRANT_BLOCK_PATH")"
+      POSTAPPLY_WRITEHOST_LINE="$(sed -n '29p' "$GRANT_BLOCK_PATH")"
+      POSTAPPLY_VERIFY_LINE="$(sed -n '30p' "$GRANT_BLOCK_PATH")"
+      case "$ACE_LINE$ALREADY_GRANTED_LINE$NEWSDDL_LINE$POSTAPPLY_VERIFY_LINE" in
+        *'$ace = "(A;;RPWP;;;$sid)"'*'Already granted:'*'$newSddl'*'$after -match [regex]::Escape($ace)'*) : ;;
+        *) echo "  FAIL e137f8fd: the extracted line numbers (14/15/25/30) no longer hold the expected SDDL logic -- the grant block was edited without updating this test's line numbers"; fail=1 ;;
       esac
       SID1='S-1-5-21-1111111111-2222222222-3333333333-1000'
       SID2='S-1-5-21-9999999999-8888888888-7777777777-2000'
       SDDL_NO_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)"
       SDDL_WITH_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
       SDDL_ALREADY_GRANTED="${SDDL_NO_SACL}(A;;RPWP;;;$SID1)"
-      cat > "$TMP/inline-sddl-probe.ps1" <<EOF
-function Test-OneCase(\$currentSddl, \$sid, \$ScName) {
-  $ALREADY_GRANTED_LINE
-  $ACE_LINE
-  $NEWSDDL_LINE
-  return "ALREADY_GRANTED=False NEWSDDL=\$newSddl"
-}
-Write-Output "ALREADY_FALSE=\$((Test-OneCase '$SDDL_NO_SACL' '$SID1' 'WslService') -match 'ALREADY_GRANTED=False')"
-\$r1 = Test-OneCase '$SDDL_ALREADY_GRANTED' '$SID1' 'WslService'
-Write-Output "ALREADY_TRUE_RETURNED=\$(\$null -eq \$r1)"
-\$r2 = Test-OneCase '$SDDL_ALREADY_GRANTED' '$SID2' 'WslService'
-Write-Output "WRONG_SID_NOT_SKIPPED=\$(\$null -ne \$r2)"
-Write-Output "\$(Test-OneCase '$SDDL_NO_SACL' '$SID1' 'WslService')"
-Write-Output "WITH_SACL: \$(Test-OneCase '$SDDL_WITH_SACL' '$SID1' 'WslService')"
-EOF
-      INLINE_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/inline-sddl-probe.ps1")" 2>/dev/null)"
-      check "e137f8fd (real behavioral, pasted block's own lines): no grant present -> proceeds (does not early-return)" \
-        "ALREADY_FALSE=True" "$INLINE_OUT"
-      check "e137f8fd (real behavioral, pasted block's own lines): an existing grant for this exact SID early-returns (the Write-Host+return branch fires)" \
-        "ALREADY_TRUE_RETURNED=True" "$INLINE_OUT"
-      check "e137f8fd (real behavioral, pasted block's own lines): a grant for a DIFFERENT SID is not mistaken for this one (does not early-return)" \
-        "WRONG_SID_NOT_SKIPPED=True" "$INLINE_OUT"
-      check "e137f8fd (real behavioral, pasted block's own lines): computes the new SDDL with the ACE appended when there is no SACL" \
-        "NEWSDDL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)" "$INLINE_OUT"
+      SDDL_WIDENED_GRANTED="${SDDL_NO_SACL}(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;$SID1)"
+
+      # ONE powershell.exe process PER case, not several Test-OneCase calls
+      # combined in one script: the "Already granted" branch ends in a real
+      # "exit 0" (round 3 -- a pasted console block must not rely on
+      # "return" to be refusal-safe), and exit inside a function called
+      # from a -File script terminates the WHOLE process immediately --
+      # combining cases in one script would let the FIRST exit silently
+      # swallow every case after it.
+      onecase_probe() { # $1=currentSddl $2=sid $3=ace-line-to-use
+        cat > "$TMP/onecase-probe.ps1" <<OCEOF
+\$currentSddl = '$1'
+\$sid = '$2'
+\$ScName = 'WslService'
+$3
+$ALREADY_GRANTED_LINE
+$NEWSDDL_LINE
+Write-Output "NEWSDDL=\$newSddl"
+OCEOF
+        "$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/onecase-probe.ps1")" 2>&1
+      }
+
+      OUT_NO_GRANT="$(onecase_probe "$SDDL_NO_SACL" "$SID1" "$ACE_LINE")"
+      check "e137f8fd (real behavioral, pasted block's own lines): no grant present -> proceeds to compute the new SDDL (does not early-return)" \
+        "NEWSDDL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)" "$OUT_NO_GRANT"
+
+      OUT_ALREADY="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID1" "$ACE_LINE")"
+      check "e137f8fd (real behavioral, pasted block's own lines): an existing EXACT grant for this SID early-exits with 'Already granted', never reaching the newSddl computation" \
+        "Already granted:" "$OUT_ALREADY"
+      case "$OUT_ALREADY" in
+        *"NEWSDDL="*) echo "  FAIL e137f8fd: the already-granted case reached the newSddl computation -- the early exit above is not actually stopping execution"; fail=1 ;;
+        *) echo "  ok   e137f8fd: the already-granted case never reaches the newSddl computation (the real 'exit 0' stops it)" ;;
+      esac
+
+      OUT_WRONG_SID="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID2" "$ACE_LINE")"
+      check "e137f8fd (real behavioral, pasted block's own lines): a grant for a DIFFERENT SID is not mistaken for this one (proceeds, does not early-exit)" \
+        "NEWSDDL=$SDDL_ALREADY_GRANTED(A;;RPWP;;;$SID2)" "$OUT_WRONG_SID"
+
+      OUT_WIDENED="$(onecase_probe "$SDDL_WIDENED_GRANTED" "$SID1" "$ACE_LINE")"
+      check "e137f8fd round-3 (real behavioral, CYBERED N-1): a WIDENED existing grant for this SID is NOT mistaken for an exact grant -- it proceeds instead of silently trusting an over-broad ACE" \
+        "NEWSDDL=$SDDL_WIDENED_GRANTED(A;;RPWP;;;$SID1)" "$OUT_WIDENED"
+
+      OUT_WITH_SACL="$(onecase_probe "$SDDL_WITH_SACL" "$SID1" "$ACE_LINE")"
       check "e137f8fd (real behavioral, pasted block's own lines): inserts the ACE BEFORE the SACL, never after" \
         "NEWSDDL=D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)(A;;RPWP;;;$SID1)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)" \
-        "$INLINE_OUT"
+        "$OUT_WITH_SACL"
 
       # Mutant: widen the grant mask the same way as before -- must change
       # the exact-ACE-text assertion, proving this probe is load-bearing
       # against the block Peti ACTUALLY pastes, not just against the library.
-      WIDENED_ACE_LINE="${ACE_LINE/RPWP;;;\$sid/CCDCLCSWRPWPDTLOCRSDRCWDWO;;;\$sid}"
-      cat > "$TMP/inline-sddl-mutant.ps1" <<EOF
-function Test-OneCase(\$currentSddl, \$sid, \$ScName) {
-  $ALREADY_GRANTED_LINE
-  $WIDENED_ACE_LINE
-  $NEWSDDL_LINE
-  return "NEWSDDL=\$newSddl"
-}
-Write-Output "\$(Test-OneCase '$SDDL_NO_SACL' '$SID1' 'WslService')"
-EOF
-      MUTANT_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/inline-sddl-mutant.ps1")" 2>/dev/null)"
-      case "$MUTANT_OUT" in
+      WIDENED_ACE_PAT='RPWP;;;$sid'
+      WIDENED_ACE_REPL='CCDCLCSWRPWPDTLOCRSDRCWDWO;;;$sid'
+      WIDENED_ACE_LINE="${ACE_LINE/$WIDENED_ACE_PAT/$WIDENED_ACE_REPL}"
+      OUT_MUTANT="$(onecase_probe "$SDDL_NO_SACL" "$SID1" "$WIDENED_ACE_LINE")"
+      case "$OUT_MUTANT" in
         "NEWSDDL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)") echo "  FAIL e137f8fd mutant (widened grant, pasted block): the exact-text assertion did NOT change -- vacuous"; fail=1 ;;
         *) echo "  ok   e137f8fd mutant (widened grant, pasted block): widening the mask changes the asserted text, proving the probe is load-bearing" ;;
       esac
+
+      # Round-3 (Fix-Direction 42225 pt.1 / CYBERED N-1): post-apply
+      # verification must refuse, with a non-zero PROCESS exit code, unless
+      # sdshow shows EXACTLY the one ACE -- run each case as its own
+      # powershell.exe invocation so the real "exit 1" inside the pasted
+      # block is observed as a real process exit code, not reasoned about.
+      postapply_case() { # $1=synthetic $after $2=expected-exit(0|nonzero) $3=label
+        cat > "$TMP/postapply-probe.ps1" <<PPEOF
+\$sid = '$SID1'
+\$ScName = 'WslService'
+\$ace = "(A;;RPWP;;;\$sid)"
+\$after = '$1'
+$POSTAPPLY_WRITEHOST_LINE
+$POSTAPPLY_VERIFY_LINE
+PPEOF
+        PPOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/postapply-probe.ps1")" 2>&1)"
+        PPRC=$?
+        if [ "$2" = "0" ]; then
+          if [ "$PPRC" -eq 0 ] && case "$PPOUT" in *"GRANTED:"*) true;; *) false;; esac; then
+            echo "  ok   e137f8fd round-3 (real behavioral, exit code): $3 -> exit 0, GRANTED printed"
+          else
+            echo "  FAIL e137f8fd round-3: $3 -> expected exit 0 + GRANTED, got rc=$PPRC out='$PPOUT'"
+            fail=1
+          fi
+        else
+          if [ "$PPRC" -ne 0 ] && case "$PPOUT" in *"FAILED:"*) true;; *) false;; esac; then
+            echo "  ok   e137f8fd round-3 (real behavioral, exit code): $3 -> non-zero exit ($PPRC), FAILED printed, refuses to trust it"
+          else
+            echo "  FAIL e137f8fd round-3: $3 -> expected non-zero exit + FAILED, got rc=$PPRC out='$PPOUT'"
+            fail=1
+          fi
+        fi
+      }
+      postapply_case "D:$SDDL_ALREADY_GRANTED" "0" "exact ACE present in sdshow output"
+      postapply_case "D:$SDDL_WIDENED_GRANTED" "1" "only a WIDENED ACE present (RP+WP exist as a substring of a bigger mask)"
+      postapply_case "$SDDL_NO_SACL" "1" "ACE absent entirely"
+
+      # Round-3 (CYBERSEC F-4): the sdshow shape check must be anchored to
+      # the START of the string -- an error string that merely CONTAINS
+      # "D:" somewhere must still be rejected, not mistaken for a real DACL.
+      SHAPE_LINE="$(sed -n '13p' "$GRANT_BLOCK_PATH")"
+      shape_case() { # $1=synthetic sddl $2=expect(pass|abort) $3=label
+        cat > "$TMP/shape-probe.ps1" <<SHEOF
+\$ScName = 'WslService'
+\$currentSddl = '$1'
+$SHAPE_LINE
+Write-Output "PASSED_SHAPE_CHECK=True"
+SHEOF
+        SHOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/shape-probe.ps1")" 2>&1)"
+        if [ "$2" = "pass" ]; then
+          case "$SHOUT" in
+            *"PASSED_SHAPE_CHECK=True"*) echo "  ok   e137f8fd round-3 (real behavioral, F-4): $3 -> accepted as a real DACL" ;;
+            *) echo "  FAIL e137f8fd round-3 (F-4): $3 -> expected to pass the shape check, got '$SHOUT'"; fail=1 ;;
+          esac
+        else
+          case "$SHOUT" in
+            *"did not return a DACL"*) echo "  ok   e137f8fd round-3 (real behavioral, F-4): $3 -> correctly rejected, not mistaken for a real DACL" ;;
+            *) echo "  FAIL e137f8fd round-3 (F-4): $3 -> expected to be rejected, got '$SHOUT'"; fail=1 ;;
+          esac
+        fi
+      }
+      shape_case "D:(A;;RPWP;;;$SID1)" "pass" "a real sdshow DACL string"
+      shape_case "(Error D: 5)" "abort" "an sc.exe error string that merely contains the substring 'D:' (not anchored)"
+      # Mutant: unanchor the check back to the old bare substring form --
+      # the error-string case above must flip from "rejected" to "accepted".
+      SHAPE_ANCHORED_PAT="-notmatch '^D:'"
+      SHAPE_UNANCHORED_REPL="-notmatch 'D:'"
+      SHAPE_LINE_MUTANT="${SHAPE_LINE/$SHAPE_ANCHORED_PAT/$SHAPE_UNANCHORED_REPL}"
+      cat > "$TMP/shape-mutant.ps1" <<SHMEOF
+\$ScName = 'WslService'
+\$currentSddl = '(Error D: 5)'
+$SHAPE_LINE_MUTANT
+Write-Output "PASSED_SHAPE_CHECK=True"
+SHMEOF
+      SHMOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/shape-mutant.ps1")" 2>&1)"
+      case "$SHMOUT" in
+        *"PASSED_SHAPE_CHECK=True"*) echo "  ok   e137f8fd round-3 mutant (F-4): un-anchoring the check lets the error string pass, proving the anchor is load-bearing" ;;
+        *) echo "  FAIL e137f8fd round-3 mutant (F-4): un-anchoring did not change the outcome -- the anchor check above may be vacuous"; fail=1 ;;
+      esac
+
+      # Round-3 (CYBERED N-2 / Fix-Direction 42225 pt.3): rollback refusal is
+      # an allowlist, run for real against the exact lines Peti pastes.
+      # Lines 5-17 only: the loop that COMPUTES $dangerous, deliberately
+      # excluding line 18's "if ($dangerous) { ...; exit 1 }" -- that exit,
+      # if included, would terminate the whole powershell.exe process the
+      # instant a dangerous case fires, before the appended Write-Output
+      # below ever ran. $dangerous itself is asserted directly instead.
+      REFUSAL_LINES="$(sed -n '5,17p' "$ROLLBACK_BLOCK_PATH")"
+      refusal_case() { # $1=synthetic backup sddl $2=expect(refuse|allow) $3=label
+        cat > "$TMP/refusal-probe.ps1" <<RFEOF
+\$restored = '$1'
+$REFUSAL_LINES
+Write-Output "DANGEROUS=\$dangerous"
+RFEOF
+        RFOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/refusal-probe.ps1")" 2>&1)"
+        if [ "$2" = "refuse" ]; then
+          case "$RFOUT" in
+            *"DANGEROUS=True"*) echo "  ok   e137f8fd round-3 (real behavioral, N-2): $3 -> refused" ;;
+            *) echo "  FAIL e137f8fd round-3 (N-2): $3 -> expected DANGEROUS=True, got '$RFOUT'"; fail=1 ;;
+          esac
+        else
+          case "$RFOUT" in
+            *"DANGEROUS=False"*) echo "  ok   e137f8fd round-3 (real behavioral, N-2): $3 -> allowed (control case, the guard is not blanket-refusing)" ;;
+            *) echo "  FAIL e137f8fd round-3 (N-2): $3 -> expected DANGEROUS=False, got '$RFOUT'"; fail=1 ;;
+          esac
+        fi
+      }
+      refusal_case "D:(A;;GA;;;$SID1)" "refuse" "GA (generic all) for a non-builtin SID"
+      refusal_case "D:(A;;0xf01ff;;;$SID1)" "refuse" "a hex rights mask for a non-builtin SID"
+      refusal_case "D:(A;;GRGWGX;;;$SID1)" "refuse" "GR/GW/GX generic rights for a non-builtin SID"
+      refusal_case "D:(A;;RPWP;;;$SID1)" "allow" "control: the intended RPWP grant for a non-builtin SID is on the allowlist"
+      refusal_case "D:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)" "allow" "control: a wide grant for the builtin SY SID is exempt, not scanned"
+      # Mutant: remove the allowlist membership check from the loop body --
+      # the GA case above must flip from refused to allowed.
+      REFUSAL_LINES_MUTANT="$(printf '%s\n' "$REFUSAL_LINES" | sed 's/if (\$safeRights -notcontains.*$/: # removed/')"
+      cat > "$TMP/refusal-mutant.ps1" <<RFMEOF
+\$restored = 'D:(A;;GA;;;$SID1)'
+$REFUSAL_LINES_MUTANT
+Write-Output "DANGEROUS=\$dangerous"
+RFMEOF
+      RFMOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/refusal-mutant.ps1")" 2>&1)"
+      case "$RFMOUT" in
+        *"DANGEROUS=True"*) echo "  FAIL e137f8fd round-3 mutant (N-2): removing the allowlist check did NOT flip GA to allowed -- the guard above may be vacuous"; fail=1 ;;
+        *) echo "  ok   e137f8fd round-3 mutant (N-2): removing the allowlist membership check lets GA through, proving the guard is load-bearing" ;;
+      esac
+
+      # Round-3 (CYBERSEC F-3, kill mutant M5): a pre-existing backup file
+      # must NEVER be refreshed/overwritten by a later run -- run the real
+      # backup-write guard line against a real scratch file.
+      if [ -n "$SELFTEST_SCRATCH_WSL" ]; then
+        BACKUP_WRITE_LINE="$(sed -n '24p' "$GRANT_BLOCK_PATH")"
+        M5_BACKUP_WSL="${SELFTEST_SCRATCH_WSL}/e137f8fd-m5-backup-$$.txt"
+        printf 'MARKER-ORIGINAL' > "$M5_BACKUP_WSL"
+        M5_BACKUP_WIN="$(wslpath -w "$M5_BACKUP_WSL")"
+        cat > "$TMP/m5-probe.ps1" <<M5EOF
+\$backupFile = '$M5_BACKUP_WIN'
+\$currentSddl = 'DIFFERENT-SDDL-MUST-NOT-OVERWRITE'
+$BACKUP_WRITE_LINE
+M5EOF
+        "$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/m5-probe.ps1")" >/dev/null 2>&1
+        M5_CONTENT_AFTER="$(cat "$M5_BACKUP_WSL" 2>/dev/null)"
+        if [ "$M5_CONTENT_AFTER" = "MARKER-ORIGINAL" ]; then
+          echo "  ok   e137f8fd round-3 (real behavioral, F-3/M5): a second run never overwrites an existing backup file"
+        else
+          echo "  FAIL e137f8fd round-3 (F-3/M5): the existing backup was overwritten (now '$M5_CONTENT_AFTER') -- the original SDDL would be lost"
+          fail=1
+        fi
+        rm -f "$M5_BACKUP_WSL"
+        # Mutant (kills M5): drop the Test-Path guard, always write.
+        BACKUP_WRITE_LINE_MUTANT='Set-Content -Path $backupFile -Value $currentSddl -NoNewline; Write-Host "Backed up original SDDL -> $backupFile"'
+        M5M_BACKUP_WSL="${SELFTEST_SCRATCH_WSL}/e137f8fd-m5-mutant-$$.txt"
+        printf 'MARKER-ORIGINAL' > "$M5M_BACKUP_WSL"
+        M5M_BACKUP_WIN="$(wslpath -w "$M5M_BACKUP_WSL")"
+        cat > "$TMP/m5-mutant-probe.ps1" <<M5MEOF
+\$backupFile = '$M5M_BACKUP_WIN'
+\$currentSddl = 'DIFFERENT-SDDL-MUST-NOT-OVERWRITE'
+$BACKUP_WRITE_LINE_MUTANT
+M5MEOF
+        "$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/m5-mutant-probe.ps1")" >/dev/null 2>&1
+        M5M_CONTENT_AFTER="$(cat "$M5M_BACKUP_WSL" 2>/dev/null)"
+        if [ "$M5M_CONTENT_AFTER" = "MARKER-ORIGINAL" ]; then
+          echo "  FAIL e137f8fd round-3 mutant (F-3/M5): removing the Test-Path guard did NOT cause an overwrite -- the test above may be vacuous"
+          fail=1
+        else
+          echo "  ok   e137f8fd round-3 mutant (F-3/M5): removing the Test-Path guard DOES overwrite the backup, proving the test above is load-bearing"
+        fi
+        rm -f "$M5M_BACKUP_WSL"
+      else
+        echo "  SKIP (not a pass) e137f8fd round-3 (F-3/M5): no writable selftest scratch directory resolved on this host"
+      fi
+
+      # Round-3 (CYBERSEC F-2 / CYBERED N-4): the backup-dir lockdown uses
+      # SIDs (so it does not fail with 1332 on a non-English host the way
+      # the old localized "BUILTIN\Administrators" name did) and its exit
+      # code is actually checked -- run for real against a scratch
+      # directory, never the live backup dir.
+      if [ -n "$SELFTEST_SCRATCH_WSL" ]; then
+        ICACLS_LOCKDOWN_LINE="$(sed -n '18p' "$GRANT_BLOCK_PATH")"
+        ICACLS_EXITCHECK_LINE="$(sed -n '19p' "$GRANT_BLOCK_PATH")"
+        ICACLS_TESTDIR_WSL="${SELFTEST_SCRATCH_WSL}/e137f8fd-icacls-test-$$"
+        mkdir -p "$ICACLS_TESTDIR_WSL"
+        ICACLS_TESTDIR_WIN="$(wslpath -w "$ICACLS_TESTDIR_WSL")"
+        cat > "$TMP/icacls-probe.ps1" <<ICEOF
+\$backupDir = '$ICACLS_TESTDIR_WIN'
+$ICACLS_LOCKDOWN_LINE
+$ICACLS_EXITCHECK_LINE
+Write-Output "ICACLS_OK=True"
+icacls \$backupDir
+ICEOF
+        IC_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/icacls-probe.ps1")" 2>&1)"
+        case "$IC_OUT" in
+          *"ICACLS_OK=True"*)
+            case "$IC_OUT" in
+              *'SYSTEM'*)
+                echo "  ok   e137f8fd round-3 (real behavioral, F-2): the SID-based icacls lockdown succeeds for real on this host (exit 0) and the resulting ACL shows SYSTEM"
+                ;;
+              *)
+                echo "  FAIL e137f8fd round-3 (F-2): icacls succeeded but SYSTEM is not visible in the resulting ACL: '$IC_OUT'"
+                fail=1
+                ;;
+            esac
+            ;;
+          *)
+            echo "  FAIL e137f8fd round-3 (F-2): the SID-based icacls lockdown did not report success on this host: '$IC_OUT'"
+            fail=1
+            ;;
+        esac
+        rm -rf "$ICACLS_TESTDIR_WSL"
+      else
+        echo "  SKIP (not a pass) e137f8fd round-3 (F-2): no writable selftest scratch directory resolved on this host"
+      fi
+    fi
+
+    # Round-3 (Fix-Direction 42225 pt.1 / CYBERSEC F-1 / CYBERED N-1): the
+    # documented hash recipe must actually be runnable and must hash the
+    # file named in the instructions -- a prose-only recipe that silently
+    # drifted (wrong path, wrong command) would be worse than none, since
+    # Peti would trust a verification step that cannot succeed.
+    if git -C "$HERE" rev-parse HEAD >/dev/null 2>&1; then
+      BLOB_HASH="$(git -C "$HERE" show HEAD:scripts/install-wsl-watchdog.sh 2>/dev/null | sha256sum | cut -d' ' -f1)"
+      if [ -n "$BLOB_HASH" ] && [ "${#BLOB_HASH}" -eq 64 ]; then
+        echo "  ok   e137f8fd round-3: the documented hash recipe (git show <ref>:scripts/install-wsl-watchdog.sh | sha256sum) is runnable against this checkout and produces a real sha256 ($BLOB_HASH)"
+      else
+        echo "  FAIL e137f8fd round-3: the documented hash recipe did not produce a 64-char sha256 against this checkout (got '$BLOB_HASH')"
+        fail=1
+      fi
+    else
+      echo "  SKIP (not a pass) e137f8fd round-3 (hash recipe): $HERE is not inside a git checkout on this host"
     fi
 
     # F-7 reassessment (card text): instructions must note the token-exposure

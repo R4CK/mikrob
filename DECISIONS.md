@@ -40820,3 +40820,62 @@ restart-failure-detection logika (F-2/F-3) nem önálló függvény, kiragadásu
 explicit preferenciája; backend3 a konkrét megvalósítás.
 **Hivatkozás:** kártya e137f8fd; CYBERSEC2 NO-GO 42162; QA2 FAIL 42165; CYBERED NO-GO 42166;
 CYBERSEC SKIP 42169; `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd fix round 3: paste-forrás bizalom, SID-alapú icacls, allowlist rollback
+
+CYBERSEC NO-GO 42224 és CYBERED NO-GO 42223 (Gate-SHA e0f68e82d, a round-2 fix) MindkEttő a
+"nincs elevated fájl" architektúrát GO-nak mondta, de egy közös gyökér-hibát talált a
+PASZTÁZOTT SZÖVEG forrásánál: a fájl, ahonnan Peti a blokkot kimásolja, SAJÁT fiókja alatt
+user-writable (bármely WSL-folyamat átírhatja render és paste között), tehát R-2 nem tűnt el,
+csak FÁJLRÓL SZÖVEGRE mozdult. MikroB Fix-Direction 42225 (round 3, 4 kötött pont) ezt zárja le.
+
+**1. Paszta-forrás bizalom (F-1 HIGH = N-1):** az instrukció-fájl MOST explicit megmondja: NE
+onnan pasztázz, várd meg MikroB Telegram-üzenetét a landolás UTÁN, amely idézi a pontos
+blokk-szöveget + a landolt git blob SHA-256-ját
+(`git show origin/develop:scripts/install-wsl-watchdog.sh | sha256sum`). A selftest a blob-útvonalat
+és a hash-recept tényleges futtathatóságát pinneli (lefuttatja a receptet a saját checkout-on,
+64 karakteres sha256-ot vár). Mindkét blokk (grant + rollback) a sikeres/sikertelen ágon most
+VALÓDI `exit 0`/`exit 1`-gyel zár (nem `return`-nel) -- a grant blokk a sdset UTÁN kiírja a
+kapott ACE-t (`Resulting ACE: ...`) és KIZÁRÓLAG akkor jelez GRANTED-et (exit 0), ha a sdshow
+PONTOSAN a `(A;;RPWP;;;$sid)` ACE-t mutatja -- egy szélesebb maszk (pl. GA) most FAILED-del és
+nem-nulla kilépéssel bukik, nem csak egy sárga "warn" sorral. Ugyanez a pontos-egyezés szabály
+az "already granted" rövidzárlatra is vonatkozik, hogy egy már meglévő, TÚL SZÉLES jogosultság
+ne legyen hamisan "már megvan, nincs mit tenni"-nek olvasva.
+
+**2. icacls SID-ekkel (F-2):** a backup-könyvtár lezárása `*S-1-5-18` (SYSTEM) és `*S-1-5-32-544`
+(Administrators) SID-ekkel megy, NEM a lokalizált `SYSTEM`/`BUILTIN\Administrators` névvel --
+CYBERSEC mérése szerint a névvel ezen a magyar hoston az icacls exit 1332-vel (nincs
+fiók-névhozzárendelés) elbukik, az `| Out-Null` pedig ezt eddig elnyelte, és a backup egy
+lezáratlan könyvtárba íródott. A hívás kilépőkódját most ellenőrizzük és a backup-írás ELŐTT
+megáll, ha nem 0; a maradék explicit `BUILTIN\Users` jogot külön `/remove:g` törli (CYBERED N-4);
+a végső ACL ki is van írva (nem csak állítva). Saját méréssel (valódi icacls hívás egy scratch
+könyvtáron, ugyanezen a magyar hoston): a SID-alapú hívás sikerrel zár, a név-alapú ÚJRA
+lefuttatva ugyanazt a 1332-es hibát adja.
+
+**3. Rollback allowlist (N-2, M5 mutáns):** a WD/WO/DC denylist helyett egy explicit allowlist
+(`CC LC SW RP WP DT LO CR RC`) -- minden ACE-t, ami egy nem-builtin SID-nek olyan jogot ad, ami
+NEM része ennek a listának (beleértve GA, GRGWGX, bármely hex maszkot), elutasít. Mért
+viselkedés: GA/hex/GRGWGX elutasítva, a tervezett RPWP (a lista tagja) és egy SY-nek szóló széles
+jog (builtin, nem szkennelt) átmegy -- ez a kontroll-eset, hogy a guard ne legyen vaktában
+elutasító. Az M5 mutáns (a backup FELTÉTEL NÉLKÜL frissül) külön tesztelve: a meglévő
+`if (-not (Test-Path $backupFile))` őr nélkül egy második futás FELÜLÍRJA a már elmentett eredeti
+SDDL-t -- valódi fájlművelettel bizonyítva (scratch fájl tartalma változatlan az őrrel, megváltozik
+a mutánssal).
+
+**4. Viselkedés-pinek, nem szöveg-pinek (N-3, F-4):** minden fenti pont valódi PowerShell-folyamatban
+futtatott szintetikus bemenettel van bizonyítva, mutánssal párosítva (az allowlist-ellenőrzés
+kivétele vissza vacuous-ra fordítja a GA esetet; az exact-match verifikáció mutánsa a széles
+maszkot visszaengedi). CYBERSEC F-4 (sdshow alak-ellenőrzés `-notmatch 'D:'` mint sima részszöveg,
+egy hibaüzenet "D:"-t tartalmazó szövege átment volna rajta) `-notmatch '^D:'`-re horgonyozva,
+mindkét irányban (valódi SDDL átmegy, a hiba-szöveg elutasítva) és egy horgony-eltávolító
+mutánssal igazolva.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL (251 ok, 29 új
+round-3 tétel: AST-parse változatlan, +exact-match grant/already-granted, +icacls SID lockdown
+valódi futással, +rollback allowlist 5 eset + mutáns, +M5 backup-no-refresh + mutáns, +F-4
+horgony + mutáns, +hash-recept futtathatóság).
+
+**Ki döntött:** MikroB Fix-Direction 42225 (round 3), CYBERSEC NO-GO 42224 + CYBERED NO-GO 42223
+alapján; backend3 a konkrét megvalósítás.
+**Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO 42224; CYBERED NO-GO 42223; Fix-Direction 42225;
+`scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.

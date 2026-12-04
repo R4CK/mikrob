@@ -889,12 +889,22 @@ it narrowly grants start/stop rights on the WslService Windows service to the
 one account the task runs as, so the watchdog can recover a wedged WSL VM by
 restarting that service when a plain 'wsl --shutdown' is not enough.
 
-There is no script file to run here on purpose (fix round after CYBERSEC2
-NO-GO 42162 / CYBERED NO-GO 42166: a separate .ps1 file under your account's
-own profile could be swapped by a compromised process of that SAME account
-between being written and you running it elevated). Everything below is
-PASTED TEXT you run directly at an elevated prompt -- there is no file for
-anything to tamper with in between.
+DO NOT PASTE THE BLOCKS BELOW FROM THIS FILE (round 3, Fix-Direction 42225
+point 1 / CYBERSEC NO-GO 42224 F-1 / CYBERED NO-GO 42223 N-1). This file
+lives under your own Windows account's profile, so ANY process of that
+account -- including a compromised fleet agent inside this very WSL VM --
+can rewrite it between now and the moment you paste. Removing the separate
+.ps1 file (the round-2 fix) did not remove that edge; it only moved it from a
+file you RUN to a file you READ FROM and type into an elevated console.
+
+Wait for MikroB's message on Telegram, sent AFTER this fix lands on
+origin/develop. That message quotes the exact grant and rollback block text
+plus its SHA-256, computed from the git blob that actually landed:
+  git show origin/develop:scripts/install-wsl-watchdog.sh | sha256sum
+Paste ONLY from that Telegram message, never from this local file. If no such
+message has arrived yet, or the hash MikroB quotes does not match what you
+compute with the command above against your own checkout, STOP and tell the
+fleet -- do not paste a copy you cannot verify against the landed source.
 
 IMPORTANT -- this restarts the WHOLE WSL VM, not just one service, which
 means every fleet agent running inside it (MikroB-WSL-Watchdog's VM, i.e. the
@@ -911,38 +921,48 @@ Steps:
 1. Press Start, type "PowerShell", right-click "Windows PowerShell",
    choose "Run as administrator". Approve the UAC prompt. (Start menu, not a
    WSL-opened terminal -- see the IMPORTANT note above.)
-2. Paste this whole block and press Enter:
+2. Paste the grant block FROM MIKROB'S TELEGRAM MESSAGE (not from this file --
+   see the warning above) and press Enter. For reference, the block as it
+   renders from THIS landed checkout is:
 
      & {
        \$ErrorActionPreference = 'Stop'
-       if (-not ((New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))) { Write-Host "Not elevated -- re-open PowerShell as Administrator and try again." -ForegroundColor Red; return }
+       if (-not ((New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))) { Write-Host "Not elevated -- re-open PowerShell as Administrator and try again." -ForegroundColor Red; exit 1 }
        \$TaskName = "$TASK_NAME"
        \$ScName = "WslService"
        [xml]\$taskXml = schtasks.exe /Query /TN \$TaskName /XML 2>\$null
        \$userId = \$taskXml.Task.Principals.Principal.UserId
-       if (-not \$userId) { Write-Host "Could not read the '\$TaskName' task's UserId -- aborting, no change made. Has install-wsl-watchdog.sh registered the task yet?" -ForegroundColor Red; return }
+       if (-not \$userId) { Write-Host "Could not read the '\$TaskName' task's UserId -- aborting, no change made. Has install-wsl-watchdog.sh registered the task yet?" -ForegroundColor Red; exit 1 }
        if (\$userId -match '^S-1-') { \$sid = \$userId } else { \$sid = (New-Object System.Security.Principal.NTAccount(\$userId)).Translate([System.Security.Principal.SecurityIdentifier]).Value }
        \$acct = Get-CimInstance Win32_Account -Filter "SID='\$sid'" -ErrorAction SilentlyContinue
-       if (-not \$acct -or \$acct.SidType -ne 1) { Write-Host "SID \$sid is not a single user account (SidType=\$(\$acct.SidType)) -- refusing to grant a group or well-known SID, no change made." -ForegroundColor Red; return }
+       if (-not \$acct -or \$acct.SidType -ne 1) { Write-Host "SID \$sid is not a single user account (SidType=\$(\$acct.SidType)) -- refusing to grant a group or well-known SID, no change made." -ForegroundColor Red; exit 1 }
        \$currentSddl = (sc.exe sdshow \$ScName) -join ''
-       if (\$currentSddl -notmatch 'D:') { Write-Host "sc.exe sdshow \$ScName did not return a DACL -- aborting, no change made." -ForegroundColor Red; return }
-       if (\$currentSddl -match ('\(A;;[A-Z]*RP[A-Z]*WP[A-Z]*;;;' + [regex]::Escape(\$sid) + '\)') -or \$currentSddl -match ('\(A;;[A-Z]*WP[A-Z]*RP[A-Z]*;;;' + [regex]::Escape(\$sid) + '\)')) { Write-Host "Already granted: \$sid already has start/stop rights on \$ScName. No change made." -ForegroundColor Green; return }
+       if (\$currentSddl -notmatch '^D:') { Write-Host "sc.exe sdshow \$ScName did not return a DACL -- aborting, no change made." -ForegroundColor Red; exit 1 }
+       \$ace = "(A;;RPWP;;;\$sid)"
+       if (\$currentSddl -match [regex]::Escape(\$ace)) { Write-Host "Already granted: \$sid already has exactly start/stop rights (\$ace) on \$ScName. No change made." -ForegroundColor Green; exit 0 }
        \$backupDir = "\$env:ProgramData\MikroB"
        if (-not (Test-Path \$backupDir)) { New-Item -ItemType Directory -Path \$backupDir -Force | Out-Null }
-       icacls \$backupDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" | Out-Null
+       icacls \$backupDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: icacls could not lock \$backupDir down to SYSTEM+Administrators (exit \$LASTEXITCODE) -- aborting before writing a backup." -ForegroundColor Red; exit 1 }
+       icacls \$backupDir /remove:g "*S-1-5-32-545" | Out-Null
+       Write-Host "Backup directory ACL after lockdown:"
+       icacls \$backupDir
        \$backupFile = "\$backupDir\wslservice-sddl-original-backup.txt"
        if (-not (Test-Path \$backupFile)) { Set-Content -Path \$backupFile -Value \$currentSddl -NoNewline; Write-Host "Backed up original SDDL -> \$backupFile" }
-       \$ace = "(A;;RPWP;;;\$sid)"
        if (\$currentSddl -match '(S:.*)\$') { \$sacl = \$Matches[1]; \$newSddl = \$currentSddl.Substring(0, \$currentSddl.Length - \$sacl.Length) + \$ace + \$sacl } else { \$newSddl = \$currentSddl + \$ace }
        sc.exe sdset \$ScName \$newSddl
-       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: sc.exe sdset exited \$LASTEXITCODE. SDDL unchanged (sc.exe applies atomically or not at all)." -ForegroundColor Red; return }
+       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: sc.exe sdset exited \$LASTEXITCODE. SDDL unchanged (sc.exe applies atomically or not at all)." -ForegroundColor Red; exit 1 }
        \$after = (sc.exe sdshow \$ScName) -join ''
-       if (\$after -match ('\(A;;[A-Z]*RP[A-Z]*WP[A-Z]*;;;' + [regex]::Escape(\$sid) + '\)')) { Write-Host "GRANTED: \$sid can now start/stop \$ScName." -ForegroundColor Green } else { Write-Host "warn: sdset reported success but sdshow does not show the expected grant. Verify manually: sc.exe sdshow \$ScName" -ForegroundColor Yellow }
+       Write-Host "Resulting ACE: \$ace"
+       if (\$after -match [regex]::Escape(\$ace)) { Write-Host "GRANTED: \$sid can now start/stop \$ScName (exactly \$ace)." -ForegroundColor Green } else { Write-Host "FAILED: sdset reported success but sdshow does not show exactly \$ace -- refusing to trust a widened or missing grant. Verify manually: sc.exe sdshow \$ScName" -ForegroundColor Red; exit 1 }
      }
 
 3. Read the output. It should end with a green "GRANTED: ... can now
-   start/stop WslService" line. If it says "Already granted", nothing needed
-   -- this has already been done.
+   start/stop WslService (exactly ...)" line. If it says "Already granted",
+   nothing needed -- this has already been done. A red "FAILED" line means no
+   change was made (icacls/sdset each verify their own result and refuse to
+   proceed, or to claim success, on anything but an exact match); tell the
+   fleet (MikroB) the exact text instead of retrying blindly.
 4. Controlled test -- ONLY once MikroB has confirmed the fleet is at a safe
    point (this restarts the whole WSL VM, see the IMPORTANT note above). From
    an UNELEVATED PowerShell or Command Prompt opened the NORMAL way (Start
@@ -953,21 +973,40 @@ Steps:
    still fails with Access is denied, the grant did not take -- do not retry
    blindly, tell the fleet (MikroB) what the exact error said.
 5. If you ever need to undo this (e.g. before decommissioning the host), from
-   an elevated PowerShell (Start menu, not WSL), paste this block:
+   an elevated PowerShell (Start menu, not WSL), paste the rollback block FROM
+   MIKROB'S TELEGRAM MESSAGE (same rule as step 2 -- not from this file). For
+   reference, the block as it renders from THIS landed checkout is:
 
      & {
        \$backupFile = "\$env:ProgramData\MikroB\wslservice-sddl-original-backup.txt"
-       if (-not (Test-Path \$backupFile)) { Write-Host "No backup file at \$backupFile -- nothing to roll back to." -ForegroundColor Red; return }
+       if (-not (Test-Path \$backupFile)) { Write-Host "No backup file at \$backupFile -- nothing to roll back to." -ForegroundColor Red; exit 1 }
        \$restored = (Get-Content \$backupFile -Raw).Trim()
-       if (\$restored -match '\(A;;[A-Z]*(WD|WO|DC)[A-Z]*;;;(?!SY\)|BA\)|S-1-5-18\)|S-1-5-32-544\))[^)]+\)') { Write-Host "REFUSING: the backup SDDL contains a WD/WO/DC grant for a non-builtin SID -- not restoring automatically. Inspect \$backupFile manually." -ForegroundColor Red; return }
+       \$safeRights = @('CC','LC','SW','RP','WP','DT','LO','CR','RC')
+       \$dangerous = \$false
+       foreach (\$m in [regex]::Matches(\$restored, '\(A;;([^;]*);;;([^)]+)\)')) {
+         \$rights = \$m.Groups[1].Value
+         \$aceSid = \$m.Groups[2].Value
+         if (\$aceSid -eq 'SY' -or \$aceSid -eq 'BA' -or \$aceSid -eq 'S-1-5-18' -or \$aceSid -eq 'S-1-5-32-544') { continue }
+         if (\$rights -match '^(0x[0-9A-Fa-f]+)\$') { \$dangerous = \$true; break }
+         if (\$rights.Length % 2 -ne 0) { \$dangerous = \$true; break }
+         for (\$i = 0; \$i -lt \$rights.Length; \$i += 2) {
+           if (\$safeRights -notcontains \$rights.Substring(\$i, 2)) { \$dangerous = \$true; break }
+         }
+         if (\$dangerous) { break }
+       }
+       if (\$dangerous) { Write-Host "REFUSING: the backup SDDL grants a non-builtin SID rights outside the safe allowlist (CC/LC/SW/RP/WP/DT/LO/CR/RC) -- not restoring automatically. Inspect \$backupFile manually." -ForegroundColor Red; exit 1 }
        sc.exe sdset WslService \$restored
-       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: sc.exe sdset (rollback) exited \$LASTEXITCODE. SDDL unchanged." -ForegroundColor Red; return }
+       if (\$LASTEXITCODE -ne 0) { Write-Host "FAILED: sc.exe sdset (rollback) exited \$LASTEXITCODE. SDDL unchanged." -ForegroundColor Red; exit 1 }
        Write-Host "Rollback OK: WslService SDDL restored from \$backupFile." -ForegroundColor Green
      }
 
    This restores the exact original WslService permissions from the backup
    saved in step 2 (%ProgramData%\\MikroB\\wslservice-sddl-original-backup.txt,
-   SYSTEM + Administrators only).
+   SYSTEM + Administrators only). The allowlist check refuses to restore a
+   backup that was planted or tampered with to grant a non-builtin SID any
+   right outside CC/LC/SW/RP/WP/DT/LO/CR/RC (round 3, Fix-Direction 42225
+   point 3 / CYBERED N-2: the old WD/WO/DC denylist let GA, GRGWGX and hex
+   masks through unrefused).
 
 What this does NOT change: the watchdog Scheduled Task itself stays
 unelevated (no admin rights for anything else it does); the Telegram alert
@@ -1009,7 +1048,7 @@ if (\$userId -match '^S-1-') { \$sid = \$userId } else {
 \$acct = Get-CimInstance Win32_Account -Filter "SID='\$sid'" -ErrorAction SilentlyContinue
 if (-not \$acct -or \$acct.SidType -ne 1) { Write-Output "unknown"; exit 0 }
 \$sddl = (sc.exe sdshow WslService) -join ''
-if (\$sddl -notmatch 'D:') { Write-Output "unknown"; exit 0 }
+if (\$sddl -notmatch '^D:') { Write-Output "unknown"; exit 0 }
 if (Test-SddlHasServiceGrant \$sddl \$sid) { Write-Output "granted" } else { Write-Output "not-granted" }
 CHECKEOF
   GRANT_STATE="$("$PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$GRANT_CHECK_WIN" 2>/dev/null | tr -d '\r')" || GRANT_STATE="unknown"
