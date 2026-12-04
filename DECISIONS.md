@@ -45546,3 +45546,39 @@ végpontig-futás NEM történt (ugyanaz a korlát, mint minden korábbi körben
 **Hivatkozás:** kártya 08f024cd; kártya cbfb7061; CYBERSEC GO conditional 43521; QA PASS 43522;
 F-7 follow-up kártya 7f32d4ae; `store/execution-surface-tripwire.py`.
 Gate-SHA: lásd a kártya cbfb7061 REVIEW kommentjét
+
+## 2026-12-04 -- gate-verdict comments require an authenticated agent key when AGENT_TOKENS is on (2e10de7c, c188f357 F-N3 (B))
+
+Follow-up to kártya c188f357 (F-N2/F-N3): a comment's `author` field on `POST /api/kanban/<id>/comments`
+was self-asserted under the shared dashboard token (kártya 1cdac111, WhiteHat2 F-N3) -- any caller
+with the shared token could post a gate verdict (QA PASS/FAIL, CYBERSEC GO/NO-GO, CYBERED GO/NO-GO)
+or a REVIEW-opening/Gate-SHA-carrying comment under any agent's name. This card closes that gap for
+exactly that subset of comments: while the AGENT_TOKENS registry switch is on, such a comment is
+refused unless POSTed with an authenticated per-agent key matching the claimed author.
+`isGateVerdictCommentContent()` (kanban-gate-completeness-guard.ts) identifies the subset, reusing
+the same detection the completeness guard already relies on, so the two cannot drift apart.
+
+Switch off (today's live default): unchanged behaviour everywhere, no new 403 anywhere (EK0). A
+non-gate-verdict comment is never touched regardless of the switch (EK4). A per-agent token whose
+author does not match was already refused by the existing AGENT_IDENTITY_BINDINGS check (EK2/EK3)
+-- this card only closes the remaining gap, the shared token carrying no tokenAgent at all (EK1).
+
+Local targeted tests (auth-gate.test.ts + kanban-gate-completeness-guard.test.ts +
+agent-tokens-scope.test.ts): 249/249. Official blast-radius confirmation via `fleet-test.sh --ref`
+over a 20-file set (everything touching auth-gate, the gate-completeness guard, agent tokens, or
+anything calling either): 20 files, 564 tests, 0 failed.
+
+The production flip of the AGENT_TOKENS switch itself (per-agent key issuance to every gate seat)
+is a separate card, 31509c92 (status planned) -- this card only adds the requirement behind the
+flag, it does not turn the flag on.
+
+**Miért:** MikroB decision (komment 42597): the comment-author self-assertion gap (c188f357 F-N3)
+was split into (A), landed earlier, and (B), deferred to this card until agent-key issuance itself
+was unblocked (kártya 9655494c, msg 16764) -- that unblock has since happened, so (B) proceeds now.
+
+**Ki döntött:** MikroB (Fix-Direction/decision, komment 42597); backend (implementáció + mérés).
+
+**Hivatkozás:** kártya 2e10de7c; kártya c188f357 (F-N2/F-N3, eredeti lelet); kártya 1cdac111
+(WhiteHat2 F-N3, az eredeti rés); kártya 9655494c (agent-kulcs kiadás, msg 16764, az unblock);
+kártya 31509c92 (production-flip follow-up, külön); Gate-SHA 0cf67fc445d4665b56c1647a065ca6715c4bdebb;
+`src/web/auth-gate.ts`, `src/web/kanban-gate-completeness-guard.ts`.
