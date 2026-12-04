@@ -213,6 +213,39 @@ def main():
             # ---- CYBERED 41791 fix round: F-6 depth guard fails CLOSED past the limit, not open ---
             (BLOCK, ("env " * 8) + "npm ci", root),  # at the boundary, resolves normally
             (BLOCK, ("env " * 10) + "npm ci", root),  # past the boundary, fails closed
+
+            # ---- CYBERED 41930 fix round: R-1 layer-1 regression from the F-5 side-fix -------------
+            # Dropping-the-rest-of-the-command bug: an unterminated heredoc used to make
+            # _strip_heredoc_bodies swallow everything after it, hiding the real command entirely.
+            (BLOCK, "bash <<EOF\nnpm ci\n", root),  # unterminated heredoc, no closing tag at all
+            (BLOCK, "cat <<EOF\nnpm ci\n", root),  # same shape, different leading word
+            # Here-string confusion bug: "<<<" was parsed as a plain "<<TAG" heredoc marker (the
+            # regex's own search() retried starting at the SECOND "<"), swallowing the here-string's
+            # word as a fake "tag" and hiding the real command after it.
+            (BLOCK, "cat <<< hi\nnpm ci\n", root),
+            # same bug, but with a literal standalone "hi" line later in the command -- this is the
+            # shape that actually distinguishes the lookbehind fix from the separate R-1a fix (R-1a's
+            # own "no closing tag found -> keep the line" safeguard happens to mask the bug above
+            # too, since there is no real "hi"-only line for the mis-parsed tag to coincidentally
+            # close on; here there is, so without the lookbehind the mis-parsed heredoc swallows the
+            # "npm ci" line as if it were body text between the fake opener and that real "hi" line).
+            (BLOCK, "cat <<< hi\nnpm ci\nhi", root),
+            # Control: a REAL, properly-terminated heredoc must still have its body treated as inert
+            # (this is the thing _strip_heredoc_bodies exists to do -- must not regress the other way).
+            (ALLOW, "cat > doc.md <<'EOF'\nnpm ci inside body\nEOF", root),
+
+            # ---- CYBERED 41930 fix round: R-2 layer-2 regressions from the F-5/F-3 rewrites --------
+            # a) heredoc-to-shell detection only fired at the literal start of the line, missing a
+            #    shell word that starts a new command after a same-line separator.
+            (BLOCK, "echo x; bash <<EOF\nnpm ci\nEOF", root),
+            (BLOCK, "cd /tmp && bash <<'EOF'\nnpm ci\nEOF", root),
+            # b) a value-taking shell option (-o/-O) before -c stopped the flag scan before it ever
+            #    reached -c, because the scan did not know that option's value is a SEPARATE token.
+            (BLOCK, "bash -o pipefail -c 'npm ci'", root),
+            (BLOCK, "bash -O extglob -c 'npm ci'", root),
+            # still-working forms from the same family, unaffected by either regression:
+            (BLOCK, "bash --norc -c 'npm ci'", root),
+            (BLOCK, "bash -e -c 'npm ci'", root),
         ]
 
         failures = []
@@ -301,7 +334,7 @@ def main():
             ),
             (
                 "F-5 fix: linear heredoc-to-shell scan still detects the shape",
-                "        m = _HEREDOC_START_LINE_RX.match(lines[i])",
+                "        m = _HEREDOC_START_LINE_RX.search(lines[i])",
                 "        m = None  # MUTANT: heredoc-fed-to-bare-shell never detected",
                 "bash <<'EOF'\nnpm ci\nEOF",
             ),
@@ -313,10 +346,34 @@ def main():
             ),
             (
                 "same-class fix: _strip_heredoc_bodies still finds the REAL closing tag",
-                "        j = i + 1\n        while j < n and lines[j].strip() != tag:\n            j += 1\n",
-                "        j = i + 1  # MUTANT: assumes the next line is the closing tag, never scans\n",
+                "        j = candidates[pos]\n",
+                "        j = i + 1  # MUTANT: assumes the next line is the closing tag, ignores the index\n",
                 "cat > doc.md <<'EOF'\nsomething\nnpm ci inside body\nEOF",
                 BLOCK,
+            ),
+            (
+                "CYBERED 41930 R-1a fix: unterminated heredoc keeps scanning instead of dropping lines",
+                '            out.append(lines[i])\n            i += 1\n            continue\n        j = candidates[pos]',
+                '            i = n  # MUTANT: unterminated heredoc drops every remaining line again\n        j = candidates[pos]',
+                "bash <<EOF\nnpm ci\n",
+            ),
+            (
+                "CYBERED 41930 R-1b fix: here-string marker no longer confused with a heredoc tag",
+                "_HEREDOC_MARKER_RX = re.compile(r\"(?<!<)<<-?",
+                "_HEREDOC_MARKER_RX = re.compile(r\"<<-?",
+                "cat <<< hi\nnpm ci\nhi",
+            ),
+            (
+                "CYBERED 41930 R-2a fix: heredoc-to-shell detected after a same-line separator",
+                "_HEREDOC_START_LINE_RX = re.compile(r\"(?:^|[;&|(])\\s*([\\w./]+)",
+                "_HEREDOC_START_LINE_RX = re.compile(r\"^\\s*([\\w./]+)",
+                "echo x; bash <<EOF\nnpm ci\nEOF",
+            ),
+            (
+                "CYBERED 41930 R-2b fix: a value-taking shell option before -c is skipped (not just flags)",
+                "            if rest[j] in _SHELL_VALUE_FLAGS:\n                j += 2\n            else:\n                j += 1\n",
+                "            j += 1\n",  # MUTANT: -o/-O's value token no longer skipped
+                "bash -o pipefail -c 'npm ci'",
             ),
         ]
         mutant_failures = []

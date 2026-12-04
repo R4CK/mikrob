@@ -40769,3 +40769,56 @@ zárni.
 F-5-tel azonos osztályú, nem-nevezett mellék-lelet önálló felfedezése és javítása).
 **Hivatkozás:** kártya 5a7e32e1; kommentek 41732 (eredeti REVIEW), 41791 (CYBERED NO-GO), 41827
 (cybered handoff); kártya f39ce778 / f7202e9b (a kártya-lánc előzménye).
+
+
+## 2026-12-04 -- Kártya 5a7e32e1 fix round 2: CYBERED NO-GO 41930 (R-1, R-2) zárva
+
+CYBERED (41930) delta-NO-GO-t adott a REVIEW v2 sháján (39bc3fb9f): F-1..F-6 lezárva a megnevezett
+alakokra, de a javítási kör maga KÉT regressziót hozott. MikroB Fix-Direction (41931): mindkettőt
+pin-elt teszttel kell zárni, mivel ez a második egymást követő NO-GO (a harmadik a bounce-guard-ot
+indítaná).
+
+**R-1 (HIGH, 1. réteg regresszió, a kártya saját "0 develop-HIT -> new-MISS" kritériumát sérti).**
+Az F-5 melléklelet javítása (`_strip_heredoc_bodies` sor-pásztázásra átírva) két hibát hozott:
+(a) ha a lezáró tag sosem jön el, a régi kód az ELEJÉTŐL a végéig ugrott, csendben ELDOBVA minden
+utána jövő sort -- egy befejezetlen heredoc ("bash <<EOF" lezárás nélkül, majd "npm ci") így
+láthatatlanná tette a tényleges parancsot. (b) a markert kereső regex a here-string "<<<"
+MÁSODIK "<"-jánál is újra próbált illeszkedni, és a rákövetkező szót tag-ként nyelte le ("cat <<<
+hi" -> tag="hi"), ami -- ha a parancsban véletlenül/direkt szerepel egy önálló "hi" sor is --
+elnyeli a köztes "npm ci" sort is.
+
+Javítás: (a) ha a tag-hoz nincs lezáró sor, a sort VÁLTOZATLANUL megtartjuk és egyesével
+továbblépünk, nem dobjuk el a maradékot; (b) a marker-regex elé negatív lookbehind `(?<!<)` kerül,
+ami kizárja a here-string harmadik "<"-ét. Teljesítmény-csapda, amit ez majdnem újra okozott: az
+(a) javítás naiv alakja (minden befejezetlen heredocnál a VÉGÉIG pásztázva, majd egyesével
+tovább) N ismétlődő befejezetlen heredocnál O(n^2)-et adna -- pontosan az F-5 által javított
+hibaosztály. Ezért a lezáró tag keresése egy ELŐRE felépített, soronkénti tag-index (dict:
+tag-szöveg -> sorszámok) + bisect-kereséssé lett átírva, ami minden nyitáshoz O(log n) -- mérve:
+az eredeti F-5 decoy (20000 sor, ismétlődő befejezetlen heredoc) 0.166-1.379s között marad
+N=5000..40000-re, nagyjából lineáris növekedés, nem négyzetes.
+
+**R-2 (MEDIUM-HIGH, 2. réteg regresszió a korábbi shához képest).**
+a) A heredoc-shellnek-alakot felismerő sor-eleji horgony ("^\s*(shell)\s+<<TAG") csak a SOR
+ELEJÉN engedte a shell-szót, elvesztve azt az esetet, amikor egy elválasztó (;, &&, |, |, "(")
+UTÁN jön ugyanazon a soron ("echo x; bash <<EOF", "cd /tmp && bash <<EOF"). Javítás: a horgony
+`(?:^|[;&|(])\s*(shell)\s+<<TAG` alakra bővült, `.match()` helyett `.search()`-csel hívva.
+b) A shell -c felismerés egy ÉRTÉK-VEVŐ opciónál (-o/-O, pl. "bash -o pipefail -c") megállt,
+mert a "pipefail" token nem "-"-sal kezdődik, és a ciklus sosem ért el a valódi -c-ig. Javítás:
+`_SHELL_VALUE_FLAGS = {"-o", "-O"}` -- ezeknél a ciklus két tokent lép, nem egyet.
+
+Mérve: a teljes selftest-corpus 120/120 zöld (109 régi + 11 új: R-1a/R-1b/R-2a/R-2b mindegyikéhez
+HIT eset + egy ellenőrző/kontroll eset), 16/16 mutáns kilőve (12 régi + 4 új, mindegyik a
+fenti négy javítás egy-egy specifikus sorára horgonyozva, revert-elve BLOCK->ALLOW-ra esik vissza).
+Kártya saját kritériuma (mechanikus 0 develop-HIT -> new-MISS): egyedi szkripttel lefuttatva a
+120-elemű korpuszon mindkét guard-verzión (origin/develop layer-1-only vs ez a kör), eredmény:
+develop-HIT -> new-MISS = 0. Teljesítmény-regresszió mindkét korábbi decoy-n belül marad
+(0.03-0.31s a 2.0s budget alatt).
+
+Everything else a 41930 leletből (F-3 shell-fed alakok, kombinált sudo flag-ek, env -S/-C, a
+komment-apostróf téves-tiltás) a cb2b68cf kártyán marad, ebben a körben NEM.
+
+**Ki döntött:** CYBERED (41930, a R-1/R-2 lelet-sor), MikroB (41931, Fix-Direction + hatókör:
+ami ebbe a körbe tartozik vs. cb2b68cf-re megy), fullstack (a négy javítás + a bisect-alapú
+teljesítmény-biztos átírás + teszt-corpus).
+**Hivatkozás:** kártya 5a7e32e1; kommentek 41913 (REVIEW v2), 41930 (CYBERED NO-GO delta),
+41931 (MikroB Fix-Direction); kártya cb2b68cf (residual follow-up).

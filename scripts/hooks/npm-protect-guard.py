@@ -53,6 +53,7 @@ later commands in real bash. This guard's brace-group handling is therefore cons
 wrong direction for that one combination (cd-inside-brace-group followed by a sibling pm command) --
 the named gap classes for this card are decoy-shape detection, not cd-leak semantics inside `{ }`.
 """
+import bisect
 import json
 import os
 import re
@@ -94,7 +95,10 @@ _WRAPPER_RX = re.compile(
 # while verifying that fix's own performance test, not itself a named finding): the old
 # `<<TAG.*?^TAG$` form re-scanned from every "<<" occurrence. _strip_heredoc_bodies below finds
 # the matching end tag with a single forward line scan instead.
-_HEREDOC_MARKER_RX = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# (?<!<) excludes a here-string "<<<WORD": without it, the regex's own search() retries starting
+# at the SECOND "<" of "<<<", sees that as a plain "<<TAG" heredoc marker, and swallows "WORD" as
+# the tag (CYBERED 41930 R-1b: "cat <<< hi" turned the whole rest of the command invisible).
+_HEREDOC_MARKER_RX = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _QUOTED_RX = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S)
 
 
@@ -109,10 +113,22 @@ def _unwrapped_variants(cmd):
 
 def _strip_heredoc_bodies(cmd):
     """Replace every heredoc's body (and its closing tag line) with an inert placeholder, one
-    forward pass over lines -- see _HEREDOC_MARKER_RX's comment."""
+    forward pass over lines -- see _HEREDOC_MARKER_RX's comment.
+
+    Finding each opener's closing tag via a per-tag index (built once, O(n)) plus a bisect lookup
+    (O(log n) each), rather than a fresh linear scan from every opener, matters specifically for an
+    UNTERMINATED heredoc (CYBERED 41930 R-1a): a naive "scan to end, give up, keep going one line at
+    a time" still re-scans to the end from every one of N repeated unterminated openers, which is
+    the exact O(n^2) shape CYBERED 41791 F-5 fixed elsewhere in this module -- a fix for the
+    drop-the-rest-of-the-command bug must not reopen that."""
     lines = cmd.split("\n")
+    n = len(lines)
+    tag_lines = {}
+    for idx, line in enumerate(lines):
+        tag_lines.setdefault(line.strip(), []).append(idx)
+
     out = []
-    i, n = 0, len(lines)
+    i = 0
     while i < n:
         m = _HEREDOC_MARKER_RX.search(lines[i])
         if not m:
@@ -120,9 +136,16 @@ def _strip_heredoc_bodies(cmd):
             i += 1
             continue
         tag = m.group(2)
-        j = i + 1
-        while j < n and lines[j].strip() != tag:
-            j += 1
+        candidates = tag_lines.get(tag, [])
+        pos = bisect.bisect_right(candidates, i)
+        if pos >= len(candidates):
+            # No closing tag anywhere in the rest of the command: a real shell still runs an
+            # unterminated heredoc (with a stderr warning), so keep this line as-is and look at the
+            # next one instead of discarding the remainder.
+            out.append(lines[i])
+            i += 1
+            continue
+        j = candidates[pos]
         out.append(lines[i][: m.start()] + "<<HEREDOC-BODY-STRIPPED" + lines[i][m.end() :])
         i = j + 1
     return "\n".join(out)
@@ -214,6 +237,11 @@ _SUDO_VALUE_FLAGS = {
 # past the flag and treated its value ("FOO" / ".") as the command head -> MISS.
 _ENV_VALUE_FLAGS = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
 _SHELL_C_FLAG_RX = re.compile(r"^-[A-Za-z]*c$")
+# bash/zsh/ksh -o/-O take a SEPARATE following token as their value (set -o pipefail, shopt -O
+# extglob via the invocation flag) -- without skipping that value too, the scan below stopped at
+# the option's value token (which does not start with "-") and never reached the real "-c"
+# (CYBERED 41930 R-2b: "bash -o pipefail -c 'npm ci'" / "bash -O extglob -c 'npm ci'" both missed).
+_SHELL_VALUE_FLAGS = {"-o", "-O"}
 
 
 def _skip_flags(words, value_flags=_VALUE_FLAGS):
@@ -244,7 +272,11 @@ _BACKTICK_RX = re.compile(r"`((?:[^`\\]|\\.)*)`")
 # single forward scan, never by re-scanning from every candidate start the way a `.*?...$` regex
 # does. That regex was O(n^2) on adversarial input (a decoy of ~50 KB blew past the hook's own
 # 10s timeout); this is O(n) in the number of lines, always.
-_HEREDOC_START_LINE_RX = re.compile(r"^\s*([\w./]+)\s+<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*$")
+# (?:^|[;&|(]) allows the shell word to start a NEW command after a separator on the same line
+# ("echo x; bash <<EOF", "cd /tmp && bash <<EOF"), not only at the literal start of the line
+# (CYBERED 41930 R-2a: the line-start-only anchor missed every heredoc-to-shell preceded by
+# anything on the same line).
+_HEREDOC_START_LINE_RX = re.compile(r"(?:^|[;&|(])\s*([\w./]+)\s+<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*$")
 
 
 class _Unparseable(Exception):
@@ -277,7 +309,7 @@ def _nested_strings(cmd):
     lines = cmd.split("\n")
     i, n = 0, len(lines)
     while i < n:
-        m = _HEREDOC_START_LINE_RX.match(lines[i])
+        m = _HEREDOC_START_LINE_RX.search(lines[i])
         if not m:
             i += 1
             continue
@@ -437,7 +469,10 @@ def _unwrap_terminal_commands(words, cwd, depth_guard=0):
                     inner = rest[j + 1]
                     return _collect_terminal_commands(inner, cwd, depth_guard + 1)
                 return []
-            j += 1
+            if rest[j] in _SHELL_VALUE_FLAGS:
+                j += 2
+            else:
+                j += 1
 
     return [(words, cwd)]
 
