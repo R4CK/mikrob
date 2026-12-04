@@ -471,15 +471,30 @@ OPEN_QUESTION_SCAN_LIMIT = 50
 # exactly as before BURST_GAP_SECONDS existed.
 BURST_GAP_SECONDS = 300
 
+# A burst's TOTAL span (oldest member to newest) is capped at this even when
+# every consecutive pair stays inside BURST_GAP_SECONDS (card d0b3f234, R-1
+# residual on fbeea522's Cybersec GO 40984). Without this, a chain of
+# messages each <=300s after the previous has no limit on how long the chain
+# can run -- a 2-hour cluster of 25 close-together messages answered by ONE
+# reply after the last one collapsed into a single burst and surfaced 0 of
+# them, exactly the message-loss class this whole fix exists to prevent. 10
+# minutes: long enough that an ordinary back-to-back burst of a few messages
+# is never split, short enough that a multi-hour chain breaks into several
+# sub-bursts, each of which still needs its own answer.
+BURST_SPAN_CAP_SECONDS = 600
+
 
 def _burst_end_index(ordered, idx):
     """The last index, starting at idx, of the contiguous run of inbound rows
-    where every consecutive pair is at most BURST_GAP_SECONDS apart. A row
+    where every consecutive pair is at most BURST_GAP_SECONDS apart AND the
+    total span from ordered[idx] is at most BURST_SPAN_CAP_SECONDS. A row
     with no close neighbour returns idx itself (a burst of one), so the
     window this produces is identical to the pre-burst-gap "next row" bound
     whenever nothing is actually bursty."""
     j = idx
-    while j + 1 < len(ordered) and (ordered[j + 1][4] - ordered[j][4]) <= BURST_GAP_SECONDS:
+    while (j + 1 < len(ordered)
+           and (ordered[j + 1][4] - ordered[j][4]) <= BURST_GAP_SECONDS
+           and (ordered[j + 1][4] - ordered[idx][4]) <= BURST_SPAN_CAP_SECONDS):
         j += 1
     return j
 
