@@ -816,5 +816,11 @@ describe('round 8: printf format semantics and source/. execution (card ec20dd23
   it('both new paths grow LINEARLY, not quadratically', () => {
     assertLinearGrowth((cmd) => bash(cmd), (n) => `source <(echo ${'a'.repeat(n)})`, 100000)
     assertLinearGrowth((cmd) => bash(cmd), (n) => `printf ${SQ}%s${SQ} ${'a'.repeat(n)} | sh`, 100000)
-  })
+    // assertLinearGrowth's own assertion is already load-independent (process.cpuUsage()-based,
+    // see the comment above it); the correctness check cannot time out under load. What CAN is
+    // vitest's own per-test wall-clock default (5000ms) wrapping the two calls above -- under
+    // concurrent CPU contention the wall-clock elapses even though the CPU-time ratio is fine
+    // (card 4aca2f73, flake 1). A generous explicit budget removes that false red without
+    // weakening the ratio assertion itself.
+  }, 20_000)
 })
