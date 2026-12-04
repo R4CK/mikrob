@@ -41449,3 +41449,34 @@ terv + a megvalósítás + a mérés).
 
 **Hivatkozás:** kártya 481b6aed; parent Fázis 2658f4f8; grillezett terv komment 41735; kártya
 26b0a814 (F1 terv-fázis); Gate-SHA adfbde252f35e4c9249e1eed52fa4cb18b0d870b.
+
+## Restart protocol F3: structural drain_id tag on safe-point messages (cbeccdfc, 2026-12-04)
+
+A leállás-oldali "stop at a safe point" üzenet mostantól egy strukturális `drain_id` jelölőt
+kaphat (precedens: `[SYSTEM-DIREKTIVA msg_id:N]`, hamisíthatatlan mert `from=` szerver-állított).
+`agent_messages.drain_id` új oszlop; a POST-oldali beállítás ugyanazt a mechanizmust használja mint
+a meglévő `urgent` flag (`mayMarkUrgent`), de SAJÁT, elkülönített konfig-konstanssal
+(`MESSAGE_DRAIN_DEVICE_IDS`), least-privilege okból nem osztva meg az `urgent`-tel. A sima
+megosztott dashboard-token NEM állíthatja (403); csak egy az install által felsorolt
+full-scope device-key teheti. `store/fleet-drain-state.json` (R3: egyetlen sor ágensenként,
+`{agent, drain_id, state: draining|parked, started_at, ttl_sec}`, csak két állapot -- a
+visszatérés a sor HIÁNYA, nem egy harmadik állapot) ekkor íródik, fail-closed a sérült-fájl esetre.
+`agent-boot-reconcile.sh` egy drain-sweep-et kapott: minden ágensre lekéri a `pending` üzeneteket,
+a `drain_id`-vel jelölteket lezárja (a scriptnek már meglévő megosztott-token jogosultságával,
+`to_agent`-megkötés nélkül), a jelöletleneket érintetlenül hagyja.
+
+**Hatókör:** csak a leállás-oldali jelölés + a boot-oldali lezárás-egyeztetés. NEM tartalmazza a
+boot-oldali gate-szelektor drain-state olvasását (az F1 egy másik kártyájára esik, R4), és nincs
+hozzá élesben provisionolt device-key (ugyanaz a hiány, mint `MESSAGE_URGENT_DEVICE_IDS`-nél ma) --
+a képesség megépült és tesztelve van, de operatívan még nincs felfegyverezve.
+
+**Miért:** a grillezett F1 terv (komment 41735 a 2658f4f8 kártyán) R3/R7 pontja -- a backend 835
+perc késésű, lezáratlan leállás-üzenetet kapott a 12-02-es boot után, mert a korábbi "stop at a
+safe point" szöveg szabadszöveges volt, a boot-oldal nem tudta strukturálisan megkülönböztetni és
+lezárni.
+
+**Ki döntött:** MikroB (restart-protokoll Fázis jóváhagyása, Peti 15138, Telegram); backend (a
+terv + a megvalósítás + a mérés).
+
+**Hivatkozás:** kártya cbeccdfc; parent Fázis 2658f4f8; grillezett terv komment 41735; Gate-SHA
+f2a39fb29d23863068a6656d679c1f759905d5be.
