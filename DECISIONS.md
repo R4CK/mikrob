@@ -41159,3 +41159,174 @@ fogott; (F-3) a `LOCAL_LLM_SETTINGS_API` bármilyen URL-re küldte a dashboard t
 **Ki döntött:** cybersec2 (NO-GO 41558), MikroB (döntés, komment 41559), backend2 (végrehajtás).
 **Hivatkozás:** kártya a8e6362e; CYBERSEC NO-GO 41558; MikroB döntés 41559; CYBERSEC NO-GO 41231 és
 MikroB döntés 41232 (az előző kör, amit ez a kör zár le).
+
+## 2026-12-01 -- Kártya 5c44d8cf: string-konkatenációs bypass a self-pace-gate mention-scanjén
+
+A 29206a91 kártya landolás utáni ellenőrzésekor talált (nem a landolás okozta -- a landolás
+előtti develop merge-base-en, b3fbe88fa-n is reprodukálható). Egy két utasításra bontott
+string-konkatenációval épített változó sosem rakja a teljes védett fájlnevet EGY összefüggő
+literálként a parancs szövegébe sehova, ezért a self-pace-gate.mjs flat, szegmensenkénti
+mention-scanje (PROTECTED_MENTION_RX/ALLOWLIST_MENTION_RX) rajta sosem akad el:
+
+  f=store/egress-vendor-hosts; f+=.json; echo evil >> "$f"          (protected-store-file, ENGEDVE volt)
+  a=egress; a+=-allowlist.json; echo evil >> store/"$a"             (egress-allowlist, ENGEDVE volt)
+
+A kontroll (közvetlen literál forma, és az egy-utasításos literál forma konkatenáció nélkül)
+már a javítás előtt is helyesen TILTOTT -- ez izolálta a hibát magára a konkatenációs lépésre.
+
+Gyökér-ok: a protectedContext() már nyilvántartja a NAME=literál hozzárendeléseket egy `assigns`
+Map-ben, amiből allowlistBashSegmentAllowed fel tudja oldani egy feloldható $NAME-et a mention-
+teszt előtt -- de a `NAME+=literál` (bash append-assignment operátora) felismerése hiányzott,
+így a felosztott név második fele csendben elveszett; és protectedStoreBashSegmentAllowed (a
+másik 6 védett store-fájl testvér-ellenőrzése) EGYÁLTALÁN nem kapta meg ezt a ctx/assigns map-et,
+még egy EGYSZERŰ, nem-konkatenált $NAME dereferálásnál sem.
+
+Javítás: új APPEND_ASSIGN_RX a `NAME+=` felismerésére; protectedContext() a literál jobb oldalt
+minden meglévő NAME-érték-jelöltre rárakja (f=store/x; f+=.json -> store/x.json jelölt), ha NAME-
+nek még nincs ismert literálja, sima hozzárendelésként kezeli (a bash is ugyanúgy viselkedik egy
+friss `+=`-nél). protectedStoreBashSegmentAllowed(seg, ctx) most már ugyanazt az opcionális ctx-et
+kapja, és a mention-teszt előtt helyettesíti a hozzárendelt értékeket, pontosan úgy, ahogy
+allowlistBashSegmentAllowed már eddig is tette; az egyetlen hívási hely (a Bash szegmensenkénti
+ciklus) most átadja a már ott épített protectedCtx-et.
+
+Mérés: mind a 30 teszt-fájl, amely importálja a self-pace-gate.mjs-t -- 2448 zöld | 98 skip, 0
+piros (nincs regresszió). tsc --noEmit tiszta. Két mutáció-teszt külön-külön visszaigazolta: a
+ctx-átadás kikapcsolása pontosan a store-file repro-t bukja (az allowlist repro érintetlen, mert
+annak saját ctx-drótozása már megvolt); a `+=` kezelés kikapcsolása mindkét repro-t bukja, semmi
+más nem mozdul. Mindkét mutáció byte-azonos visszaállítva (md5sum).
+
+A->D mérés: a CYBERSEC 110k-parancsos korpuszához nincs hozzáférésem (ugyanaz az őszinte hiány,
+mint a 789bd586/b13ff4f8 kártyáknál) -- saját szeletet mértem: a self-pace-gate.mjs-t importáló
+mind a 30 teszt-fájl 775 egyedi parancs-literálja (a kapu SAJÁT meglévő teszt-korpusza, nem valós
+forgalom). Régi (origin/develop) vs új self-pace-gate.mjs ezen a 775-ös szeleten: 775/775 azonos
+döntés, 0 A->D, 0 D->A (nincs regresszió a meglévő lefedettségen). A két explicit repro-parancson:
+mindkettő allow->deny-ra vált (A->D=2); a kontrollok és egy védett nevet nem építő, nem kapcsolódó
+konkatenáció érintetlen marad.
+
+**Ki döntött:** MikroB (kártya 5c44d8cf), backend (gyökér-ok nyomozás + javítás + mérés).
+**Hivatkozás:** kártya 5c44d8cf; commit 40b060796.
+
+## 2026-12-01 -- Kártya 5c44d8cf: a develop-merge (11 commit, benne a landolt c793fc28) a
+kártya saját javítása UTÁN
+
+A kártya saját javítása (commit 40b060796, döntésnapló-sor fent) és az origin/develop ezutáni
+merge-je (commit 5e588e6e3) között nincs kód-szintű ütközés -- `git show --stat 1707447e3`
+(c793fc28 landolása) megmutatja, hogy az nem érinti a `scripts/self-pace-gate.mjs` fájlt, csak
+a DECISIONS.md append-only ütközése volt (feloldva, mindkét oldal bejegyzése megmaradt). Ez a
+sor csak azért kell a farokba, hogy a döntésnapló-őrség (kártya 9b1ccbca) a REVIEW-ban megadott
+végső Gate-SHA (5e588e6e3, a merge-commit, aminek saját diffje a develop-oldali bejegyzéseket
+hozza, nem a kártya saját, korábbi bejegyzését) diffjében is találjon egy 5c44d8cf-re mutató
+sort -- a tényleges javítás és mérés a fenti bejegyzésben van.
+
+**Ki döntött:** backend (a merge végrehajtása és a konfliktus feloldása).
+**Hivatkozás:** kártya 5c44d8cf; commit 40b060796 (javítás); commit 5e588e6e3 (merge).
+
+## 2026-12-01 -- Kártya 5c44d8cf, 5. kör (delta): a `+=`-összefűzés feloldása kivezetve, lineáris,
+nem-kumulatív gyanús-név-ellenőrzés helyette (CYBERED NO-GO 41280, MikroB döntés 41282)
+
+**Döntés:** a 4. köri `+=`-foldozás UGYANAZT a szerkezeti hibát hordozta, mint b13ff4f8:
+egy FELOLDÁSI próbálkozás mindig egy réteg beágyazással vagy egy drágább esettel megkerülhető,
+és a kombinatorikus kiértékelés szuperlineáris költséget is hozott. cybered NO-GO-ja ground-truth-tal
+igazolt: (F-2) egy ártalmatlan, 16+ különböző `+=`-literált tartalmazó parancs 5 másodpercet
+vett igénybe és időtúllépés miatt tiltott; (F-3) a bypass EGY TOVÁBBI beágyazási szinttel
+(subshell, kapcsos-zárójel-csoport, then/do/while/case-test, függvénytest, negáció-prefix)
+változatlanul átment, mert a `protectedContext()` korábban csak egy szegmens VEZETŐ szavait
+olvasta, egy beágyazott test-szegmens pedig vezérlő/csoportosító tokennel kezdődik.
+
+**Javítás:** a teljes `+=`-foldozás (értékek konkatenálása és összehasonlítása) KIVEZETVE.
+Helyette: egy `NAME=érték`/`NAME+=érték` alakú hozzárendelés a parancs-szöveg BÁRHOL (nem csak
+vezető szóként), ÖNMAGÁBAN (sosem összefűzve egy korábbi értékkel) kerül összevetésre egy kis,
+rögzített védett-név-listával -- osztott KÉT listára (store-fájlok / egress-allowlist-célok),
+hogy egy találat csak a SAJÁT céljához tartozó ellenőrzést élesítse, ne mindkettőt egyszerre
+(mért hiba a fejlesztés során: egy "a" nevű, csak az allowlisthoz illő gyanús érték a
+store-fájl-ellenőrzést is feleslegesen élesítette, rossz `reason`-nel). A minimum
+töredékhossz 8 karakterre emelve (a 4-es küszöb a ".json"-kiterjesztés puszta egyezése miatt
+ÁRTALMATLAN összefűzéseket is tiltott -- mért hiba: `f=some; f+=-other-file.json`). Ha egy
+gyanús nevet a parancs később használ, a teljes parancs tilt -- O(parancs-hossz): egyetlen
+regex-pásztázás a hozzárendelésekre, mindegyik egy kis, rögzített listával összevetve, SOHA nem
+kombinálva egy másik hozzárendelés értékével.
+
+**Elfogadott maradék rés (dokumentált, nem javított):** egy név, amit MINDEN egyes
+töredéke 8 karakternél rövidebb, sok `+=` lépésben darabolva épül fel, nem kerül elkapásra
+ezzel az önálló, nem-kumulatív ellenőrzéssel -- ez a foldozás kivezetésének kimondott ára
+(MikroB döntése), cserébe bizonyítható O(parancs-hossz) költségért és a beágyazási vakfolt
+megszűnéséért.
+
+**Mért számok (ezen a sháján):** célzott teszt 214/214 zöld (203 a 4. körből + 11 új: 8
+beágyazási alak a store-fájlokra, 2 az egress-allowlistre, 1 költség-pin 200 különböző
+`+=`-literálra, <0,5 s alatt lefut). `tsc --noEmit` tiszta, eslint tiszta. Két független mutáns,
+mindkettő byte-azonosan visszaállítva: (1) a bárhol-illeszkedő regex szűkítése csak a
+szegmens-elejére pontosan a 10 beágyazási pint buktatja pirosra; (2) a minimum töredékhossz
+visszaállítása 4-re pontosan az ártalmatlan-összefűzés kontroll-pint buktatja pirosra.
+
+**F-1 (DECISIONS.md tail-rendezés):** a kártya korábbi 2 bejegyzése a fájl KÖZEPÉN ült (a
+`origin/develop` akkori csúcsához képest) -- ugyanaz a hiba-osztály, mint b13ff4f8 F-3-ja.
+Javítás: mind a 2 bejegyzés áthelyezve a jelen `origin/develop`-csúcs UTÁNRA, tartalom-vesztés
+nélkül -- `cmp` igazolja, hogy a develop-oldali tartalom byte-pontos PREFIXE az új fájlnak.
+
+**F-4/F-5/F-6 (cybered NO-GO 41280):** külön, követő kártyára halasztva (MikroB döntés 41282,
+4. pont) -- változó-mentes név-összerakás (idézet-illesztés, backslash-illesztés, kapcsos-
+zárójel-kiterjesztés), a 41159-es hatókör-bővítés (parancs-helyettesítéses változó), és a
+hiányzó pinek ezekre a szakaszon.
+
+**Ki döntött:** MikroB (döntés 41282, CYBERED NO-GO 41280 alapján), backend (a kivezetés, a
+lineáris ellenőrzés és a tail-rendezés megvalósítása + mérés).
+**Hivatkozás:** kártya 5c44d8cf; CYBERED NO-GO 41280; a fenti két bejegyzés (a gépezet, amit
+ez a kör kivezet).
+
+## 2026-12-04: self-pace-gate -- plain-assignment név-összerakás vissza, round 5 mellé (kártya 5c44d8cf, CYBERSEC NO-GO 42003 F-1)
+
+A round 5 (41282) kivezette a develop-féle `substituteAssignments`-et (sima `NAME=literal`
+hozzárendelés-helyettesítés, MAX_ASSIGNMENT_VARIANTS 8, `+=` foldozás nélkül), és egy
+per-hozzárendelés "gyanús név" ellenőrzéssel váltotta. Ez csak akkor üt, ha EGY hozzárendelt
+érték önmagában elég hosszú töredéket oszt meg egy védett névvel -- egy több rövid, sima
+literál-darabból épített név (`a=egress-; b=allowli; c=st.json; $a$b$c`) soha nem éri el ezt a
+hosszt, és egyik teszt sem pinnelte a régi tiltást, így a suite zölden maradt.
+
+**Döntés:** a `substituteAssignments` visszaállítva, byte-azonos a develop blob 24a5c6ec7-tel
+(ugyanaz az algoritmus, ugyanaz a MAX_ASSIGNMENT_VARIANTS, `+=` foldozás nélkül), a round-5
+gyanús-név ellenőrzés MELLÉ, nem helyette -- unió: tilt, ha BÁRMELYIK tiltana. Egyetlen eltérés
+a sima visszaállítástól: a hozzárendelés-összegyűjtés előtt egy vezető `( ) { !` futás
+levágásra kerül a szegmensről, mert a `splitSegments` sosem vág ezeken, és a `shellWords`/
+`readWord` eldobja a teljes szót, ha `(){}'-t tartalmaz -- nélküle egy `(a=...; ...)`
+subshellben tett hozzárendelés némán elveszett volna, és a subshell-pin nyitva maradt volna.
+
+**Mért számok (ezen a sháján, 2a9ff900e):** célzott teszt (egress-allowlist-selfedit +
+self-pace-protected-store-files) 337/337 zöld; a teljes self-pace-gate/egress-allowlist
+teszt-fájl család (15 fájl) 922/922 zöld; `tsc --noEmit` tiszta. Mutáns-ellenőrzés: a
+helyettesítő hívás `null`-ra cserélve pontosan a 12 új pin (a 42003 repro-battery) buktatott
+pirosra, semmi más; visszaállítva mind a 123 zöld.
+
+**Ki döntött:** MikroB (döntés 42005, CYBERSEC NO-GO 42003 alapján), backend (a visszaállítás,
+a subshell-levágás és a pinek).
+**Hivatkozás:** kártya 5c44d8cf; CYBERSEC NO-GO 42003; MikroB döntés 42005; Gate-SHA
+2a9ff900eff9b8b4f621a5ec60fb5a6a7fa2a47b.
+
+## 2026-12-04: self-pace-gate -- protectedPatternWord be a hozzárendelés-helyettesítő ciklusba (kártya 5c44d8cf, CYBERSEC NO-GO 42309 F-1)
+
+A round 6 (2a9ff900e) visszaállította a develop-féle helyettesítő ciklust, de a
+`protectedPatternWord(src, ctx)` hívás a cikluson KÍVÜL maradt, csak a fel-nem-oldott
+szövegen futott. Develop ezt a hívást minden HELYETTESÍTETT variánson is lefuttatja. Ez akkor
+számít, ha a vezető-szó hozzárendelés-összegyűjtés nem tudja elkapni a hozzárendelést, mert a
+szegmens első szava egy kulcsszó, nem a hozzárendelés maga (`then a=egress-`, `f() {
+a=egress-`) -- a ciklus így is helyettesíti azokat a darabokat, amiket EL tudott kapni, egy
+részlegesen feloldott variánst adva (`store/$aallowlist.json`), és csak a
+`protectedPatternWord` fel-nem-oldott-glob logikája ismeri fel ezt egy védett névre illő
+mintaként. A ciklusbeli hívás nélkül ez a variáns soha nem készül el a minta-ellenőrzéshez, így
+109 valódi if-test/function-body alakzat nyitva maradt a round 6 után is.
+
+**Döntés:** `protectedPatternWord(t, ctx)` hívás bekerül a `substituteAssignments` ciklusba is,
+a meglévő `protectedPatternWord(src, ctx)` hívás a cikluson kívül marad (unió). Pinek: az
+if/then és function-body alakzatok mindhárom névcsaládra (egress-allowlist, local-hooks,
+extra-hooks), plusz a glob-végű `store/$a*` alakzat.
+
+**Mért számok (ezen a sháján, 6c58fac34):** célzott teszt (egress-allowlist-selfedit +
+self-pace-protected-store-files) 344/344 zöld; `tsc --noEmit` tiszta. Mutáns-ellenőrzés: a
+cikluson belüli hívás eltávolítva pontosan a 7 új pin buktatott pirosra, semmi más;
+visszaállítva mind a 130 zöld.
+
+**Ki döntött:** cybersec2 (NO-GO 42309) + MikroB (Fix-Direction 42310), backend (a javítás és a
+pinek).
+**Hivatkozás:** kártya 5c44d8cf; CYBERSEC NO-GO 42309; MikroB Fix-Direction 42310; a kódjavítás
+commitja 6c58fac34da6f8919ff3422cc7a7d8ecb4bf1b7e, a végső Gate-SHA ennek a DECISIONS-bejegyzésnek
+a commitja (lásd a REVIEW-ban).
