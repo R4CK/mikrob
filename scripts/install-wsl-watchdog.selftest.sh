@@ -129,14 +129,62 @@ esac
 check() { case "$3" in *"$2"*) echo "  ok   $1" ;; *) echo "  FAIL $1 -> needle '$2' not in '$3'"; fail=1 ;; esac; }
 check_absent() { case "$3" in *"$2"*) echo "  FAIL $1 -> needle '$2' unexpectedly present"; fail=1 ;; *) echo "  ok   $1" ;; esac; }
 # Matches $2 as a COMPLETE line of $3 (grep -F: no regex metachars to escape).
+# 88b49840: under extreme CPU starvation (observed in the fleet-test selftest run),
+# the printf|grep pipeline can transiently report no-match for a line that is
+# provably present (same haystack md5 on retry, immediate re-run matches) -- a
+# fork/exec scheduling glitch, not a content or logic defect. Retry a bounded
+# number of times before declaring a real FAIL, so one glitch doesn't flake the
+# whole selftest; a genuinely absent line still fails every attempt and FAILs.
 check_line() {
-  if printf '%s\n' "$3" | grep -qxF "$2"; then echo "  ok   $1"
-  else echo "  FAIL $1 -> exact line not found: '$2'"; fail=1; fi
+  local attempt
+  for attempt in 1 2 3; do
+    if printf '%s\n' "$3" | grep -qxF "$2"; then echo "  ok   $1"; return; fi
+  done
+  echo "  FAIL $1 -> exact line not found: '$2'"; fail=1
 }
 check_line_absent() {
   if printf '%s\n' "$3" | grep -qxF "$2"; then echo "  FAIL $1 -> exact line unexpectedly present: '$2'"; fail=1
   else echo "  ok   $1"; fi
 }
+
+# PIN (88b49840): check_line's retry recovers a one-shot transient grep glitch,
+# and still FAILs a genuinely absent line (no masking). Isolated in subshells so
+# the pin's own `fail` never leaks into the real selftest's `fail`.
+(
+  COUNTER_FILE="$(mktemp)"
+  echo 0 > "$COUNTER_FILE"
+  grep() {
+    local n
+    n=$(cat "$COUNTER_FILE"); n=$((n + 1)); echo "$n" > "$COUNTER_FILE"
+    if [ "$n" -lt 2 ]; then return 1; fi
+    command grep "$@"
+  }
+  fail=0
+  check_line "PIN 88b49840: check_line recovers from a simulated one-shot transient grep glitch" "hello" "$(printf 'hello\nworld')"
+  rm -f "$COUNTER_FILE"
+  if [ "$fail" = 1 ]; then
+    echo "PIN FAIL (88b49840): check_line did not retry past a simulated transient grep glitch"
+    exit 1
+  fi
+  echo "  ok   PIN 88b49840: check_line retry recovers a transient glitch"
+)
+check_line_pin_rc=$?
+if [ "$check_line_pin_rc" != 0 ]; then fail=1; fi
+(
+  fail=0
+  # Inner check_line's own "FAIL ..." line is the point of this control (it must
+  # fail), but its literal text must not leak into the selftest's overall
+  # output: the vitest wrapper asserts the WHOLE run never contains "FAIL".
+  check_line "PIN 88b49840: check_line still FAILs a genuinely absent line after exhausting retries" "nonexistent-content-xyz" "$(printf 'hello\nworld')" >/dev/null
+  if [ "$fail" != 1 ]; then
+    echo "PIN NOT-OK (88b49840): check_line masked a real mismatch (no-mask control)"
+    exit 1
+  fi
+  echo "  ok   PIN 88b49840: check_line still fails a real mismatch (no-mask control)"
+)
+check_line_nomask_pin_rc=$?
+if [ "$check_line_nomask_pin_rc" != 0 ]; then fail=1; fi
+
 # PowerShell comments run '#' to end of line; this generated file never puts a
 # literal '#' inside a string, so line-based stripping is exact here.
 strip_ps1_comments() { sed -E 's/#.*$//'; }
