@@ -203,9 +203,15 @@ GATES = GATE_ROLES
 # silently returned [] for exactly these REVIEWs -- this file's own `main()` happens to fall back
 # to the gate verdicts' own Gate-SHA in that case (see the `if not declared` branch), which is why
 # it was never noticed here; a caller with no verdict to fall back to (card 507e8167's new
-# landing-review-gate-sha-parse.py) has nothing to fall back to and got a bare NONE instead. Never
-# applies to `verdict_of()`'s match: rule 4c fixes the verdict word as the comment's absolute first
-# line, so a verdict comment never has `Skills:` before it.
+# landing-review-gate-sha-parse.py) has nothing to fall back to and got a bare NONE instead.
+#
+# ALSO APPLIES to `verdict_of()`'s match (card dd8a9939, CYBERSEC GO 29676 L2 -- a previous
+# version of this comment claimed otherwise). Rule 4c's convention is the verdict word FIRST,
+# but `verdict_of()` runs the SAME `_LEAD_SKIP` strip before its own `_VERDICT` match (see
+# `body = content[_LEAD_SKIP.match(content).end():]` below), so a gate that writes `Skills:`
+# (or `Gate-SHA:`, or a blank line) before the verdict word still parses -- measured live:
+# comment 29169 (qa2 on 1ce1059a, "Skills: ...\n\nQA2 PASS") was NOT a recognized verdict before
+# this skip existed and IS now; that card's closure line stayed AGREE both before and after.
 _LEAD_SKIP = re.compile(r"^(?:\s*Gate-SHA:[^\n]*\n|\s*Skills:[^\n]*\n|\s*\n)*", re.IGNORECASE)
 #
 # `(?![-\w])` rather than `\b`: `\b` matches between the S of PASS and the hyphen of
@@ -497,8 +503,20 @@ def _latest_declaring_review(comments):
     lose its sole sha this way). A REVIEW with NO Gate-SHA line at all is still skipped silently on
     purpose: that REVIEW said nothing about a sha, which is different from saying something
     unreadable, and falling back to an earlier declaration is the right read for silence.
+
+    ONLY THE FIRST REVIEW-OPENING COMMENT'S AUTHOR CAN DECLARE (card dd8a9939, CYBERSEC GO 29676
+    L1): this used to accept a REVIEW-shaped comment from ANY non-generated author, so a later,
+    unrelated comment by someone else that happens to open with the word REVIEW (a gate's own
+    "REVIEW (addendum)", a foreign builder's REVIEW on a shared/handoff card) could re-declare or
+    reset the judged sha -- CYBERSEC's P3 probe measured this turning a genuinely stale ref into a
+    false "already landed". The anchor author is whoever posted this card's EARLIEST
+    REVIEW-opening comment (with or without a Gate-SHA line -- establishing who the declaring
+    builder is does not require that first comment to carry a sha); every later REVIEW-opening
+    comment from a DIFFERENT author is ignored entirely for this selection, the same way a
+    non-REVIEW comment already is.
     """
     found = None
+    declaring_author = None
     for i, c in enumerate(comments):
         if _is_generated_author(c):
             continue
@@ -506,6 +524,16 @@ def _latest_declaring_review(comments):
         if not isinstance(content, str):
             continue
         if not _REVIEW_OPEN.match(content[_LEAD_SKIP.match(content).end():]):
+            continue
+        author = ((c or {}).get("author") or "").strip().lower()
+        if not author:
+            # No reliable author to anchor or match against (malformed/legacy comment) -- fail
+            # closed, same convention _retraction_shas_after() already uses: never let an
+            # unattributable REVIEW become the anchor, and never match one against another blank.
+            continue
+        if declaring_author is None:
+            declaring_author = author
+        elif author != declaring_author:
             continue
         if _is_na_gate_sha_line(content):
             # Explicit "nothing to check" (card 1aeed1ca, L1): resets any earlier REVIEW's sha

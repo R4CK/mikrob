@@ -2216,6 +2216,74 @@ print("%s %-9s <- %-9s %s" % (
 if not _ok_n2:
     failures.append(("N2: forged author stays single-line", "UNSUPERSEDED, no newline", _n2_out))
 
+# --- L1 (card dd8a9939, CYBERSEC GO 29676): a REVIEW-opening comment from a DIFFERENT author
+# than the one who posted this card's REVIEW must not supply or reset the judged sha. Before the
+# fix, declared_shas() took the LATEST REVIEW-opening comment of any non-generated author, so
+# qa2's unrelated "REVIEW (addendum)" below (naming a sha the gates never verdicted on) became
+# the declaring review and the real builder's aaaa1111 -- the sha both gates actually verdicted --
+# read as STALE instead of AGREE. CYBERSEC's own P3 probe hit the mirror-image direction (a
+# foreign REVIEW naming a sha that IS landed turning a genuinely stale ref into a false
+# "already landed"); this pins the effect directly on declared_shas()/check() instead of the
+# landing script. NOTE: uses run(), not case() -- the corpus loop above reassigns `case` to a
+# plain dict for the rest of this module's execution (Python for-loops do not scope their
+# variable), the same reason every case below that point already uses this manual pattern.
+n += 1
+_l1_got = run([c("backend", "REVIEW: done\nGate-SHA: aaaa1111"),
+               c("qa", V % "aaaa1111"), c("cybersec", S % "aaaa1111"),
+               c("qa2", "REVIEW (addendum)\nGate-SHA: bbbb2222")])
+_l1_kind = _l1_got.split("|", 1)[0]
+_l1_ok = _l1_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _l1_ok else "FAIL", "AGREE", _l1_kind,
+    "L1 (card dd8a9939, CYBERSEC GO 29676): a foreign-author REVIEW-opening comment must not "
+    "override the real builder's declared sha"))
+if not _l1_ok:
+    failures.append(("L1: foreign-author REVIEW must not override", "AGREE", _l1_got))
+
+# A REVIEW from the SAME author as the card's first REVIEW still updates the declared sha, same
+# as before this fix -- the restriction is "different author", not "only the first comment ever".
+n += 1
+_l1c_got = run([c("backend", "REVIEW: done\nGate-SHA: aaaa1111"),
+                c("backend", "REVIEW: round 2\nGate-SHA: bbbb2222"),
+                c("qa", V % "bbbb2222"), c("cybersec", S % "bbbb2222")])
+_l1c_kind = _l1c_got.split("|", 1)[0]
+_l1c_ok = _l1c_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _l1c_ok else "FAIL", "AGREE", _l1c_kind,
+    "L1 CONTROL: a LATER REVIEW from the SAME author still updates the declared sha"))
+if not _l1c_ok:
+    failures.append(("L1 CONTROL: same-author later REVIEW still updates", "AGREE", _l1c_got))
+
+# --- L2 (card dd8a9939, CYBERSEC GO 29676): verdict_of() shares _LEAD_SKIP with the REVIEW
+# detector, so a gate that writes `Skills:` before its own verdict word still parses -- a previous
+# version of the code comment above _LEAD_SKIP's definition claimed the opposite ("never applies
+# to verdict_of()'s match"). Measured live on comment 29169 (qa2 on 1ce1059a): "Skills: ...\n\nQA2
+# PASS" was not a recognized verdict before the skip existed. Direct pin on verdict_of() itself,
+# not just the closure outcome, per the gate's own ask for a case that is not only reachable via
+# the lander's V1/V2 mutation (CYBERSEC GO 29676 L2).
+n += 1
+_l2_got = _gcc.verdict_of("Skills: karpathy-guidelines\n\nQA2 PASS\nGate-SHA: aaaa1111")
+_l2_ok = _l2_got == ("QA", "PASS", ("aaaa1111",))
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _l2_ok else "FAIL", "QA/PASS", str(_l2_got),
+    "L2: verdict_of() parses a verdict comment with Skills: BEFORE the verdict word"))
+if not _l2_ok:
+    failures.append(("L2: verdict_of() with Skills: lead", "('QA', 'PASS', ('aaaa1111',))", str(_l2_got)))
+
+# End-to-end companion: the same Skills-first shape reaching check() (not just verdict_of() in
+# isolation) still closes AGREE, pinning what CYBERSEC measured on the live board (closure line
+# unchanged on the card this shape actually occurs on).
+n += 1
+_l2e_got = run([c("qa2", "Skills: karpathy-guidelines\n\nQA2 PASS\nGate-SHA: aaaa1111"),
+                c("cybersec", S % "aaaa1111")])
+_l2e_kind = _l2e_got.split("|", 1)[0]
+_l2e_ok = _l2e_kind == "AGREE"
+print("%s %-9s <- %-9s %s" % (
+    "OK  " if _l2e_ok else "FAIL", "AGREE", _l2e_kind,
+    "L2: a Skills-first verdict comment still closes AGREE end-to-end"))
+if not _l2e_ok:
+    failures.append(("L2: Skills-first verdict closes AGREE end-to-end", "AGREE", _l2e_got))
+
 print()
 print("selftest: %d case(s), %s" % (n, "PASS" if not failures else "FAIL"))
 for f in failures:
