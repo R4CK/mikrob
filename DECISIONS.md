@@ -40617,3 +40617,31 @@ tsc --noEmit: tiszta mindkét merge+fix után.
 teszt-fordítás és a 12 regressziós sor megvalósítása + mérés).
 **Hivatkozás:** kártya b13ff4f8; MikroB döntés 41361; CYBERSEC NO-GO 41362; cybersec2 NO-GO
 41353; MikroB döntés 41270 (a binding fallback eredeti kimondása).
+
+## 2026-12-04 -- Kártya 4a8c6e4d: vendored-skill baseline re-record a delta re-gate előtt (QA FAIL 41790 javítása)
+
+Peti 15144 ("mindent a legmagasabb szintre") alatt a mattpocock/skills 58af1d77 és az
+addyosmani/agent-skills 57d90c8b upstream-frissítés vendorolva (REVIEW 41729, Gate-SHA e78162b80):
+domain-modeling (ADR/GLOSSARY wording), 6 agent-skills alkönyvtár (doubt-driven-development,
+context-engineering, documentation-and-adrs, constraint-driven-development, ci-cd-and-automation,
+observability-and-instrumentation) resync-elve `store/vendor-skill.sh`-n át; a
+browser-testing-with-devtools 1 soros upstream-változása kézzel egyesítve (a chrome-devtools-mcp ->
+Playwright FORK NOTE megőrzésére, nem a vendor-skill.sh-val, ami felülírta volna); idea-refine,
+interview-me, api-and-interface-design, deprecation-and-migration: diffstat üres (nincs upstream
+változás, MikroB Fix-Direction 41801 F-1 aggálya ez alapján lezárva, friss `git diff` méréssel
+visszaellenőrizve 2026-12-04-én).
+
+QA FAIL 41790 a baseline-fájl (`store/vendored-skill-sanctioned.json`) egy elavult/commit-előtti
+másolatát találta (mtime 21:10:46, a tényleges e78162b80 commit 21:13:03-nál korábbi), ami a
+browser-testing-with-devtools SKILL.md hash-ét még a RÉGI (956cc4fb) értékkel tartalmazta, szemben
+az élő fájl 74cdfc61 hash-ével. A ténylegesen commitolt e78162b80 tartalma (git show-val ellenőrizve)
+már a helyes 74cdfc61-et tartalmazta -- a FAIL nem a kártya munkáját, csak egy elavult mérési
+pillanatot jelzett. Fix: `store/vendored-skill-integrity.py --record` frissen lefuttatva a
+következő REVIEW (42258) előtt, Gate-SHA c4dba1ab1 alatt; az egyetlen változás egy ehhez a
+kártyához nem kapcsolódó, mára megszűnt symlink (fron-teddy doubt-driven-development) eltávolítása
+a baseline-ból. Plain futás utána: `ALERT:no unsanctioned=0` (378/378).
+
+**Ki döntött:** backend2 (a fix és a visszaellenőrzés), MikroB (Fix-Direction 41801, binding
+kiegészítés 42131).
+**Hivatkozás:** kártya 4a8c6e4d; REVIEW 41729/42258; QA FAIL 41790; CYBERSEC GO 41795; MikroB
+Fix-Direction 41801; MikroB 42131.
