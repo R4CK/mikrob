@@ -113,6 +113,13 @@ else
   check "tilde-username PATH bypass: FAIL + non-zero exit" 1 "PATH:    FAIL" \
     env MCP_COMPRESSOR_PKG="$REAL_PKG" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" PATH="~$(id -un)/.npm-tools/bin:$PATH" HOME="$HOME" "$SCRIPT" doctor
 
+  # QA2 FAIL 42668 (delta round): an UNRESOLVABLE ~name entry (no such local account) must leave the
+  # entry literal, matching bash's own fallback, and the doctor must COMPLETE its full report --
+  # before the fix, `getent passwd <unknown>` exiting non-zero under `set -euo pipefail` aborted the
+  # whole script (truncated report, exit 2) instead of falling back to the literal path.
+  check "unresolvable tilde-username: doctor still completes, PATH OK" 0 "tree:    OK" \
+    env MCP_COMPRESSOR_PKG="$REAL_PKG" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" PATH="~nosuchuser_zz/.npm-tools/bin:$PATH" HOME="$HOME" "$SCRIPT" doctor
+
   # F3: a SKIPPED check (integrity unverifiable because npm view failed) must not exit 0 -- an
   # unverified check is not a passed check, and doctor's whole purpose is to be gate-able.
   fakebin="$tmpdir/fakebin-npm-fail"

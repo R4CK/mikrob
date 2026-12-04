@@ -111,7 +111,13 @@ case "${1:-}" in
           tilde_name="${entry#\~}"
           tilde_name="${tilde_name%%/*}"
           tilde_rest="${entry#\~"$tilde_name"}"
-          tilde_home="$(getent passwd "$tilde_name" 2>/dev/null | cut -d: -f6)"
+          # QA2 FAIL 42668 (delta round): under `set -euo pipefail`, an unresolvable name makes
+          # `getent passwd` exit 2, which pipefail propagates to this assignment and `set -e` then
+          # aborts the whole script -- a truncated report instead of the literal-fallback the
+          # comment above promises. `|| true` keeps the lookup failure from aborting; cut on
+          # getent's empty stdout still yields an empty string, so tilde_home stays unset-or-empty
+          # and entry is correctly left literal, exactly as a real lookup failure should.
+          tilde_home="$(getent passwd "$tilde_name" 2>/dev/null | cut -d: -f6)" || true
           [[ -n "$tilde_home" ]] && entry="$tilde_home$tilde_rest"
           ;;
       esac
