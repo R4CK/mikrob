@@ -73,10 +73,17 @@ TELEGRAM_RECORDER="${AGENT_BOOT_RECONCILE_TELEGRAM_BIN:-}"
 HARDSTOP_FILE="${AGENT_BOOT_RECONCILE_HARDSTOP_FILE:-$ROOT/store/weekly-hard-stop.json}"
 PAUSE_FILE="${AGENT_BOOT_RECONCILE_PAUSE_FILE:-$ROOT/store/manual-dispatch-pause.json}"
 GATECLOSURE_BIN="${AGENT_BOOT_RECONCILE_GATECLOSURE_BIN:-$ROOT/store/gate-closure-check.py}"
+# F2 (card 481b6aed, Restart protocol F1's narrowest slice, comment 41735 on 2658f4f8): the role
+# selector above only ever starts an agent that is a card's ASSIGNEE. A gate agent (qa/qa2/cybersec/
+# cybersec2/cybered) is essentially never the assignee of a card -- it reads waiting+REVIEW cards and
+# posts verdict comments -- so this script structurally could never decide "a gate agent should
+# start", independent of how much gate work was actually queued. Measured 3 mornings running
+# (11-30, 12-01, 12-02) plus 12-03 20:31: role agents started, zero gate agents did.
+GATEPENDING_BIN="${AGENT_BOOT_RECONCILE_GATEPENDING_BIN:-$ROOT/store/gate-agents-pending.py}"
 
 hf="$(mktemp)"; chmod 600 "$hf"
-cards_f="$(mktemp)"; agents_f="$(mktemp)"
-trap 'rm -f "$hf" "$cards_f" "$agents_f"' EXIT
+cards_f="$(mktemp)"; agents_f="$(mktemp)"; gatework_f="$(mktemp)"
+trap 'rm -f "$hf" "$cards_f" "$agents_f" "$gatework_f"' EXIT
 printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE" 2>/dev/null)" > "$hf"
 
 # --- F1a: weekly hard-stop short-circuit. Parking rule (7.) takes precedence over this script. ---
@@ -309,6 +316,31 @@ print("1" if any(re.search(r"(?m)^\s*REVIEW", (c.get("content") or ""), re.I) fo
       AGREE\|*) continue ;;
     esac
     qualifying_waiting="$qualifying_waiting $cid"
+
+    # F2 (card 481b6aed): same qualifying card, same already-fetched comments_json -- also ask
+    # which PRIMARY gate agent(s) (qa/cybersec/cybered) are designated on it but have not yet
+    # posted their own verdict. Labels/Gate-line extraction mirrors gate-dispatch-check.sh's
+    # _extract_gate_labels/_extract_gate_line exactly (same fields, same "last Gate: line wins"
+    # rule), not a second copy of that logic -- only the card id changes per call.
+    gate_meta="$(CID="$cid" python3 -c '
+import json, os, re, sys
+try: cards = json.load(sys.stdin)
+except Exception: sys.exit(0)
+rx = re.compile(r"\bGate\s*:\s*(.+)$", re.M | re.I)
+for c in cards if isinstance(cards, list) else []:
+    if c.get("id") == os.environ["CID"]:
+        labels = ",".join(l.get("name", "").lstrip("@") for l in (c.get("labels") or []))
+        matches = rx.findall(c.get("description") or "")
+        line = matches[-1] if matches else ""
+        print(labels + "\t" + line)
+        break
+' < "$cards_f" 2>/dev/null)"
+    gate_labels="${gate_meta%%$'\t'*}"
+    gate_line="${gate_meta#*$'\t'}"
+    pending_gates="$(printf '%s' "$comments_json" | python3 "$GATEPENDING_BIN" "$gate_labels" "$gate_line" 2>/dev/null)"
+    for pending_agent in ${pending_gates//,/ }; do
+      printf '%s\t%s\n' "$pending_agent" "$cid" >> "$gatework_f"
+    done
   done
   all_ids="$in_progress_ids"
   [ -n "$qualifying_waiting" ] && all_ids="$all_ids ${qualifying_waiting# }"
@@ -349,6 +381,76 @@ print("1" if any((x.get("name") or x.get("agent_id")) == a and x.get("running") 
       ;;
   esac
 done <<<"$WORK"
+
+# F2 (card 481b6aed): second pass -- start any PRIMARY gate agent (qa/cybersec/cybered) the loop
+# above recorded as pending on at least one qualifying card, using the SAME is_running snapshot,
+# SAME pause/hard-stop fail-closed direction, and SAME STARTED/FAILED/STOPPED_RECIPIENTS/
+# NOTHING_TO_DO accumulators as the role loop (R6 of the grilled F1 plan on 2658f4f8: one Telegram
+# summary, not a second channel). An agent the role loop ALREADY started this run (its name already
+# recorded in $STARTED) is skipped here -- the role-loop snapshot predates this run's own starts, so
+# without this check a gate agent who is also some card's assignee would get a second, redundant
+# start+message pair in the same run.
+GATE_WORK="$(python3 -c '
+import collections
+by_agent = collections.OrderedDict()
+try:
+    with open("'"$gatework_f"'") as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            if not line or "\t" not in line:
+                continue
+            agent, cid = line.split("\t", 1)
+            by_agent.setdefault(agent, [])
+            if cid not in by_agent[agent]:
+                by_agent[agent].append(cid)
+except Exception:
+    pass
+for agent, ids in by_agent.items():
+    print(agent + "|" + ",".join(ids))
+' 2>/dev/null)"
+
+while IFS='|' read -r agent gate_ids; do
+  [ -z "$agent" ] && continue
+  case " $STARTED " in
+    *" $agent("*) continue ;;  # the role loop already started this agent this run
+  esac
+
+  is_running="$(AGENT="$agent" python3 -c '
+import json, os
+agents = json.load(open("'"$agents_f"'"))
+a = os.environ["AGENT"]
+print("1" if any((x.get("name") or x.get("agent_id")) == a and x.get("running") for x in agents) else "0")
+')"
+  NOTHING_TO_DO=0
+  if [ "$is_running" = "1" ]; then
+    continue
+  fi
+
+  if [ "$PAUSE_ACTIVE" = "1" ]; then
+    WOULD_START="$WOULD_START $agent($gate_ids)"
+    continue
+  fi
+
+  start_code="$(_start_agent "$agent")"
+  case "$start_code" in
+    2??)
+      # R2 of the grilled F1 plan (comment 41735 on 2658f4f8): distinct wording from the role
+      # resume message -- a gate agent does not OWN the card, it owes a verdict on it.
+      resume_result="$(_send_resume "$agent" "[BOOT-RECONCILE] A gep ujraindult. Fuggo gate-verdikt(ek): $gate_ids -- ELSO LEPES minden kartyan a friss statusz es a mar beerkezett testver-verdiktek ujraolvasasa.")"
+      resume_code="${resume_result%%|*}"
+      resume_stopped="${resume_result##*|}"
+      case "$resume_code" in
+        2??) : ;;
+        *) FAILED="$FAILED $agent(message=$resume_code)" ;;
+      esac
+      [ "$resume_stopped" = "1" ] && STOPPED_RECIPIENTS="$STOPPED_RECIPIENTS $agent"
+      STARTED="$STARTED $agent($gate_ids)"
+      ;;
+    *)
+      FAILED="$FAILED $agent(start=$start_code)"
+      ;;
+  esac
+done <<<"$GATE_WORK"
 
 if [ "$PAUSE_ACTIVE" = "1" ]; then
   if [ -n "$WOULD_START" ]; then
