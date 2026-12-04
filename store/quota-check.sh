@@ -18,10 +18,15 @@
 # only reliable recovery. Ground-truth = "can a fresh session work?", per CLAUDE.md.
 set -u
 STORE="/home/neon/marveen/store"
-STATE="$STORE/quota-monitor-state.json"
-COUNTDOWN="$STORE/quota-reset-countdown.json"
-TOKEN_FILE="$STORE/.dashboard-token"
-API="http://localhost:3420"
+# fa57aa48: env-overridable (default unchanged) so a selftest can sandbox state instead of
+# writing into the live dashboard's quota-monitor-state.json / quota-reset-countdown.json.
+STATE="${QUOTA_CHECK_STATE_FILE:-$STORE/quota-monitor-state.json}"
+COUNTDOWN="${QUOTA_CHECK_COUNTDOWN_FILE:-$STORE/quota-reset-countdown.json}"
+TOKEN_FILE="${QUOTA_CHECK_TOKEN_FILE:-$STORE/.dashboard-token}"
+API="${QUOTA_CHECK_API:-http://localhost:3420}"
+# CYBERED NO-GO 42618 B-2: this was hardcoded to the live path below (card 7f112c2f's backoff
+# state) with no seam, so every selftest run deleted/rewrote the LIVE quota-resume-backoff.json.
+BACKOFF="${QUOTA_CHECK_BACKOFF_FILE:-$STORE/quota-resume-backoff.json}"
 # Canonical phrase source, shared with src/model-fallback.ts and 5 other scripts (card 115c21e7).
 # (The "/upgrade to increase your usage limit" STARTUP HINT is intentionally NOT
 # here -- it appears in every fresh idle session and caused a different false
@@ -38,6 +43,30 @@ tok() { cat "$TOKEN_FILE" 2>/dev/null; }
 hdr_file="$(mktemp)"; chmod 600 "$hdr_file"
 trap 'rm -f "$hdr_file"' EXIT
 write_auth_header() { printf 'Authorization: Bearer %s\n' "$1" > "$hdr_file"; }
+
+# fa57aa48 F3 (WhiteHat CYBERSEC GO comment 22347 on a4689243, Gate-SHA bba55036): the
+# restart-probe below also starts an agent, and used to never check manual-dispatch-pause --
+# only agent-boot-reconcile.sh did. Same shared predicate/fail-closed direction as there (see
+# store/manual-dispatch-pause-check.py). While a pause is active, this script never restarts a
+# suspect session to probe it; the suspect is treated the same as the existing no-token case
+# below -- can't safely verify, so it counts as a confirmed (still limited) suspect, never
+# silently dropped.
+# QA FAIL 42615 / CYBERED NO-GO 42618 B-1: fail closed on any non-"inactive" answer (missing/
+# unreadable predicate script, interpreter crash, non-zero exit, empty stdout), not just on the
+# literal "active" -- a silent predicate failure must never read as "no pause".
+PAUSE_FILE="${QUOTA_CHECK_PAUSE_FILE:-$STORE/manual-dispatch-pause.json}"
+PAUSE_PREDICATE_BIN="${QUOTA_CHECK_PAUSE_PREDICATE_BIN:-$STORE/manual-dispatch-pause-check.py}"
+PAUSE_STATE="$(python3 "$PAUSE_PREDICATE_BIN" "$PAUSE_FILE" 2>/dev/null)"
+PAUSE_ACTIVE=1
+[ "$PAUSE_STATE" = "inactive" ] && PAUSE_ACTIVE=0
+_restart_probe() { # $1 = agent name
+  if [ -n "${QUOTA_CHECK_RESTART_BIN:-}" ]; then
+    bash "$QUOTA_CHECK_RESTART_BIN" "$1"
+    return
+  fi
+  curl -s -o /dev/null -X POST "$API/api/agents/$1/stop"  -H @"$hdr_file" -d '{}'
+  curl -s -o /dev/null -X POST "$API/api/agents/$1/start" -H @"$hdr_file" -d '{}'
+}
 have_modal() { tmux capture-pane -t "$1" -p -S -25 2>/dev/null | grep -qiE "$RX"; }
 # Parse the banner's stated reset time (e.g. "resets 11:50am") -> epoch, or "".
 reset_epoch_of() {
@@ -67,12 +96,16 @@ for s in "${suspect[@]:-}"; do
     continue
   fi
   agent="${s#agent-}"
+  if [ "$PAUSE_ACTIVE" = "1" ]; then
+    confirmed+=("$s"); ep=$(reset_epoch_of "$s")
+    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
+    continue   # fa57aa48 F3: manual-dispatch-pause active -> can't probe -> treat as limited
+  fi
   T=$(tok)
   if [ -z "$T" ]; then confirmed+=("$s"); continue; fi   # fail-safe: can't probe -> treat as limited
   write_auth_header "$T"
   # RESTART-PROBE: fresh session re-checks the limit on boot.
-  curl -s -o /dev/null -X POST "$API/api/agents/$agent/stop"  -H @"$hdr_file" -d '{}'
-  curl -s -o /dev/null -X POST "$API/api/agents/$agent/start" -H @"$hdr_file" -d '{}'
+  _restart_probe "$agent"
   # wait for boot (no foreground sleep: bounded poll on a cheap endpoint)
   for _ in $(seq 1 40); do curl -s -o /dev/null "$API/api/kanban" -H @"$hdr_file"; done
   if have_modal "$s"; then
@@ -85,7 +118,7 @@ done
 
 # Countdown + dedup: only CONFIRMED (real) limits count. Recovered stale modals
 # are logged, not reported, and never start a countdown.
-python3 - "$prev" "$STATE" "$COUNTDOWN" "$reset_epoch" "$(IFS=,; echo "${confirmed[*]:-}")" "$(IFS=,; echo "${recovered[*]:-}")" "$STORE/quota-resume-backoff.json" <<'PY'
+python3 - "$prev" "$STATE" "$COUNTDOWN" "$reset_epoch" "$(IFS=,; echo "${confirmed[*]:-}")" "$(IFS=,; echo "${recovered[*]:-}")" "$BACKOFF" <<'PY'
 import json,sys,time,os
 prev=set(json.loads(sys.argv[1] or "[]"))
 statepath, countdownpath = sys.argv[2], sys.argv[3]
