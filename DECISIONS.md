@@ -39978,3 +39978,31 @@ hiányzó pinek ezekre a szakaszon.
 lineáris ellenőrzés és a tail-rendezés megvalósítása + mérés).
 **Hivatkozás:** kártya 5c44d8cf; CYBERED NO-GO 41280; a fenti két bejegyzés (a gépezet, amit
 ez a kör kivezet).
+
+## 2026-12-04: self-pace-gate -- plain-assignment név-összerakás vissza, round 5 mellé (kártya 5c44d8cf, CYBERSEC NO-GO 42003 F-1)
+
+A round 5 (41282) kivezette a develop-féle `substituteAssignments`-et (sima `NAME=literal`
+hozzárendelés-helyettesítés, MAX_ASSIGNMENT_VARIANTS 8, `+=` foldozás nélkül), és egy
+per-hozzárendelés "gyanús név" ellenőrzéssel váltotta. Ez csak akkor üt, ha EGY hozzárendelt
+érték önmagában elég hosszú töredéket oszt meg egy védett névvel -- egy több rövid, sima
+literál-darabból épített név (`a=egress-; b=allowli; c=st.json; $a$b$c`) soha nem éri el ezt a
+hosszt, és egyik teszt sem pinnelte a régi tiltást, így a suite zölden maradt.
+
+**Döntés:** a `substituteAssignments` visszaállítva, byte-azonos a develop blob 24a5c6ec7-tel
+(ugyanaz az algoritmus, ugyanaz a MAX_ASSIGNMENT_VARIANTS, `+=` foldozás nélkül), a round-5
+gyanús-név ellenőrzés MELLÉ, nem helyette -- unió: tilt, ha BÁRMELYIK tiltana. Egyetlen eltérés
+a sima visszaállítástól: a hozzárendelés-összegyűjtés előtt egy vezető `( ) { !` futás
+levágásra kerül a szegmensről, mert a `splitSegments` sosem vág ezeken, és a `shellWords`/
+`readWord` eldobja a teljes szót, ha `(){}'-t tartalmaz -- nélküle egy `(a=...; ...)`
+subshellben tett hozzárendelés némán elveszett volna, és a subshell-pin nyitva maradt volna.
+
+**Mért számok (ezen a sháján, 2a9ff900e):** célzott teszt (egress-allowlist-selfedit +
+self-pace-protected-store-files) 337/337 zöld; a teljes self-pace-gate/egress-allowlist
+teszt-fájl család (15 fájl) 922/922 zöld; `tsc --noEmit` tiszta. Mutáns-ellenőrzés: a
+helyettesítő hívás `null`-ra cserélve pontosan a 12 új pin (a 42003 repro-battery) buktatott
+pirosra, semmi más; visszaállítva mind a 123 zöld.
+
+**Ki döntött:** MikroB (döntés 42005, CYBERSEC NO-GO 42003 alapján), backend (a visszaállítás,
+a subshell-levágás és a pinek).
+**Hivatkozás:** kártya 5c44d8cf; CYBERSEC NO-GO 42003; MikroB döntés 42005; Gate-SHA
+2a9ff900eff9b8b4f621a5ec60fb5a6a7fa2a47b.
