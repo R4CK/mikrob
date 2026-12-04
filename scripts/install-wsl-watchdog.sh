@@ -959,6 +959,13 @@ Steps:
        \$ace = "(A;;RPWP;;;\$sid)"
        \$before = & \$aceCountForSid \$currentSddl \$sid
        if (\$before.Count -eq 1 -and \$before.ExactRpwp) { Write-Host "Already granted: \$sid already has exactly start/stop rights (\$ace) on \$ScName. No change made." -ForegroundColor Green; return }
+       # round 5 (CYBERSEC N-3 / CYBERED L-1, on d4f24027): the old code let a
+       # pre-existing non-exact ACE for this SID fall through to the backup
+       # and sc.exe sdset, only noticing the problem AFTER sdset via the
+       # post-apply count (which then saw TWO aces and threw FAILED, even
+       # though the step-3 instructions say a FAILED line means no change
+       # was made). Refuse here, before any write, so that sentence stays true.
+       if (\$before.Count -ge 1) { Write-Host "FAILED: \$sid already has \$(\$before.Count) ACE(s) on \$ScName that are not exactly \$ace -- refusing to add another, no change made. Verify manually: sc.exe sdshow \$ScName" -ForegroundColor Red; throw "FAILED: \$sid already has a non-exact ACE on \$ScName -- refusing to add another, no change made." }
        \$backupDir = "\$env:ProgramData\MikroB"
        if (-not (Test-Path \$backupDir)) { New-Item -ItemType Directory -Path \$backupDir -Force | Out-Null }
        icacls \$backupDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
@@ -1012,7 +1019,17 @@ Steps:
        # inspected: anything other than a plain Allow ACE (type A, empty
        # flags) is refused outright, before the rights-mask allowlist even
        # runs.
-       foreach (\$m in [regex]::Matches(\$restored, '\(([A-Z]{1,2});([^;]*);([^;]*);;;([^)]+)\)')) {
+       # round 5 (CYBERSEC N-1 / CYBERED B-1, on d4f24027): scan the D:
+       # (discretionary) section only. This host's REAL WslService SDDL
+       # carries a legitimate audit ACE in the S: (SACL) section --
+       # S:(AU;FA;...;;;WD) -- which is type AU with non-empty flags (FA):
+       # exactly the shape the loop above refuses. Cutting the SACL off
+       # before scanning means the audit entry is preserved untouched (it is
+       # part of \$restored, written back verbatim by sc.exe sdset below) and
+       # never inspected or refused -- only the DACL is allowlist-checked.
+       \$saclIndex = \$restored.IndexOf('S:')
+       if (\$saclIndex -ge 0) { \$daclText = \$restored.Substring(0, \$saclIndex) } else { \$daclText = \$restored }
+       foreach (\$m in [regex]::Matches(\$daclText, '\(([A-Z]{1,2});([^;]*);([^;]*);;;([^)]+)\)')) {
          \$aceType = \$m.Groups[1].Value
          \$aceFlags = \$m.Groups[2].Value
          \$rights = \$m.Groups[3].Value
@@ -1025,6 +1042,19 @@ Steps:
          # shape itself.
          if (\$aceType -ne 'A' -or \$aceFlags -ne '') { \$dangerous = \$true; break }
          if (\$aceSid -eq 'SY' -or \$aceSid -eq 'BA' -or \$aceSid -eq 'S-1-5-18' -or \$aceSid -eq 'S-1-5-32-544') { continue }
+         # round 5 (CYBERSEC N-2, on d4f24027): RP (start) and WP (stop) are
+         # the exact service-control rights this card exists to grant to
+         # ONE real account SID (always the long S-1-5-21-...-RID form). A
+         # 2-letter alias like WD (Everyone), AU (Authenticated Users), IU
+         # (Interactive Users) or BU (Users) is a well-known/builtin group,
+         # never a single account, and is NOT in the hardcoded exemption
+         # above -- so it used to fall through to the same generic
+         # safeRights check as a real account SID and RPWP (on the generic
+         # list for any non-exempt SID) was accepted. Refuse RP/WP outright
+         # for any such alias-shaped SID, regardless of the generic
+         # allowlist below; a genuine account SID (never 2 letters) is
+         # unaffected.
+         if (\$aceSid -match '^[A-Z]{2}\$' -and (\$rights -match 'RP' -or \$rights -match 'WP')) { \$dangerous = \$true; break }
          if (\$rights -match '^(0x[0-9A-Fa-f]+)\$') { \$dangerous = \$true; break }
          if (\$rights.Length % 2 -ne 0) { \$dangerous = \$true; break }
          for (\$i = 0; \$i -lt \$rights.Length; \$i += 2) {

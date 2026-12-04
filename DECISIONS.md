@@ -40994,3 +40994,69 @@ a régi sorrendre -- az új "flagged SY" teszt pirosra váltott, majd a javítá
 28189/28193); backend3 a megvalósítás.
 **Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO (komment 42268, Gate-SHA 592f909a); MikroB üzenet
 28189/28193; `scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.
+
+## 2026-12-04 -- Kártya e137f8fd: round 5 Fix-Direction 42320 (CYBERSEC NO-GO 42312 + CYBERED NO-GO 42316 a d4f24027 sháján)
+
+**Mi történt:** CYBERSEC 42312 és CYBERED 42316 egy-egy NO-GO-t adott a round-4 REVIEW-ra (42307,
+sha d4f24027). Mindkettő mérte: a rollback-blokk (F-3 shape-ellenőrzés) refuse-olja a HOST VALÓDI
+WslService backup-ját, mert az egy S: (SACL) auditáló ACE-t hordoz (`AU;FA;...;;;WD`), amit az
+akkori regex típus/flags-ellenőrzése dobott; a "RPWP jól ismert SID-eknek" pont csak a flagged-ACE
+alakot zárta ki, a sima `(A;;RPWP;;;WD)` formát nem; a grant csak sdset UTÁN vette észre a
+nem-pontos meglévő ACE-t; a selftest végén futó denylist-őr (FORBIDDEN_RE) CYBERED mérése szerint
+26 reális mutáló alakból 1-et fogott el, és csak az ÖSSZES próba lefutása UTÁN. MikroB 42320
+strukturális Fix-Direction-t adott, nem egy jobb denylistet.
+
+**Döntés (MikroB 42320, backend3 megvalósítás):**
+1. A selftest SOHA nem futtat valódi powershell.exe-t viselkedési (behavioral) célra -- a
+   `$REAL_PWSH` minden hívása mostantól VAGY parse-only (`ast-check.ps1`, `[Parser]::ParseFile`),
+   VAGY a b736f51a-kártya 4, néven kivett próbafájlja, VAGY a `%LOCALAPPDATA%` elérésének
+   olvasás-csak felderítése. Minden viselkedési teszt (az `$aceCountForSid` számítás, a newSddl
+   splice, az sdshow-alak ellenőrzés, a rollback allowlist) most egy TISZTA PYTHON PORT
+   (`store/.../ace_port.py`, a selftest maga írja ki), a valós PowerShell forrás pedig a MEGLÉVŐ
+   szöveg-pin ellenőrzésekkel marad lefedve (a port az ALGORITMUST igazolja, a szöveg-pin a VALÓS
+   forrás-sodródást). A denylist-őr a fájl végéről törve; helyette egy POZITÍV allowlist-őr a fájl
+   ELEJÉN, a `$REAL_PWSH` definíciója UTÁN, MINDEN próba ELŐTT fut: statikusan olvassa a saját
+   forráskódját, és minden tényleges `$REAL_PWSH ... -NoProfile` hívás-helyet osztályoz
+   (jóváhagyott alak vagy nem) -- egy jóvá nem hagyott hívás-alak az EGÉSZ suite-ot megállítja,
+   mielőtt egyetlen próba is lefutott volna. Saját mutáns igazolja: egy beszúrt új hívás-alak az
+   osztályozásban elutasítva marad.
+2. `scripts/install-wsl-watchdog.sh` rollback-blokk: a `$restored` stringet a `S:` jelölőnél vágja
+   ketté, és csak a D: (DACL) részt vizsgálja az allowlist-hurok; az S: (SACL) rész érintetlen
+   marad, a visszaírás (`sc.exe sdset`) a teljes, változatlan `$restored`-ot kapja. Élethű fixture
+   (`SDDL_WITH_SACL`, a CYBERSEC/CYBERED által MÉRT valós SACL-alakkal) most "allow"-ra van pinnelve.
+3. A `$safeRights` lista NEM változott a generikus SID-eknél (`CC,LC,SW,RP,WP,DT,LO,CR,RC`
+   megmaradt) -- a tényleges rés egy KÜLÖN, célzott ellenőrzés: egy 2-betűs alias-alakú SID (WD,
+   AU, IU, BU, és minden más jól ismert/beépített, nem a SY/BA/S-1-5-18/S-1-5-32-544 mentesítésben
+   szereplő), amelynek joga tartalmaz RP-t vagy WP-t, mostantól refuse, FÜGGETLENÜL a generikus
+   allowlist-től. Egy valódi, egyedi felhasználói SID (mindig a hosszú `S-1-5-21-...-RID` alak) ezt
+   sosem üti meg, tehát a legitim RPWP-grant kontroll-eset (a kártya saját célja) továbbra is
+   "allow".
+4. A grant-blokk: ha `$before.Count -ge 1` (a SID-nek már van ACE-je, de nem pontosan a várt
+   `(A;;RPWP;;;$sid)`), a kód MOST a backup/sc.exe sdset ELŐTT refuse-ol (`throw`), nem csak utána
+   a post-apply ellenőrzésnél -- így a 3. lépés szövege ("egy piros FAILED sor azt jelenti, hogy
+   nem történt változás") igaz marad minden FAILED esetben, nem csak néhányban.
+
+**Miért (indoklás):** a szerkezeti váltás oka kettős: (a) a fleet-rule 28155/28158 (WSL interop
+elevated, soha ne futtass mutáló hívást rajta keresztül, még sandboxolt próbára sem) alól a
+viselkedési próbák eddig egy denylist-tel próbáltak kibújni, amit CYBERED mérése szerint túl könnyű
+megkerülni (1/26 lefedettség); (b) a rollback-blokk saját célja (tesztelt visszaállítás) MEGBUKOTT
+volna a valós hoszton, mert a backup sosem "szintetikus" -- ez egy MEGÉLT regresszió, nem csak egy
+elméleti eset.
+
+**Hogyan alkalmazd:** ha egy jövőbeli kártya a rollback/grant-blokkot módosítja, a pure-port
+(`ace_port.py`) tartalmát IS frissíteni kell a módosítással együtt, különben a port és a valós
+PowerShell forrás szétcsúszik -- a szöveg-pin ellenőrzések ezt a szétcsúszást a FORRÁS oldalán
+fogják jelezni (a pin needle nem lesz megtalálható), de a PORT oldalán nem automatikus.
+
+**Ellenőrzés:** `bash scripts/install-wsl-watchdog.selftest.sh` -> PASS, 0 FAIL, 277 ok (277-ból,
+270-ről fel a round-4 utáni 270-ről). Minden új/módosított ellenőrzés mutáció-igazolt (a javítás
+ideiglenes visszavonása -> piros; visszaállítás -> zöld), konkrétan: N-1/B-1 (D:-only vágás), N-2
+(alias-SID RP/WP refuse), N-3/L-1 (refuse sdset előtt), és a pre-launch pozitív allowlist-őr (saját
+beépített mutáns + egy külön, kézzel beszúrt új hívás-alak próbája is elkapta). `bash -n` mindkét
+módosított fájlon tiszta.
+
+**Ki döntött:** MikroB Fix-Direction 42320 (CYBERSEC NO-GO 42312 + CYBERED NO-GO 42316 alapján);
+backend3 a konkrét megvalósítás.
+**Hivatkozás:** kártya e137f8fd; CYBERSEC NO-GO (komment 42312), CYBERED NO-GO (komment 42316),
+MikroB Fix-Direction (komment 42320), Gate-SHA d4f240275b624e10c2ac8724af6f1e80afaf3434;
+`scripts/install-wsl-watchdog.sh`, `scripts/install-wsl-watchdog.selftest.sh`.

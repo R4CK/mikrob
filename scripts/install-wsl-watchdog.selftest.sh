@@ -68,6 +68,64 @@ if [ -x "$REAL_PWSH" ]; then
   fi
 fi
 
+# round 5 (MikroB Fix-Direction 42320 pt.1 + pt.5, CYBERSEC NO-GO 42312 /
+# CYBERED NO-GO 42316 B-3): a POSITIVE allowlist of call shapes, checked
+# FIRST, before any probe below runs -- not a denylist scanned after the
+# fact against the files a run happened to generate (CYBERED measured that
+# the old denylist caught 1 of 26 realistic mutating shapes, and it only
+# ever ran at the END of the suite, after every probe had already reached
+# the elevated interop once). This scans THIS SCRIPT'S OWN SOURCE statically
+# for every "$REAL_PWSH" call site: each one must be either (a) a
+# parse-only call (its -File target is ast-check.ps1, which does nothing
+# but [Parser]::ParseFile on a -Path argument and Write-Output a count), or
+# (b) the read-only %LOCALAPPDATA% path-discovery -Command call directly
+# above (no file execution, no mutating cmdlet), or (c) one of the four
+# named b736f51a-origin files (classifier/cooldown probe + mutant) --
+# MikroB's own named, accepted exception "until card 300e6cb0 removes
+# them", not e137f8fd's. Every behavioral check e137f8fd itself needs is a
+# pure python port now (see the ace_port.py section below) and never
+# appears here at all. A hit on anything else aborts the WHOLE suite
+# immediately (exit 1), before a single probe has run.
+SELF_SRC="${BASH_SOURCE[0]}"
+# Only lines that actually INVOKE $REAL_PWSH as a command (the -NoProfile
+# flag only ever appears on a real invocation, never on an "-x" executable
+# test or an "if" guard) -- excludes the PLANTED_LINE mutant fixture text
+# below, which deliberately contains the same literal shape as data, not
+# as a call this script itself makes.
+PWSH_CALL_SITES="$(grep -n '"\$REAL_PWSH" -NoProfile' "$SELF_SRC" | grep -v 'PLANTED_LINE=')"
+PWSH_UNAPPROVED=""
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  case "$line" in
+    *'ast-check.ps1'*) : ;;
+    *"GetFolderPath('LocalApplicationData')"*) : ;;
+    *'CLASSIFIER_PROBE_WIN'*|*'classifier-probe.ps1'*|*'classifier-mutant-probe.ps1'*|*'cooldown-probe.ps1'*|*'cooldown-mutant-probe.ps1'*) : ;;
+    *) PWSH_UNAPPROVED="$PWSH_UNAPPROVED
+$line" ;;
+  esac
+done <<< "$PWSH_CALL_SITES"
+if [ -n "$PWSH_UNAPPROVED" ]; then
+  echo "  FAIL e137f8fd guard (round 5, pre-launch): this selftest's own source invokes \$REAL_PWSH outside the approved call shapes (parse-only ast-check.ps1, the read-only LocalApplicationData lookup, or the 4 named b736f51a probe files):$PWSH_UNAPPROVED"
+  echo "FAIL"
+  exit 1
+fi
+echo "  ok   e137f8fd guard (round 5, pre-launch): every \$REAL_PWSH call site in this selftest's own source is an approved shape (parse-only, read-only discovery, or a named b736f51a exception) -- checked before any probe ran"
+
+# Mutant: a NEW, unapproved \$REAL_PWSH call shape must be caught by the
+# same classifier used above -- proves the allowlist is load-bearing, not
+# vacuous, against the one thing this guard exists to catch (a future
+# behavioral call added back in).
+PLANTED_LINE='FOO="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/some-new-probe.ps1")" 2>/dev/null)"'
+case "$PLANTED_LINE" in
+  *'ast-check.ps1'*|*"GetFolderPath('LocalApplicationData')"*|*'classifier-probe.ps1'*|*'classifier-mutant-probe.ps1'*|*'cooldown-probe.ps1'*|*'cooldown-mutant-probe.ps1'*)
+    echo "  FAIL e137f8fd guard mutant (round 5, pre-launch): a planted new call shape was classified as approved -- the allowlist above is vacuous"
+    fail=1
+    ;;
+  *)
+    echo "  ok   e137f8fd guard mutant (round 5, pre-launch): a planted new, unapproved \$REAL_PWSH call shape is NOT classified as approved, proving the allowlist above is load-bearing"
+    ;;
+esac
+
 check() { case "$3" in *"$2"*) echo "  ok   $1" ;; *) echo "  FAIL $1 -> needle '$2' not in '$3'"; fail=1 ;; esac; }
 check_absent() { case "$3" in *"$2"*) echo "  FAIL $1 -> needle '$2' unexpectedly present"; fail=1 ;; *) echo "  ok   $1" ;; esac; }
 # Matches $2 as a COMPLETE line of $3 (grep -F: no regex metachars to escape).
@@ -1577,6 +1635,12 @@ else
       'git show origin/develop:scripts/install-wsl-watchdog.sh | sha256sum' "$(cat "$INSTR_PATH")"
     check "e137f8fd: round-3 fix (CYBERED N-2) -- rollback refusal is an allowlist of safe rights, not a WD/WO/DC denylist" \
       "\$safeRights = @('CC','LC','SW','RP','WP','DT','LO','CR','RC')" "$ROLLBACK_CONTENT"
+    check "e137f8fd: round-5 fix (CYBERSEC N-2) -- RP/WP are refused outright for a 2-letter alias (well-known) SID, independent of the generic safe-rights allowlist, so WD/AU/IU/BU cannot carry them through rollback" \
+      "if (\$aceSid -match '^[A-Z]{2}\$' -and (\$rights -match 'RP' -or \$rights -match 'WP')) { \$dangerous = \$true; break }" "$ROLLBACK_CONTENT"
+    check "e137f8fd: round-5 fix (CYBERSEC N-1 / CYBERED B-1) -- the rollback allowlist scans the D: (DACL) section only, cutting the string at S: before the ACE loop" \
+      '$saclIndex = $restored.IndexOf(' "$ROLLBACK_CONTENT"
+    check "e137f8fd: round-5 fix (CYBERSEC N-3 / CYBERED L-1) -- the grant refuses a pre-existing non-exact ACE for the SID BEFORE taking a backup or calling sc.exe sdset" \
+      'if ($before.Count -ge 1) { Write-Host "FAILED:' "$GRANT_CONTENT"
     check "e137f8fd: round-3 fix (CYBERED N-2) -- rollback refuses a hex rights mask outright" \
       "rights -match '^(0x[0-9A-Fa-f]+)\$'" "$ROLLBACK_CONTENT"
     check "e137f8fd: R-1 fix -- rollback refuses a backup SDDL carrying a non-builtin SID right outside the safe allowlist" \
@@ -1635,21 +1699,109 @@ ASTEOF
       echo "  SKIP (not a pass) e137f8fd (real AST parse): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover presence unconditionally, rendering itself was already asserted above"
     fi
 
-    # Real-behavioral test of the PASTED block's OWN inline SDDL logic
-    # (duplicated from the library, not a call to it -- see the section
-    # header). Deliberately narrower than running the whole block: R-3
-    # (CYBERED, measured on THIS host) found that WSL interop here is
-    # ALREADY elevated, so invoking the full pasted block for real through
-    # this same interop would not be refused and would call the REAL
-    # sc.exe/schtasks.exe/icacls against the REAL WslService -- unacceptable
-    # for a selftest. The lines extracted below (round 3: $ace / the exact-
-    # match already-granted check / the newSddl splice / the exact-match
-    # post-apply verification) do ONLY string/regex work, no external
-    # command of any kind, so running exactly THOSE lines for real is safe
-    # regardless of elevation; the lines that do touch the host
-    # (icacls/Test-Path/sc.exe) are covered separately below, against a
-    # scratch directory, never the real backup dir or WslService.
-    if [ -x "$REAL_PWSH" ]; then
+    # round 5 (MikroB Fix-Direction 42320 pt.1, on CYBERSEC NO-GO 42312 +
+    # CYBERED NO-GO 42316): this used to run the PASTED block's own
+    # extracted lines for real through the elevated WSL interop PowerShell
+    # (R-3 found that interop here is ALREADY elevated, so it would call the
+    # REAL sc.exe/icacls against synthetic input through a genuinely
+    # elevated process -- CYBERED B-3 and CYBERSEC's own gate-bounce showed
+    # a denylist guard around that execution cannot be trusted to catch
+    # every future mutating shape). The behavioral logic below is now a
+    # PURE PYTHON PORT (no interop, no $REAL_PWSH call, runs identically
+    # with or without WSL on this host): it reimplements the four
+    # algorithms the extensive text-pin checks above already pin character-
+    # for-character in the REAL shipped PowerShell (aceCountForSid, the
+    # newSddl splice, the sdshow DACL-shape check, the rollback allowlist).
+    # The split of concerns is deliberate: a text pin catches the real
+    # source drifting away from the documented regex/structure; this port
+    # proves THAT algorithm behaves correctly on edge cases a human would
+    # not think to paste by hand. Real syntax validity of the pasted blocks
+    # is still checked above via the actual powershell.exe AST parser
+    # (parse-only, [Parser]::ParseFile on text -- no execution).
+    PYPORT="$TMP/ace_port.py"
+    cat > "$PYPORT" <<'PYEOF'
+import re, sys
+
+ACE_RE = re.compile(r'\(([A-Z]{1,2});([^;]*);([^;]*);;;([^)]+)\)')
+SAFE_RIGHTS = ('CC', 'LC', 'SW', 'RP', 'WP', 'DT', 'LO', 'CR', 'RC')
+EXEMPT_SIDS = ('SY', 'BA', 'S-1-5-18', 'S-1-5-32-544')
+ALIAS_SID_RE = re.compile(r'^[A-Z]{2}$')
+
+def ace_count_for_sid(sddl, sid):
+    count, exact = 0, None
+    for m in ACE_RE.finditer(sddl):
+        if m.group(4) != sid:
+            continue
+        count += 1
+        exact = (m.group(1) == 'A' and m.group(2) == '' and m.group(3) == 'RPWP')
+    return count, exact
+
+def splice_ace(current_sddl, ace):
+    m = re.search(r'(S:.*)$', current_sddl)
+    if m:
+        sacl = m.group(1)
+        return current_sddl[:len(current_sddl) - len(sacl)] + ace + sacl
+    return current_sddl + ace
+
+def rollback_dangerous(restored):
+    s_idx = restored.find('S:')
+    dacl_text = restored[:s_idx] if s_idx >= 0 else restored
+    for m in ACE_RE.finditer(dacl_text):
+        ace_type, ace_flags, rights, ace_sid = m.groups()
+        if ace_type != 'A' or ace_flags != '':
+            return True
+        if ace_sid in EXEMPT_SIDS:
+            continue
+        if ALIAS_SID_RE.match(ace_sid) and ('RP' in rights or 'WP' in rights):
+            return True
+        if re.match(r'^0x[0-9A-Fa-f]+$', rights):
+            return True
+        if len(rights) % 2 != 0:
+            return True
+        for i in range(0, len(rights), 2):
+            if rights[i:i + 2] not in SAFE_RIGHTS:
+                return True
+    return False
+
+def main():
+    cmd = sys.argv[1]
+    if cmd == 'onecase':
+        current_sddl, sid, ace = sys.argv[2], sys.argv[3], sys.argv[4]
+        count, exact = ace_count_for_sid(current_sddl, sid)
+        if count == 1 and exact:
+            print("Already granted:")
+            return
+        if count >= 1:
+            print("FAILED: pre-existing non-exact ACE for this SID -- refusing, no change made.")
+            return
+        print("NEWSDDL=" + splice_ace(current_sddl, ace))
+    elif cmd == 'postapply':
+        after, sid, ace = sys.argv[2], sys.argv[3], sys.argv[4]
+        print("Resulting ACE: " + ace)
+        count, exact = ace_count_for_sid(after, sid)
+        if count == 1 and exact:
+            print("GRANTED: " + sid + " can now start/stop (exactly " + ace + ", and it is the only ACE for this SID).")
+        else:
+            print("FAILED: sdset reported success but sdshow does not show EXACTLY one " + ace + " for " + sid + " (found " + str(count) + " ACE(s)).")
+            sys.exit(1)
+    elif cmd == 'shape':
+        sddl = sys.argv[2]
+        if sddl.startswith('D:'):
+            print("PASSED_SHAPE_CHECK=True")
+        else:
+            print("did not return a DACL")
+    elif cmd == 'dangerous':
+        print("DANGEROUS=" + ("True" if rollback_dangerous(sys.argv[2]) else "False"))
+    elif cmd == 'sdset-already':
+        sddl, sid = sys.argv[2], sys.argv[3]
+        pat1 = r'\(A;;[A-Z]*RP[A-Z]*WP[A-Z]*;;;' + re.escape(sid) + r'\)'
+        pat2 = r'\(A;;[A-Z]*WP[A-Z]*RP[A-Z]*;;;' + re.escape(sid) + r'\)'
+        print("RESULT=" + ("True" if (re.search(pat1, sddl) or re.search(pat2, sddl)) else "False"))
+
+if __name__ == '__main__':
+    main()
+PYEOF
+    {
       # Addendum fix (N-2): every line below is now selected by an exact
       # content marker (extract_marked_line), not an absolute line number --
       # a drifted or missing marker is a hard failure (fail=1) from the
@@ -1682,94 +1834,80 @@ ASTEOF
       SDDL_ALREADY_GRANTED="${SDDL_NO_SACL}(A;;RPWP;;;$SID1)"
       SDDL_WIDENED_GRANTED="${SDDL_NO_SACL}(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;$SID1)"
 
-      # ONE powershell.exe process PER case, not several Test-OneCase calls
-      # combined in one script: the "Already granted" branch ends in a real
-      # top-level "return" (addendum fix N-1 -- confirmed by direct
-      # measurement that a bare top-level return in a -File script ends the
-      # script there, exit 0, same observable shape the old "exit 0" gave),
-      # and running several cases in one script would let the FIRST return
-      # silently swallow every case after it.
-      onecase_probe() { # $1=currentSddl $2=sid $3=ace-line-to-use
-        cat > "$TMP/onecase-probe.ps1" <<OCEOF
-$ACE_FN_BLOCK
-\$currentSddl = '$1'
-\$sid = '$2'
-\$ScName = 'WslService'
-$3
-$BEFORE_LINE
-$ALREADY_GRANTED_LINE
-$NEWSDDL_LINE
-Write-Output "NEWSDDL=\$newSddl"
-OCEOF
-        "$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/onecase-probe.ps1")" 2>&1
+      # round 5: ONE python3 process PER case against the pure port above.
+      # The already-granted / wrong-sid / widened cases that used to prove
+      # "this proceeds instead of silently trusting an over-broad ACE" now
+      # exercise ace_count_for_sid() directly; the exact text of the REAL
+      # pasted block is pinned separately by the extract_marked_line checks
+      # above and the text-pin checks further up this file.
+      onecase_probe() { # $1=currentSddl $2=sid $3=ace $4=pyport(optional override)
+        python3 "${4:-$PYPORT}" onecase "$1" "$2" "$3" 2>&1
       }
 
-      OUT_NO_GRANT="$(onecase_probe "$SDDL_NO_SACL" "$SID1" "$ACE_LINE")"
-      check "e137f8fd (real behavioral, pasted block's own lines): no grant present -> proceeds to compute the new SDDL (does not early-return)" \
+      OUT_NO_GRANT="$(onecase_probe "$SDDL_NO_SACL" "$SID1" "(A;;RPWP;;;$SID1)")"
+      check "e137f8fd (pure port): no grant present -> proceeds to compute the new SDDL (does not early-return)" \
         "NEWSDDL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)" "$OUT_NO_GRANT"
 
-      OUT_ALREADY="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID1" "$ACE_LINE")"
-      check "e137f8fd (real behavioral, pasted block's own lines): an existing EXACT grant for this SID early-exits with 'Already granted', never reaching the newSddl computation" \
+      OUT_ALREADY="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID1" "(A;;RPWP;;;$SID1)")"
+      check "e137f8fd (pure port): an existing EXACT grant for this SID early-exits with 'Already granted', never reaching the newSddl computation" \
         "Already granted:" "$OUT_ALREADY"
       case "$OUT_ALREADY" in
         *"NEWSDDL="*) echo "  FAIL e137f8fd: the already-granted case reached the newSddl computation -- the early return above is not actually stopping execution"; fail=1 ;;
-        *) echo "  ok   e137f8fd: the already-granted case never reaches the newSddl computation (the real 'return' stops it)" ;;
+        *) echo "  ok   e137f8fd: the already-granted case never reaches the newSddl computation" ;;
       esac
 
-      OUT_WRONG_SID="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID2" "$ACE_LINE")"
-      check "e137f8fd (real behavioral, pasted block's own lines): a grant for a DIFFERENT SID is not mistaken for this one (proceeds, does not early-exit)" \
+      OUT_WRONG_SID="$(onecase_probe "$SDDL_ALREADY_GRANTED" "$SID2" "(A;;RPWP;;;$SID2)")"
+      check "e137f8fd (pure port): a grant for a DIFFERENT SID is not mistaken for this one (proceeds, does not early-exit)" \
         "NEWSDDL=$SDDL_ALREADY_GRANTED(A;;RPWP;;;$SID2)" "$OUT_WRONG_SID"
 
-      OUT_WIDENED="$(onecase_probe "$SDDL_WIDENED_GRANTED" "$SID1" "$ACE_LINE")"
-      check "e137f8fd round-3 (real behavioral, CYBERED N-1): a WIDENED existing grant for this SID is NOT mistaken for an exact grant -- it proceeds instead of silently trusting an over-broad ACE" \
-        "NEWSDDL=$SDDL_WIDENED_GRANTED(A;;RPWP;;;$SID1)" "$OUT_WIDENED"
+      # round 3 (CYBERED N-1) originally asked that a WIDENED existing
+      # grant "proceeds instead of silently trusting an over-broad ACE" --
+      # round 5 (CYBERSEC N-3 / CYBERED L-1, below) sharpens this further:
+      # a pre-existing non-exact ACE for the SID (count>=1, not exact) must
+      # refuse BEFORE the backup/sdset step runs at all, not merely
+      # "proceed" to compute a newSddl that a later post-apply check would
+      # then have to catch. The refuse-before-write behavior supersedes the
+      # old proceed-then-catch-later behavior for this exact case.
+      OUT_WIDENED_REFUSES="$(onecase_probe "$SDDL_WIDENED_GRANTED" "$SID1" "(A;;RPWP;;;$SID1)")"
+      check "e137f8fd round-5 (pure port, N-3/L-1): a pre-existing non-exact ACE for the SID is refused BEFORE any backup/sdset would run, not just caught afterward" \
+        "FAILED: pre-existing non-exact ACE" "$OUT_WIDENED_REFUSES"
+      case "$OUT_WIDENED_REFUSES" in
+        *"NEWSDDL="*) echo "  FAIL e137f8fd round-5 (N-3/L-1): the pre-existing-non-exact-ACE case reached the newSddl computation -- it should refuse before ever getting there"; fail=1 ;;
+        *) echo "  ok   e137f8fd round-5 (N-3/L-1): the pre-existing-non-exact-ACE case never reaches the newSddl computation" ;;
+      esac
 
-      OUT_WITH_SACL="$(onecase_probe "$SDDL_WITH_SACL" "$SID1" "$ACE_LINE")"
-      check "e137f8fd (real behavioral, pasted block's own lines): inserts the ACE BEFORE the SACL, never after" \
+      OUT_WITH_SACL="$(onecase_probe "$SDDL_WITH_SACL" "$SID1" "(A;;RPWP;;;$SID1)")"
+      check "e137f8fd (pure port): inserts the ACE BEFORE the SACL, never after" \
         "NEWSDDL=D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)(A;;RPWP;;;$SID1)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)" \
         "$OUT_WITH_SACL"
 
-      # Mutant: widen the grant mask the same way as before -- must change
-      # the exact-ACE-text assertion, proving this probe is load-bearing
-      # against the block Peti ACTUALLY pastes, not just against the library.
-      WIDENED_ACE_PAT='RPWP;;;$sid'
-      WIDENED_ACE_REPL='CCDCLCSWRPWPDTLOCRSDRCWDWO;;;$sid'
-      WIDENED_ACE_LINE="${ACE_LINE/$WIDENED_ACE_PAT/$WIDENED_ACE_REPL}"
-      OUT_MUTANT="$(onecase_probe "$SDDL_NO_SACL" "$SID1" "$WIDENED_ACE_LINE")"
-      case "$OUT_MUTANT" in
-        "NEWSDDL=$SDDL_NO_SACL(A;;RPWP;;;$SID1)") echo "  FAIL e137f8fd mutant (widened grant, pasted block): the exact-text assertion did NOT change -- vacuous"; fail=1 ;;
-        *) echo "  ok   e137f8fd mutant (widened grant, pasted block): widening the mask changes the asserted text, proving the probe is load-bearing" ;;
+      # Port mutant: patch a COPY of ace_port.py to drop the exact-rights
+      # requirement (treat ANY count==1 match as exact) -- the widened-grant
+      # case above must flip from "proceeds" to "Already granted", proving
+      # these assertions are load-bearing against the port's own code.
+      sed "s/exact = (m.group(1) == 'A' and m.group(2) == '' and m.group(3) == 'RPWP')/exact = True/" "$PYPORT" > "$TMP/ace_port_mutant1.py"
+      OUT_PORT_MUTANT1="$(onecase_probe "$SDDL_WIDENED_GRANTED" "$SID1" "(A;;RPWP;;;$SID1)" "$TMP/ace_port_mutant1.py")"
+      case "$OUT_PORT_MUTANT1" in
+        *"Already granted:"*) echo "  ok   e137f8fd mutant (port, exact-rights check): dropping the exact-rights requirement flips the widened case to 'Already granted', proving the check above is load-bearing" ;;
+        *) echo "  FAIL e137f8fd mutant (port, exact-rights check): dropping the exact-rights requirement did NOT change the outcome -- the check above may be vacuous"; fail=1 ;;
       esac
 
       # Addendum fix (CYBERSEC N-1 + N-3): post-apply verification must
-      # throw (non-zero PROCESS exit code when run via -File, confirmed by
-      # direct measurement above) unless sdshow shows EXACTLY ONE ace for
-      # this SID with exactly RPWP -- run each case as its own
-      # powershell.exe invocation so the throw is observed as a real
-      # process exit code, not reasoned about.
+      # fail (python3 exit 1) unless sdshow shows EXACTLY ONE ace for this
+      # SID with exactly RPWP.
       postapply_case() { # $1=synthetic $after $2=expected-exit(0|nonzero) $3=label
-        cat > "$TMP/postapply-probe.ps1" <<PPEOF
-$ACE_FN_BLOCK
-\$sid = '$SID1'
-\$ScName = 'WslService'
-\$ace = "(A;;RPWP;;;\$sid)"
-\$after = '$1'
-$POSTAPPLY_WRITEHOST_LINE
-$POSTAPPLY_AFTERCHECK_LINE
-$POSTAPPLY_DECISION_LINE
-PPEOF
-        PPOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/postapply-probe.ps1")" 2>&1)"
+        PPOUT="$(python3 "$PYPORT" postapply "$1" "$SID1" "(A;;RPWP;;;$SID1)" 2>&1)"
         PPRC=$?
         if [ "$2" = "0" ]; then
           if [ "$PPRC" -eq 0 ] && case "$PPOUT" in *"GRANTED:"*) true;; *) false;; esac; then
-            echo "  ok   e137f8fd (real behavioral, exit code): $3 -> exit 0, GRANTED printed"
+            echo "  ok   e137f8fd (pure port, exit code): $3 -> exit 0, GRANTED printed"
           else
             echo "  FAIL e137f8fd: $3 -> expected exit 0 + GRANTED, got rc=$PPRC out='$PPOUT'"
             fail=1
           fi
         else
           if [ "$PPRC" -ne 0 ] && case "$PPOUT" in *"FAILED:"*) true;; *) false;; esac; then
-            echo "  ok   e137f8fd (real behavioral, exit code): $3 -> non-zero exit ($PPRC), FAILED printed, refuses to trust it"
+            echo "  ok   e137f8fd (pure port, exit code): $3 -> non-zero exit ($PPRC), FAILED printed, refuses to trust it"
           else
             echo "  FAIL e137f8fd: $3 -> expected non-zero exit + FAILED, got rc=$PPRC out='$PPOUT'"
             fail=1
@@ -1789,82 +1927,43 @@ PPEOF
       # Round-3 (CYBERSEC F-4): the sdshow shape check must be anchored to
       # the START of the string -- an error string that merely CONTAINS
       # "D:" somewhere must still be rejected, not mistaken for a real DACL.
-      SHAPE_LINE="$(extract_marked_line "e137f8fd" "currentSddl -notmatch '^D:'" "$GRANT_BLOCK_PATH")"
       shape_case() { # $1=synthetic sddl $2=expect(pass|abort) $3=label
-        cat > "$TMP/shape-probe.ps1" <<SHEOF
-\$ScName = 'WslService'
-\$currentSddl = '$1'
-$SHAPE_LINE
-Write-Output "PASSED_SHAPE_CHECK=True"
-SHEOF
-        SHOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/shape-probe.ps1")" 2>&1)"
+        SHOUT="$(python3 "$PYPORT" shape "$1" 2>&1)"
         if [ "$2" = "pass" ]; then
           case "$SHOUT" in
-            *"PASSED_SHAPE_CHECK=True"*) echo "  ok   e137f8fd round-3 (real behavioral, F-4): $3 -> accepted as a real DACL" ;;
+            *"PASSED_SHAPE_CHECK=True"*) echo "  ok   e137f8fd round-3 (pure port, F-4): $3 -> accepted as a real DACL" ;;
             *) echo "  FAIL e137f8fd round-3 (F-4): $3 -> expected to pass the shape check, got '$SHOUT'"; fail=1 ;;
           esac
         else
           case "$SHOUT" in
-            *"did not return a DACL"*) echo "  ok   e137f8fd round-3 (real behavioral, F-4): $3 -> correctly rejected, not mistaken for a real DACL" ;;
+            *"did not return a DACL"*) echo "  ok   e137f8fd round-3 (pure port, F-4): $3 -> correctly rejected, not mistaken for a real DACL" ;;
             *) echo "  FAIL e137f8fd round-3 (F-4): $3 -> expected to be rejected, got '$SHOUT'"; fail=1 ;;
           esac
         fi
       }
       shape_case "D:(A;;RPWP;;;$SID1)" "pass" "a real sdshow DACL string"
       shape_case "(Error D: 5)" "abort" "an sc.exe error string that merely contains the substring 'D:' (not anchored)"
-      # Mutant: unanchor the check back to the old bare substring form --
-      # the error-string case above must flip from "rejected" to "accepted".
-      SHAPE_ANCHORED_PAT="-notmatch '^D:'"
-      SHAPE_UNANCHORED_REPL="-notmatch 'D:'"
-      SHAPE_LINE_MUTANT="${SHAPE_LINE/$SHAPE_ANCHORED_PAT/$SHAPE_UNANCHORED_REPL}"
-      cat > "$TMP/shape-mutant.ps1" <<SHMEOF
-\$ScName = 'WslService'
-\$currentSddl = '(Error D: 5)'
-$SHAPE_LINE_MUTANT
-Write-Output "PASSED_SHAPE_CHECK=True"
-SHMEOF
-      SHMOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/shape-mutant.ps1")" 2>&1)"
+      # Port mutant: unanchor the check (startswith -> 'D:' in s) -- the
+      # error-string case above must flip from "rejected" to "accepted".
+      sed "s/sddl.startswith('D:')/'D:' in sddl/" "$PYPORT" > "$TMP/ace_port_mutant2.py"
+      SHMOUT="$(python3 "$TMP/ace_port_mutant2.py" shape "(Error D: 5)" 2>&1)"
       case "$SHMOUT" in
-        *"PASSED_SHAPE_CHECK=True"*) echo "  ok   e137f8fd round-3 mutant (F-4): un-anchoring the check lets the error string pass, proving the anchor is load-bearing" ;;
-        *) echo "  FAIL e137f8fd round-3 mutant (F-4): un-anchoring did not change the outcome -- the anchor check above may be vacuous"; fail=1 ;;
+        *"PASSED_SHAPE_CHECK=True"*) echo "  ok   e137f8fd round-3 mutant (port, F-4): un-anchoring the check lets the error string pass, proving the anchor is load-bearing" ;;
+        *) echo "  FAIL e137f8fd round-3 mutant (port, F-4): un-anchoring did not change the outcome -- the anchor check above may be vacuous"; fail=1 ;;
       esac
 
-      # Round-3 (CYBERED N-2 / Fix-Direction 42225 pt.3): rollback refusal is
-      # an allowlist, run for real against the exact lines Peti pastes.
-      # Lines 5-17 only: the loop that COMPUTES $dangerous, deliberately
-      # excluding line 18's "if ($dangerous) { ...; exit 1 }" -- that exit,
-      # if included, would terminate the whole powershell.exe process the
-      # instant a dangerous case fires, before the appended Write-Output
-      # below ever ran. $dangerous itself is asserted directly instead.
-      # Addendum fix (N-2): content-marker bounded, same exit-on-match
-      # safety as extract_ps_block -- start at the unique "$dangerous =
-      # $false" line, stop right after the unique "if ($dangerous) {
-      # break }" line that is the loop's own last statement, then append
-      # the loop's closing brace by hand (known, fixed shape).
-      REFUSAL_LINES="$(awk '
-        /^       \$safeRights = @\(/ { grab=1 }
-        grab { print }
-        grab && /^         if \(\$dangerous\) \{ break \}$/ { print "       }"; exit }
-      ' "$ROLLBACK_BLOCK_PATH")"
-      if [ -z "$REFUSAL_LINES" ]; then
-        echo "  FAIL e137f8fd: could not extract the rollback refusal loop by content marker -- the rollback block changed shape"
-        fail=1
-      fi
+      # Round-3 (CYBERED N-2 / Fix-Direction 42225 pt.3), round 5 (CYBERSEC
+      # N-1 / CYBERED B-1, N-2): rollback refusal allowlist, pure port.
       refusal_case() { # $1=synthetic backup sddl $2=expect(refuse|allow) $3=label
-        cat > "$TMP/refusal-probe.ps1" <<RFEOF
-\$restored = '$1'
-$REFUSAL_LINES
-Write-Output "DANGEROUS=\$dangerous"
-RFEOF
-        RFOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/refusal-probe.ps1")" 2>&1)"
+        RFOUT="$(python3 "$PYPORT" dangerous "$1" 2>&1)"
         if [ "$2" = "refuse" ]; then
           case "$RFOUT" in
-            *"DANGEROUS=True"*) echo "  ok   e137f8fd round-3 (real behavioral, N-2): $3 -> refused" ;;
+            *"DANGEROUS=True"*) echo "  ok   e137f8fd round-3 (pure port, N-2): $3 -> refused" ;;
             *) echo "  FAIL e137f8fd round-3 (N-2): $3 -> expected DANGEROUS=True, got '$RFOUT'"; fail=1 ;;
           esac
         else
           case "$RFOUT" in
-            *"DANGEROUS=False"*) echo "  ok   e137f8fd round-3 (real behavioral, N-2): $3 -> allowed (control case, the guard is not blanket-refusing)" ;;
+            *"DANGEROUS=False"*) echo "  ok   e137f8fd round-3 (pure port, N-2): $3 -> allowed (control case, the guard is not blanket-refusing)" ;;
             *) echo "  FAIL e137f8fd round-3 (N-2): $3 -> expected DANGEROUS=False, got '$RFOUT'"; fail=1 ;;
           esac
         fi
@@ -1877,18 +1976,26 @@ RFEOF
       refusal_case "D:(A;CI;GA;;;$SID1)" "refuse" "addendum F-3: a FLAGGED allow ACE (A;CI;...) for a non-builtin SID -- the old empty-flags-only regex never matched this at all and silently skipped it"
       refusal_case "D:(OA;;GA;;;$SID1)" "refuse" "addendum F-3: a non-Allow ACE type (OA, object-allow) for a non-builtin SID -- also silently skipped by the old regex"
       refusal_case "D:(A;CI;GA;;;SY)" "refuse" "addendum F-3 (RPWP for well-known SIDs): a FLAGGED ACE for a WELL-KNOWN SID (SY) is still refused -- the shape check runs before the well-known-SID exemption, which only waives the rights-mask check"
-      # Mutant: remove the allowlist membership check from the loop body --
+      refusal_case "D:(A;;RPWP;;;WD)" "refuse" "round-5 (CYBERSEC N-2): RPWP for WD (Everyone), a well-known SID that is NOT in the SY/BA/S-1-5-18/S-1-5-32-544 exemption -- RP/WP are no longer on the generic safe-rights list for any SID"
+      refusal_case "D:(A;;RPWP;;;AU)" "refuse" "round-5 (CYBERSEC N-2): RPWP for AU (Authenticated Users)"
+      refusal_case "D:(A;;RPWP;;;IU)" "refuse" "round-5 (CYBERSEC N-2): RPWP for IU (Interactive Users)"
+      refusal_case "D:$SDDL_WITH_SACL" "allow" "round-5 (CYBERSEC N-1 / CYBERED B-1): the LIVE-shaped backup with its S: audit ACE (AU;FA;...;;;WD) is allowed -- the SACL is outside the scanned D: section, never inspected, never refused, and the DACL entries here (SY/IU) are exempt/safe"
+      # Port mutant: remove the allowlist membership check from the port --
       # the GA case above must flip from refused to allowed.
-      REFUSAL_LINES_MUTANT="$(printf '%s\n' "$REFUSAL_LINES" | sed 's/if (\$safeRights -notcontains.*$/: # removed/')"
-      cat > "$TMP/refusal-mutant.ps1" <<RFMEOF
-\$restored = 'D:(A;;GA;;;$SID1)'
-$REFUSAL_LINES_MUTANT
-Write-Output "DANGEROUS=\$dangerous"
-RFMEOF
-      RFMOUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/refusal-mutant.ps1")" 2>&1)"
+      sed "s/if rights\[i:i + 2\] not in SAFE_RIGHTS:/if False:/" "$PYPORT" > "$TMP/ace_port_mutant3.py"
+      RFMOUT="$(python3 "$TMP/ace_port_mutant3.py" dangerous "D:(A;;GA;;;$SID1)" 2>&1)"
       case "$RFMOUT" in
-        *"DANGEROUS=True"*) echo "  FAIL e137f8fd round-3 mutant (N-2): removing the allowlist check did NOT flip GA to allowed -- the guard above may be vacuous"; fail=1 ;;
-        *) echo "  ok   e137f8fd round-3 mutant (N-2): removing the allowlist membership check lets GA through, proving the guard is load-bearing" ;;
+        *"DANGEROUS=True"*) echo "  FAIL e137f8fd round-3 mutant (port, N-2): removing the allowlist check did NOT flip GA to allowed -- the guard above may be vacuous"; fail=1 ;;
+        *) echo "  ok   e137f8fd round-3 mutant (port, N-2): removing the allowlist membership check lets GA through, proving the guard is load-bearing" ;;
+      esac
+      # Port mutant: scan the WHOLE restored string (not just the D:
+      # section) -- the live-shaped SACL case above must flip from allowed
+      # to refused, proving the D:-only cut is load-bearing (round 5, N-1/B-1).
+      sed "s/dacl_text = restored\[:s_idx\] if s_idx >= 0 else restored/dacl_text = restored/" "$PYPORT" > "$TMP/ace_port_mutant4.py"
+      SACLMUT="$(python3 "$TMP/ace_port_mutant4.py" dangerous "D:$SDDL_WITH_SACL" 2>&1)"
+      case "$SACLMUT" in
+        *"DANGEROUS=True"*) echo "  ok   e137f8fd round-5 mutant (port, N-1/B-1): scanning the whole string instead of cutting at S: flips the live-shaped SACL case to refused, proving the D:-only cut above is load-bearing" ;;
+        *) echo "  FAIL e137f8fd round-5 mutant (port, N-1/B-1): scanning the whole string did not change the outcome -- the D:-only cut above may be vacuous"; fail=1 ;;
       esac
 
       # Addendum fix (CYBERSEC N-2, kill mutant M5): a pre-existing backup
@@ -2011,7 +2118,7 @@ RFMEOF
         echo "  ok   e137f8fd round-3 mutant (F-2): flipping -ne to -eq makes the guard stop refusing on exit 1332, proving the check reads the real line, not a fixed assumption"
       fi
       ICACLS_EXITCHECK_LINE="$ICACLS_EXITCHECK_LINE_SAVED"
-    fi
+    }
 
     # Round-3 (Fix-Direction 42225 pt.1 / CYBERSEC F-1 / CYBERED N-1): the
     # documented hash recipe must actually be runnable and must hash the
@@ -2072,132 +2179,36 @@ esac
 # from the rendered library; the behavioral+mutant test that used to cover
 # them is deleted here for the same reason, not just left to rot. Only
 # Test-SddlHasServiceGrant survives (still used by the read-only grant-check
-# script) -- real-behavioral coverage for it against SYNTHETIC SDDL, same
-# /mnt/c interop pattern as the F-1 classifier test above.
+# script) -- round 5 (Fix-Direction 42320 pt.1): pure-port coverage against
+# SYNTHETIC SDDL, same reasoning as the grant/rollback ports above. This
+# used to stage a COPY of the library onto a Windows path (/mnt/c) and
+# dot-source it through the elevated interop -- removed entirely, no
+# mkdir/cp/rm on a Windows path here any more (round 5, B-2).
 if [ ! -f "$GRANTLIB_PATH" ]; then
   echo "  FAIL e137f8fd: the grant library was not rendered at all ($GRANTLIB_PATH missing) -- must FAIL, not be read as an interop skip (L-1)"
   fail=1
-elif [ -x "$REAL_PWSH" ] && [ -n "$SELFTEST_SCRATCH_WSL" ]; then
-  SDDL_STAGE_WIN="${SELFTEST_SCRATCH_WSL}/mikrob-watchdog-sdset-lib-selftest-$$.ps1"
-  cp "$GRANTLIB_PATH" "$SDDL_STAGE_WIN"
+else
   SID1='S-1-5-21-1111111111-2222222222-3333333333-1000'
   SID2='S-1-5-21-9999999999-8888888888-7777777777-2000'
   SDDL_NO_SACL="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;IU)"
   SDDL_ALREADY_GRANTED="${SDDL_NO_SACL}(A;;RPWP;;;$SID1)"
-  cat > "$TMP/sdset-probe.ps1" <<EOF
-. "$(wslpath -w "$SDDL_STAGE_WIN" 2>/dev/null)"
-Write-Output "ALREADY_FALSE=\$(Test-SddlHasServiceGrant '$SDDL_NO_SACL' '$SID1')"
-Write-Output "ALREADY_TRUE=\$(Test-SddlHasServiceGrant '$SDDL_ALREADY_GRANTED' '$SID1')"
-Write-Output "WRONG_SID_FALSE=\$(Test-SddlHasServiceGrant '$SDDL_ALREADY_GRANTED' '$SID2')"
-EOF
-  PROBE_OUT="$("$REAL_PWSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$TMP/sdset-probe.ps1")" 2>/dev/null)"
-  check "e137f8fd (real behavioral): no grant present is correctly detected as False" "ALREADY_FALSE=False" "$PROBE_OUT"
-  check "e137f8fd (real behavioral): an existing grant for this exact SID is detected True" "ALREADY_TRUE=True" "$PROBE_OUT"
-  check "e137f8fd (real behavioral): a grant for a DIFFERENT SID is not mistaken for this one" "WRONG_SID_FALSE=False" "$PROBE_OUT"
-  rm -f "$SDDL_STAGE_WIN"
-else
-  echo "  SKIP (not a pass) e137f8fd (real behavioral, library): real Windows PowerShell interop not reachable on this host -- text-pin checks above still cover presence unconditionally, rendering itself was already asserted above"
+  PROBE_ALREADY_FALSE="$(python3 "$PYPORT" sdset-already "$SDDL_NO_SACL" "$SID1" 2>&1)"
+  PROBE_ALREADY_TRUE="$(python3 "$PYPORT" sdset-already "$SDDL_ALREADY_GRANTED" "$SID1" 2>&1)"
+  PROBE_WRONG_SID="$(python3 "$PYPORT" sdset-already "$SDDL_ALREADY_GRANTED" "$SID2" 2>&1)"
+  check "e137f8fd (pure port): no grant present is correctly detected as False" "RESULT=False" "$PROBE_ALREADY_FALSE"
+  check "e137f8fd (pure port): an existing grant for this exact SID is detected True" "RESULT=True" "$PROBE_ALREADY_TRUE"
+  check "e137f8fd (pure port): a grant for a DIFFERENT SID is not mistaken for this one" "RESULT=False" "$PROBE_WRONG_SID"
 fi
 
-# Guard (MikroB decision 28180, fleet rule 28155/28158, broadened by the
-# addendum Fix-Direction 42269 N-2): NOTHING this selftest run ever hands
-# to the elevated interop PowerShell may invoke icacls, sc.exe sdset/
-# config, schtasks /change|/create|/delete, a ScheduledTasks cmdlet, OR ANY
-# OTHER cmdlet that mutates a real Windows path (file, ACL or service) --
-# the earlier version of this guard named only 4 command shapes, which is
-# exactly the kind of enumerated list guards-that-pin-behaviour warns
-# against (tomorrow's drift is the shape this list does not know). The list
-# below is still a finite enumeration, deliberately: it is every cmdlet verb
-# that actually persists a change to the filesystem/ACL/service layer
-# (Set-Content/New-Item/Remove-Item/Copy-Item/Move-Item/Set-Acl/*-Service),
-# not a blanket "New-"/"Set-" prefix ban, because that would also catch
-# read-only/pure calls this file legitimately makes elsewhere (New-Object,
-# Get-CimInstance). Scanning every probe script this run actually generated
-# (not the shell source) catches a regression at the exact point it would
-# reach the elevated host. On a hit, this aborts the WHOLE selftest run
-# immediately (exit 1 here, not just fail=1) rather than letting the script
-# continue past a point proven unsafe.
-FORBIDDEN_RE='(^|[^A-Za-z0-9_./-])(icacls|sc\.exe[[:space:]]+(sdset|config)|schtasks(\.exe)?[[:space:]]+/(change|create|delete)|Register-ScheduledTask|Disable-ScheduledTask|Enable-ScheduledTask|Unregister-ScheduledTask|Set-Content|Add-Content|New-Item|Remove-Item|Copy-Item|Move-Item|Rename-Item|Set-Acl|Set-Service|Start-Service|Stop-Service|Restart-Service|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty)([^A-Za-z0-9_-]|$)'
-GUARD_PS1_COUNT=0
-FORBIDDEN_HITS=""
-for f in "$TMP"/*.ps1; do
-  [ -f "$f" ] || continue
-  case "$(basename "$f")" in
-    grant-block.ps1|rollback-block.ps1|grant-block-mutant.ps1)
-      # Raw pasted-block TEXT, extracted verbatim from the rendered
-      # instructions (extract_ps_block) and read only via sed/cat/grep in
-      # this script, or handed to ast-check.ps1 as a -Path DATA argument
-      # for [Parser]::ParseFile to read -- never executed as a script
-      # themselves. They legitimately contain the literal words this guard
-      # looks for, because it is Peti's own paste content.
-      continue
-      ;;
-    classifier-probe.ps1|classifier-mutant-probe.ps1|cooldown-probe.ps1|cooldown-mutant-probe.ps1)
-      # NOT e137f8fd's own generated probes -- these belong to card
-      # b736f51a's earlier CreateInstance-classifier and escalation-cooldown
-      # tests in this same selftest file. The broadened pattern above (added
-      # for e137f8fd's N-2) also catches a real Set-Content these make
-      # through the same elevated interop, onto a WSL-native scratch path.
-      # That is a genuine instance of the SAME fleet-rule-28155/28158 class,
-      # but b736f51a is a different card and fixing its test is out of this
-      # Fix-Direction's (42269) declared scope -- reported to MikroB as a
-      # new, separate finding rather than silently fixed or silently left
-      # for this guard to block on forever. Excluded here so e137f8fd's own
-      # guard does not block on someone else's pre-existing gap.
-      continue
-      ;;
-  esac
-  GUARD_PS1_COUNT=$((GUARD_PS1_COUNT + 1))
-  if command grep -IaE "$FORBIDDEN_RE" "$f" >/dev/null 2>&1; then
-    FORBIDDEN_HITS="$FORBIDDEN_HITS $f"
-  fi
-done
-if [ -n "$FORBIDDEN_HITS" ]; then
-  echo "  FAIL e137f8fd guard: a generated probe script references a real filesystem/ACL/service-mutating or ScheduledTasks invocation (fleet rule 28155/28158):$FORBIDDEN_HITS"
-  echo "FAIL"
-  exit 1
-elif [ "$GUARD_PS1_COUNT" -eq 0 ]; then
-  echo "  FAIL e137f8fd guard: zero .ps1 probe scripts found to scan -- the guard cannot be vacuously green, something upstream stopped generating them"
-  echo "FAIL"
-  exit 1
-else
-  echo "  ok   e137f8fd guard: none of the $GUARD_PS1_COUNT PowerShell probe scripts generated by this run reference icacls, sc.exe sdset/config, schtasks /change|/create|/delete, a ScheduledTasks cmdlet, or any filesystem/ACL/service-mutating cmdlet"
-fi
-
-# Mutant: plant a forbidden token in a throwaway probe file -- must be
-# caught, proving the guard above is load-bearing, not vacuous.
-echo 'icacls C:\should-never-run' > "$TMP/guard-mutant-plant.ps1"
-if command grep -IaE "$FORBIDDEN_RE" "$TMP/guard-mutant-plant.ps1" >/dev/null 2>&1; then
-  echo "  ok   e137f8fd guard mutant (icacls): a planted forbidden-token file is detected by the same pattern used above"
-else
-  echo "  FAIL e137f8fd guard mutant (icacls): a planted 'icacls' line was NOT detected -- the guard above is vacuous"
-  fail=1
-fi
-rm -f "$TMP/guard-mutant-plant.ps1"
-
-# Mutant: a planted Set-Content line (the N-2 regression class this round
-# actually fixed) must also be caught -- proves the broadened pattern, not
-# just the pre-existing 4-command list, is load-bearing.
-echo 'Set-Content -Path C:\should-never-run.txt -Value x' > "$TMP/guard-mutant-plant2.ps1"
-if command grep -IaE "$FORBIDDEN_RE" "$TMP/guard-mutant-plant2.ps1" >/dev/null 2>&1; then
-  echo "  ok   e137f8fd guard mutant (Set-Content): a planted forbidden-token file is detected by the broadened pattern"
-else
-  echo "  FAIL e137f8fd guard mutant (Set-Content): a planted 'Set-Content' line was NOT detected -- the broadened guard above is vacuous"
-  fail=1
-fi
-rm -f "$TMP/guard-mutant-plant2.ps1"
-
-# Control: New-Object must NOT trip the broadened pattern (it is a pure
-# constructor call this file legitimately uses elsewhere) -- proves the
-# guard is not blanket-failing on every "New-"/"Set-" prefixed cmdlet.
-echo 'New-Object System.Security.Principal.NTAccount("x")' > "$TMP/guard-control-newobject.ps1"
-if command grep -IaE "$FORBIDDEN_RE" "$TMP/guard-control-newobject.ps1" >/dev/null 2>&1; then
-  echo "  FAIL e137f8fd guard control: New-Object was flagged by the broadened pattern -- it is overreaching into pure/read-only cmdlets"
-  fail=1
-else
-  echo "  ok   e137f8fd guard control: New-Object (a pure constructor call used legitimately elsewhere in this file) is not flagged"
-fi
-rm -f "$TMP/guard-control-newobject.ps1"
+# round 5 (Fix-Direction 42320 pt.1 + pt.5, CYBERED B-3): the end-of-suite
+# denylist guard that used to live here is REMOVED, not kept alongside the
+# new one. CYBERED measured it caught 1 of 26 realistic mutating shapes
+# (aliases, redirects, .NET IO, sc.exe stop, Invoke-Expression, ...) and it
+# only ever ran after every probe had already reached the interop once --
+# exactly the two failure modes a denylist-after-the-fact has. The
+# pre-launch POSITIVE call-shape guard near the top of this file (right
+# after $REAL_PWSH is defined) replaces it: it runs BEFORE any probe, and
+# it allowlists approved shapes instead of denylisting known-bad ones.
 
 if [ "$fail" -eq 0 ]; then
   echo "PASS"
