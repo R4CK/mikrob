@@ -248,6 +248,12 @@ describe('fleet-test.sh behaviourally contends with cleancore-suite-run.sh\'s ow
     delete base.KANBAN_COMMENT_AGENT
     delete base.KANBAN_COMMENT_API
     delete base.KANBAN_COMMENT_TOKEN_FILE
+    // Card 671a1101 follow-up: FLEET_TEST_PRIORITY=land inherited from a real land ancestor gets
+    // VERIFIED as genuine by fleet_test_verify_land_priority (this process really does descend from
+    // it), which since 671a1101's own fix means the nested run queues on LOCK_WAIT_SECONDS_LAND
+    // (2400s) instead of this test's own FLEET_TEST_LOCK_WAIT -- a self-deadlock against the tree
+    // lock its own ancestor already holds. Force normal priority for every nested spawn below.
+    base.FLEET_TEST_PRIORITY = 'normal'
     return base
   }
 
@@ -365,6 +371,29 @@ describe('fleet-test.sh behaviourally contends with cleancore-suite-run.sh\'s ow
     writeFileSync(f, 'test-token-not-real\n')
     return f
   }
+
+  // Card 671a1101 follow-up: a REAL land run exports FLEET_TEST_PRIORITY=land on its own process
+  // (fleet-test.sh's own PRIORITY LANE comment), inherited by every vitest worker it runs -- same
+  // inheritance path card 7a0aa34d already found and fixed for FLEET_TEST_AGENT/KANBAN_COMMENT_*,
+  // just a variable that scrub missed. Left alone, a nested fleet-test.sh spawned by THIS suite
+  // (while it is itself running nested inside a real land) inherits FLEET_TEST_PRIORITY=land, and
+  // fleet_test_verify_land_priority VERIFIES it as genuine -- the nested process really is a
+  // descendant of the real land, which really does hold the real develop lock. Since 671a1101's own
+  // fix, a verified land priority overrides this test's FLEET_TEST_LOCK_WAIT=1 with
+  // LOCK_WAIT_SECONDS_LAND (2400s): the nested call then queues for the SAME tree lock its own
+  // ancestor already holds exclusively, for up to 40 minutes instead of 1 second -- a self-deadlock,
+  // measured live on 671a1101's own retry land (pid 214716, stuck 26+ min, verified via
+  // /proc/214716/environ showing FLEET_TEST_PRIORITY=land alongside FLEET_TEST_LOCK_WAIT=1).
+  it('CONTROL: an inherited FLEET_TEST_PRIORITY=land from the parent process env never leaks into a nested fleet-test.sh spawn', () => {
+    const prev = process.env.FLEET_TEST_PRIORITY
+    process.env.FLEET_TEST_PRIORITY = 'land'
+    try {
+      expect(scrubbedBaseEnv().FLEET_TEST_PRIORITY).not.toBe('land')
+    } finally {
+      if (prev === undefined) delete process.env.FLEET_TEST_PRIORITY
+      else process.env.FLEET_TEST_PRIORITY = prev
+    }
+  })
 
   it('a QUEUEING run posts PAUSED-SEMAPHORE to the waiting card, so the stuck-monitor does not take it away', async () => {
     await withFakeDashboard('probe-queue', async (base, seen) => {
