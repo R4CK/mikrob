@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # Self-test for card fd074adc (fleet-test.sh bwrap sandbox, F1 of onfejlesztes/2026-11-26.md
-# item 1). Pins the card's own "Kesz, ha" acceptance criteria as a re-runnable check, not just a
+# item 1). Pins the card's own "Kesz, ha" acceptance criteria AND the fix round after QA FAIL
+# 43070 / CYBERSEC GO-conditional 43071 / CYBERED NO-GO 43073 as re-runnable checks, not just a
 # one-off manual verification (guards-that-pin-behaviour point 9: "passed" is not "accepted" --
 # this actually invokes bwrap, it does not just grep for the word).
 #
-# Does NOT touch the real, shared /home/neon/marveen-test lock/ticket machinery: the canary below
-# runs the sandbox wrapper directly against a THROWAWAY driver script, never against the real
-# fleet-test.sh setup path (which would queue behind every other agent's run on the shared lock --
-# measured live, 2026-12-05 ~20:50-21:10, heavily contended). A SEPARATE, manual, one-time
-# end-to-end run against the real fleet-test.sh (documented in the REVIEW on card fd074adc)
-# confirmed the CPU-slot/tree-ticket setup phase reaches the real flock wait correctly inside the
-# sandbox; that run could not reach a full pass because the shared lock was held by another
-# agent's live run for the whole 900s wait, an environmental fact, not a defect in this script.
+# HERMETIC (F-5 fix, CYBERSEC GO-conditional 43071): the first shipped version ran its canaries
+# against the LIVE clone (/home/neon/marveen) -- CYBERSEC flagged that a regressed wrapper's
+# negative control would write into the real live clone. This version builds a throwaway git
+# fixture under $HOME instead (a ROOT with its own history plus two FOREIGN linked worktrees,
+# extensions.worktreeConfig=true like the live clone) and runs every canary through a COPY of the
+# real wrapper with only the ROOT="..." line rewritten to point at the fixture (same technique
+# CYBERSEC/CYBERED used in their own gate probes, comments 43071/43073) -- diff-checked below to
+# confirm that is the ONLY line that differs. Nothing here touches /home/neon/marveen or
+# /home/neon/marveen-test; no fleet-test.sh run, no shared lock involved.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SANDBOX="$HERE/fleet-test-sandbox.sh"
+FLEET_TEST_SH="$HERE/fleet-test.sh"
 fail=0
 
 check() { # $1=description $2=0-means-pass
@@ -29,55 +32,197 @@ check() { # $1=description $2=0-means-pass
 # --- structural: the opt-in line exists in fleet-test.sh, BEFORE the root-guard block (so the
 # sandbox decision is made before anything else runs, and the marker check actually matches the
 # live install's own invocation of this script, not a text substring elsewhere) ---
-FLEET_TEST_SH="$HERE/fleet-test.sh"
 sandbox_line="$(grep -n '^if \[ "\${FLEET_TEST_SANDBOX:-0}" != "0" \] && \[ -z "\${_FLEET_TEST_SANDBOXED:-}" \]; then$' "$FLEET_TEST_SH" | head -1 | cut -d: -f1)"
 guard_line="$(grep -n '>>> ROOT_GUARD_BLOCK_START' "$FLEET_TEST_SH" | head -1 | cut -d: -f1)"
 check "fleet-test.sh has the sandbox opt-in check, before ROOT_GUARD_BLOCK_START" \
   "$([ -n "$sandbox_line" ] && [ -n "$guard_line" ] && [ "$sandbox_line" -lt "$guard_line" ]; echo $?)"
+
+# --- F-4 structural pins: the exact bwrap invocation line (not a comment) carries each flag
+# (guards-that-pin-behaviour point 3: anchor to the line that does the work). CYBERSEC measured
+# these six as surviving mutants against the old, non-hermetic selftest. ---
+exec_line="$(grep -n '^exec "\$BWRAP_BIN"' "$SANDBOX")"
+check "bwrap invocation carries --die-with-parent" "$(echo "$exec_line" | grep -q -- '--die-with-parent'; echo $?)"
+check "bwrap invocation carries --new-session" "$(echo "$exec_line" | grep -q -- '--new-session'; echo $?)"
+check "bwrap invocation sets the _FLEET_TEST_SANDBOXED re-wrap marker" \
+  "$(echo "$exec_line" | grep -q -- '--setenv _FLEET_TEST_SANDBOXED 1'; echo $?)"
+
+# bwrap-missing fail-closed: anchored to the line that does the work (the exit right after the
+# refusal echo), not the surrounding comment, so a mutant that only changes the exit code is
+# still caught even if the message text survives (guards-that-pin-behaviour point 3). Not
+# behaviorally run (bwrap is installed on every host this runs on) -- stated gap, not silent.
+bwrap_missing_block="$(awk '/if \[ -z "\$BWRAP_BIN" \]; then/,/^fi$/' "$SANDBOX")"
+check "bwrap-missing branch exits 3 (fail-closed), not 0" \
+  "$(echo "$bwrap_missing_block" | grep -q 'exit 3'; echo $?)"
 
 if ! command -v bwrap >/dev/null 2>&1 && [ ! -x /usr/bin/bwrap ] && [ ! -x /bin/bwrap ] && [ ! -x /usr/local/bin/bwrap ]; then
   echo "SKIP: bwrap not installed on this host -- cannot run the behavioral checks below"
   exit "$fail"
 fi
 
-# --- behavioral canary: the 15:12 incident class (card e99c3dc1) -- a write INSIDE $ROOT itself
-# (not a sibling under $HOME, which a DIFFERENT, incidental bind could satisfy and mask a gap in
-# the ROOT-specific protection -- measured while writing this test: a mutant that changed ONLY
-# the $ROOT bind from ro to rw still failed a first draft of this canary that targeted a path
-# under $HOME, because $HOME's own separate ro-bind still caught it) must fail with a permission
-# error when run through the sandbox, and the SAME write must succeed when NOT sandboxed
-# (negative control -- proves the canary itself is not vacuously failing for an unrelated reason,
-# e.g. a real filesystem permission issue). The target is a harmless, uniquely-named file
-# directly under $ROOT, cleaned up unconditionally.
-ROOT_FOR_CANARY="/home/neon/marveen"
-CANARY_FILE="$ROOT_FOR_CANARY/.fleet-test-sandbox-selftest-canary-$$"
-CANARY_DIR="/home/neon/.fleet-test-sandbox-selftest-driver-$$"
-mkdir -p "$CANARY_DIR"
-trap 'rm -f "$CANARY_FILE"; rm -rf "$CANARY_DIR"' EXIT
+# --- build the hermetic fixture ---
+FIX="/home/neon/.fleet-test-sandbox-selftest-fixture-$$"
+cleanup() { rm -rf "$FIX"; }
+trap cleanup EXIT
 
-cat >"$CANARY_DIR/driver.sh" <<DRIVER_EOF
+mkdir -p "$FIX/root" "$FIX/other-wt" "$FIX/other2-wt" "$FIX/test-tree-parent"
+git -C "$FIX/root" init -q
+git -C "$FIX/root" config user.email selftest@example.invalid
+git -C "$FIX/root" config user.name selftest
+echo hi >"$FIX/root/f.txt"
+git -C "$FIX/root" add f.txt
+git -C "$FIX/root" commit -q -m init
+git -C "$FIX/root" config extensions.worktreeConfig true
+git -C "$FIX/root" worktree add --detach -q "$FIX/other-wt" HEAD
+git -C "$FIX/root" worktree add --detach -q "$FIX/other2-wt" HEAD
+
+sed "s#^ROOT=\"/home/neon/marveen\"\$#ROOT=\"$FIX/root\"#" "$SANDBOX" >"$FIX/wrapper.sh"
+chmod +x "$FIX/wrapper.sh"
+diff_count="$(diff "$SANDBOX" "$FIX/wrapper.sh" | grep -c '^[<>]')"
+check "fixture wrapper differs from the real one in exactly the ROOT line (2 diff lines)" \
+  "$([ "$diff_count" -eq 2 ]; echo $?)"
+cp "$HERE/env-compat-lib.sh" "$FIX/env-compat-lib.sh"
+
+TEST_TREE_FIX="$FIX/test-tree-parent/test-tree"
+
+run_through_fixture() { # $1=driver path, remaining args are extra env assignments (VAR=val ...)
+  local driver="$1"
+  shift
+  env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT \
+    -u MIKROB_SUITE_LOCK_PREFIX -u CLEANCORE_SUITE_LOCK_PREFIX -u MIKROB_SUITE_SLOTS -u CLEANCORE_SUITE_SLOTS \
+    "$@" FLEET_TEST_TREE="$TEST_TREE_FIX" bash "$FIX/wrapper.sh" "$driver" 2>&1
+}
+
+# --- behavioral canary: the 15:12 incident class (card e99c3dc1) -- a write INSIDE the fixture
+# $ROOT itself (not a sibling under $HOME, which a DIFFERENT, incidental bind could satisfy and
+# mask a gap in the ROOT-specific protection -- measured on the first draft of this test: a
+# mutant that changed ONLY the $ROOT bind from ro to rw still passed a canary targeting a path
+# under $HOME, because $HOME's own separate ro-bind caught it instead) must fail with a
+# permission error when run through the sandbox, and the SAME write must succeed when NOT
+# sandboxed (negative control -- proves the canary itself is not vacuously failing for an
+# unrelated reason).
+cat >"$FIX/driver-canary.sh" <<DRIVER_EOF
 #!/bin/bash
-echo "canary" > "$CANARY_FILE" 2>&1
+echo "canary" > "$FIX/root/f.txt"
 echo "rc=\$?"
 DRIVER_EOF
-chmod +x "$CANARY_DIR/driver.sh"
+chmod +x "$FIX/driver-canary.sh"
 
-rm -f "$CANARY_FILE"
-sandboxed_out="$(bash "$SANDBOX" "$CANARY_DIR/driver.sh" 2>&1)"
-check "sandboxed write inside \$ROOT is denied (Read-only file system, rc!=0)" \
-  "$(echo "$sandboxed_out" | grep -q 'Read-only file system' && ! [ -f "$CANARY_FILE" ]; echo $?)"
+before="$(cat "$FIX/root/f.txt")"
+sandboxed_out="$(run_through_fixture "$FIX/driver-canary.sh")"
+after="$(cat "$FIX/root/f.txt")"
+check "sandboxed write inside the fixture \$ROOT is denied (Read-only file system, content unchanged)" \
+  "$(echo "$sandboxed_out" | grep -q 'Read-only file system' && [ "$before" = "$after" ]; echo $?)"
 
-rm -f "$CANARY_FILE"
-bash "$CANARY_DIR/driver.sh" >/dev/null 2>&1
+bash "$FIX/driver-canary.sh" >/dev/null 2>&1
+after_unsandboxed="$(cat "$FIX/root/f.txt")"
 check "negative control: the SAME write succeeds when NOT run through the sandbox" \
-  "$([ -f "$CANARY_FILE" ]; echo $?)"
-rm -f "$CANARY_FILE"
+  "$([ "$after_unsandboxed" = "canary" ]; echo $?)"
+printf '%s' "$before" >"$FIX/root/f.txt"
 
-# --- benign real-path smoke test: the actual fleet-test.sh, through the actual sandbox, for a
-# flag that only prints and exits (no lock, no git mutation) -- proves the wrapper's own path
-# resolution (ROOT/TEST_TREE/LOCK_FILE mirroring) does not crash before the script even starts.
+# --- own test tree ($TEST_TREE itself, not just its admin dir) must stay WRITABLE (Design A,
+# comment 43057) -- catches a mutant that turns the $TEST_TREE bind read-only, which the F-2
+# admin-dir control above does not exercise (that one writes under .git/worktrees/test-tree, a
+# different bind entry). ---
+cat >"$FIX/driver-write-test-tree.sh" <<DRIVER_EOF
+#!/bin/bash
+echo "x" > "$TEST_TREE_FIX/own-write-canary.txt"
+echo "rc=\$?"
+DRIVER_EOF
+chmod +x "$FIX/driver-write-test-tree.sh"
+own_tree_out="$(run_through_fixture "$FIX/driver-write-test-tree.sh")"
+check "Design A: \$TEST_TREE itself stays writable inside the sandbox" \
+  "$(echo "$own_tree_out" | grep -q 'rc=0'; echo $?)"
+
+# --- F-1 fix pin (CYBERSEC GO-conditional 43071): six env-override variants that must each be
+# REFUSED (exit 3, fail-closed) because they resolve to, inside, or an ancestor of $ROOT -- the
+# exact mistake ROOT_GUARD_BLOCK exists to catch for the trusted script. ---
+mkdir -p "$FIX/root/src"
+F1_FAIL=0
+for pair in \
+  "FLEET_TEST_TREE=$FIX/root" \
+  "FLEET_TEST_TREE=$FIX/root/src" \
+  "FLEET_TEST_LOG_DIR=$FIX/root" \
+  "FLEET_TEST_CACHE_ROOT=$FIX/root" \
+  "FLEET_TEST_TMPDIR_ROOT=$FIX/root/src" \
+  "FLEET_TEST_TMPDIR_ROOT=$FIX"
+do
+  out="$(env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT \
+    "$pair" bash "$FIX/wrapper.sh" "$FIX/driver-canary.sh" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 3 ] || ! echo "$out" | grep -q 'refusing to bind it writable'; then
+    echo "  F-1 variant NOT refused: $pair (rc=$rc, out=$out)"
+    F1_FAIL=1
+  fi
+done
+check "F-1: all six ROOT-overlapping env overrides are refused, fail-closed (exit 3)" "$F1_FAIL"
+
+# --- F-1 non-vacuity control: the SAME override mechanism, pointed at a SAFE sibling path, must
+# still be accepted -- proves the check targets overlap-with-ROOT, not env overrides in general. ---
+safe_out="$(env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT \
+  "FLEET_TEST_TMPDIR_ROOT=$FIX/safe-tmp" bash "$FIX/wrapper.sh" "$FIX/driver-canary.sh" 2>&1)"
+check "F-1 control: a safe (non-overlapping) override is still accepted, not refused" \
+  "$(echo "$safe_out" | grep -q 'refusing to bind' && echo 1 || echo 0)"
+rm -rf "$FIX/root/src" "$FIX/safe-tmp"
+
+# --- N-1/F-2 fix pin (CYBERED NO-GO 43073, CYBERSEC F-2): the sandbox must bind ONLY the test
+# tree's own worktree admin dir, never the whole $ROOT/.git/worktrees -- a write or delete against
+# a FOREIGN worktree's admin data must be denied, and the foreign worktree must be observably
+# intact afterwards, on the host, outside the sandbox. ---
+cat >"$FIX/driver-tamper-foreign.sh" <<DRIVER_EOF
+#!/bin/bash
+echo "ref: refs/heads/corrupt" > "$FIX/root/.git/worktrees/other-wt/HEAD"
+echo "rc_head=\$?"
+rm -rf "$FIX/root/.git/worktrees/other2-wt"
+echo "rc_rm=\$?"
+DRIVER_EOF
+chmod +x "$FIX/driver-tamper-foreign.sh"
+tamper_out="$(run_through_fixture "$FIX/driver-tamper-foreign.sh")"
+other_wt_ok="$(git -C "$FIX/other-wt" rev-parse HEAD 2>&1)"
+other2_wt_ok="$(git -C "$FIX/other2-wt" status 2>&1)"
+check "F-2: write to a FOREIGN worktree's HEAD is denied (Read-only file system)" \
+  "$(echo "$tamper_out" | grep -q 'Read-only file system'; echo $?)"
+check "F-2: foreign worktree other-wt is intact on the host after the attempt" \
+  "$([ "$other_wt_ok" != "corrupt" ] && git -C "$FIX/other-wt" rev-parse HEAD >/dev/null 2>&1; echo $?)"
+check "F-2: foreign worktree other2-wt still exists and is a clean worktree on the host" \
+  "$(echo "$other2_wt_ok" | grep -q 'nothing to commit'; echo $?)"
+
+# --- F-2 non-vacuity control: the SAME sandboxed run must still be able to write its OWN test
+# tree's admin dir (Design A keeps that writable on purpose) -- proves the deny above is a scope
+# fix, not an accidental blanket lock of $ROOT/.git/worktrees. ---
+cat >"$FIX/driver-write-own-admin.sh" <<DRIVER_EOF
+#!/bin/bash
+echo "ref: refs/heads/own-ok" > "$FIX/root/.git/worktrees/test-tree/HEAD"
+echo "rc=\$?"
+DRIVER_EOF
+chmod +x "$FIX/driver-write-own-admin.sh"
+own_admin_out="$(run_through_fixture "$FIX/driver-write-own-admin.sh")"
+check "F-2 control: the sandboxed run can still write its OWN test-tree admin dir" \
+  "$(echo "$own_admin_out" | grep -q 'rc=0'; echo $?)"
+
+# --- QA FAIL 43070 fix pin: the CPU-slot bind range must track fleet-test.sh's own CPU_SLOTS
+# (env_compat_get MIKROB_SUITE_SLOTS/CLEANCORE_SUITE_SLOTS, default 3, 1-indexed), not `nproc`.
+# Set the count well above this host's core count and confirm that slot's lock file is still
+# bound writable -- this is the exact scenario fleet-test.sh's own die() message recommends as
+# the contention remedy, so a sandboxed run must not lose it. ---
+cat >"$FIX/driver-slot.sh" <<DRIVER_EOF
+#!/bin/bash
+echo x > "$FIX/root/store/.cleancore-suite-slot-20.lock"
+echo "rc=\$?"
+DRIVER_EOF
+chmod +x "$FIX/driver-slot.sh"
+slot_out="$(env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT \
+  -u MIKROB_SUITE_LOCK_PREFIX -u CLEANCORE_SUITE_LOCK_PREFIX \
+  MIKROB_SUITE_SLOTS=20 FLEET_TEST_TREE="$TEST_TREE_FIX" bash "$FIX/wrapper.sh" "$FIX/driver-slot.sh" 2>&1)"
+check "QA fix: slot 20 (MIKROB_SUITE_SLOTS=20, above nproc) is bound writable, not just slots below nproc" \
+  "$(echo "$slot_out" | grep -q 'rc=0'; echo $?)"
+rm -rf "$FIX/root/store"
+
+# --- benign real-path smoke test: the actual fleet-test.sh, through the actual (non-fixture)
+# sandbox, for a flag that only prints and exits (no lock, no git mutation) -- proves the
+# wrapper's own path resolution (ROOT/TEST_TREE/LOCK_FILE/CPU_SLOTS mirroring) does not crash
+# before the script even starts, against the REAL fleet-test.sh. ---
 path_out="$(bash "$SANDBOX" "$FLEET_TEST_SH" --path 2>&1)"
-check "fleet-test.sh --path resolves through the sandbox (no crash, non-empty path)" \
+check "fleet-test.sh --path resolves through the real sandbox (no crash, non-empty path)" \
   "$([ -n "$path_out" ] && [[ "$path_out" != *"Traceback"* ]] && [[ "$path_out" != *"fleet-test-sandbox:"* ]]; echo $?)"
 
 exit "$fail"

@@ -43694,3 +43694,58 @@ nem egyezett a "mi marad írható" kérdésben).
 **Hivatkozás:** kártya fd074adc; store/onfejlesztes/2026-11-26.md 1. tétel; kártya e99c3dc1
 (15:12-es incidens); `store/fleet-test-sandbox.sh`; `store/fleet-test-sandbox.selftest.sh`; a
 kártya saját terv-grilling kommentje (43057).
+
+## 2026-12-05 -- fleet-test.sh bwrap-homokozó: javítási kör QA FAIL 43070 / CYBERSEC GO-conditional 43071 / CYBERED NO-GO 43073 után (kártya fd074adc)
+
+A 03aad63fc shá-n (első REVIEW 43065) mindhárom kijelölt gate lefutott, három tényleges hibát talált
+a 2026-12-05-ös DECISIONS-bejegyzésben leírt elsőváltozaton:
+
+**QA FAIL 43070:** a CPU-slot-lock bind-tartomány `nproc`-ból számolt (0..cores-1), nem a
+fleet-test.sh SAJÁT `CPU_SLOTS` értékéből (env_compat_get MIKROB_SUITE_SLOTS/CLEANCORE_SUITE_SLOTS,
+alap 3, 1-indexelt). A fleet-test.sh saját die()-üzenete a `CLEANCORE_SUITE_SLOTS` emelését ajánlja
+torlódás esetén -- ez a homokozó alatt csendben elveszett volna. **Javítva:** a wrapper most
+`store/env-compat-lib.sh`-t forrásozza és UGYANAZT a `env_compat_get` hívást futtatja, 1-től
+`CPU_SLOTS`-ig.
+
+**CYBERSEC GO (conditional) 43071, F-1:** egy hívó-oldali env-felülírás (FLEET_TEST_TREE,
+FLEET_TEST_TMPDIR_ROOT, FLEET_TEST_LOG_DIR, FLEET_TEST_CACHE_ROOT, MIKROB_SUITE_LOCK_PREFIX/
+CLEANCORE_SUITE_LOCK_PREFIX) hat mért variánsban (pl. `FLEET_TEST_TREE=$ROOT`) a wrappert ARRA
+vette rá, hogy ÖNMAGA kösse be írhatóan az éles klónt -- pont az a hiba, amit a ROOT_GUARD_BLOCK a
+bizalmi szkriptnél kivéd. **Javítva:** `reject_if_overlaps_root()` -- minden ilyen felülírást
+elutasít (exit 3, fail-closed), ha a feloldott útvonal egyezik $ROOT-tal, $ROOT-on belül van, vagy
+$ROOT őse. Csak a KIFEJEZETT felülírásokra fut, az általunk épített alapértékekre nem (azok
+ismerten biztonságos, szűk alútvonalak).
+
+**CYBERED NO-GO 43073, N-1 / CYBERSEC F-2:** a wrapper a TELJES `$ROOT/.git/worktrees` könyvtárat
+kötötte be írhatóan, ami MINDEN MÁS ügynök worktree-jének admin-adatát is tartalmazza. CYBERED
+mérése: a homokozóból egy IDEGEN worktree HEAD/config.worktree fájlja felülírható és törölhető
+volt, és `extensions.worktreeConfig=true` mellett (az éles klónon is így van) egy becsempészett
+`config.worktree` beállítás a KÖVETKEZŐ, homokozón KÍVÜLI git-hívást futtatná -- ez szökés, nem
+csak korrupció. **Javítva:** a wrapper most a homokozón KÍVÜL oldja fel (és ha hiányzik, építi) a
+teszt-fa SAJÁT admin-könyvtárát ($TEST_TREE/.git gitdir-sorából), és KIZÁRÓLAG azt köti be
+írhatóan -- más worktree admin-könyvtára sosem. Ha a feloldás meghiúsul, a wrapper NEM esik vissza
+a széles kötésre: a belső fleet-test.sh saját worktree-létrehozása ilyenkor loud hibával bukik
+(fail-closed, nem silent gap).
+
+**CYBERED NO-GO 43073, N-2 / CYBERSEC F-3:** a kártya elfogadási kritériuma ("a 15:12-es incidens
+szkript egy MÓDOSÍTOTT MÁSOLATON az éles klón HEAD/állapotát változatlanul hagyja") NEM teljesül a
+jelen design mellett: a homokozóba-lépés trigger-e a fleet-test.sh FÁJLJÁBAN él, egy módosított
+másolat egyszerűen kihagyhatja (CYBERED élőben megmérte: a 8 sor kivételével a másolat
+homokozó NÉLKÜL futott, és az írás SIKERES volt). **Döntés ezen a körön:** a korábbi, túlzó
+állítás ("kernel-szinten, függetlenül attól milyen szkript-logika fut belül") törölve/javítva a
+wrapper fejsorában és a fleet-test.sh beszúrásában -- mindkettő most kimondja, hogy a módosított-
+másolat eset NEM fedett. CYBERED két utat ajánlott: (a) homokozón-kívüli belépési pont (hook/
+jogosultsági szabály, ami csak a kanonikus store/fleet-test.sh-t engedi homokozó nélkül futni,
+MikroB döntése) vagy (b) a szöveg-javítás + a kártya 2. elfogadási pontjának MikroB-jóváhagyású
+átfogalmazása. Ezen a körön (b)-t választottam (szöveg-javítás kész); az (a) nagyobb változás
+MikroB döntésére várva, a REVIEW-ban jelezve, nem egyoldalúan eldöntve.
+
+**Mutáció-ellenőrzés bővítve** (`store/fleet-test-sandbox.selftest.sh`, most hermetikus: saját git-
+fixture $HOME alatt, két IDEGEN linked worktree-vel, nem az éles klónon fut -- CYBERSEC F-5 javítva):
+mind az öt fenti javítás saját mutánsán PIROSRA fordul (F-1 mind a hat variáns, F-2 az idegen-write
+tiltás ÉS a saját admin-write kontroll, a slot-tartomány, bwrap-missing exit, --die-with-parent/
+--new-session/a re-wrap jelző), plusz egy hatodik, korábban hiányzó pin: a $TEST_TREE maga írható
+marad (Design A) -- ezt a réginek egyik tesztje sem fedte, csak a mutáció-sweep közben derült ki.
+
+**Hivatkozás:** kártya fd074adc; QA FAIL 43070; CYBERSEC GO-conditional 43071; CYBERED NO-GO 43073;
+`store/fleet-test-sandbox.sh`; `store/fleet-test-sandbox.selftest.sh`; `store/fleet-test.sh`.

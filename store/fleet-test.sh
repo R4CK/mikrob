@@ -34,6 +34,10 @@ set -uo pipefail
 # re-execs this entire run inside store/fleet-test-sandbox.sh (bwrap, live clone read-only except
 # the handful of paths this script itself writes). Unset/0 = unsandboxed, today's behavior,
 # unchanged. The marker env var below prevents the re-exec'd copy from wrapping itself again.
+# NOT COVERED (CYBERED NO-GO 43073, N-2): this trigger lives INSIDE this file, so a MODIFIED COPY
+# of fleet-test.sh (the exact 15:12-incident shape) can simply delete these lines and run
+# unsandboxed -- measured live, confirmed. The sandbox protects a run of the TRUSTED script; it is
+# not yet a backstop against a modified copy, and no card/REVIEW/DECISIONS text claims otherwise.
 if [ "${FLEET_TEST_SANDBOX:-0}" != "0" ] && [ -z "${_FLEET_TEST_SANDBOXED:-}" ]; then
   exec "$(dirname "${BASH_SOURCE[0]}")/fleet-test-sandbox.sh" "${BASH_SOURCE[0]}" "$@"
 fi
