@@ -2361,9 +2361,9 @@ Cards: $merge_cards"
       rebuild_live_install
     fi
     # MT-09 (card 9e2c33c2): re-check knowledge-graph anchors on the files this landing touched.
-    # Behind KG_ENABLED, default off -- a no-op (exits 0, prints nothing) until that switch is on,
-    # so this line changes nothing about today's landing behavior. Non-fatal by construction, same
-    # as the blast-radius/graphify steps above.
+    # Behind KG_ENABLED (card a400e65f: now reads the effective registry setting, default ON
+    # since 70973ca7, override 0 still disables) -- a no-op (exits 0, prints nothing) when off.
+    # Non-fatal by construction, same as the blast-radius/graphify steps above.
     "$(dirname "$0")/kg-check-landing.sh" --repo marveen --repo-dir "$wt" --base "$base_sha" \
       --sha "$merge_sha" --actor "marveen-land:$agent" --main-dist "$MAIN/dist" 2>&1 | sed 's/^/  /' || true
     echo "$agent: LANDED $branch -> origin/$DEFAULT_BRANCH (develop tip $(git -C "$wt" rev-parse --short HEAD))"
@@ -3493,10 +3493,12 @@ EOS
   _jrnl_before="$({ wc -l <"$_JRNL"; } 2>/dev/null || echo 0)"
   _a_base="$(git -C "$MAIN" rev-parse origin/develop)"
   ALLOW_UNGATED_CARDS="a1,a2"
-  # kg-check-landing.sh is behind KG_ENABLED, default off (MODULTERV section 6) -- without this,
-  # the call at line ~2290 is still reached but exits 0 silently before ever printing anything,
-  # so the kg-check-landing: assertion below would be unreachable regardless of whether the call
-  # site exists. Scoped to this one invocation; unset right after so later cases see the real default.
+  # kg-check-landing.sh is behind KG_ENABLED (card a400e65f: effective registry setting, default
+  # ON since 70973ca7) -- the explicit env override below still makes the test deterministic
+  # regardless of the live registry/override state this selftest doesn't control. Without it,
+  # the call at line ~2290 could silently no-op depending on the live setting, making the
+  # kg-check-landing: assertion below flaky. Scoped to this one invocation; unset right after so
+  # later cases see the real default.
   export KG_ENABLED=on
   land_batch 0 "a1:fixture" "a2:fixture" >"$LBTMP/out-a.txt" 2>&1
   unset KG_ENABLED
