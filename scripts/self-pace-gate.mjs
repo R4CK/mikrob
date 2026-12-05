@@ -2525,30 +2525,61 @@ function heredocOwnerRunsBody(before) {
   return false
 }
 
-// CYBERSEC NO-GO 42842 N-1: `cat <<'EOF' | bash` does not run the body itself --
-// cat just echoes it to stdout -- but the pipe hands that same text to bash as
-// ITS stdin, which bash then runs exactly as if it owned the redirect directly.
-// heredocOwnerRunsBody only looks at the owner word; this checks the rest of the
-// owner's command LINE (the text between the heredoc's open token and the body's
-// first newline, which is real command syntax, not body text -- the regex below
-// captures it as part of `body` only because its simple line-scan has no notion
-// of "this part is still the command line") for a pipe into a shell/interpreter,
-// through any number of intermediate stages (`| tee x | bash`).
-function heredocPipesIntoShell(restOfLine) {
+// CYBERED NO-GO 42911, the 25th shape: `bash <(cat <<'EOF' ... EOF)` -- the heredoc's OWNER is
+// `cat`, which does not run the body, but `cat` itself sits inside a `<(...)` process
+// substitution that `bash` reads and runs as a script. heredocOwnerRunsBody only looks at the
+// owner word, never at an enclosing, still-open `<(` further back in the command line. Finds the
+// innermost unmatched `<(` in `before` (paren depth never dips below it) and checks whether the
+// word immediately preceding it is itself an interpreter or a code reader (source/.).
+function heredocInsideExecutedProcSub(before) {
+  let depth = 0
+  let openIdx = -1
+  for (let i = 0; i < before.length; i++) {
+    if (before[i] === '(' && before[i - 1] === '<') {
+      if (depth === 0) openIdx = i - 1
+      depth++
+    } else if (before[i] === ')') {
+      if (depth > 0) {
+        depth--
+        if (depth === 0) openIdx = -1
+      }
+    }
+  }
+  if (openIdx === -1) return false
+  const prefix = before.slice(0, openIdx)
+  const seg = prefix.split(/\n|;|\|\|?|&&?|\(|\{/).pop() ?? ''
+  const tokens = seg.trim().split(/\s+/).filter(Boolean)
+  if (!tokens.length) return false
+  const word = tokens[tokens.length - 1].split('/').pop()
+  return HEREDOC_INTERPRETER_RX.test(word) || word === 'source' || word === '.'
+}
+
+// CYBERSEC NO-GO 42842 N-1 / CYBERED NO-GO 42911 (N-1b): `cat <<'EOF' | bash` does not run the
+// body itself -- cat just echoes it to stdout -- but the pipe hands that same text to bash as ITS
+// stdin, which bash then runs exactly as if it owned the redirect directly. The first attempt at
+// this (a deny-list of wrapper prefixes in front of a recognised shell name) can never be
+// exhaustive: CYBERED measured 25 live-executing shapes it still fails open on (sudo -E/-u/
+// --preserve-env, env -i/-S, nice -n, timeout, setsid, ionice, flock, taskset, chrt, unshare,
+// stdbuf, su -c, busybox, a bare `(bash)`/`{ bash; }` group/subshell, an escaped `\bash`,
+// `tee >(bash)`, a `|&` stage, and more). Inverted per Fix-Direction 42912: this now asks "does
+// every stage AFTER the owner stay inside a known, non-executing DATA sink" instead of "is some
+// stage a known executor" -- a sink that is not on the (short, auditable) safe list keeps the
+// body visible by default, rather than needing its own name on an ever-incomplete executor list.
+const HEREDOC_DATA_SINK_RX = /^(?:cat|tee|grep|egrep|fgrep|rg|sort|head|tail|wc|cut|tr|jq|sed|awk|comm|diff|paste|column|uniq|nl|fold|od|xxd|base64|md5sum|sha1sum|sha256sum|sha512sum|less|more)$/
+
+function heredocPipeStagesAreDataOnly(restOfLine) {
   const pipeChain = restOfLine.split(/;|&&/)[0]
-  const segments = pipeChain.split(/\|(?!\|)/)
+  // A stage that itself opens a process substitution (`tee >(bash)`) is not data-only even when
+  // its own command name is on the safe list -- the substitution is a second, hidden consumer.
+  if (/<\(|>\(/.test(pipeChain)) return false
+  const segments = pipeChain.split(/\|&?(?!\|)/)
   for (let s = 1; s < segments.length; s++) {
     const tokens = segments[s].trim().split(/\s+/).filter(Boolean)
-    let i = 0
-    while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]) ||
-      ['sudo', 'env', 'nice', 'time', 'exec', 'command', 'nohup', 'stdbuf'].includes(tokens[i]))) {
-      i++
-    }
-    if (i >= tokens.length) continue
-    const word = tokens[i].split('/').pop()
-    if (HEREDOC_INTERPRETER_RX.test(word)) return true
+    if (!tokens.length) return false
+    const word = tokens[0].replace(/^\\/, '').split('/').pop()
+    if (!HEREDOC_DATA_SINK_RX.test(word)) return false
   }
-  return false
+  return true
 }
 
 export function stripHeredocBodies(command) {
@@ -2561,10 +2592,13 @@ export function stripHeredocBodies(command) {
       if (!literal && (body.includes('$(') || body.includes('`'))) return full
       // A quoted body the shell will not expand is still executed when an
       // interpreter/remote-executor owns the redirect -- keep it visible then.
-      if (heredocOwnerRunsBody(string.slice(0, offset))) return full
+      if (heredocOwnerRunsBody(string.slice(0, offset)) || heredocInsideExecutedProcSub(string.slice(0, offset))) return full
       const nl = body.indexOf('\n')
       const restOfLine = nl === -1 ? body : body.slice(0, nl)
-      if (heredocPipesIntoShell(restOfLine)) return full
+      // CYBERED NO-GO 42911: only reaches the stricter allowlist check when the owner's command
+      // line actually forwards the body onward (a pipe or process substitution); the ordinary,
+      // un-piped case (the overwhelming majority of real heredoc owners) is unaffected.
+      if (/\||<\(|>\(/.test(restOfLine) && !heredocPipeStagesAreDataOnly(restOfLine)) return full
       return `${open}\n${close}`
     },
   )

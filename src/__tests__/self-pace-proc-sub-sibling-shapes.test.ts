@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision } from '../../scripts/self-pace-gate.mjs'
+import { gateDecision, stripHeredocBodies } from '../../scripts/self-pace-gate.mjs'
 
 // Follow-up of 4d2ad3ad (CYBERED GO 42754, non-blocking R-1/R-4/L-1). Card 84ef00fb. Every DENY case
 // here is a sibling of the same fail-open class 4d2ad3ad closed: a reader (a recognised shell,
@@ -141,5 +141,58 @@ describe('self-pace-gate: process-substitution sibling shapes (card 84ef00fb)', 
   it('N-2 control: a group/subshell with no reader stays ALLOWED', () => {
     const cmd = "{ echo a; } < <(printf 'cron%s -r' '')"
     expect(verdict(cmd).deny).toBe(false)
+  })
+
+  it('N-1b (CYBERED NO-GO 42911): DENIES a heredoc body piped into a WRAPPED or non-bare shell sink', () => {
+    // N-1's own wrapper-prefix list (sudo/env/nice/time/exec/command/nohup/stdbuf) can never
+    // enumerate every way to reach a shell. CYBERED measured 25 live-executing shapes that still
+    // flipped allow on the N-1 fix; these 24 are piped stages (the 25th, a `bash <(...)` proc-sub
+    // wrapper, is its own case below). Each body is the same `timeout 5 "at" now -f /tmp/x` N-1
+    // already uses.
+    const body = 'timeout 5 "at" now -f /tmp/x'
+    for (const sink of [
+      'sudo -E bash', 'sudo -u root bash', 'sudo --preserve-env bash',
+      'env -i bash', 'env -S bash', '/usr/bin/env bash',
+      'nice -n 5 bash', 'timeout 5 bash', 'setsid bash',
+      'ionice bash', 'ionice -c3 bash', 'flock /tmp/l bash',
+      'taskset 1 bash', 'chrt 1 bash', 'unshare bash', 'stdbuf -oL bash',
+      'su -c bash', 'busybox sh', '(bash)', '{ bash; }', '\\bash',
+      'tee >(bash)', 'tee /tmp/y |& bash',
+    ]) {
+      const cmd = `cat <<'EOF' | ${sink}\n${body}\nEOF`
+      expect(verdict(cmd).deny, cmd).toBe(true)
+    }
+    // the `|&` (pipe+stderr) operator itself, with no other wrapper
+    expect(verdict(`cat <<'EOF' |& bash\n${body}\nEOF`).deny).toBe(true)
+  })
+
+  it('N-1b: DENIES a heredoc body read through a process substitution an interpreter runs', () => {
+    // CYBERED's 25th shape: the heredoc's OWNER (cat) never runs the body, and its own command
+    // line has no pipe at all -- but `cat` sits inside a `<(...)` that `bash` reads and runs.
+    const cmd = `bash <(cat <<'EOF'\ntimeout 5 "at" now -f /tmp/x\nEOF\n)`
+    expect(verdict(cmd).deny).toBe(true)
+  })
+
+  it('N-1b control: a heredoc piped through a chain of DATA-only sinks stays ALLOWED', () => {
+    // The inversion must still allow the ordinary case it exists to permit: a quoted-tag heredoc
+    // body that only ever reaches known, non-executing data tools.
+    for (const cmd of [
+      `cat <<'EOF' | grep foo > /tmp/out\ntimeout 5 "at" now -f /tmp/x\nEOF`,
+      `cat <<'EOF' | sort | uniq | wc -l\ntimeout 5 "at" now -f /tmp/x\nEOF`,
+    ]) {
+      expect(verdict(cmd).deny, cmd).toBe(false)
+    }
+  })
+
+  it('L-1 (CYBERED NO-GO 42911): the owner exemption keeps a heredoc body visible for owners the gateDecision-level R-4 control cannot isolate', () => {
+    // The existing R-4 control pins bash/sh owners, but those bodies (crontab -r / at now) are
+    // ALSO caught independently by the recursive shell-code scan, so a mutant that disabled
+    // heredocOwnerRunsBody entirely would still pass that test (measured). This pins the function
+    // directly via stripHeredocBodies' own contract, the same way governance-gates.test.ts already
+    // does for bash/sh/ssh/python/docker exec -- so a regression here fails loudly in THIS card's
+    // own file, not only in a sibling test file.
+    const RUNS = 'crontab -r; at now'
+    expect(stripHeredocBodies(`ssh box <<'EOF'\n${RUNS}\nEOF`)).toContain(RUNS)
+    expect(stripHeredocBodies(`sudo bash <<'EOF'\n${RUNS}\nEOF`)).toContain(RUNS)
   })
 })
