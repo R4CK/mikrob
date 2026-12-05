@@ -43406,3 +43406,36 @@ sérülés nélkül maradjon.
 ellenőrzött tesztekkel az üres-string esetre és M8-ra, mért/dokumentált rés M7-re).
 **Hivatkozás:** kártya c0190969; komment 42981 (CYBERSEC NO-GO); inter-agent üzenet 28743
 (MikroB kiegészítés); a fenti 2026-12-05 N-1..N-4 bejegyzés.
+
+## 2026-12-05 -- land-priority fleet-test lock wait was shorter than one full suite run (card 671a1101)
+
+**A probléma:** három land futás bukott rc=4-gyel egy nap alatt (d9fdc25c 08:36, c4abf913 09:34,
+f532db2a 10:34): a `store/fleet-test.sh` TREE-lock várakozása egységesen 900s volt, FÜGGETLENÜL a
+hívó prioritásától. A `fleet_test_is_head` ticket-sor már a bejelentkezés óta a land-ticketet
+rangsorolja minden más várakozó elé (card b7d8ecc4), de ez csak azt dönti el, KI megy először, nem
+azt, hogy a JELENLEGI tulajdonos mikor szabadítja fel a zárat. Egy teljes suite-futás mérve
+17-28 perc (1020-1680s, a vitest-rész önmagában 1040s 08:03-kor) -- a 900s-es 2026-11-13-i mérés
+(616s, card b7d8ecc4) mára elavult, és MÁR RÖVIDEBB, mint egyetlen egészséges futás. Tehát minden
+land, ami épp egy futó agent-suite közepén érkezett, garantáltan időtúllépést kapott, HIÁBA volt a
+sor fején.
+
+**A döntés:** külön, hosszabb várakozási konstans a VERIFIKÁLT land-prioritásra
+(`LOCK_WAIT_SECONDS_LAND`, alapértelmezés 2400s, env `FLEET_TEST_LOCK_WAIT_LAND`-del
+felülírható), amit a kód csak `fleet_test_verify_land_priority` sikeres ellenőrzése UTÁN alkalmaz
+-- sosem a puszta, önbevallott `FLEET_TEST_PRIORITY=land` env alapján (ugyanaz a védelmi minta,
+mint a card e99c3dc1 zárta be a sorrendre). A 2400s (40 perc) a mért 1680s-es felső korlátot
+~12 perc margóval fedi. Nem preempció: a jelenlegi tulajdonos futását nem szakítjuk meg -- a
+land egyszerűen elég türelmes lesz ahhoz, hogy kibírja AZT az egy futást, amire a sor fején várva
+vár.
+
+**Ellenőrzés:** `store/fleet-test-land-lock-wait.selftest.sh` (új) a VALÓDI TREE-lock várakozó
+ciklust emeli ki a forrásból (`TREE_LOCK_WAIT_BLOCK_START/END` jelölők, ugyanaz a sed-extrakciós
+minta, mint a `fleet-test-priority-lane.selftest.sh`), skálázott (másodperces) időkkel igazolja: a
+régi stílusú (rövid) várakozás időtúllépést kap egy olyan tulajdonossal szemben, ami kibírja azt,
+az új stílusú (hosszabb, land) várakozás viszont UGYANAZZAL a tulajdonossal szemben nem.
+
+**Ki döntött:** MikroB (kártya 671a1101, dispatch msg_id 28755, komment 42946); backend2 (a
+javítás + selftest).
+**Hivatkozás:** kártya 671a1101; `store/fleet-test.sh` (`LOCK_WAIT_SECONDS_LAND`,
+`TREE_LOCK_WAIT_BLOCK_START/END`); `store/fleet-test-land-lock-wait.selftest.sh`; Gate-SHA
+5f912fa89ad15c1f7dba86913d6848c1142fa798.
