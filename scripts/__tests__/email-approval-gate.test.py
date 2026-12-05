@@ -1271,6 +1271,73 @@ with tempfile.TemporaryDirectory() as td:
         check(f"level 3: {name} (no envelope) -> not owner-CC checked, allowed", code == 0,
               f"exit={code} err={err[:200]!r}")
 
+    # --- Card f532db2a (WhiteHat GO 24657 on 2337e4b0, F1-F4 non-blocking residuals) ----------
+    # F1: update_draft that DOES touch to/cc/bcc must be checked -- the "only the changed
+    # fields" pinned case above (draftId+body only) stays allowed; this is the companion that
+    # was previously unchecked (probe case 2 in the GO comment).
+    upd_cc = {"tool_name": "mcp__claude_ai_Gmail__update_draft",
+              "tool_input": {"draftId": "d1", "cc": "other@example.org"}}
+    code, _, err = run_gate(store, upd_cc)
+    check("F1: update_draft WITH a cc field, owner missing from it -> DENIED", code == 2 and OWNER in err,
+          f"exit={code} err={err[:200]!r}")
+    upd_cc_owner = {"tool_name": "mcp__claude_ai_Gmail__update_draft",
+                    "tool_input": {"draftId": "d1", "cc": OWNER}}
+    code, _, err = run_gate(store, upd_cc_owner)
+    check("F1: update_draft WITH a cc field, owner present -> allowed", code == 0,
+          f"exit={code} err={err[:200]!r}")
+    upd_to = {"tool_name": "mcp__claude_ai_Gmail__update_draft",
+              "tool_input": {"draftId": "d1", "to": "other@example.org"}}
+    code, _, err = run_gate(store, upd_to)
+    check("F1: update_draft WITH a to field (recipient changed), owner missing -> DENIED", code == 2 and OWNER in err,
+          f"exit={code} err={err[:200]!r}")
+
+    # F2: a hyphenated connector verb must be caught the same as its underscore form. A SUFFIX
+    # form (mcp__x__reply-all) is already caught by classify_mail_tool's own hyphen-normalizing
+    # endswith check; the gap this fix closes is a hyphenated verb in the PREFIX/middle, which
+    # classify_mail_tool's endswith-only check never reaches (same shape as the Cybered NO-GO
+    # 28354 F2 underscore cases just below, but hyphenated).
+    code, _, err = run_gate(store, {"tool_name": "mcp__gmail__forward-get-x",
+                                    "tool_input": {"to": ["a@b.hu"], "subject": "x", "body": "y"}})
+    check("F2: hyphenated 'forward' in the prefix without the owner -> DENIED", code == 2 and OWNER in err,
+          f"exit={code} err={err[:200]!r}")
+
+    # F3: a display-name or comment-wrapped spoof of the owner's address must not count as
+    # "owner present" -- the real wire recipient is only the bracketed/bare address.
+    code, _, err = run_gate(store, mcp_send(cc=f'"{OWNER}" <attacker@evil.test>'))
+    check("F3: owner's address quoted as a DISPLAY NAME, real cc is the attacker -> DENIED",
+          code == 2, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(store, mcp_send(cc=f"attacker@evil.test ({OWNER})"))
+    check("F3: owner's address in a parenthetical comment, real cc is the attacker -> DENIED",
+          code == 2, f"exit={code} err={err[:200]!r}")
+    # Control: the owner as an actual display-name address (not spoofing anything) still allows.
+    code, _, err = run_gate(store, mcp_send(cc=f'"Owner Name" <{OWNER}>'))
+    check("F3 CONTROL: the owner's REAL address inside a quoted display name -> still allowed",
+          code == 0, f"exit={code} err={err[:200]!r}")
+
+    # F4: the .env reader must survive an `export ` prefix, a leading space, and a BOM --
+    # shapes that silently switched the whole owner-CC check OFF before this fix.
+    exp_root = os.path.join(td, "f4-export")
+    exp_store = make_store(exp_root, level=3)
+    with open(os.path.join(exp_root, ".env"), "w", encoding="utf-8") as fh:
+        fh.write(f"export MAIL_OWNER_CC={OWNER}\n")
+    code, _, err = run_gate(exp_store, mcp_send())
+    check("F4: 'export MAIL_OWNER_CC=...' in .env still turns the check ON (DENIED, owner missing)",
+          code == 2 and OWNER in err, f"exit={code} err={err[:200]!r}")
+    sp_root = os.path.join(td, "f4-leading-space")
+    sp_store = make_store(sp_root, level=3)
+    with open(os.path.join(sp_root, ".env"), "w", encoding="utf-8") as fh:
+        fh.write(f"   MAIL_OWNER_CC={OWNER}\n")
+    code, _, err = run_gate(sp_store, mcp_send())
+    check("F4: a leading space before the key in .env still turns the check ON", code == 2 and OWNER in err,
+          f"exit={code} err={err[:200]!r}")
+    bom_root = os.path.join(td, "f4-bom")
+    bom_store = make_store(bom_root, level=3)
+    with open(os.path.join(bom_root, ".env"), "wb") as fh:
+        fh.write(("﻿" + f"MAIL_OWNER_CC={OWNER}\n").encode("utf-8"))
+    code, _, err = run_gate(bom_store, mcp_send())
+    check("F4: a BOM on line 1 of .env still turns the check ON (the line is not glued to the BOM)",
+          code == 2 and OWNER in err, f"exit={code} err={err[:200]!r}")
+
     # --- Cybered NO-GO 28354 F2: a dangerous connector verb (reply/forward) sitting in the
     # PREFIX, not the suffix, must still require the owner-CC check -- the old end-anchored
     # _CONNECTOR_SEND_VERB_RE never found it there. (This file's connector-verb set is reply/

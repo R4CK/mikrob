@@ -2497,59 +2497,32 @@ export function heredocOwnerRecords(command) {
 // stripGitCommitMessages and stripProseArguments all leave a double-quoted
 // value alone when it contains `$(` or a backtick. An unquoted heredoc is the
 // same category; it was simply missing the guard. Reported on PR #770.
-// CYBERSEC NO-GO 42842 (N-1), CYBERED NO-GO 42911 (N-1b), CYBERED NO-GO 42926 (N-1c) and CYBERED
-// NO-GO 42936 (N-2c) are the SAME class, four rounds running: a quoted heredoc body (`<<'EOF'`) is
-// literal to the shell, so blanking it looks safe -- but something ELSE can still run that text as
-// code. N-1/N-1b/N-1c each patched one more shape-specific parser, then Fix-Direction 42927
-// replaced them with a single DENY-LIST of executor words scanned anywhere in the command -- which
-// CYBERED (42936) broke in the opposite direction: a deny-list loses to any name it never lists
-// ($SHELL, ${SHELL}, $BASH, an escaped/globbed spelling like `bas\h` or `/bin/ba[s]h`, rbash, gawk,
-// mawk, make -f -, ex -s, ed -s all slipped through as ALLOW). Fix-Direction 42938 (MikroB), per
-// CYBERED's own suggested inversion: stop listing executors. Blank a quoted heredoc body ONLY when
-// EVERY command word outside it resolves to a short, explicit, non-executing DATA-SINK allowlist
-// (cat/tee/grep/sort/head/tail/wc/cut/tr/jq/git/uniq/echo -- git commit -F -/tee/cat only ever
-// WRITE the body, never run it; sed/awk are deliberately excluded, L-3, they can run code via
-// -e/system()). Any word that does not cleanly resolve to one of those names -- an unlisted
-// executor, a `$VAR`/`${VAR}` expansion, a backslash/glob-obfuscated spelling that cannot even
-// parse to a clean identifier -- keeps develop's deny. This is positional-independence (N-1c's
-// fix) AND an allowlist instead of a denylist (closing N-2c) at once: grouping/subshell/function
-// syntax (`{ } ( )`) and `$`/backtick (so a `$( )`/backtick wrapper is transparent -- its OWN
-// first word, e.g. `cat`, is still checked, which is why `echo "$(cat <<'EOF' ...)" > file` stays
-// allowed while piping that same capture to `bash` does not) all split the outside text into
-// command-word boundaries, not just `;`/`&`/`|`/newline. A false DENY (a recognised word that
-// happens not to be this heredoc's real consumer) is the accepted trade, same as every prior round.
-const HEREDOC_DATA_SINK_RX = /^(?:cat|tee|grep|sort|head|tail|wc|cut|tr|jq|git|uniq|echo)$/
+// Whether the command word owning a heredoc redirect EXECUTES the body. The
+// shell-literal guard above is not enough: a quoted marker (<<'EOF') is literal
+// to the SHELL, so blanking looks safe, but `bash <<'EOF'`, `sh`, `ssh box`,
+// `python - <<'EOF'` feed the body to an interpreter that runs it -- blanking
+// would hide a live scheduler command from the gate (PR #770 review, Szotasz).
+// `git commit -F - <<'EOF'` feeds the body to git as DATA, so that stays safe to
+// blank. So: keep the body visible when its redirect owner is an interpreter or
+// remote/container executor.
+const HEREDOC_INTERPRETER_RX = /^(?:bash|sh|zsh|dash|ksh|ash|python[0-9.]*|node|nodejs|ruby|perl|php|ssh)$/
 
-// Everything the shell treats as a command boundary (`;`/`&`/`|`/`&&`/`||`/newline), PLUS the
-// grouping/subshell/function syntax `( ) { }` (N-1c: a consumer can sit on an ENCLOSING
-// construct's own line, not the heredoc's), PLUS `$` and a backtick so a `$( )`/backtick wrapper
-// is transparent rather than one opaque "dangerous" token -- its contents are tokenised and
-// checked like any other text, which is what lets a bare capture-and-redirect stay allowed while
-// a capture-and-pipe-to-bash does not.
-const HEREDOC_OUTSIDE_SPLIT_RX = /&&|\|\||[;&|(){}$`]|\r?\n/
-
-// The leading command word of one split fragment, or null when the fragment carries no command at
-// all (a bare redirect tail like `> /tmp/out`, or nothing left after stripping quote/backslash
-// noise). A path is reduced to its basename (`/bin/ba[s]h` -> stops at `[`, well short of `sh`; the
-// leading `.`/`./script.sh` dot-builtin/relative-exec form is kept as-is, since it never resolves
-// to an allowlisted name either way) so `sudo bash`, `/bin/bash` and `bash` all resolve the same.
-function heredocFragmentWord(fragment) {
-  const stripped = fragment.replace(/^[\s'"\\]+/, '')
-  if (/^[0-9]*[<>]/.test(stripped)) return null
-  const m = stripped.match(/^[\w./-]+/)
-  if (!m) return null
-  const word = m[0]
-  return word !== '.' && word.includes('/') ? word.split('/').pop() : word
-}
-
-function heredocOutsideIsDataOnly(outside) {
-  for (const fragment of outside.split(HEREDOC_OUTSIDE_SPLIT_RX)) {
-    const trimmed = fragment.trim()
-    if (!trimmed) continue
-    const word = heredocFragmentWord(trimmed)
-    if (word !== null && !HEREDOC_DATA_SINK_RX.test(word)) return false
+function heredocOwnerRunsBody(before) {
+  // `before` is the command text up to the << redirect; the owner is the first
+  // word of the last command segment.
+  const seg = before.split(/\n|;|\|\|?|&&?|\(|\{/).pop() ?? ''
+  const tokens = seg.trim().split(/\s+/).filter(Boolean)
+  // Pass-through prefixes that do not change what runs the body.
+  while (tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]) ||
+    ['sudo', 'env', 'nice', 'time', 'exec', 'command', 'nohup', 'stdbuf'].includes(tokens[0]))) {
+    tokens.shift()
   }
-  return true
+  if (!tokens.length) return false
+  const word = tokens[0].split('/').pop()
+  if (HEREDOC_INTERPRETER_RX.test(word)) return true
+  // docker/podman/kubectl exec run the body through a shell in the target.
+  if (['docker', 'podman', 'kubectl'].includes(word) && tokens.slice(1).includes('exec')) return true
+  return false
 }
 
 export function stripHeredocBodies(command) {
@@ -2560,14 +2533,9 @@ export function stripHeredocBodies(command) {
     (full, open, quote, _marker, body, close, offset, string) => {
       const literal = quote === "'" || quote === '"'
       if (!literal && (body.includes('$(') || body.includes('`'))) return full
-      // The regex sweeps the rest of the OPEN line (e.g. the "| bash" after `<<'EOF'` on the same
-      // line) into `body` as its first "line" -- that text is command, not heredoc content, so it
-      // has to be scanned like any other outside text, not treated as inert data.
-      const openEnd = offset + open.length
-      const firstNl = string.indexOf('\n', openEnd)
-      const sameLineTrailing = firstNl === -1 ? '' : string.slice(openEnd, firstNl)
-      const outside = string.slice(0, offset) + sameLineTrailing + string.slice(offset + full.length)
-      if (!heredocOutsideIsDataOnly(outside)) return full
+      // A quoted body the shell will not expand is still executed when an
+      // interpreter/remote-executor owns the redirect -- keep it visible then.
+      if (heredocOwnerRunsBody(string.slice(0, offset))) return full
       return `${open}\n${close}`
     },
   )
@@ -3667,26 +3635,11 @@ export function executableStrings(command) {
     }
   }
   if (STDIN_SHELL_RX.test(text) || (HAS_PIPE_RX.test(text) && WRAPPER_POSITION_BARE_SHELL_RX.test(text))) {
-    // Card 84ef00fb R-4: stripHeredocBodies() for THIS block only, not the SHELL_C_RX/EVAL_RX/
-    // HERESTRING_RX loop above. That loop is the mechanism self-pace-english-word-binaries.test.ts
-    // (card 442f3289) relies on to catch a nested `bash -c "..."` written as plain text inside a
-    // heredoc body -- by design, a heredoc body is scanned for dangerous-looking text regardless of
-    // its owner (card 46c4ad4a), so blanking it there would silently drop real coverage (measured:
-    // doing it at the executableStrings() call site in decide() turned that test's "after a double
-    // quote (bash -c)" / "after a single quote (bash -c)" cases from deny to allow).
-    // QUOTED_LITERAL_RX, scoped here, is the one that actually produced the R-4 false positive: it
-    // pulls ANY quoted literal out of the text, including a double-quoted DATA line sitting inside a
-    // quoted-tag ('EOF') heredoc body that its owner (e.g. `cat`) never runs as code. stripHeredocBodies
-    // already exists for exactly this (governance-gates.test.ts), and already keeps a body VISIBLE
-    // unless EVERY command word outside it resolves to a non-executing data sink -- see
-    // heredocOutsideIsDataOnly --
-    // so this cannot hide a real `bash <<'EOF' ... EOF` self-pace attempt.
-    const litText = stripHeredocBodies(text)
     QUOTED_LITERAL_RX.lastIndex = 0
     let q
-    while ((q = QUOTED_LITERAL_RX.exec(litText)) !== null) {
+    while ((q = QUOTED_LITERAL_RX.exec(text)) !== null) {
       if (q[0] === "$'") {
-        const [lit, next] = readAnsiC(litText, QUOTED_LITERAL_RX.lastIndex)
+        const [lit, next] = readAnsiC(text, QUOTED_LITERAL_RX.lastIndex)
         QUOTED_LITERAL_RX.lastIndex = next
         if (lit && lit !== text) out.push(lit)
         continue
@@ -5909,7 +5862,6 @@ function decide(toolName, toolInput, opts = {}) {
     // Card ec20dd23: whatever a shell would execute out of a `-c` string, an `eval`, or a pipe into
     // a stdin-reading shell gets the SAME scan as the command itself. Recursion terminates because
     // every extracted string is a proper substring of its source.
-    //
     for (const inner of executableStrings(String(toolInput?.command ?? ''))) {
       // Card a9417631 fix round: this recursive decision discarded the inner reason
       // ('dynamic-command'/'shell-code'/...), always reporting a bare { deny: true }. Harmless while

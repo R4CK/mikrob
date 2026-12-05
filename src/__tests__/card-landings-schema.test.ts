@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { initDatabase, createKanbanCard, getDb } from '../db.js'
+import { initDatabase, createKanbanCard, getDb, isDuplicateColumnError } from '../db.js'
 
 const NOW = 1_793_900_000
 const SCRIPT = join(__dirname, '..', '..', 'store', 'card-landings-rollback.sh')
@@ -175,6 +175,19 @@ describe('card_mode column (card da11fbb3, F8 prep)', () => {
       initDatabase(':memory:')
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  // Card 595c8f7c F-1: the ALTER TABLE migration's catch used to swallow EVERY error, not only
+  // "column already exists". These pin the narrowed predicate directly, since fabricating a real
+  // non-duplicate-column sqlite failure on this exact statement is not practical to simulate.
+  it('isDuplicateColumnError recognizes the expected "already exists" failure', () => {
+    expect(isDuplicateColumnError(new Error('SQLITE_ERROR: duplicate column name: card_mode'))).toBe(true)
+  })
+
+  it('isDuplicateColumnError rejects an unrelated error, so it would be rethrown', () => {
+    expect(isDuplicateColumnError(new Error('SQLITE_CORRUPT: database disk image is malformed'))).toBe(false)
+    expect(isDuplicateColumnError(new Error('SQLITE_FULL: database or disk is full'))).toBe(false)
+    expect(isDuplicateColumnError('not even an Error instance')).toBe(false)
   })
 })
 
