@@ -3085,9 +3085,31 @@ def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
 # 43028 F-2: the card's own requirement is "one literal assignment, no other mention", and
 # silently keeping the textually-last value when there are two or more is narrower disclosure
 # than that -- an ambiguous case now fails loud instead of guessing which assignment is real).
+#
+# 6821cde8 round 3 (QA FAIL 43038 F-3): _IA_ASSIGN's own regex requires only a preceding
+# separator character before NAME=value, not a specific leading keyword -- so it already
+# treats `export D=val`, `local D=val`, `declare D=val`, `typeset D=val`, `readonly D=val` and
+# `let D=val` as the SAME plain literal assignment it would see without the keyword at all
+# (the one legitimate, single-mention case this whole resolver exists to support). Round 2
+# then independently disqualified the SAME occurrence a second time, merely because one of
+# those six keywords is present anywhere -- unconditionally breaking the fleet's ordinary
+# `export D=/tmp/x; ... @$D/...` one-liner, a real, previously-working shape no test covered.
+# Fix: these six ASSIGNMENT-CAPABLE builtins disqualify only when the command's own tokens
+# AFTER the keyword do NOT look like a plain `NAME=value [NAME2=value2 ...]` list (a bare
+# name, a flag such as `-n`/`-i`/`-A`/`-r`, or nothing at all) -- that residual shape is exactly
+# the one _IA_ASSIGN cannot see (a nameref, a bare declaration, `export` toggling an existing
+# variable with no value of its own). The remaining builtins (`read`, `mapfile`, `readarray`,
+# `getopts`, `unset`) take bare names, never `NAME=value`, so they keep disqualifying
+# unconditionally, same as round 2.
 _IA_REPARSE_STRIP = {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "builtin", "command"}
 _IA_REPARSE_WORDS = {".", "source", "eval", "trap"}
-_IA_VAR_WRITE_WORDS = {"read", "declare", "typeset", "local", "export", "readonly", "let", "mapfile", "readarray", "getopts", "unset"}
+_IA_ASSIGN_CAPABLE_WORDS = {"declare", "typeset", "local", "export", "readonly", "let"}
+_IA_BARE_WRITE_WORDS = {"read", "mapfile", "readarray", "getopts", "unset"}
+_IA_PLAIN_ASSIGN_TOKEN_RX = re.compile(r"^[A-Za-z_]\w*=")
+
+
+def _ia_segment_is_plain_assignment_list(toks) -> bool:
+    return bool(toks) and all(_IA_PLAIN_ASSIGN_TOKEN_RX.match(t) for t in toks)
 
 
 def _ia_command_rewrites_or_reparses(cmd: str) -> bool:
@@ -3101,7 +3123,9 @@ def _ia_command_rewrites_or_reparses(cmd: str) -> bool:
         if not toks:
             continue
         head = toks[0]
-        if head in _IA_REPARSE_WORDS or head in _IA_VAR_WRITE_WORDS:
+        if head in _IA_REPARSE_WORDS or head in _IA_BARE_WRITE_WORDS:
+            return True
+        if head in _IA_ASSIGN_CAPABLE_WORDS and not _ia_segment_is_plain_assignment_list(toks[1:]):
             return True
         if head == "printf" and "-v" in toks[1:]:
             return True

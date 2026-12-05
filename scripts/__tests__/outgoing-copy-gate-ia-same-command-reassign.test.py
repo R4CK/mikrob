@@ -100,6 +100,31 @@ with tempfile.TemporaryDirectory() as root:
     check("F-2: two literal assignments to the same name: LOUD, not silently last-wins",
           rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
 
+    # Round 3, QA FAIL 43038 F-3 (regression): the six assignment-capable keywords
+    # (export/local/declare/typeset/readonly/let) prefixing the SAME plain NAME=value literal
+    # _IA_ASSIGN already resolves must NOT themselves disqualify that same, legitimate,
+    # single-mention assignment -- only the control changes, no shape-specific code.
+    for keyword in ("export", "local", "declare", "typeset", "readonly", "let"):
+        rc, out, err = run(f'{keyword} D={clean}; {SEND}')
+        check(f"F-3: '{keyword} D=...' plain one-liner still resolves (no false positive)",
+              rc == 0 and not loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+    # Control (still correctly disqualified): the SAME keywords used WITHOUT the plain
+    # NAME=value shape (a bare name, or a flag) are the genuinely risky residual case
+    # _IA_ASSIGN cannot see, and must stay LOUD.
+    rc, out, err = run(f'D={clean}; declare -n D; {SEND}')
+    check("F-3 control: 'declare -n D' (nameref, not a plain assignment): still LOUD",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+    # Mutation-isolating control: a non-plain-assignment-shape invocation of an UNRELATED
+    # name (E has nothing to do with D) must still blanket-disqualify E too (the "any one
+    # risky construct disqualifies every name in the command" rule) -- this is the one case
+    # the bare-word-mask check and the len(spans)>1 check CANNOT independently cover, because
+    # neither of them ever looks at D at all while resolving E.
+    rc, out, err = run(f'E={clean}; declare -n D; {SEND.replace("$D", "$E")}')
+    check("mutation control: 'declare -n D' elsewhere still blanket-disqualifies unrelated $E",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
 print()
 if failed:
     print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)
