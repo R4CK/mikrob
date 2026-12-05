@@ -514,4 +514,48 @@ describe('cardLandingsGuardVerdict', () => {
       expect(real.anchoredGateVerdict('CYBERSEC GO-WITH-CONDITIONS\nGate-SHA: x')).toBe(null)
     })
   })
+
+  // Card 275a2dac (recurrence of the 2f9eb805 class): GATE_SHA_LINE_RX required "Gate-SHA:" to
+  // start its own line. A real builder hand-off that puts the verdict word and the Gate-SHA line
+  // on the SAME physical line ("REVIEW. Gate-SHA: <sha>", measured live on card 35ca2aae comment
+  // 41664) has no line that starts with "Gate-SHA:" at all, so the regex found nothing and
+  // latestGatedSha returned null even though a genuine, non-gate, REVIEW-shaped hand-off exists.
+  describe('card 275a2dac: REVIEW and Gate-SHA sharing one physical line', () => {
+    it('35ca2aae shape: "REVIEW. Gate-SHA: <sha>" on one line is still recognized', () => {
+      comments = [{ author: 'backend2', content: `REVIEW. Gate-SHA: ${GATED_SHA}\nSkills: x` }]
+      landings = [{ card_id: 'c1', work_sha: GATED_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+
+    it('a row naming a DIFFERENT sha than the same-line hand-off still warns (the sha was really read)', () => {
+      comments = [{ author: 'backend2', content: `REVIEW. Gate-SHA: ${GATED_SHA}\nSkills: x` }]
+      landings = [{ card_id: 'c1', work_sha: 'deadbeef00000000deadbeef00000000deadbeef', merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(1)
+    })
+
+    it('"REVIEW:" (colon, no period) sharing the line with Gate-SHA is also recognized', () => {
+      comments = [{ author: 'backend2', content: `REVIEW: Gate-SHA: ${GATED_SHA}` }]
+      landings = [{ card_id: 'c1', work_sha: GATED_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+
+    it('negative control: "Gate-SHA:" mid-sentence, not after a review marker and not line-start, is still ignored', () => {
+      // Guards against widening the regex too far (guards-that-pin-behaviour): prose that merely
+      // MENTIONS the token, with no review marker and not at a line start, must not be treated as
+      // a declaration.
+      comments = [
+        { author: 'backend2', content: `A past comment forgot its Gate-SHA: ${GATED_SHA} line entirely.` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: GATED_SHA, merge_sha: '' }]
+      process.env.LANDING_GUARD = 'enforce'
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(true)
+    })
+  })
 })

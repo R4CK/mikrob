@@ -46,7 +46,14 @@ interface Comment {
 }
 
 const SHA_RX = /\b[0-9a-f]{7,40}\b/i
-const GATE_SHA_LINE_RX = /^\s*Gate-SHA:\s*(.+)$/im
+// Card 275a2dac (recurrence of the 2f9eb805 class, measured on 35ca2aae comment 41664): a real
+// builder hand-off can put the verdict word and the Gate-SHA line on the SAME physical line
+// ("REVIEW. Gate-SHA: <sha>") instead of rule 4c's two separate lines -- a SEPARATE violation
+// review-presence-guard/rule-4c already flag, but this guard still needs to find the sha. The
+// alternation accepts "Gate-SHA:" either at the true start of a line, or right after a "review"
+// marker (with an optional ".'/':" and whitespace) earlier on that SAME line -- never mid-sentence
+// with no review marker, so a stray mention ("forgot its Gate-SHA: ..." ) still does not count.
+const GATE_SHA_LINE_RX = /(?:^|\breview\b[.:]?\s+)Gate-SHA:\s*(.+)$/im
 const REVIEW_START_RX = /^\s*review\b/i
 const LANDING_NA_RX = /landing\s*:\s*n\s*\/?\s*a\b/i
 

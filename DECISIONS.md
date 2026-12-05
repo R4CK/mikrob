@@ -42572,3 +42572,32 @@ config: MikroB a `PUT /api/schedules/reggeli-napindito`-val állította be; a se
 (`scheduled-tasks/reggeli-napindito/task-config.json`) és a pinned teszt
 (`src/__tests__/seed-schedule-liveness.test.ts`) ugyanerre követi (MikroB commitja, a
 self-pace hard-gate miatt).
+
+## 2026-12-05: card-landings-guard false warn (recurrence of 2f9eb805 class) — fixed, F8 7-day clean clock restarted
+
+Card 275a2dac (found by fullstack during 4465c76c/F8 readiness check). Root cause: in
+`src/web/kanban-card-landings-guard.ts`, `GATE_SHA_LINE_RX` required the literal text `Gate-SHA:`
+to start its own line. A genuine builder hand-off that puts the verdict word and the Gate-SHA line
+on the SAME physical line (`REVIEW. Gate-SHA: <sha>`, measured live on card 35ca2aae comment 41664)
+has no line that starts with `Gate-SHA:` at all, so `latestGatedSha` found nothing and the guard
+posted a false "no REVIEW-shaped comment" warn even though a real, matching `card_landings` row
+existed for the gated sha. Fixed by widening `GATE_SHA_LINE_RX` to also accept `Gate-SHA:` right
+after a `review` marker earlier on the same line (never mid-sentence with no review marker, so a
+stray mention of the token still does not count) — surgical, 2 lines of production code.
+
+Classification of the three warns from the last ~24h named in the card: 35ca2aae = FALSE POSITIVE
+(fixed above). 56fdc5ba = TRUE positive — the builder's own REVIEW (measurement/replay, no code)
+never declared a `Gate-SHA:` line at all, not even the required `Gate-SHA: n/a` (rule 4e); the
+guard correctly flagged the missing declaration. d338aef3 = TRUE positive — a chain of config-only,
+third-party-repo reviews that all wrote `Gate-SHA: n/a (config-only)` but never the separate
+`Landing: n/a` exemption phrase the guard actually checks for; correctly flagged, not a bug in the
+guard.
+
+Regression test added (`src/__tests__/kanban-card-landings-guard.test.ts`, describe "card 275a2dac:
+REVIEW and Gate-SHA sharing one physical line"): reproduces the exact 35ca2aae shape (red before
+the fix, green after; reverting the regex mutant turns it red again, confirmed live), plus a
+negative control proving a stray mid-sentence mention of "Gate-SHA:" with no review marker still
+does not count.
+
+Per the card's own Kész-ha: this fix restarts the F8 (4465c76c) 7-day warn-only clean-log clock
+from this landing's timestamp.
