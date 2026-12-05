@@ -184,6 +184,83 @@ describe('self-pace-gate: process-substitution sibling shapes (card 84ef00fb)', 
     }
   })
 
+  it('N-1c (CYBERED NO-GO 42926): DENIES a heredoc whose shell consumer sits outside its own line (group/subshell/function/cmdsub/proc-sub/xargs)', () => {
+    // N-1b asked "is every stage after the owner's OWN line a data sink" -- CYBERED found 14
+    // shapes where the actual consumer is not on that line at all: an enclosing group, subshell,
+    // if/for/function whose combined output is piped to a shell AFTER the heredoc closes; a
+    // heredoc read through a command substitution that is itself piped to a shell; and a
+    // process-substitution owner whose OWN paren-counter (heredocInsideExecutedProcSub) was fooled
+    // by an extra $( ) or quoted ')' before the heredoc. Fix-Direction 42927 (MikroB): replace the
+    // per-shape parser with one conservative rule -- blank only when NO executing token (shell
+    // name, source/./eval/xargs, sed/awk) appears anywhere else in the command.
+    const body = 'timeout 5 "at" now -f /tmp/x'
+    for (const cmd of [
+      `{ cat <<'EOF'; } | bash\n${body}\nEOF`,
+      `{ cat <<'EOF'; echo x; } | sh\n${body}\nEOF`,
+      `{ cat <<'EOF'\n${body}\nEOF\n} | bash`,
+      `( cat <<'EOF'\n${body}\nEOF\n) | bash`,
+      `( cat <<'EOF'; ) | bash\n${body}\nEOF`,
+      `{ cat <<'EOF'; } | sudo -E bash\n${body}\nEOF`,
+      `if true; then cat <<'EOF'; fi | bash\n${body}\nEOF`,
+      `for i in 1; do cat <<'EOF'; done | bash\n${body}\nEOF`,
+      `f() { cat <<'EOF'\n${body}\nEOF\n}; f | bash`,
+      `echo "$(cat <<'EOF'\n${body}\nEOF\n)" | bash`,
+      `bash <(echo $(date); cat <<'EOF'\n${body}\nEOF\n)`,
+      `bash <( (echo); cat <<'EOF'\n${body}\nEOF\n)`,
+      `bash <(echo ')'; cat <<'EOF'\n${body}\nEOF\n)`,
+      `xargs -I{} bash -c {} <<'EOF'\n${body}\nEOF`,
+    ]) {
+      expect(verdict(cmd).deny, cmd).toBe(true)
+    }
+  })
+
+  it('N-1c control: these same enclosing shapes stay ALLOWED when nothing anywhere reads the body as code', () => {
+    const body = 'timeout 5 "at" now -f /tmp/x'
+    for (const cmd of [
+      `{ cat <<'EOF'; } > /tmp/out\n${body}\nEOF`,
+      `( cat <<'EOF'\n${body}\nEOF\n) | grep foo`,
+      `echo "$(cat <<'EOF'\n${body}\nEOF\n)" > /tmp/out`,
+    ]) {
+      expect(verdict(cmd).deny, cmd).toBe(false)
+    }
+  })
+
+  it('L-2 (CYBERED NO-GO 42926): DENIES a heredoc read through source/. via process substitution', () => {
+    const body = 'timeout 5 "at" now -f /tmp/x'
+    for (const cmd of [`source <(cat <<'EOF'\n${body}\nEOF\n)`, `. <(cat <<'EOF'\n${body}\nEOF\n)`]) {
+      expect(verdict(cmd).deny, cmd).toBe(true)
+    }
+  })
+
+  it('L-4 (CYBERED NO-GO 42926, pin): `xargs` alone (no other shell/interpreter word present) keeps a heredoc body visible', () => {
+    // Every shaped case cybered measured already contains a shell name alongside xargs (e.g.
+    // `xargs -I{} bash -c {} <<'EOF'`), so xargs itself is unpinned by those cases -- removing it
+    // from the executing-word list flips nothing in this file (measured). This direct
+    // stripHeredocBodies pin isolates xargs's own effect per Fix-Direction 42927's explicit list.
+    const RUNS = 'crontab -r; at now'
+    expect(stripHeredocBodies(`xargs cat <<'EOF'\n${RUNS}\nEOF`)).toContain(RUNS)
+  })
+
+  it('L-5 (CYBERED NO-GO 42926, pin): `eval` alone, and the standalone `.` builtin, keep a heredoc body visible', () => {
+    // Same reasoning as L-4: cybered's own shapes never isolate eval or `.` on their own (the
+    // proc-sub shapes already contain bash/source). Direct pins per Fix-Direction 42927's list.
+    const RUNS = 'crontab -r; at now'
+    expect(stripHeredocBodies(`eval cat <<'EOF'\n${RUNS}\nEOF`)).toContain(RUNS)
+    expect(stripHeredocBodies(`. <(cat <<'EOF'\n${RUNS}\nEOF\n)`)).toContain(RUNS)
+  })
+
+  it('L-3 (CYBERED NO-GO 42926): sed/awk now count as executing tokens -- stripHeredocBodies keeps the body visible instead of blanking it', () => {
+    // sed/awk can run code via -e/system(), so Fix-Direction 42927 lists them as executing tokens
+    // for the whole-command scan: a heredoc piped into either stays VISIBLE now (develop's deny
+    // path can at least see the text), instead of being blanked as if they were plain data sinks.
+    // Whether the recursive shell-code scanner itself then recognises sed/awk as a shell -- and so
+    // denies -- is a SEPARATE, pre-existing gap cybered named as not caused by this card (develop
+    // already allows it, L-3 "no regression"); not fixed here.
+    const RUNS = 'crontab -r; at now'
+    expect(stripHeredocBodies(`cat <<'EOF' | sed e\n${RUNS}\nEOF`)).toContain(RUNS)
+    expect(stripHeredocBodies(`cat <<'EOF' | awk '{system($0)}'\n${RUNS}\nEOF`)).toContain(RUNS)
+  })
+
   it('L-1 (CYBERED NO-GO 42911): the owner exemption keeps a heredoc body visible for owners the gateDecision-level R-4 control cannot isolate', () => {
     // The existing R-4 control pins bash/sh owners, but those bodies (crontab -r / at now) are
     // ALSO caught independently by the recursive shell-code scan, so a mutant that disabled
