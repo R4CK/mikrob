@@ -42978,3 +42978,280 @@ tail-append invariáns pontos megállapítása és a kézi konfliktus-feloldás)
 **Hivatkozás:** kártya cbeccdfc; inter-agent üzenet 28692; `marveen-land.sh` rc=4 (09:56); merge-base
 c29e70a1963245e46556a90a555113fd9fe0b573; origin/develop tip
 6a0f366bd6e270bdc9fe722b04a08c7c7cbfc5f0.
+
+## 2026-12-04 -- self-pace-gate: process-substitution sibling shapes zárva, heredoc-adat false positive javítva (card 84ef00fb)
+
+**Döntés:** a 4d2ad3ad fail-open osztály testvér-alakjai (CYBERED GO 42754, R-1/R-4 nem-blokkoló
+leletek) mind lezárva: read-write redirect (`<>`), a redirect a parancsszó ELŐTT (`< <(...) bash
+x.sh`), stdin átvitele `exec N<`-fd-n vagy egy `{...}`/`(...)` csoport/subshell saját, záró
+redirectjén át, `su -c`, nem-modellezett wrapperek (flock/ionice/taskset/runuser/doas/busybox), és
+`zsh`/`ksh -n <(...)` szintaxis-ellenőrzés -- mind `dynamic-command` indokkal denyel most. A R-4
+hamis pozitív (idézett-tagű heredoc body, ami csak SZÖVEGKÉNT tartalmazza egy ilyen alakot) javítva:
+`executableStrings()` innentől a `stripHeredocBodies()` kimenetén fut, nem a nyers parancson --
+annak nincs heredoc-határ-tudása, ezért egy idézett tagű ('EOF') heredoc body (sosem shell-expandált
+adat, ez a definíciója) ugyanúgy olvasódott, mint valódi parancsszöveg. A `stripHeredocBodies` már
+létezett (governance-gates.test.ts fedte), csak sosem volt bekötve ide; biztonsági kontroll: a
+függvény már eddig is LÁTHATÓAN hagyja a bodyt, ha a tulajdonos maga futtatná kódként (bash/sh/ssh/
+python/...) -- ezt külön teszttel ellenőriztük, a javítás nem tud egy valódi `bash <<'EOF' ...
+EOF` self-pace próbálkozást elrejteni.
+**Gyökér-ok, R-1 oldal:** a meglévő mechanizmusok (f.inputTarget, a reader-mentesítés, a
+wrapper-lista) mind EGY adott alakra voltak méretezve (a redirect a parancsszó UTÁN, egyetlen
+egyszerű parancson belül, ismert wrapperrel) -- ami azon kívül esett (sorrend, fd-áthidalás,
+csoport/subshell-határ, ismeretlen wrapper, nem-modellezett shell egy opció UTÁN) átment, mert
+a scanner egy ÚJRAHASZNÁLT frame-mel (`f`) dolgozik, nem frame-stack-kel, és egyetlen pillantásra
+ítél, nem a teljes parancs-strukturára.
+**Gyökér-ok, R-4 oldal:** `executableStrings()` (a régebbi, regex-alapú réteg) sosem kapott
+heredoc-határ-ismeretet; a `QUOTED_LITERAL_RX` bármely idézett szöveget kiszedett, függetlenül attól,
+hogy az egy heredoc body BELSEJÉBEN állt.
+**Miért:** a kapu minden Bash-hívást véd; egy pozíció-alapú, nem tartalom-alapú döntésnek a
+parancs-struktúra MINDEN alakját fedenie kell, nem csak a leggyakoribb egyet, különben a támadó
+csak a formát változtatja.
+**Elfogadott, nem ebben a körben (kártya saját szövege szerint):** R-2 (a szomszédos alak marad
+engedett, szándékosan -- a guard nem egy szándékos szereplő elleni határ); R-3 (`bash -n <(...)`
+szintaxis-ellenőrzés mostantól denyel, workaround: írd fájlba, utána `bash -n fájl`).
+**Ki döntött:** MikroB Fix-Direction (CYBERED-nyomkövetés, kártya 84ef00fb, 4d2ad3ad follow-up);
+backend a megvalósítás és a gyökér-ok.
+**Regresszió-javítási kör (ugyanazon kártyán):** az előző bekezdés R-4 fixje
+(`executableStrings(stripHeredocBodies(...))` a `decide()` hívási helyén) túl szélesre terjesztette
+a heredoc-blanking-et: az `executableStrings()`-en belüli, FELTÉTEL NÉLKÜLI `SHELL_C_RX`/`EVAL_RX`/
+`HERESTRING_RX` ciklus is a blankolt szöveget látta, miközben pont ez a ciklus adja a
+`self-pace-english-word-binaries.test.ts` (kártya 442f3289) lefedettségét egy heredoc BODY-ba írt
+`bash -c "at now..."` elkapásához (kártya 46c4ad4a szándékos döntése: a heredoc body tartalmát a
+tulajdonostól függetlenül át kell nézni). Mérve: `fleet-test.sh --ref 9e7afbbb2b99171f6e6af2a812bfd43fcf74a115`
+`Test Files 1 failed | 32 passed (33)`, `Tests 2 failed | 2621 passed | 98 skipped (2721)` -- a két
+bukó eset pontosan a 442f3289 "after a double/single quote (bash -c)" invokációja. Javítás: a
+`stripHeredocBodies()` hívást leszűkítettem KIZÁRÓLAG a `QUOTED_LITERAL_RX` blokkra (az eredeti R-4
+hamis pozitívot ténylegesen EZ a blokk okozta, nem a SHELL_C_RX/EVAL_RX/HERESTRING_RX ciklus), a
+`decide()` hívási helyét visszaállítottam a nyers parancsra. Újra mérve: a 4-eset célzott próba
+(R-4 target false, R-4 kontroll true/shell-code, mindkét 442f3289 eset visszaállt true/shell-code-ra),
+a teljes 22-eses R-1/R-4/L-1 mátrix változatlanul helyes, és a teljes 33-fájlos regresszió zöld:
+`fleet-test.sh --ref d3e7e0f333b0598d4a3ea86361c569f23d352208` `Test Files 33 passed (33)`,
+`Tests 2623 passed | 98 skipped (2721)`.
+**Hivatkozás:** kártya 84ef00fb; `scripts/self-pace-gate.mjs` (f.inputTarget, f.inputTargetProcSeen,
+groupStack, f.pendingGroupReader, f.stdinDangerousWrapper, CMD_WRAPPERS, executableStrings()
+belső QUOTED_LITERAL_RX-scoped stripHeredocBodies() hívása); `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`;
+`src/__tests__/self-pace-english-word-binaries.test.ts` (442f3289 regresszió-védelem);
+`src/__tests__/governance-gates.test.ts` (a meglévő stripHeredocBodies-tesztek); Gate-SHA
+d3e7e0f333b0598d4a3ea86361c569f23d352208.
+
+## 2026-12-04 -- self-pace-gate: N-1/N-2 heredoc-pipe és nested-group reader lezárva (card 84ef00fb, CYBERSEC NO-GO 42842)
+
+**Döntés:** CYBERSEC NO-GO 42842 (cybersec2) két MEDIUM leletét zártuk, mindkettőt a d3e7e0f33
+fix-kör mellékhatásaként feltárt, de ott nem lefedett maradék esetre.
+**N-1 (heredoc body pipe-olva shellbe):** `heredocOwnerRunsBody()` csak a heredoc TULAJDONOS szavát
+nézte; egy `cat <<'EOF' | bash` alak esetén a `cat` maga nem futtatja a bodyt, de a pipe a bash
+STDIN-jére adja, ami pontosan úgy futtatja, mintha ő maga birtokolná a redirectet. Új
+`heredocPipesIntoShell()` a heredoc-nyitó token saját parancssorát (a body ELSŐ sora, ami még
+parancs-szintaxis, nem body-szöveg) vizsgálja pipe-láncra sudo/env/nice/time/exec/command/nohup/
+stdbuf prefixeken át is, tetszőleges számú köztes pipe-szakaszon keresztül (`| tee x | bash`).
+**N-2 (nested group/subshell reader elvesztése):** a `groupStack` pop egy frame `sawReader`-jét
+EGYENES hozzárendeléssel tette `f.pendingGroupReader`-be; a következő elválasztó (a két egymást
+követő close közötti `;`/`)`) ezt false-ra reseteli, MIELŐTT egy KÜLSŐ close olvasná -- egy
+egynél mélyebb csoport/subshell-ben ülő reader (`{ { bash x.sh; }; } < <(...)`) így elveszett.
+Javítás: a popolt `sawReader` a SZÜLŐ frame-be is OR-olva megy (mindkét pop-helyen, `}` és `)`),
+így túléli a közbeeső resetet.
+**Ki döntött:** cybersec2 (NO-GO 42842 lelet + irány); backend (megvalósítás).
+**Ellenőrzés:** `self-pace-proc-sub-sibling-shapes.test.ts` 4 új eset (N-1 deny, N-1 kontroll, N-2
+deny, N-2 kontroll). Mutáció-ellenőrzött: önmagában visszaállítva az N-1 fix pontosan a saját 6 új
+esetét bukja (kontroll érintetlen); az N-2 mindkét pop-helyét visszaállítva plain assignmentre
+pontosan az 5 beágyazott esete bukik (az 1-szintű alapeset és a reader-nélküli kontroll érintetlen).
+Célzott regresszió (`self-pace-proc-sub-sibling-shapes.test.ts`, `self-pace-english-word-binaries.test.ts`,
+`governance-gates.test.ts`): `Test Files 3 passed (3)`, `Tests 383 passed (383)`. Teljes 1597-fájlos
+regresszió (`fleet-test.sh --ref 8712dffcda8455d176097b4b40b1c27594bae31a`): `Test Files 1 failed |
+1593 passed | 3 skipped (1597)`, `Tests 1 failed | 57200 passed | 163 skipped (57364)` -- az 1 bukás
+(`wsl-watchdog-disable-flag-early-exit.test.ts`) a kártya diffjében (`DECISIONS.md`,
+`scripts/self-pace-gate.mjs`, `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`) nem
+szereplő, idegen fájlra esik (card e137f8fd/3f6bb903 területe); a selftest szkript önállóan, 3/3
+lefuttatva ugyanazon worktree-ben mindig PASS, ami a fleet-test.sh megosztott-fa terhelés alatti
+ismert, a teszt saját kommentjében is dokumentált CPU-kontenció-érzékenységre utal, nem valódi
+regresszióra.
+**Hivatkozás:** kártya 84ef00fb; CYBERSEC NO-GO 42842 (cybersec2); `scripts/self-pace-gate.mjs`
+(`heredocPipesIntoShell()`, a `}`/`)` pop-helyek OR-fixje); `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`;
+Gate-SHA 8712dffcda8455d176097b4b40b1c27594bae31a.
+
+## 2026-12-05 -- self-pace-gate: N-1b wrapped/piped sink inverzió + L-1 owner-exemption pin (card 84ef00fb, CYBERED NO-GO 42911)
+
+**Döntés:** CYBERED NO-GO 42911 (cybered) a 84ef00fb N-1 fixét csak félig zártnak találta: a
+`heredocPipesIntoShell()` wrapper-prefix tagadólistája (sudo/env/nice/time/exec/command/nohup/
+stdbuf) 25 élesen futó alakon még mindig fail-open volt -- `sudo -E/-u/--preserve-env`, `env -i/-S`,
+`nice -n`, `timeout`, `setsid`, `ionice`, `flock`, `taskset`, `chrt`, `unshare`, `stdbuf`, `su -c`,
+`busybox`, egy csupasz `(bash)`/`{ bash; }` csoport/subshell, egy escapelt `\bash`, `tee >(bash)`,
+egy `|&` szakasz, és `bash <(cat <<'EOF' ...)` (a heredoc process substitution-on át olvasva).
+MikroB Fix-Direction 42912: fordítsuk meg a logikát -- ne tagadólistát építsünk a futtatókból
+(sosem lehet teljes), hanem engedélyezőlistát a NEM-futtató, adat-nyelő szavakból.
+**Megvalósítás:** a piped ág mostantól csak akkor blankol (biztonságos), ha a tulajdonos UTÁNI
+MINDEN szakasz egy ismert, nem-futtató adat-nyelő (`cat|tee|grep|sort|head|tail|wc|cut|tr|jq` és
+hasonlók), saját process substitution nélkül; bármi más (ismeretlen wrapper, csupasz csoport,
+escapelt név, `|&`, egy nyelő saját `>(...)` argumentuma) LÁTHATÓ marad -- nem kell többé minden
+futtató-alakot névre szólóan felsorolni, mivel a 24 piped alak közül egyik sem adat-nyelő név.
+A 25. alakhoz (`bash <(cat <<'EOF' ...)`) külön ellenőrzés kellett (`heredocInsideExecutedProcSub`):
+a heredoc tulajdonosa (`cat`) nem futtatja a bodyt és a saját sora nem is pipe-ol, de a `cat` egy
+még nyitott `<(` belsejében ül, amit a `bash` olvas és futtat -- megkeresi a legbelső nyitott `<(`
+a heredoc előtti szövegben, és megnézi, hogy a közvetlenül előtte álló szó maga egy interpreter
+vagy kód-olvasó (`source`/`.`).
+**L-1:** a `heredocOwnerRunsBody` kivétel közvetlen pinnelése `stripHeredocBodies`-en át (ssh/sudo
+bash tulajdonosok) EBBEN a kártya-tesztfájlban is. A meglévő R-4 kontroll-teszt (bash/sh
+tulajdonos, crontab -r/at now body) a kivétel KIKAPCSOLÁSA ESETÉN IS zöld marad, mert a
+rekurzív shell-code scan függetlenül elkapja ugyanazokat a bodykat (mutációval ellenőrizve) --
+az új teszt a kivétel SAJÁT hatását izolálja, ugyanúgy ahogy a governance-gates.test.ts már
+teszi bash/sh/ssh/python/docker exec tulajdonosokra.
+**Ki döntött:** cybered (NO-GO 42911 lelet + irány); MikroB (Fix-Direction 42912); backend
+(megvalósítás).
+**Ellenőrzés:** cybered mind 25 alakja egyenként ellenőrizve `gateDecision`-ön a teszt megírása
+előtt -- 0 enged. Mutáció: az N-1b adat-nyelő ellenőrzés kikapcsolása MIND a régi N-1, MIND az új
+N-1b eseteket pirosra fordítja (ugyanazt az ágat használják); a `heredocInsideExecutedProcSub`
+kikapcsolása pontosan az új 25.-alak esetet; a `heredocOwnerRunsBody` kikapcsolása pontosan az új
+L-1 esetet ÉS a governance-gates.test.ts 4 meglévő tulajdonos-kivétel pinjét, semmi mást.
+Célzott regresszió (`self-pace-proc-sub-sibling-shapes.test.ts`, `self-pace-english-word-binaries.test.ts`,
+`governance-gates.test.ts`): `Test Files 3 passed (3)`, `Tests 387 passed (387)` (383 + 4 új eset).
+Teljes 1597-fájlos regresszió (`fleet-test.sh --ref 6d5ab07ae7c7c88282be631e0129ff61ccce7163`):
+`Test Files 1 failed | 1593 passed | 3 skipped (1597)`, `Tests 1 failed | 57204 passed | 163 skipped
+(57368)` -- az 1 bukás ugyanaz az idegen, kártyán-kívüli (`wsl-watchdog-disable-flag-early-exit.test.ts`)
+flake, amit az előző kör (eafd111a6) már gyökér-okozott, megosztott-fa terhelés alatti ismert
+CPU-kontenció, nem regresszió.
+**Hivatkozás:** kártya 84ef00fb; CYBERED NO-GO 42911; MikroB Fix-Direction 42912;
+`scripts/self-pace-gate.mjs` (`heredocPipeStagesAreDataOnly()`, `heredocInsideExecutedProcSub()`);
+`src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`; Gate-SHA
+6d5ab07ae7c7c88282be631e0129ff61ccce7163.
+
+## 2026-12-05 -- self-pace-gate: N-1c whole-command executing-token rule (card 84ef00fb, CYBERED NO-GO 42926)
+
+**Döntés:** CYBERED NO-GO 42926 (cybered) harmadik kör ugyanazon az osztályon: az N-1b
+inverzió ("minden szakasz a tulajdonos UTÁN adat-nyelő-e") 14 alakon még fail-open volt, mert a
+valódi fogyasztó NEM a tulajdonos során ül -- egy csoport/subshell/if/for/függvény, amelynek
+EGYÜTTES kimenete megy pipe-ba a heredoc LEZÁRÁSA UTÁN, egy parancs-helyettesítésen át olvasott
+heredoc, amit aztán pipe-olnak, és a `heredocInsideExecutedProcSub` zárójel-számlálóját egy extra
+`$( )` vagy egy idézett `)` megtéveszti. MikroB Fix-Direction 42927: hagyjuk abba az
+alak-alapú parsingot. Egyetlen konzervatív szabály: a quoted heredoc body CSAK akkor blankolható,
+ha a parancs SEHOL máshol (sor, csoport, subshell, parancs-/process-helyettesítés, idézett
+string -- mindegy) nem tartalmaz futtató-tokent (shell/interpreter név, `source`, a `.` builtin,
+`eval`, `xargs`, és futtatóként kezelve a `sed`/`awk`-ot is, mert `-e`/`system()`-en át kódot
+futtathatnak).
+**Megvalósítás:** a `heredocOwnerRunsBody`, `heredocInsideExecutedProcSub` és
+`heredocPipeStagesAreDataOnly` hármat egyetlen `heredocCommandHasExecutingToken` függvény
+váltja: a heredoc SAJÁT tartalmát kivéve (a nyitó sor maradék szövegét -- pl. a "| bash" részt a
+`<<'EOF'` után ugyanazon a soron -- bevonva, mert a regex ezt is a "body" csoportba sodorja) a
+teljes parancsszöveget token-enként megnézi a futtató-szó listán. Ez szándékosan néhány
+ALLOW-esetet elveszít (egy máshol álló futtató-token, ami nem is ennek a heredocnak a fogyasztója)
+-- ez az elfogadott ár egy negyedik parser-lyukért.
+**Ki döntött:** cybered (NO-GO 42926 lelet); MikroB (Fix-Direction 42927); backend (megvalósítás).
+**Ellenőrzés:** cybered mind 14 alakja pinnelve (+ kontroll, ugyanaz a forma fogyasztó nélkül,
+marad ALLOW); L-2 (`source`/`.` process substitution-on át); L-3 (`sed`/`awk` most futtatóként
+számít, a body látható marad -- a rekurzív shell-code scan `sed`/`awk`-ot shellként felismerése
+külön, már-is-nyitott, kártyán-kívüli rés, cybered szerint nem ennek a kártyának a hibája); L-4/L-5
+(`xargs`/`eval`/`.` közvetlen `stripHeredocBodies`-pin, mert cybered saját alakjai mindig egy
+shell-névvel együtt tartalmazzák őket, önmagukban nem pinnelik). Mutáció: a teljes ellenőrzés
+kikapcsolása az egész N-1/N-1b/N-1c/L-1/L-2/L-3 osztályt pirosra fordítja; egyetlen szó
+kivétele a listából pontosan a saját pinjét fordítja pirosra (`sed`, `awk`), vagy semmit ebben a
+fájlban azoknál a szavaknál, amiket cybered alakjai nem izolálnak önmagukban (`xargs`, `eval`,
+`.`) -- ezekhez külön direkt pin zárja a rést.
+Célzott regresszió (`self-pace-proc-sub-sibling-shapes.test.ts`, `self-pace-english-word-binaries.test.ts`,
+`governance-gates.test.ts`): `Test Files 3 passed (3)`, `Tests 393 passed (393)`.
+Teljes 1597-fájlos regresszió (`fleet-test.sh --ref d50b2d22984d7b7f5acd01a6c3b8ef695c2f3c1b`):
+`Test Files 2 failed | 1592 passed | 3 skipped (1597)`, `Tests 2 failed | 57209 passed | 163
+skipped (57374)` -- a 2 bukás mindkettő idegen, kártyán-kívüli flake: a már ismert
+`wsl-watchdog-disable-flag-early-exit.test.ts` (előző két kör is hozta), és egy új,
+`gpu-driver-install-setup` selftest, amit UGYANAZON a fán, izoláltan lefuttatva PASS (1/1) --
+0 fájl-átfedés a kártya diffjével (`scripts/self-pace-gate.mjs` + a kártya saját tesztfájlja),
+ugyanaz a megosztott-fa CPU-kontenció-osztály, nem regresszió.
+**Hivatkozás:** kártya 84ef00fb; CYBERED NO-GO 42926; MikroB Fix-Direction 42927;
+`scripts/self-pace-gate.mjs` (`heredocCommandHasExecutingToken()`);
+`src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`; Gate-SHA
+d50b2d22984d7b7f5acd01a6c3b8ef695c2f3c1b.
+
+## 2026-12-05 -- self-pace-gate: N-2c data-sink allowlist helyett deny-lista (kártya 84ef00fb, CYBERED NO-GO 42936)
+
+**Döntés:** negyedik NO-GO kör ugyanazon az osztályon. Az N-1c kör (előző bejegyzés) a
+shape-enkénti parsert egyetlen, a parancsban BÁRHOL futtató-szót keresű DENY-LISTÁVAL váltotta --
+cybered (42936) megtalálta, hogy egy deny-lista bármilyen fel-nem-sorolt névvel elveszít: `$SHELL`/
+`${SHELL}`/`$BASH` (minden ügynök-shellben be van állítva mindkettő), egy escapelt/globozott
+írásmód egy listázott névre (`bas\h`, `/bin/ba[s]h`), `rbash`, `gawk`/`mawk` (kódot futtatnak
+`system()`-en át), `ex`/`ed` (shell-escape), `make -f -`. MikroB Fix-Direction 42938, cybered saját
+javasolt megfordítása szerint: ne listázzunk futtatókat. Blankoljuk a quotolt heredoc body-t
+KIZÁRÓLAG akkor, ha a body-n KÍVÜLI MINDEN parancsszó egy rövid, explicit, nem-futtató
+data-sink allowlistre (`cat`/`tee`/`grep`/`sort`/`head`/`tail`/`wc`/`cut`/`tr`/`jq`/`git`/`uniq`/
+`echo`) oldódik fel -- bármi, ami nem oldódik fel tisztán egyikükre (fel-nem-sorolt futtató,
+változó-behelyettesítés, escape/glob miatt azonosítóvá sem parse-olható írásmód), marad
+develop denikus deny-je. Ez egyszerre zárja az N-1c pozíció-függetlenségét ÉS az N-2c
+deny-lista-lyukat: a csoportosító/subshell/function szintaxis (`( ) { }`) és a `$`/backtick is
+parancsszó-határ, úgy hogy egy `$( )`/backtick csomagolás átlátszó legyen (a saját első szava,
+pl. `cat`, továbbra is ellenőrződik) -- ezért marad allowed az `echo "$(cat <<'EOF' ...)" > file`,
+miközben ugyanaz a capture egy `bash`-ra pipelve nem.
+**Megvalósítás:** `heredocCommandHasExecutingToken`/`HEREDOC_EXECUTING_WORD_RX` helyett
+`heredocOutsideIsDataOnly`/`HEREDOC_DATA_SINK_RX`/`HEREDOC_OUTSIDE_SPLIT_RX`/`heredocFragmentWord`:
+a body-n kívüli szöveget a szeparátorok (`;`/`&`/`|`/`&&`/`||`/newline) ÉS a csoportosító
+szintaxis (`( ) { }`) ÉS `$`/backtick mentén darabokra bontja, minden darab ELSŐ szavát (quote/
+backslash lenyesve, abszolút útnál basename-re redukálva) az allowlisten ellenőrzi; egy bare
+redirekt-farok (`> /tmp/out`) nem számít parancsnak.
+**Ki döntött:** cybered (NO-GO 42936 lelet); MikroB (Fix-Direction 42938); backend (megvalósítás).
+**Ellenőrzés:** cybered mind 13 N-2c alakja (`$SHELL`, `"$SHELL"`, `${SHELL}`, `$BASH`, `bas\h`,
+`/bin/bas\h`, `/bin/ba[s]h`, `rbash`, `gawk`, `mawk`, `ex -s`, `ed -s`, `make -f -`) cybered saját
+próba-testjével (beágyazott, valódi `| sh`-val, mert ez a kör csak a stripHeredocBodies
+látható/blankolt döntéséről szól -- a tényleges deny-hez a MÁR MEGLÉVŐ, külön shell-code-scan kell,
+hogy felismerje a most látható body-t, pont úgy, mint a `cat <<'EOF' | bash` esetén). Direkt
+`stripHeredocBodies`-pin (nem `verdict()`-állítás, az vacuous lenne itt) győzi meg, hogy `git`/
+`uniq`/`echo` továbbra is data-sink szó. Mutáció: a teljes ellenőrzés kikapcsolása 14 tesztet
+pirosra fordít (a teljes N-1/N-1b/N-1c/N-2c/L-1..L-5 osztály); `echo`/`git`/`uniq` kivétele az
+allowlistről pontosan a saját pinjét (`git` esetén 7-et, mert a `governance-gates.test.ts` saját
+git-commit-message pinjei is érintettek) fordítja pirosra; a `$`/backtick kivétele a
+szeparátor-készletről az N-2c pint fordítja pirosra; a szó-kinyerő regex (javítva, hogy abszolút
+útvonalat is feloldjon, `/usr/bin/env` -> `env`) visszaállítva a régi, csak betű/pont-kezdetű
+alakra a meglévő N-1b `/usr/bin/env bash` ÉS az új N-2c `/bin/bas\h` esetet is pirosra fordítja.
+Célzott regresszió (`self-pace-proc-sub-sibling-shapes.test.ts`, `self-pace-english-word-binaries.test.ts`,
+`governance-gates.test.ts`): `Test Files 3 passed (3)`, `Tests 395 passed (395)`.
+Teljes regresszió (`fleet-test.sh --ref 47e56ad0798d866eefbf2ab51e82376fcc738d3b`): vitest
+`Test Files 1 failed | 1593 passed | 3 skipped (1597)`, `Tests 1 failed | 57212 passed | 163
+skipped (57376)`; az 1 bukás a már dokumentált, előzetesen ismert flake
+(`wsl-watchdog-disable-flag-early-exit.test.ts`, egy WSL-watchdog telepítő selftest-scriptet hív,
+nincs kapcsolata a `self-pace-gate.mjs`-sel). `lint-ratchet.sh`: egy szabály sem romlott (276
+lelet, a baseline tartja). Új, erre a round-ra visszavezethető regresszió nem volt.
+**Hivatkozás:** kártya 84ef00fb; CYBERED NO-GO 42936; MikroB Fix-Direction 42938;
+`scripts/self-pace-gate.mjs` (`heredocOutsideIsDataOnly()`);
+`src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`; Gate-SHA
+47e56ad0798d866eefbf2ab51e82376fcc738d3b.
+
+## 2026-12-05 -- self-pace-gate: heredoc body stripping ELDOBVA öt NO-GO kör után, develop viselkedése marad (kártya 84ef00fb, CYBERED NO-GO 42955, hard stop)
+
+**Döntés:** a heredoc-body stripping mechanizmus (a fenti öt bejegyzés története: N-1, N-1b, N-1c,
+N-2c, és most N-3) VÉGLEGESEN ELDOBVA. A `stripHeredocBodies()` és a köré épült kísérletek
+(deny-lista, majd data-sink allowlist) teljesen eltávolítva; a kód a jelenlegi develop-tippel
+BYTE-PONTOSAN megegyező állapotra áll vissza ezen a függvényen (és a hozzá tartozó
+`HEREDOC_INTERPRETER_RX`/`heredocOwnerRunsBody()` segítőkön). A `R-4` lelet (a data-only false
+positive, ahol egy idézett heredoc body szövegként tartalmazza az escape-stringet, és ez allow-ból
+deny-be fordítja a verdiktet) EXPLICIT, elfogadott korlátozásként marad -- NEM javítva, mert a
+javítás kísérlete (a stripping mechanizmus maga) ötször bizonyult megkerülhetőnek.
+
+**Miért (CYBERED NO-GO 42955, N-3, ötödik kör ugyanabban az osztályban):** a negyedik kör
+(N-2c) saját allowlist-je is egy SZÖVEGES PARSER volt a shell szintaxisa fölött -- és bármilyen
+szöveges parser ugyanúgy megkerülhető, mint egy denylist, csak más irányból: (a) egy
+redirect-first parancsszó (`cat <<'EOF' | 2>/dev/null bash`) null-ra oldódott és "nincs parancs"-
+ként ALLOW-ot kapott; (b) egy allowlistelt szó nevű VÁLTOZÓ (`cat=bash; ... | $cat`) a saját neve
+miatt futott át az ellenőrzésen, miközben futásidőben bash-t futtatott; (c) egy allowlistelt
+parancs (`git`, `sort`) SAJÁT ARGUMENTUMA futtatott kódot (`git -c alias.r='!sh' r`,
+`sort --compress-program=sh`), amit a parser sosem nézett meg. Minden lyuk valós bash-sel
+igazolva (CYBERED mérése). MikroB Fix-Direction 42938/42957 explicit hard stop-ot jelentett be:
+ha az 4. kör (N-2c) ÚJRA NO-GO-t kap ugyanabban az osztályban, a stripping mechanizmus eldobva,
+hatodik kör nincs.
+
+**A kockázat MÉRVE latens a valós korpuszban (CYBERED N-3 mérése, nem levezetés):** a flotta
+minden ágens-session tranzakciós logjából vett 14545 egyedi Bash-parancs közül 0 valódi parancs
+használja az N-3 bypass-osztály bármelyik alakját; a 16 "develop deny -> N-2c sha allow" eset mind
+heredoc-adatírás volt (pl. `cat > fájl`, `git commit -m "$(cat <<'EOF'...)"`), nem valódi
+konzumens. A döntés tehát nem egy élesben kihasznált rést zár, hanem egy olyan mechanizmust vet
+el, ami ötödször bizonyult rossz alakúnak.
+
+**Megtartva, mert FÜGGETLEN a stripping mechanizmustól (a kártya eredeti R-1/4d2ad3ad hatóköre):**
+a process-substitution testvér-alakok javításai -- `<>` (read-write redirect) kizárásának
+törlése, redirect a parancsszó ELŐTT (`< <(...) bash x.sh`), exec-fd és csoport-hordozott stdin
+(`exec 3< <(...); source /dev/fd/3`, `{ bash x.sh; } < <(...)`), a `flock`/`ionice`/`taskset`/
+`runuser`/`doas`/`busybox` wrapperek, és a `zsh -n <(...)`/`ksh -n <(...)` szintaxis-ellenőrzés
+megkötése -- MIND megmaradt, mert a `substitutionInCommandPosition()` saját állapotgépében élnek,
+nem érintik a `stripHeredocBodies()`-t vagy a heredoc-body-tartalom kezelését.
+
+**Mért számok:** a heredoc-stripping-specifikus kód (a fenti öt kör diffje `scripts/self-pace-gate.mjs`-ben, a `stripHeredocBodies`/`heredocOutsideIsDataOnly`/`HEREDOC_DATA_SINK_RX` família és az `executableStrings()` R-4 hívási pont) teljesen eltávolítva, a fájl ezen a részen bájt-pontosan megegyezik az origin/develop tippel (ellenőrizve: `git diff origin/develop HEAD -- scripts/self-pace-gate.mjs` a stripHeredocBodies/heredocOwnerRunsBody blokkban 0 sort mutat). Minden öt kör pinnelt alakja (72 + 25 + 14 + 21 + 38 = 170 alak) a megmaradt teszt-fájlban DENY regresszióként pinnelve a develop-mechanizmus (interpreter-denylist) ellen. Célzott és teljes regresszió a REVIEW-ban, Gate-SHA-val jelölve.
+
+**Ki döntött:** CYBERED (NO-GO 42955, N-3 lelet + a hard-stop javaslata); MikroB (Fix-Direction
+42958, a végső döntés: stripping eldobva, develop viselkedése marad, R-4 elfogadott korlátozás);
+backend (a visszaállítás + a független R-1 javítások szétválasztása + a regressziós pinek).
+**Hivatkozás:** kártya 84ef00fb; CYBERED NO-GO 42842/42911/42926/42936/42955; MikroB
+Fix-Direction 42927/42938/42958; MikroB gate-bounce döntés 42957; Gate-SHA a kártya REVIEW-jában.
