@@ -43613,3 +43613,38 @@ mutáció-ellenőrzött tesztekkel).
 **Hivatkozás:** kártya 6821cde8; komment 43028 (CYBERSEC NO-GO); komment 43031 (QA FAIL); a fenti
 2026-12-05 bejegyzés (1. kör); `scripts/hooks/outgoing-copy-gate.py`
 (`_ia_command_rewrites_or_reparses`, `_ia_name_disqualified`); a REVIEW a teljes Gate-SHA-ért.
+
+## 2026-12-05 -- outgoing-copy-gate: F-3 round-3 fix (QA FAIL 43038, kártya 6821cde8)
+
+**A lelet:** a 2. kör javítása (ld. fenti bejegyzés) a hat "változó-író" kulcsszót (`export`,
+`local`, `declare`, `typeset`, `readonly`, `let`) FELTÉTEL NÉLKÜL diszkvalifikáló listába tette,
+pedig az `_IA_ASSIGN` szabály MAGA is pontosan ezt a formát (`export NAME=value` és rokonai)
+ismeri fel az egyetlen, jogos literál hozzárendelésként -- a regex csak egy megelőző
+elválasztó-karaktert követel `NAME=` előtt, a kulcsszó maga mellékes. A 2. kör ezáltal
+feltétel nélkül megtörte a flotta saját, mindennapi `export D=/tmp/x; ... @$D/...` egysoros
+alakját, nulla teszt-lefedettséggel az öt (hatra bővült) előtagra.
+
+**A javítás:** ez a hat hozzárendelés-képes builtin CSAK akkor diszkvalifikál, ha a saját
+tokenjei NEM egy sima `NAME=value [...]` lista (egy puszta név, vagy egy kapcsoló mint `-n` a
+valódi kockázatos maradék eset, amit `_IA_ASSIGN` nem lát -- pl. egy nameref). A maradék builtin-
+halmaz (`read`, `mapfile`, `readarray`, `getopts`, `unset`) továbbra is feltétel nélkül
+diszkvalifikál, ahogy a 2. körben is.
+
+**Ellenőrzés:** 6 új teszt (export/local/declare/typeset/readonly/let, mind egysoros, sima
+`NAME=value` alakban -- fel kell oldódnia), plusz egy meglévő-kockázat kontroll
+(`declare -n D`, névrefre -- hangosnak kell maradnia), plusz egy mutáció-elkülönítő kontroll
+(egy NEM kapcsolódó név `E` is diszkvalifikálódik egy MÁSIK névre, `D`-re vonatkozó kockázatos
+`declare -n D` miatt -- ezt a szó-maszkolás és a többszörös-hozzárendelés ellenőrzés
+KÜLÖN-KÜLÖN nem tudja lefedni, mert D sosem szerepel E feloldásának útjában). Mind a 6
+regressziós teszt piros a 2. kör sháján (c824952f0), zöld a javítás után. QA FAIL 43038 pontos
+repróját közvetlenül lefuttattam a hookon: zöld. Mutáció: a sima-lista kontroll eltávolítása a
+6 regressziós tesztet pirosra fordítja; a teljes új ág hatástalanítása (soha nem diszkvalifikál)
+KIZÁRÓLAG a mutáció-elkülönítő kontrollt fordítja pirosra -- a meglévő kontroll ezt nem fogja
+meg, pont ez indokolta az új teszt felvételét. Célzott regresszió: mind a 11
+`outgoing-copy-gate*.test.py` zöld, a 364 vitest teszt zöld, `npx tsc --noEmit` tiszta.
+
+**Ki döntött:** qa (FAIL 43038, F-3 lelet, Fix-Direction a megoldás alakjára); backend (a
+javítás, mutáció-ellenőrzött tesztekkel, a kontroll-teszt hiányosságát is felismerve és pótolva).
+**Hivatkozás:** kártya 6821cde8; komment 43038 (QA FAIL); a fenti két 2026-12-05 bejegyzés (1-2.
+kör); `scripts/hooks/outgoing-copy-gate.py` (`_ia_segment_is_plain_assignment_list`,
+`_ia_command_rewrites_or_reparses`); a REVIEW a teljes Gate-SHA-ért.
