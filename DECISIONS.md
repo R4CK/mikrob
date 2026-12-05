@@ -43648,3 +43648,31 @@ javítás, mutáció-ellenőrzött tesztekkel, a kontroll-teszt hiányosságát 
 **Hivatkozás:** kártya 6821cde8; komment 43038 (QA FAIL); a fenti két 2026-12-05 bejegyzés (1-2.
 kör); `scripts/hooks/outgoing-copy-gate.py` (`_ia_segment_is_plain_assignment_list`,
 `_ia_command_rewrites_or_reparses`); a REVIEW a teljes Gate-SHA-ért.
+
+## 2026-12-05 -- outgoing-copy-gate: F-3 fix szűkítve MikroB döntésére (komment 43040, kártya 6821cde8)
+
+**A döntés:** a fenti F-3-javítás (sima `NAME=value [...]` lista engedése) SZÉLESEBB volt, mint
+MikroB kötelező iránya (komment 43040, a gate-bounce 43039 eszkaláció válasza): a carve-out
+KIZÁRÓLAG a pontos `<builtin> NAME=literál` alakra szóljon -- kapcsoló nélkül, PONTOSAN egy
+operandusszal, és NEVE máshol a parancsban nem szerepel. MikroB explicit megállási szabályt is
+adott: ha ez a kör is NO-GO/FAIL-t kap, a 2. kör (46ebcbaf) viselkedése marad, a hamis
+pozitívum DECISIONS.md-be dokumentált, elfogadott korlátozásként -- nincs 4. javítási kör.
+
+**A szűkítés:** `_ia_segment_is_single_literal_assignment` most `len(toks) == 1`-et is megkövetel
+(a korábbi, lista-engedő `all(...)` helyett). Két kötelezően rögzítendő negatív kontroll
+(MikroB saját megnevezése): két operandus (`declare D=... OTHER=...`) és NAME egy KÉSŐBBI puszta
+említése -- mindkettő hangos marad. Mindkettő piros volt a lista-engedő változaton, zöld a
+szűkítés után. A korábbi, nem-kapcsolódó-név mutáció-elkülönítő kontroll (`declare -n D`
+máshol blanket-diszkvalifikál egy nem kapcsolódó `$E`-t) továbbra is érvényes és zöld. MikroB
+saját repróját (export D=...) közvetlenül a hookon futtatva: zöld.
+
+**Ellenőrzés:** mind a 11 `outgoing-copy-gate*.test.py` zöld, a 364 vitest teszt zöld,
+`npx tsc --noEmit` tiszta.
+
+**Ki döntött:** mikrob (komment 43040, a gate-bounce 43039 eszkalációra válaszul, kötelező
+szűkített Fix-Direction + megállási szabály); backend (a szűkítés, mutáció-ellenőrzött
+tesztekkel).
+**Hivatkozás:** kártya 6821cde8; komment 43039 (gate-bounce-guard eszkaláció); komment 43040
+(MikroB döntése); a fenti 2026-12-05 F-3 bejegyzés (a szélesebb, első próbálkozás);
+`scripts/hooks/outgoing-copy-gate.py` (`_ia_segment_is_single_literal_assignment`); a REVIEW a
+teljes Gate-SHA-ért.
