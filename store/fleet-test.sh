@@ -30,6 +30,14 @@
 # Exit: the vitest exit code | 2 bad usage | 3 setup failed
 set -uo pipefail
 
+# SANDBOX OPT-IN (card fd074adc, F1 of onfejlesztes/2026-11-26.md item 1): FLEET_TEST_SANDBOX=1
+# re-execs this entire run inside store/fleet-test-sandbox.sh (bwrap, live clone read-only except
+# the handful of paths this script itself writes). Unset/0 = unsandboxed, today's behavior,
+# unchanged. The marker env var below prevents the re-exec'd copy from wrapping itself again.
+if [ "${FLEET_TEST_SANDBOX:-0}" != "0" ] && [ -z "${_FLEET_TEST_SANDBOXED:-}" ]; then
+  exec "$(dirname "${BASH_SOURCE[0]}")/fleet-test-sandbox.sh" "${BASH_SOURCE[0]}" "$@"
+fi
+
 # >>> ROOT_GUARD_BLOCK_START (card e6df15da C1 behavior test extracts between these two markers)
 ROOT="/home/neon/marveen"
 TEST_TREE="${FLEET_TEST_TREE:-/home/neon/marveen-test}"

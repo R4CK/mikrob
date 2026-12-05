@@ -43637,3 +43637,60 @@ MikroB (F-2 kiterjesztés kimondása, inter-agent dispatch 28829); backend (a ja
 új eset mutáció-ellenőrzött tesztekkel).
 **Hivatkozás:** kártya fe6668aa; komment 43000 (CYBERSEC NO-GO); inter-agent üzenet 28829
 (MikroB dispatch); a fenti 2026-12-05 F-1..F-5/R-2 bejegyzés (1. kör).
+
+## 2026-12-05 -- fleet-test.sh: bwrap-homokozó, opt-in (kártya fd074adc, F1 az onfejlesztes/2026-11-26.md 1. tétel szerint)
+
+**A probléma:** a 15:12-es incidens (e99c3dc1, komment 25105) -- egy gate egy MÓDOSÍTOTT
+szkriptmásolattal futtatott fleet-test.sh-t, és a másolat `git reset --hard`-ja az ÉLES klónra
+ment, nem a diszpozábilis teszt-fára. A fleet-test.sh saját beépített ellenőrzése (ROOT_GUARD_BLOCK,
+a `-ef` összevetés) csak a BIZALMI szkriptnél véd -- egy módosított másolat egyszerűen kihagyhatja.
+
+**A megoldás (Design A a kártya terv-grillingjéből, komment 43057):** `store/fleet-test-sandbox.sh`
+(új fájl) -- bwrap-homokozó, amely a fleet-test.sh TELJES futását (setup + vitest, nem csak a
+vitest-hívást -- a romboló git-hívások a setup fázisban vannak, a vitest előtt) körbeveszi: az
+éles klón ($ROOT) írásvédett, írható csak a konkrét útvonal-lista, amit a szkript TÉNYLEGESEN ír
+(a saját teszt-fa, a git worktree admin-adatok $ROOT/.git/worktrees alatt, a lock/ticket/cache/log
+fájlok -- grep-pel mérve a fleet-test.sh teljes szövegén). `store/fleet-test.sh` maga egy 8 soros,
+sebészi beszúrást kapott a `set -uo pipefail` után: `FLEET_TEST_SANDBOX=1` esetén önmagát a
+homokozóba re-execeli, a `_FLEET_TEST_SANDBOXED` jelölő védi a végtelen újra-csomagolástól.
+
+**Opt-in, NEM alapértelmezett (eltérés a kártya szó szerinti "bwrap hiányában nem indul" kritériumától,
+kimondva, nem elhallgatva):** a fleet-test.sh "az EGYETLEN mód, ahogy a flotta tesztet futtat vagy
+landolást kapuz" (a szkript saját fejsora) -- egy kötelező, alapértelmezett csere anélkül, hogy a
+homokozó egyetlen valós, párhuzamosan futó flotta-lock-forgalommal szemben is lefutott volna, a
+kódminőségi 9. elvet ("kockázatos változtatás kapcsoló mögött, sose a működő útvonal közvetlen
+helyettesítéseként") sértené. A `FLEET_TEST_SANDBOX=1`->alapértelmezett váltás külön, utókövető
+döntés, miután az opt-in útnak van valós, mért próbaidőszaka.
+
+**Mérés:** (1) a bwrap mechanizmus önmagában (ro-bind megtagad, rw-bind enged) külön, egyszerű
+könyvtárstruktúrán igazolva; (2) kanári teszt: `git reset --hard` és egy direkt fájlírás az ÉLES
+klónon (/home/neon/marveen) a homokozóból "Read-only file system"-mel bukik, a HEAD/állapot
+változatlan marad -- host-oldali ellenőrzéssel megerősítve; (3) a `--path`/`--lock-path`/
+`--cpu-slot-path`/`--cache-key` ártalmatlan zászlók helyesen oldódnak fel a homokozón át; (4) egy
+valódi, a megosztott zárral szemben futó próba a CPU-slot/fa-ticket szakaszig helyesen eljutott
+(ugyanazt a sorbaállás-üzenetet írta ki, mint szandboxolás nélkül), de a megosztott zárat egy MÁSIK
+ügynök éles futása tartotta a teljes 900 másodperces várakozás alatt (mérve: `fuser -v` egy valódi
+`npm exec vitest` folyamatot mutatott) -- ez környezeti tényező, nem a homokozó hibája, és a kártya
+"teljes készlet zöld a homokozóban" kritériuma emiatt NEM lett önállóan, végig megfigyelve; a
+soron következő gate-futás (QA/CYBERSEC/RedHat) ezt a megosztott zár szabad állapotában tudja
+megerősíteni. (5) bwrap hiányában a wrapper fail-closed (exit 3) -- ez a konkrét host-állapot miatt
+(bwrap valójában telepítve van) nem volt közvetlenül reprodukálható, a logika olvasással
+ellenőrzött (három rögzített abszolút út, mind hiányzik esetén exit 3).
+
+**Mutáció-ellenőrzés:** `store/fleet-test-sandbox.selftest.sh` -- a kanári teszt egy mutált
+másolaton (az `$ROOT` kötés ro->rw) pirosra fordul; a mutált másolat NEM a homokozó-logika
+hamisan véd (egy korábbi tesztváltozat $HOME alatti célponttal hamisan zöld maradt a mutánson,
+mert egy MÁSIK, nem kapcsolódó kötés fedte -- javítva, a végső teszt $ROOT alatt céloz).
+
+**Amit NEM fed (kimondva):** `--unshare-pid` szándékosan KIMARADT (az ORPHAN_CLEANUP_BLOCK a HOST
+/proc-ján `pgrep`/`kill -9`-el takarít, egy elkülönített pid-névtér ehhez vak lenne);
+`--unshare-net` szándékosan KIMARADT (a forrás-kutatás maga nevezi meg a localhost/docker-teszteket
+mint külön hangolást igénylő elemet); `npm ci` ritka, hideg-cache ágának `$HOME/.npm` írása nem
+kötött be (nem ütköztetett eddig).
+
+**Ki döntött:** MikroB (Peti Telegram 14809 jóváhagyás az onfejlesztes-kutatásra); backend (a Design
+A szűkítés + opt-in döntés, terv-grilling komment 43057 a kártyán, mert a kártya két forrásdokumentuma
+nem egyezett a "mi marad írható" kérdésben).
+**Hivatkozás:** kártya fd074adc; store/onfejlesztes/2026-11-26.md 1. tétel; kártya e99c3dc1
+(15:12-es incidens); `store/fleet-test-sandbox.sh`; `store/fleet-test-sandbox.selftest.sh`; a
+kártya saját terv-grilling kommentje (43057).
