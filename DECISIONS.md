@@ -42874,3 +42874,107 @@ config: MikroB a `PUT /api/schedules/reggeli-napindito`-val állította be; a se
 (`scheduled-tasks/reggeli-napindito/task-config.json`) és a pinned teszt
 (`src/__tests__/seed-schedule-liveness.test.ts`) ugyanerre követi (MikroB commitja, a
 self-pace hard-gate miatt).
+## 2026-12-04 -- Restart protocol F3: structural drain_id tag on safe-point messages (cbeccdfc)
+
+A leállás-oldali "stop at a safe point" üzenet mostantól egy strukturális `drain_id` jelölőt
+kaphat (precedens: `[SYSTEM-DIREKTIVA msg_id:N]`, hamisíthatatlan mert `from=` szerver-állított).
+`agent_messages.drain_id` új oszlop; a POST-oldali beállítás ugyanazt a mechanizmust használja mint
+a meglévő `urgent` flag (`mayMarkUrgent`), de SAJÁT, elkülönített konfig-konstanssal
+(`MESSAGE_DRAIN_DEVICE_IDS`), least-privilege okból nem osztva meg az `urgent`-tel. A sima
+megosztott dashboard-token NEM állíthatja (403); csak egy az install által felsorolt
+full-scope device-key teheti. `store/fleet-drain-state.json` (R3: egyetlen sor ágensenként,
+`{agent, drain_id, state: draining|parked, started_at, ttl_sec}`, csak két állapot -- a
+visszatérés a sor HIÁNYA, nem egy harmadik állapot) ekkor íródik, fail-closed a sérült-fájl esetre.
+`agent-boot-reconcile.sh` egy drain-sweep-et kapott: minden ágensre lekéri a `pending` üzeneteket,
+a `drain_id`-vel jelölteket lezárja (a scriptnek már meglévő megosztott-token jogosultságával,
+`to_agent`-megkötés nélkül), a jelöletleneket érintetlenül hagyja.
+
+**Hatókör:** csak a leállás-oldali jelölés + a boot-oldali lezárás-egyeztetés. NEM tartalmazza a
+boot-oldali gate-szelektor drain-state olvasását (az F1 egy másik kártyájára esik, R4), és nincs
+hozzá élesben provisionolt device-key (ugyanaz a hiány, mint `MESSAGE_URGENT_DEVICE_IDS`-nél ma) --
+a képesség megépült és tesztelve van, de operatívan még nincs felfegyverezve.
+
+**Miért:** a grillezett F1 terv (komment 41735 a 2658f4f8 kártyán) R3/R7 pontja -- a backend 835
+perc késésű, lezáratlan leállás-üzenetet kapott a 12-02-es boot után, mert a korábbi "stop at a
+safe point" szöveg szabadszöveges volt, a boot-oldal nem tudta strukturálisan megkülönböztetni és
+lezárni.
+
+**Ki döntött:** MikroB (restart-protokoll Fázis jóváhagyása, Peti 15138, Telegram); backend (a
+terv + a megvalósítás + a mérés).
+
+**Hivatkozás:** kártya cbeccdfc; parent Fázis 2658f4f8; grillezett terv komment 41735; Gate-SHA
+f2a39fb29d23863068a6656d679c1f759905d5be.
+
+## 2026-12-04 -- Kártya cbeccdfc: drain-sweep staleness-fix dokumentálása + land-refusal javítás (stale wake-pin)
+
+A fenti cbeccdfc-bejegyzés (f2a39fb29) a régi, FELTÉTEL NÉLKÜLI drain-sweepet írta le. CYBERSEC2
+NO-GO 42567 (N-1: `agent-messages-ddl.test.ts` 18 vs 19 oszlop; F-1: a sweep minden
+`drain_id`-del jelölt sort lezárt, kortól függetlenül, ami egy ÉLŐ leállás-parancsot is törölt
+volna a következő 5 perces tick-en) nyomán MikroB Fix-Direction 42611 alapján backend egy sháján
+(7e994e49b) javította mindkettőt: a sweep mostantól csak akkor zár, ha a `fleet-drain-state.json`
+sora UGYANAZT a `drain_id`-t hordozza ÉS `started_at + ttl_sec` már lejárt -- minden bizonyíthatatlan
+eset (hiányzó/más agensre szóló/eltérő drain_id/sérült állapotfájl) fail-closed, azaz NEM zár.
+CYBERSEC GO 42677 (HC-1 (a)/(b) teljesítve) és CYBERSEC2 GO 42726 (N-1/F-1 lezárva) jóváhagyta.
+
+Ezt követően MikroB LAND REFUSED (komment 42765): a `develop`-dal való merge-ben
+`message-wake-field.test.ts` a `createAgentMessage(...)` hívás TELJES, szó szerinti szövegét
+pinnelte, és ez a kártya saját `drainId` opciója megváltoztatta azt a hívást. A teszt valódi célja
+(kártya 7d47ca16) nem a hívás teljes alakja, hanem hogy a HTTP végpont NE engedjen át `wake`/
+`quietClass` opciót -- ezért a pin most az opciós objektum TARTALMÁRA épül (nincs `wake:`/
+`quietClass` kulcs, bármi más is legyen benne), kontroll-asszerciókkal (`urgent:`/`priority:` jelen
+kell legyen), mutáció-igazolva: egy `quietClass` kulcsot visszatévő mutáns pontosan ezt az egy
+esetet buktatja, semmi mást.
+
+**Ki döntött:** CYBERSEC2 NO-GO 42567 (N-1/F-1 lelet); MikroB Fix-Direction 42611 (N-1/F-1) és
+42765 (land-refusal, wake-pin); backend a megvalósítás.
+**Hivatkozás:** kártya cbeccdfc; CYBERSEC2 NO-GO komment 42567; MikroB Fix-Direction kommentek
+42611, 42765; CYBERSEC GO kommentek 42677, 42726; Gate-SHA 30246a0029b4dc55bd7a2436ea3efde0b7a08f2e.
+
+## 2026-12-04 -- cbeccdfc: whole-file wake/quietClass absence pin visszaállítva + spread-tiltás (CYBERSEC2 42806)
+
+**Döntés:** a fenti (30246a0029b) opciós-objektum-pin a cbeccdfc drainId-rewrite után kettő
+WHOLE-FILE absence asserciót (`expect(src).not.toMatch(/wake\s*:/)` / `not.toMatch(/quietClass/)`)
+leszűkített ugyanarra a call-scoped options-captúrára, amit az urgent:/priority: kontrollok is
+használnak. CYBERSEC2 NO-GO 42806 (finding N-1) mérése: egy spreadön átjutó wake kulcs (M3), egy
+beágyazott "})" ami a lazy capture-t korán zárja (M4), vagy egy MÁSODIK createAgentMessage hívás a
+route-ban (M6) mind átment a leszűkített pinen, holott a korábbi (3bd457ed-kori) pin mindháromat
+elkapta. Fix (cybersec2 Fix-Direction szó szerint): az options-capture + urgent:/priority: kontroll
+marad, a két WHOLE-FILE absence assercio visszaállt (call-site-független), plusz
+`expect(opts).not.toMatch(/\.\.\./)` tiltja a spreadöt a captúrázott objektumban.
+**Verifikálva:** M3/M4/M6 mutáció-emuláció a valós route-forráson (nem a vitest-mockon) -- kontroll
+zöld, mindhárom mutáns piros. `fleet-test.sh --ref 04d2eaf716b68622b1b4cd183392e5485be90bc2` a 4
+közvetlenül érintett fájlra: Test Files 4 passed (4), Tests 22 passed (22).
+**Ki döntött:** CYBERSEC2 NO-GO 42806 (finding N-1); MikroB Fix-Direction (msg_id:28530); backend a
+megvalósítás.
+**Hivatkozás:** kártya cbeccdfc; `src/__tests__/message-wake-field.test.ts`;
+`src/web/routes/messages.ts`; Gate-SHA 04d2eaf716b68622b1b4cd183392e5485be90bc2.
+
+## 2026-12-05 -- Kártya cbeccdfc: origin/develop merge, DECISIONS.md tail-append javítás (land refusal, rc=4)
+
+`marveen-land.sh` 09:56-kor rc=4-gyel visszadobta a landolást: a kártya `DECISIONS.md`-je nem
+tartotta meg a develop tipjét byte-pontos prefixként, mert a branch bázisa (`c29e70a1`) elmaradt
+a tényleges develop-tipptől. Ok: a card/cbeccdfc ág korábban (41452. sor körül) merge-elt
+develop-ből, majd a saját bejegyzéseit ARRA a régi tippre appendelte -- közben develop tovább
+nőtt (048ab6bc, 5a7e32e1, 4a8c6e4d, e137f8fd, fa57aa48 körök), így a branch saját fájljában a
+kártya-bejegyzések a régi develop-tartalom UTÁN, de az ÚJ develop-tartalom ELŐTT ékelődtek be --
+ez sérti a tail-append invariánst, akkor is, ha minden egyes bejegyzés önmagában helyes.
+
+Javítás: `git merge origin/develop` lefuttatva, a `DECISIONS.md` konfliktusát KÉZZEL (nem
+automatikus mergeléssel) oldtam fel -- az origin/develop teljes, jelenlegi tartalmát vettem
+byte-pontos prefixnek, és csak a kártya VALÓDI, egyedi bejegyzéseit appendeltem a végére.
+A kártya ág saját appendje (41453-42366. sor a merge előtti fájlban) 18 `##`-fejléces
+bejegyzésből állt; ebből 15 KORÁBBAN MÁR landolt más kártyákról (048ab6bc 3 kör, 5a7e32e1 4 kör,
+4a8c6e4d, e137f8fd 6 kör, fa57aa48 2 bejegyzés) -- ezek byte-pontosan megegyeznek a mai develop
+tartalmával (ellenőrizve diff-fel, az egyetlen eltérés egy határoló üres sor), tehát eldobhatók
+duplikáció nélkül. A VALÓDI, cbeccdfc-saját 3 bejegyzés ("Restart protocol F3: structural
+drain_id tag", "drain-sweep staleness-fix", "whole-file wake/quietClass absence pin
+visszaállítva") a fájl végére kerül, ebben a sorrendben, változatlan szöveggel.
+
+A `src/db.ts`, `scripts/self-pace-gate.mjs` és a többi kód-/teszt-fájl ütközés nélkül
+automatikusan merge-elt (git), ezeket nem érintettem kézzel.
+
+**Ki döntött:** MikroB (msg_id:28692, a land-refusal diagnózisa + a javítás iránya); backend (a
+tail-append invariáns pontos megállapítása és a kézi konfliktus-feloldás).
+**Hivatkozás:** kártya cbeccdfc; inter-agent üzenet 28692; `marveen-land.sh` rc=4 (09:56); merge-base
+c29e70a1963245e46556a90a555113fd9fe0b573; origin/develop tip
+6a0f366bd6e270bdc9fe722b04a08c7c7cbfc5f0.
