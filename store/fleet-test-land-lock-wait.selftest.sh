@@ -88,6 +88,24 @@ wait "$land_pid"
 land_rc=$?
 check "land priority (new-style 6s scaled wait) succeeds against the SAME-shaped holder that starved normal" "0" "$land_rc"
 
+# --- Test C (671a1101 follow-up, MikroB review 28906): once a verified land run has ACQUIRED the
+# lock above, FLEET_TEST_PRIORITY must be downgraded before anything it spawns (vitest, and any
+# nested fleet-test.sh test harness those workers launch) could inherit "land" -- otherwise that
+# nested call gets "land" GENUINELY verified (it really is a descendant) and is forced to wait up
+# to LOCK_WAIT_SECONDS_LAND for the SAME lock this process already holds: the self-deadlock
+# measured live on 671a1101's own retry land (pid 214716, stuck 25+ min).
+BLOCK2="$TMP/downgrade.sh"
+sed -n '/^# >>> PRIORITY_DOWNGRADE_BLOCK_START/,/^# <<< PRIORITY_DOWNGRADE_BLOCK_END/p' "$SRC" > "$BLOCK2"
+grep -q '^# >>> PRIORITY_DOWNGRADE_BLOCK_START' "$BLOCK2" || { echo "FAIL: could not extract the PRIORITY_DOWNGRADE_BLOCK from $SRC -- markers missing or source has drifted"; exit 1; }
+
+downgrade_child_priority="$(
+  export FLEET_TEST_PRIORITY=land
+  # shellcheck disable=SC1090
+  . "$BLOCK2"
+  bash -c 'echo "$FLEET_TEST_PRIORITY"'
+)"
+check "FLEET_TEST_PRIORITY is downgraded to normal before any child process could inherit \"land\"" "normal" "$downgrade_child_priority"
+
 echo
 echo "fleet-test-land-lock-wait.selftest: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -102,7 +102,7 @@ fleet_test_log_lock_event() { # $1=event(run|timeout) $2=wait_s $3=run_s(or -) $
     start_ts="$(date -u -d "@$((end_epoch - $3))" +%Y-%m-%dT%H:%M:%SZ)"
   fi
   printf 'end_ts=%s start_ts=%s pid=%s event=%s rank=%s priority=%s scope=%s ref=%s wait_s=%s run_s=%s status=%s\n' \
-    "$end_ts" "$start_ts" "$$" "$1" "${PRIORITY_RANK:--}" "${FLEET_TEST_PRIORITY:--}" \
+    "$end_ts" "$start_ts" "$$" "$1" "${PRIORITY_RANK:--}" "${FLEET_TEST_PRIORITY_AT_LOCK:-${FLEET_TEST_PRIORITY:--}}" \
     "$scope" "${REF:--}" "$2" "${3:--}" "${4:--}" \
     >>"$LOCK_LOG" 2>/dev/null || true
 }
@@ -1088,6 +1088,26 @@ rm -f "$TREE_TICKET" 2>/dev/null
 # <<< TREE_LOCK_WAIT_BLOCK_END
 TREE_LOCK_WAIT_S=$(( $(date +%s) - TREE_TICKET_START ))
 TREE_LOCK_ACQUIRED_AT="$(date +%s)"
+
+# >>> PRIORITY_DOWNGRADE_BLOCK_START (card 671a1101 follow-up selftest extracts between these two markers)
+# Card 671a1101 follow-up (MikroB review, msg_id:28906): land priority must bound ONLY this
+# process's OWN CPU-slot/tree-lock wait above -- past this point it must not leak into the vitest
+# run or anything it spawns. FLEET_TEST_PRIORITY is an exported env var (set once by
+# marveen-land.sh's land_one, inherited by every descendant), so leaving it "land" here is
+# inherited by every vitest worker and by any nested fleet-test.sh test harness those workers
+# launch (fleet-test-shares-cleancore-cpu-pool.test.ts spawns one to behaviorally verify queueing).
+# fleet_test_verify_land_priority() then GENUINELY verifies that nested call as a real land
+# descendant -- it really is one -- which forces IT to wait up to LOCK_WAIT_SECONDS_LAND for the
+# SAME lock THIS process already holds: a self-deadlock the nested call can never win. Same scrub
+# pattern as the FLEET_TEST_AGENT/KANBAN_COMMENT_* leak card 7a0aa34d fixed; FLEET_TEST_PRIORITY
+# was the one variable that fix missed, harmless until LOCK_WAIT_SECONDS_LAND (card 671a1101's own
+# earlier fix) turned a quick wait into a 40-minute one. FLEET_TEST_PRIORITY_AT_LOCK preserves the
+# real value for the lock-event log line below (fleet_test_log_lock_event), which would otherwise
+# report "-" for every land run from here on.
+FLEET_TEST_PRIORITY_AT_LOCK="$FLEET_TEST_PRIORITY"
+FLEET_TEST_PRIORITY=normal
+export FLEET_TEST_PRIORITY
+# <<< PRIORITY_DOWNGRADE_BLOCK_END
 
 # >>> ORPHAN_CLEANUP_BLOCK_START (card fc1bb414, behavior test extracts between these two markers)
 # ORPHANED WORKER CLEANUP (card fc1bb414): neither this script's own EXIT trap (line 123/729,
