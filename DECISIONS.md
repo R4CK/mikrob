@@ -42602,3 +42602,48 @@ regresszióra.
 **Hivatkozás:** kártya 84ef00fb; CYBERSEC NO-GO 42842 (cybersec2); `scripts/self-pace-gate.mjs`
 (`heredocPipesIntoShell()`, a `}`/`)` pop-helyek OR-fixje); `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`;
 Gate-SHA 8712dffcda8455d176097b4b40b1c27594bae31a.
+
+## 2026-12-05 -- self-pace-gate: N-1b wrapped/piped sink inverzió + L-1 owner-exemption pin (card 84ef00fb, CYBERED NO-GO 42911)
+
+**Döntés:** CYBERED NO-GO 42911 (cybered) a 84ef00fb N-1 fixét csak félig zártnak találta: a
+`heredocPipesIntoShell()` wrapper-prefix tagadólistája (sudo/env/nice/time/exec/command/nohup/
+stdbuf) 25 élesen futó alakon még mindig fail-open volt -- `sudo -E/-u/--preserve-env`, `env -i/-S`,
+`nice -n`, `timeout`, `setsid`, `ionice`, `flock`, `taskset`, `chrt`, `unshare`, `stdbuf`, `su -c`,
+`busybox`, egy csupasz `(bash)`/`{ bash; }` csoport/subshell, egy escapelt `\bash`, `tee >(bash)`,
+egy `|&` szakasz, és `bash <(cat <<'EOF' ...)` (a heredoc process substitution-on át olvasva).
+MikroB Fix-Direction 42912: fordítsuk meg a logikát -- ne tagadólistát építsünk a futtatókból
+(sosem lehet teljes), hanem engedélyezőlistát a NEM-futtató, adat-nyelő szavakból.
+**Megvalósítás:** a piped ág mostantól csak akkor blankol (biztonságos), ha a tulajdonos UTÁNI
+MINDEN szakasz egy ismert, nem-futtató adat-nyelő (`cat|tee|grep|sort|head|tail|wc|cut|tr|jq` és
+hasonlók), saját process substitution nélkül; bármi más (ismeretlen wrapper, csupasz csoport,
+escapelt név, `|&`, egy nyelő saját `>(...)` argumentuma) LÁTHATÓ marad -- nem kell többé minden
+futtató-alakot névre szólóan felsorolni, mivel a 24 piped alak közül egyik sem adat-nyelő név.
+A 25. alakhoz (`bash <(cat <<'EOF' ...)`) külön ellenőrzés kellett (`heredocInsideExecutedProcSub`):
+a heredoc tulajdonosa (`cat`) nem futtatja a bodyt és a saját sora nem is pipe-ol, de a `cat` egy
+még nyitott `<(` belsejében ül, amit a `bash` olvas és futtat -- megkeresi a legbelső nyitott `<(`
+a heredoc előtti szövegben, és megnézi, hogy a közvetlenül előtte álló szó maga egy interpreter
+vagy kód-olvasó (`source`/`.`).
+**L-1:** a `heredocOwnerRunsBody` kivétel közvetlen pinnelése `stripHeredocBodies`-en át (ssh/sudo
+bash tulajdonosok) EBBEN a kártya-tesztfájlban is. A meglévő R-4 kontroll-teszt (bash/sh
+tulajdonos, crontab -r/at now body) a kivétel KIKAPCSOLÁSA ESETÉN IS zöld marad, mert a
+rekurzív shell-code scan függetlenül elkapja ugyanazokat a bodykat (mutációval ellenőrizve) --
+az új teszt a kivétel SAJÁT hatását izolálja, ugyanúgy ahogy a governance-gates.test.ts már
+teszi bash/sh/ssh/python/docker exec tulajdonosokra.
+**Ki döntött:** cybered (NO-GO 42911 lelet + irány); MikroB (Fix-Direction 42912); backend
+(megvalósítás).
+**Ellenőrzés:** cybered mind 25 alakja egyenként ellenőrizve `gateDecision`-ön a teszt megírása
+előtt -- 0 enged. Mutáció: az N-1b adat-nyelő ellenőrzés kikapcsolása MIND a régi N-1, MIND az új
+N-1b eseteket pirosra fordítja (ugyanazt az ágat használják); a `heredocInsideExecutedProcSub`
+kikapcsolása pontosan az új 25.-alak esetet; a `heredocOwnerRunsBody` kikapcsolása pontosan az új
+L-1 esetet ÉS a governance-gates.test.ts 4 meglévő tulajdonos-kivétel pinjét, semmi mást.
+Célzott regresszió (`self-pace-proc-sub-sibling-shapes.test.ts`, `self-pace-english-word-binaries.test.ts`,
+`governance-gates.test.ts`): `Test Files 3 passed (3)`, `Tests 387 passed (387)` (383 + 4 új eset).
+Teljes 1597-fájlos regresszió (`fleet-test.sh --ref 6d5ab07ae7c7c88282be631e0129ff61ccce7163`):
+`Test Files 1 failed | 1593 passed | 3 skipped (1597)`, `Tests 1 failed | 57204 passed | 163 skipped
+(57368)` -- az 1 bukás ugyanaz az idegen, kártyán-kívüli (`wsl-watchdog-disable-flag-early-exit.test.ts`)
+flake, amit az előző kör (eafd111a6) már gyökér-okozott, megosztott-fa terhelés alatti ismert
+CPU-kontenció, nem regresszió.
+**Hivatkozás:** kártya 84ef00fb; CYBERED NO-GO 42911; MikroB Fix-Direction 42912;
+`scripts/self-pace-gate.mjs` (`heredocPipeStagesAreDataOnly()`, `heredocInsideExecutedProcSub()`);
+`src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`; Gate-SHA
+6d5ab07ae7c7c88282be631e0129ff61ccce7163.
