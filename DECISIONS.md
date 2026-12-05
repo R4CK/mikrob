@@ -42512,3 +42512,55 @@ Ellenőrzés: mindhárom célmásolat (`~/.claude/skills/domain-modeling`, `~/.c
 két script-eredetű regresszió visszaállítása).
 **Hivatkozás:** kártya e096564f; kártya 4a8c6e4d; MikroB üzenet 28368; kártya 69699ab7 (a
 `version` mező és a `{{INSTALL_DIR}}` konvenció eredeti forrása).
+
+## 2026-12-01: catchUpMaxAgeMinutes=1440 felvétele 22 ütemezett feladaton (missed-run gyökérok)
+
+Gyökérok (fullstack, kártya ede22e3b, komment 40924, mérve): `src/web/schedule-runner.ts`
+DEFAULT_CATCHUP_MAX_AGE_MIN a "heartbeat" típusnak csak 30, a "task" típusnak 180 perces
+catch-up-budget-et ad. `recovery-checkpoint-daily` (heartbeat, `0 3 * * *`) és 21 testvére
+napi/heti gyakorisággal fut, de ezt az örökölt, rövid budget-et kapja -- minden olyan éjszaka,
+amikor a gép ki van kapcsolva ezen az ablakon túl, a kihagyott futás `missed`-ként (nem
+catch-up-ként) kerül a `task_runs`-ba. `recovery-checkpoint-daily` 30/30 futása az előző 30
+napban `missed` volt.
+
+A már létező, per-task `catchUpMaxAgeMinutes` override (task-config.json mező, addig 6 másik
+feladat használta, mind 1440-en, a `SCHEDULE_MAX_CATCHUP_MS` felső korlátján) lett alkalmazva
+22 feladaton, 1440 percre: `external-repos-daily-sync, wsl-cleanup, recovery-checkpoint-daily,
+git-repo-watcher, memoria-heartbeat, repo-sync-deploy, deploy-freshness-monitor,
+gpu-driver-check, fork-upstream-drift-watch, szotasz-marveen-daily-check, reggeli-napindito,
+kanban-planned-retriage, nap-zaro, kanban-audit, freellmapi-catalog-weekly,
+wsl-home-cleanup-weekly-dryrun, topgit-weekly-scan, self-audit-weekly,
+model-pricing-weekly-check, local-llm-category-weekly-review, ketheti-ugynok-javaslat,
+github-claude-trend-scan`. `token-usage-daily` tudatosan KI lett hagyva (kivezetésre kerül,
+nem kap catch-up-ot). Nincs kódváltozás, csak a már meglévő mechanizmus bekapcsolása
+(Gate-SHA: n/a, config-only, 4e. szabály).
+
+**Audit:** mind a 22 PUT `/api/schedules/<name>` hívást MikroB hajtotta végre (fullstack a
+self-pace governance hard-gate miatt nem írhat `/api/schedules`-t, lásd a kártya 40924
+kommentjét) -- 2026-12-01 10:17 CET körül, egyenként HTTP 200, visszaolvasva mind 1440,
+`enabled: true`. Ez a bekezdés az a tartós audit-nyom, amire a kártya 185b1374 F-2 lelete
+(cybersec2, komment 42853) rámutatott: a kanban-komment (ede22e3b #40926) addig az egyetlen
+feljegyzés volt, ami egy kártya-archiválással elveszhetne.
+
+Ellenőrzés (QA2 PASS, kártya ede22e3b, komment 42702; CYBERSEC GO, komment 42853): 3 egymást
+követő napi `fired` futás a `task_runs`-ban (2026-12-02, 2026-12-03, 2026-12-04), checkpoint-kor
+<24ó a gate idején, scratch-klónon futtatott restore-próba sikeres.
+
+Ismert, szándékosan nyitva hagyott kérdés (cybersec2 F-3, komment 42853; nem változott
+némán): a 22 közül csak 4-nek van bármilyen seed-másolata a repóban (`kanban-audit`,
+`nap-zaro` a `seed-scheduled-tasks/`-ban, `memoria-heartbeat`, `reggeli-napindito` a
+gyökér `scheduled-tasks/`-ban) -- ezeknél a seed eredetileg nem tartalmazta az 1440-et
+(kártya 185b1374 zárta: a self-pace governance hard-gate fullstacknak nem engedi a
+`scheduled-tasks/`/`seed-scheduled-tasks/` alatti írást még a saját worktree-jében sem,
+ezért MikroB írta be mind a 4 fájlba a `catchUpMaxAgeMinutes: 1440` sort, fullstack csak
+a pinned regressziós tesztet (`src/__tests__/seed-schedule-liveness.test.ts`) és ezt a
+bejegyzést írta). A többi 18 feladatnak nincs semmilyen repo-beli seed-je, ezért rájuk
+`ensureDefaultScheduledTasks()`/`update.sh` reseed-je nem is nyúl -- nincs "elveszik egy
+reseed-nél" kockázatuk, mert nincs mihez visszaállni.
+
+**Ki döntött:** Peti (jóváhagyás, Telegram 15014, "azonnal"), MikroB (a hatókör bővítése a
+self-audit 3. kör (g) sorából, üzenet 27181/40916, a 22 PUT végrehajtása).
+**Hivatkozás:** kártya ede22e3b (gyökérok, fix, gate-ek); komment 40916 (hatókör-bővítés),
+40924 (gyökérok + a 22 feladat teljes listája), 40926 (a 22 PUT, audit), 42702 (QA2 PASS),
+42853 (CYBERSEC GO, az F-2/F-3 leletek forrása); kártya 185b1374 (ez a bejegyzés, az F-2/F-3
+follow-up).

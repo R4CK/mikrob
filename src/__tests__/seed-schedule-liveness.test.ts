@@ -18,6 +18,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SEED_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'seed-scheduled-tasks')
+const ROOT_SEED_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scheduled-tasks')
 
 interface TaskCfg {
   schedule?: string
@@ -92,6 +93,25 @@ describe('seeded schedules can actually run (card 7cc8641a)', () => {
     '%s is seeded, so the fix survives a reinstall',
     (name) => {
       expect(existsSync(join(SEED_DIR, name, 'task-config.json'))).toBe(true)
+    },
+  )
+
+  // Card 185b1374 (ede22e3b F-2 follow-up): of the 22 tasks that got catchUpMaxAgeMinutes=1440
+  // live (DECISIONS.md 2026-12-01), only these four have ANY seed copy at all -- two under
+  // seed-scheduled-tasks/ (kanban-audit, nap-zaro), two under the repo-root scheduled-tasks/
+  // (memoria-heartbeat, reggeli-napindito). The other 18 have no seed anywhere, so
+  // ensureDefaultScheduledTasks()/update.sh's reseed never touches them -- nothing to drop.
+  // Pinned to the live value (1440), not just >=720, so a future edit that halves it is caught too.
+  it.each([
+    [SEED_DIR, 'kanban-audit'],
+    [SEED_DIR, 'nap-zaro'],
+    [ROOT_SEED_DIR, 'memoria-heartbeat'],
+    [ROOT_SEED_DIR, 'reggeli-napindito'],
+  ] as const)(
+    '%s/%s seed carries catchUpMaxAgeMinutes=1440, matching the installed config',
+    (dir, name) => {
+      const cfg = JSON.parse(readFileSync(join(dir, name, 'task-config.json'), 'utf-8')) as TaskCfg
+      expect(cfg.catchUpMaxAgeMinutes).toBe(1440)
     },
   )
 })
