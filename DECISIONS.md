@@ -43523,3 +43523,51 @@ mutation-confirmed pins).
 **Hivatkozás:** kártya cec65565; komment 42998 (CYBERSEC NO-GO); inter-agent üzenet 28794
 (MikroB dispatch); the prior 2026-12-05 DECISIONS entry for this card's first round;
 Gate-SHA ffb7f4d65.
+
+## 2026-12-05 -- outgoing-copy-gate: same-command NAME reassignment (CYBERSEC NO-GO 41876 F-3, pre-existing, kártya 6821cde8)
+
+**A lelet (CYBERSEC NO-GO 41876 F-3, komment 41876, kártya 789bd586):** `_ia_resolve_local_vars()`
+az egyetlen LÁTHATÓ `NAME=ertek` literál egyezést tekintette a parancs HATÁSOS értékének akkor is,
+ha a SAJÁT parancs ezt utólag olyan alakban írja át, amit a `_IA_ASSIGN` regex nem lát meg második
+egyezésként: egy sima `printf -v NAME`, egy kiszámolt NÉV (parancs-behelyettesítés a cél neveként),
+a dot builtin egy kulcsszó UTÁN elérve (`then . set.sh`, `{ . set.sh; }`, `builtin . set.sh`,
+`command . set.sh`) vagy egy quote-split `eval`. Mind a négy alak NÉMÁN maradt (nem adott
+"NEM vizsgalhato" figyelmeztetést) `a3a5934e`-n ÉS a develop tippjén (`7b1c635e`) is, friss
+session-ben, a cache-eltávolítástól (789bd586) FÜGGETLENÜL -- elő-létező hiba.
+
+**A javítás:** megfordítás-elv, UGYANAZ, amit a törölt cross-call cache is próbált (789bd586/
+41288), de a cache-éhez vezető "felsorold a veszélyes alakokat" csapda NÉLKÜL. Két, szándékosan
+NEM-felsorolás-jellegű diszkvalifikáló feltétel -- ha BÁRMELYIK fennáll a teljes parancsban,
+MINDEN névre (nem csak a feloldandóra) elutasítja a feloldást:
+1. **Dinamikus érték bárhol** (`$(...)`, backtick, `$'...'` ANSI-C quote) -- ezek bármelyike
+   bármely nevet vagy értéket kiszámolhat futásidőben, tehát a puszta jelenlétük
+   megbízhatatlanná tesz minden feloldást a parancsban.
+2. **Szöveg-újra-elemző shell-builtin bárhol** (`.`/`source`, `eval`, `trap`) -- ez egy KICSI,
+   ZÁRT halmaz, amit a shell szemantikája rögzít (ugyanaz a zárt-halmaz logika, mint a
+   `scripts/self-pace-gate.mjs` testvér-motorjának `DYN_CODE_READERS` halmaza), NEM egy nyitott
+   wrapper-név-lista.
+A `. set.sh` kulcsszó-utáni/csoport-utáni alakokat a már meglévő `_segments_tokens()` valódi
+tokenizáló adja (nem egy új, pozíció-anchored regex) -- a `then`/`if`/`{`/`builtin`/`command` stb.
+vezető szavak levágása után az első valódi szó dönt, ami a `sou''rce`/`ev''al` quote-split alakot
+is automatikusan megoldja (a `shlex(posix=True)` már összefűzi az idézett töredékeket EGY tokenné,
+mielőtt a diszkvalifikáló lista egyáltalán megnézi).
+
+**Ellenőrzés:** új teszt-fájl `scripts/__tests__/outgoing-copy-gate-ia-same-command-reassign.test.py`
+(+ vitest wrapper), mind a négy CYBERSEC-nevezett alakra 1-1 piros-előtte/zöld-utána teszttel, plusz
+a vezérlő eset (egyetlen literál egyezés, a név máshol nem szerepel -- a meglévő
+`outgoing-copy-gate-ia-var-cache.test.py` ugyanezt már pinnelte, nem regresszált). Mutáció: a teljes
+diszkvalifikáció kikapcsolása mind a 4 új tesztet pirosra fordítja; a dinamikus-érték-ág önálló
+kikapcsolása csak a kiszámolt-nevű tesztet (a `printf -v D` bare alak a szó-maszkolás ágon
+független fedésben marad); az újra-elemző-ág önálló kikapcsolása csak a `. set.sh` tesztet (az
+`eval` alak itt is átfedésben marad, mert a `D=...` szöveg szó szerint megjelenik az `eval`
+argumentumában is); a szó-maszkolás ág önálló kikapcsolása csak a `printf -v D` bare tesztet.
+Célzott regresszió: a teljes `outgoing-copy-gate*.test.py` készlet (11 fájl) és a kapcsolódó
+vitest-wrapperek (`governance-gates.test.ts` + 10 `outgoing-copy-gate-*.test.ts`, összesen 364
+teszt) zöld. `npx tsc --noEmit` és `npx eslint` az új fájlra: tiszta.
+
+**Ki döntött:** cybersec (NO-GO 41876, F-3 lelet, elő-létező, kártya 789bd586-on); MikroB
+(felelős-kijelölés, komment 41900, külön kártyára -- 6821cde8); backend (a javítás, mutáció-
+ellenőrzött tesztekkel a 4 nevezett alakra).
+**Hivatkozás:** kártya 6821cde8; kártya 789bd586 (eredeti lelet helye); komment 41876 (CYBERSEC
+NO-GO, F-3); komment 41900 (MikroB felelős-kijelölés); `scripts/hooks/outgoing-copy-gate.py`
+(`_ia_resolve_local_vars`, `_ia_name_disqualified`, `_ia_command_reparses_text`).
