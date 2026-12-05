@@ -43637,3 +43637,46 @@ MikroB (F-2 kiterjesztés kimondása, inter-agent dispatch 28829); backend (a ja
 új eset mutáció-ellenőrzött tesztekkel).
 **Hivatkozás:** kártya fe6668aa; komment 43000 (CYBERSEC NO-GO); inter-agent üzenet 28829
 (MikroB dispatch); a fenti 2026-12-05 F-1..F-5/R-2 bejegyzés (1. kör).
+
+## 2026-12-05 -- self-pace-gate: R-2 (CYBERED GO 42970) elfogadott korlátozásként dokumentálva, nincs új deny-lista (kártya b845cb54)
+
+**A lelet (CYBERED GO 42970, R-2, NEM blokkoló, 0-regresszió a develop-hez mérve):** a stdin-proc-sub
+őr (`substitutionInCommandPosition`, `f.reader`/`f.stdinDangerousWrapper`/`CMD_WRAPPERS`,
+`scripts/self-pace-gate.mjs`) három alakban marad ALLOW egy valódi futtató bővítménnyel:
+(a) ugyanazt a redirektet hordozó összetett parancsok (`f() { bash; }; f < <(...)`, `if`/`while`/
+`for`/`until`/`case` reader-t futtató törzzsel) -- a kártya-család saját R-1.3b köre csak a
+`{ }`/`( )` csoport/subshell alakot zárta, nem minden összetett-parancs formát;
+(b) a `CMD_WRAPPERS`/`stdinDangerousWrapper` listán NEM szereplő wrapper-nevek -- 39-ből 36 próbált
+név (setpriv, unshare, nsenter, chroot, strace, script, sg, pkexec, fakeroot, unbuffer, parallel,
+bwrap, firejail, ssh, env -S, ...) valódi futtató törzzsel ALLOW marad;
+(c) egy reader PIPE-on (nem redirekten) kapja a veszélyes stdin-t (`cat < <(...) | bash`).
+
+**Mérlegelt irányok:**
+- **Deny-lista bővítés** (a/b/c neveinek felvétele `CMD_WRAPPERS`-be / egy új összetett-parancs-
+követő állapotgépbe): ELVETVE. Ugyanaz a hibaosztály, amit a kártya-család saját öt köre (lásd
+fent, "heredoc body stripping ELDOBVA öt NO-GO kör után") már bizonyított: egy névlista
+provábilisan hiányos (itt: 39-ből 36 le-nem-fedett wrapper-név), és a következő próba mindig talál
+egy újat.
+- **Allowlist-megfordítás (data-only oldal)**: megfontolva, ELVETVE EBBEN A KÖRBEN. A heredoc-body
+tengelyen ugyanez a megfordítás (N-2c, CYBERED 42936) is bukott (redirect-first null parancs,
+allowlistelt-névre aliasolt változó, allowlistelt parancs saját argumentuma futtat kódot), és azt
+egy KÜLÖN, széles (16273 soros) valós-korpusz méréssel kellett validálni, mielőtt egyáltalán
+GO-t kapott egy NÁLA SZŰKEBB felületen (csak a heredoc body-k). A stdin-cél tengelyen a
+megfordítás iránya a FORDÍTOTT kockázatot hordozná: minden allowlistre fel NEM vett, valós,
+ártalmatlan parancs (ami process-substitution-t kap stdinen) alapértelmezésben DENY-be fordulna --
+ez a flotta ÉLŐ forgalmára hat, nem csak egy biztonsági résre, és mérés nélkül (ami egy önálló
+kártya hatóköre volna) nem vállalható egy NORMAL prioritású körön.
+- **Elfogadott, dokumentált korlátozás** (ez a döntés): a három alak fel van írva, MINT a R-4
+heredoc-rés már elfogadott ugyanezen kártya-családban; egy szélesebb hatókörű, az allowlist-
+megfordítást a valós korpuszon megmérő kártyát MikroB nyithat, ha szükségesnek látja -- cybered
+saját szövege szerint (42970: "I do not ask for another rung on this card... I can open that card
+on MikroB's say-so") ezt nem ez a kártya kéri.
+
+**Ki döntött:** cybered (GO 42970, R-2 lelet, NEM blokkoló); backend (design-note + a döntés
+javaslata, komment 43013). MikroB jóváhagyására vár -- a kártya saját "Kész, ha" szövege szerint a
+dokumentált-korlátozás útnak MikroB sign-off kell; az jóváhagyás külön bejegyzéssel kerül ide, ha
+megjön.
+**Hivatkozás:** kártya 84ef00fb (eredeti); kártya b845cb54 (ez a carry-out kör); komment 42970
+(CYBERED GO, R-2); a fenti "heredoc body stripping ELDOBVA" bejegyzés (R-4 elfogadott-korlátozás
+precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
+(`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
