@@ -43637,3 +43637,48 @@ MikroB (F-2 kiterjesztés kimondása, inter-agent dispatch 28829); backend (a ja
 új eset mutáció-ellenőrzött tesztekkel).
 **Hivatkozás:** kártya fe6668aa; komment 43000 (CYBERSEC NO-GO); inter-agent üzenet 28829
 (MikroB dispatch); a fenti 2026-12-05 F-1..F-5/R-2 bejegyzés (1. kör).
+
+## 2026-11-30 -- Per-agent dashboard key rollout: 0/18 -> 18/18 (kártya 52a08a2c)
+
+**Kontextus:** kártya `9655494c` (F1, `src/web/auth-device-keys.ts` + `scripts/dashboard-user.ts`
+`agent-key:mint`/`:revoke`) megszállította a per-ügynök `agent:<id>` dashboard-kulcs mechanizmust,
+de egyetlen ügynök sem kapott kulcsot (0/18 `agents/<név>/.dashboard-agent-key`). Peti döntés
+(85a668aa, 3. kör, Telegram 14965): a kulcsok célja kimondottan ATTRIBÚCIÓ és per-kulcs
+VISSZAVONÁS, NEM elkülönítés -- minden ügynök ugyanazon a UNIX felhasználón fut, egy másik
+ügynök kulcsfájlja technikailag olvasható marad (`docs/agens-azonositas-api.md`, 2026-09-14),
+a `store/agent-auth-header.sh` shared-token fallbackje szándékosan agent-olvasható. Valódi UID-
+szintű elkülönítés nincs most, az `auditd`/eBPF csak egy jövőbeli, root-kapu mögötti opció.
+
+**Elvégzett munka:** `store/agent-key-provision.sh <agent>` (meglévő, 9655494c-ből) mind a 18
+flotta-ügynökre lefuttatva, sorrend: canary (backend, mintelés -> `agent-identity-measure`
+log-attribúció ellenőrzés -> `--revoke` + fallback-teszt -> újra-mintelés), majd a 12 nem-gate
+ügynök (backend2, backend3, elemzo, fron-ted, fron-teddy, fullstack, jogasz, marketing, penzugy,
+prompty, teszter, videooo), majd a 5 gate-ügynök utoljára (cybered, cybersec, cybersec2, qa, qa2).
+`mikrob` NEM tartozik ebbe a körbe: nincs `agents/mikrob` könyvtára (a script ezt megköveteli),
+az `agent-auth-header.sh` ezt a cwd-alapú "mikrob" felbontással már ma is kezeli, változatlanul
+a közös tokenre esve vissza, ahogy a per-agent kulcsok előtt is.
+
+**Mérés (Kész-ha kritériumok):**
+- 18/18 agent könyvtárban megvan a `.dashboard-agent-key` (0600), mérve `ls`+`stat`-tal.
+- Attribúció mérve 3 ügynökre (backend, backend2, qa): `store/dashboard.log`
+  `agent-identity-measure: per-agent key, claim matches` sor, `authKind: agent-key`,
+  `agentId` a hívó saját neve -- egy `POST /api/kanban/:id/comments` (backend) és két
+  `POST /api/messages` (backend2, qa, self->self provisioning-teszt) hívással.
+- Visszavonás mérve a canary-n (backend): `--revoke` után `agent-auth-header.sh` a közös
+  tokenre esik vissza ("no agent key for 'backend' ... falling back"), más ügynököt nem érint
+  (a többi 17 kulcsfájl érintetlen maradt a canary-kör alatt).
+- A "no agent key" figyelmeztetés a provisionált ügynököknél nem jelenik meg többé (mérve
+  backend/backend2/qa-ra).
+- Runbook + README-sor: `docs/agent-fleet.md` "Dashboard agent-key" szakasz.
+
+**Nincs benne:** UID-szintű OS-elkülönítés, `auditd`/eBPF -- ezek a 85a668aa döntés szerint
+jövőbeli, külön kártyás opciók, nem ennek a körnek a hatóköre.
+
+**Ki döntött:** Peti (Telegram 14965, jóváhagyás a 85a668aa plánum 3. körére); MikroB (dispatch,
+komment 40738/40740, a DECISIONS-bejegyzés formáját is kimondva); backend (a kivitelezés).
+**Hivatkozás:** kártya 52a08a2c; kártya 9655494c (a mechanizmus eredeti szállítása); kártya
+85a668aa (a döntés helye); `store/agent-key-provision.sh`; `store/agent-auth-header.sh`;
+`src/web/agent-identity-measure.ts`; `docs/agent-fleet.md` "Dashboard agent-key" szakasz.
+Gate-SHA: n/a (config/provisioning-only -- lásd a REVIEW-t a pontos commit-listáért a dokumentációs
+sorokra; a kulcs-mintelés maga a helyi `dashboard-user` CLI-n át ment, nincs commit a
+produktumkódban rajta kívül).
