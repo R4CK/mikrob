@@ -29,11 +29,25 @@ describe('install-wsl-watchdog.selftest.sh actually runs', () => {
   // timeout option below was already set to 120s (the intent was always to
   // allow a slow run; only the vitest-level timeout was never raised to match).
   it('passes when invoked', () => {
-    const out = execFileSync(
-      'bash',
-      [join(REPO_ROOT, 'scripts', 'install-wsl-watchdog.selftest.sh')],
-      { encoding: 'utf-8', timeout: 120_000 },
-    )
+    let out: string
+    try {
+      out = execFileSync(
+        'bash',
+        [join(REPO_ROOT, 'scripts', 'install-wsl-watchdog.selftest.sh')],
+        { encoding: 'utf-8', timeout: 120_000 },
+      )
+    } catch (err) {
+      // 88b49840: a land-refusal on this test used to show only "Command failed",
+      // forcing a manual repro session to see which check actually failed. Print
+      // the selftest's own stdout/stderr so the next refusal is diagnosable from
+      // the land log directly.
+      const e = err as { stdout?: string; stderr?: string }
+      console.error(
+        '--- install-wsl-watchdog.selftest.sh stdout ---\n' + (e.stdout ?? '(none)') +
+        '\n--- install-wsl-watchdog.selftest.sh stderr ---\n' + (e.stderr ?? '(none)'),
+      )
+      throw err
+    }
     expect(out).toContain('PASS')
     expect(out).not.toContain('FAIL')
   }, 120_000)
