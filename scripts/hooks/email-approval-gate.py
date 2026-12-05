@@ -259,6 +259,24 @@ _DRAFT_TOOL = re.compile(
 
 def _draft_tool(tool: str) -> bool:
     return bool(_DRAFT_TOOL.search(str(tool or "").replace("-", "_")))
+
+
+# F1 (card f532db2a, WhiteHat GO 24657): a generic (non-ms365) update_draft call carries only
+# the CHANGED fields, so a call that never touches to/cc/bcc is a safe, unchecked edit -- the
+# pinned "update_draft (only the changed fields) -> not checked, allowed" test covers exactly
+# that. But a call that DOES carry one of those fields can replace the recipients a prior
+# create_draft put the owner's copy into, and nothing downstream re-checks it before send_draft
+# (which carries no recipient of its own to check). The ms365 update tools
+# (update_mail_message / update_shared_mailbox_message) are NOT this path: they are already
+# classified "draft" by classify_mail_tool and reach the owner-CC check via the existing
+# _maybe_ms365_tool branch below.
+_UPDATE_DRAFT_TOOL = re.compile(r"update_draft", re.I)
+
+
+def _update_draft_has_recipients(tool: str, tool_input: dict) -> bool:
+    if not _UPDATE_DRAFT_TOOL.search(str(tool or "").replace("-", "_")):
+        return False
+    return any(tool_input.get(f) for f in ("to", "cc", "bcc"))
 _ADDR = re.compile(r"[^\s<>,;:\"'()\[\]]+@[^\s<>,;:\"'()\[\]]+")
 
 
@@ -269,15 +287,39 @@ def owner_cc_address() -> str:
     mail senders read their recipient settings from .env only for the same
     reason). The .env is the one next to the store this gate uses, i.e. the
     install root in production, and the test's own root when a test points
-    EMAIL_APPROVAL_GATE_STORE at a temporary store."""
+    EMAIL_APPROVAL_GATE_STORE at a temporary store.
+
+    F4 (card f532db2a, WhiteHat GO 24657): parsed the same way the sibling
+    pre-push gate's cfg() already does -- BOM dropped, trimmed lines, a
+    leading `export ` accepted, the first "=" splits, one pair of matching
+    quotes stripped, the LAST occurrence wins -- instead of a bare
+    `line.startswith("MAIL_OWNER_CC=")` check, which silently read as unset
+    (check OFF, no owner copy required) on `export MAIL_OWNER_CC=...`, a
+    leading space before the key, or a BOM on line 1 of the file. A value with
+    two addresses, or a trailing inline "# comment", still locks every send
+    out (fail-closed: the single parsed value never matches the recipient) --
+    that is deliberate and documented here, not changed: a single bare
+    address is the only supported shape for this setting."""
+    found = ""
     try:
-        with open(os.path.join(os.path.dirname(STORE_DIR), ".env"), encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("MAIL_OWNER_CC="):
-                    return line.split("=", 1)[1].strip().strip("'\"").lower()
+        with open(os.path.join(os.path.dirname(STORE_DIR), ".env"), encoding="utf-8-sig") as fh:
+            text = fh.read()
     except OSError:  # no .env: the check is off, as on a fresh install
-        pass
-    return ""
+        return ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if re.match(r"export[ \t]", line):
+            line = line[len("export"):].lstrip()
+        key, sep, value = line.partition("=")
+        if not sep or key.strip() != "MAIL_OWNER_CC":
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        found = value
+    return found.strip().lower()
 
 
 # The Graph mail tool names (email_extract's _MS365_SEND/_DRAFT_SEND/_DRAFT_SUFFIXES),
@@ -341,7 +383,16 @@ def owner_cc_missing(tool_input: dict, owner: str, tool: str = "", draft: bool =
         v = tool_input.get(field)
         for raw in (v if isinstance(v, (list, tuple)) else [v]):
             if raw:
-                found.update(a.lower().rstrip(".") for a in _ADDR.findall(str(raw)))
+                # F3 (card f532db2a, WhiteHat GO 24657): _ADDR.findall pulled every
+                # address-shaped token out of the raw string, so a quoted or
+                # parenthetical display name carrying the owner's address
+                # ('"owner@x" <attacker@evil>' or 'attacker@evil (owner@x)') counted
+                # as "owner present" even though the wire recipient is only the
+                # bracketed/bare address. email.utils.getaddresses parses the RFC
+                # 2822 shape properly and returns (display_name, address) pairs;
+                # only the address half is a real recipient.
+                found.update(addr.lower().rstrip(".")
+                             for _, addr in email.utils.getaddresses([str(raw)]) if addr)
     return owner not in found
 
 
@@ -904,7 +955,8 @@ def main():
     # the case above: "level 1/2: send-draft-message DENIED" both silently started exiting 0).
     is_mcp_draft = bool(_DRAFT_TOOL.search(tool)) or (
         bool(_MULTIPLEX_TOOL.search(tool)) and _is_explicit_draft(tool_input)) or (
-        _maybe_ms365_tool(tool) and scope_kind(tool) != "send_draft")
+        _maybe_ms365_tool(tool) and scope_kind(tool) != "send_draft") or (
+        _update_draft_has_recipients(tool, tool_input))
     # GMAILCONNECTOR914-class gap, caught here too (card 2337e4b0 delta on MAILCCGATE1016):
     # _SEND_TOOL only matches literal send[-_]email/manage_email by name, so a connector
     # reply/forward/send_message (mcp__claude_ai_Gmail__reply, no "send"/"email" substring)
@@ -938,8 +990,13 @@ def main():
     # approval (see the matching fallback a few lines below). classify_tool fails closed on a
     # broken extractor (returns "unclassified", never "connector_send"), so this OR term can only
     # add scope, never remove it.
+    # F2 (card f532db2a, WhiteHat GO 24657): the verb pattern only spells send[-_]?message with
+    # an optional hyphen; reply_all/replyall/reply/forward are underscore-only, so a hyphenated
+    # connector name (reply-all) missed this check while a hyphenated send-message did not.
+    # manage_email already normalises "-" to "_" before matching its own operation names
+    # (_is_explicit_draft's sibling checks); do the same here before searching.
     is_connector_send = bool(_EMAIL_SERVER_RE.search(tool)) and bool(
-        _CONNECTOR_SEND_VERB_RE.search(_bare_tool_name(tool)))
+        _CONNECTOR_SEND_VERB_RE.search(_bare_tool_name(tool).replace("-", "_")))
     is_connector_send = is_connector_send or scope_kind(tool) == "connector_send"
     # Koteg 24 (card 57044a66, HARDERMAILGATES1019 follow-up): owner_cc_scope()'s own
     # _OWNER_CC_SEND_FALLBACK (send_mail(_auto)$) was added for exactly this -- a broken

@@ -2,6 +2,7 @@
   "schedule": "*/15 * * * *",
   "agent": "{{MAIN_AGENT_ID}}",
   "enabled": true,
+  "catchUpMaxAgeMinutes": 1440,
   "type": "heartbeat",
   "skipIfBusy": true,
   "preCheck": "{{PROJECT_ROOT}}/scripts/prechecks/memoria-heartbeat-precheck.sh",

@@ -67,14 +67,46 @@ function logIfBlindSpotCaller(ctx: RouteContext, name: string): void {
   )
 }
 
+function agentMismatch(
+  ctx: RouteContext, declaredAgent: string | undefined
+): { callerIdentity: string; declaredAgent: string } | null {
+  const callerIdentity = callerAgentIdentity(ctx)
+  if (!callerIdentity || !declaredAgent || declaredAgent === callerIdentity) return null
+  return { callerIdentity, declaredAgent }
+}
+
+// F-C (MikroB decision, inter-agent msg 28712, DECISIONS.md 2026-12-05): ENFORCE (refuse) only for
+// `device`-kind callers -- a device key is cryptographically bound to the caller (52114c2f), so a
+// mismatch there is a real identity violation. A `token`-kind caller's identity is a self-declared
+// X-Agent-Id header: a caller willing to lie in `data.agent` could lie in that header just as
+// easily, so refusing on it buys no real security, only breaks a legitimate caller's honest
+// mistake. That comparison stays warn-only PERMANENTLY, not as an interim step.
 function warnIfAgentMismatch(ctx: RouteContext, name: string, declaredAgent: string | undefined): void {
   logIfBlindSpotCaller(ctx, name)
-  const callerIdentity = callerAgentIdentity(ctx)
-  if (!callerIdentity || !declaredAgent || declaredAgent === callerIdentity) return
+  if (ctx.auth?.kind === 'device') return
+  const mismatch = agentMismatch(ctx, declaredAgent)
+  if (!mismatch) return
   logger.warn(
-    { name, path: ctx.path, callerIdentity, declaredAgent: sanitizeForLog(declaredAgent) },
+    { name, path: ctx.path, callerIdentity: mismatch.callerIdentity, declaredAgent: sanitizeForLog(mismatch.declaredAgent) },
     'schedules: caller identity does not match the declared agent field (shadow mode, not refused)'
   )
+}
+
+// Returns true (and writes the 403 response) when a `device`-kind caller's identity does not
+// match the declared agent -- the only case F-C enforces. Call sites must check this BEFORE
+// writing and return early when it is true.
+function refuseIfDeviceAgentMismatch(
+  res: RouteContext['res'], ctx: RouteContext, name: string, declaredAgent: string | undefined
+): boolean {
+  if (ctx.auth?.kind !== 'device') return false
+  const mismatch = agentMismatch(ctx, declaredAgent)
+  if (!mismatch) return false
+  logger.warn(
+    { name, path: ctx.path, callerIdentity: mismatch.callerIdentity, declaredAgent: sanitizeForLog(mismatch.declaredAgent) },
+    'schedules: caller identity does not match the declared agent field (device caller, refused)'
+  )
+  json(res, { error: 'Caller identity does not match the declared agent', callerIdentity: mismatch.callerIdentity }, 403)
+  return true
 }
 
 // Resolve a URL-supplied schedule name to an on-disk dir, blocking path
@@ -280,6 +312,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     const dir = join(SCHEDULED_TASKS_DIR, name)
     if (existsSync(dir)) { json(res, { error: 'Schedule already exists' }, 409); return true }
 
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, data.agent)) return true
     warnIfAgentMismatch(ctx, name, data.agent)
     const written = writeScheduledTask(name, {
       description: data.description || '',
@@ -346,7 +379,9 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     // used to skip the mismatch check entirely, so a caller could update a schedule it does not
     // own by simply not mentioning `agent` in the body. Fall back to the schedule's current
     // stored owner so the check still runs against who the task actually belongs to.
-    warnIfAgentMismatch(ctx, name, data.agent ?? readScheduledTask(name)?.agent)
+    const effectiveAgent = data.agent ?? readScheduledTask(name)?.agent
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, effectiveAgent)) return true
+    warnIfAgentMismatch(ctx, name, effectiveAgent)
     const written = writeScheduledTask(name, data)
     if (!registerAfterWrite(res, name, 'api:update', written)) return true
     logger.info({ name }, 'Scheduled task updated')

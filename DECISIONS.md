@@ -42755,6 +42755,126 @@ teljes `store-selftests-all-run.test.ts` szám a REVIEW-ban, Gate-SHA-val jelöl
 **Hivatkozás:** kártya 595c8f7c; kártya da11fbb3 (F8 prep, a `card_mode` oszlop eredeti bevezetése);
 CYBERSEC GO 41076.
 
+## 2026-12-04 -- email-approval-gate owner-CC hardening: WhiteHat F1-F4 residuals (f532db2a)
+
+Four MEDIUM non-blocking residuals from WhiteHat's GO comment 24657 on card 2337e4b0 (which landed
+the owner-CC check itself, Gate-SHA 6dba61d6):
+
+**F1 (update_draft recipient-change gap):** `update_draft` carries only the changed fields, so a
+call that never touches to/cc/bcc stayed a safe, unchecked edit -- but a call that DID change
+to/cc/bcc (e.g. dropping the owner from cc) went through unchecked, and the later `send_draft`
+carries no recipient of its own to re-check. Added `_update_draft_has_recipients()`: a generic
+(non-ms365) `update_draft` call now enters the owner-CC gate whenever it carries any of
+to/cc/bcc, and is denied if the owner is absent from the PRESENT fields; a changed-fields-only
+update that never touches a recipient field stays allowed, unchanged. The ms365 update tools
+(`update_mail_message`/`update_shared_mailbox_message`) were already covered via the existing
+`_maybe_ms365_tool` branch, confirmed by reading `classify_mail_tool`/`ms365_tool_kind` live.
+
+**F2 (hyphenated connector verb):** `_CONNECTOR_SEND_VERB_RE` matched `send[-_]?message` with an
+optional hyphen but `reply_all`/`replyall`/`reply`/`forward` only in their underscore form, so a
+hyphenated verb sitting in a tool name's prefix/middle (not already caught by
+`classify_mail_tool`'s own suffix-anchored, hyphen-normalizing check) skipped the owner-CC check
+entirely. Fixed by normalizing `-` to `_` on the bare tool name before matching, mirroring the
+normalization `manage_email` already does elsewhere in the same file.
+
+**F3 (display-name/comment address spoof):** the plain (non-ms365) to/cc/bcc read used
+`_ADDR.findall()`, a naive regex pulling every address-shaped token out of a raw header string --
+so a quoted display name or parenthetical comment carrying the owner's address
+(`'"owner@x" <attacker@evil>'` or `'attacker@evil (owner@x)'`) counted as "owner present" even
+though the real wire recipient was only the bracketed/bare attacker address. Replaced with
+`email.utils.getaddresses()`, which parses the RFC 2822 shape and returns (display_name, address)
+pairs; only the address half is compared. The ms365 (Graph) path was not affected: its recipients
+already come through `_MS365_ADDR_RE`-validated structured fields, never a free-text header string.
+
+**F4 (.env parsing fragility):** `owner_cc_address()` read `MAIL_OWNER_CC=` with a bare
+`line.startswith(...)` check, so an `export ` prefix, a leading space before the key, or a BOM on
+line 1 silently read as "unset" -- switching the whole owner-CC check OFF with no trace. Reused the
+sibling pre-push gate's (`scripts/git-hooks/pre-push-review-gate.py`) `cfg()` parsing shape (BOM
+dropped via `utf-8-sig`, trimmed lines, `export ` prefix accepted, first `=` splits, one pair of
+matching quotes stripped, last occurrence wins) -- but NOT its env-first precedence: this setting
+still reads ONLY from the install `.env`, never from the process environment, per the existing
+security rationale in the function's own docstring. A value with two addresses or a trailing
+inline comment still locks every send out (fail-closed); that is unchanged and now documented as
+deliberate, not a bug.
+
+**Scope:** `scripts/hooks/email-approval-gate.py` only (the four functions named above);
+`scripts/__tests__/email-approval-gate.test.py` gained 11 new cases (3 F1, 1 F2, 3 F3, 4 F4). Does
+not touch `scripts/git-hooks/pre-push-review-gate.py`, `scripts/email-send-gate.mjs`, or the ms365
+test file -- none of the four findings touch those paths.
+
+**Nincs benne:** `send_draft` itself still cannot be checked (no envelope of its own) and remains a
+documented residual, per the card's own note. The live install's `.env` has no `MAIL_OWNER_CC`
+line, so the check stays inert on this install; this work does not add or set it.
+
+**Miért:** WhiteHat's own non-blocking residuals on an already-gated card, picked up as a
+self-advance follow-up card rather than reopening 2337e4b0.
+
+**Ki döntött:** backend (fix + tests, all four mutation-verified individually: reverting each fix
+in turn turns exactly its own new test case(s) red and nothing else); WhiteHat (original findings
+and fix directions, comment 24657).
+
+**Hivatkozás:** kártya f532db2a; forrás 2337e4b0, komment 24657.
+
+## 2026-12-01: catchUpMaxAgeMinutes=1440 felvétele 22 ütemezett feladaton (missed-run gyökérok)
+
+Gyökérok (fullstack, kártya ede22e3b, komment 40924, mérve): `src/web/schedule-runner.ts`
+DEFAULT_CATCHUP_MAX_AGE_MIN a "heartbeat" típusnak csak 30, a "task" típusnak 180 perces
+catch-up-budget-et ad. `recovery-checkpoint-daily` (heartbeat, `0 3 * * *`) és 21 testvére
+napi/heti gyakorisággal fut, de ezt az örökölt, rövid budget-et kapja -- minden olyan éjszaka,
+amikor a gép ki van kapcsolva ezen az ablakon túl, a kihagyott futás `missed`-ként (nem
+catch-up-ként) kerül a `task_runs`-ba. `recovery-checkpoint-daily` 30/30 futása az előző 30
+napban `missed` volt.
+
+A már létező, per-task `catchUpMaxAgeMinutes` override (task-config.json mező, addig 6 másik
+feladat használta, mind 1440-en, a `SCHEDULE_MAX_CATCHUP_MS` felső korlátján) lett alkalmazva
+22 feladaton, 1440 percre: `external-repos-daily-sync, wsl-cleanup, recovery-checkpoint-daily,
+git-repo-watcher, memoria-heartbeat, repo-sync-deploy, deploy-freshness-monitor,
+gpu-driver-check, fork-upstream-drift-watch, szotasz-marveen-daily-check, reggeli-napindito,
+kanban-planned-retriage, nap-zaro, kanban-audit, freellmapi-catalog-weekly,
+wsl-home-cleanup-weekly-dryrun, topgit-weekly-scan, self-audit-weekly,
+model-pricing-weekly-check, local-llm-category-weekly-review, ketheti-ugynok-javaslat,
+github-claude-trend-scan`. `token-usage-daily` tudatosan KI lett hagyva (kivezetésre kerül,
+nem kap catch-up-ot). Nincs kódváltozás, csak a már meglévő mechanizmus bekapcsolása
+(Gate-SHA: n/a, config-only, 4e. szabály).
+
+**Audit:** mind a 22 PUT `/api/schedules/<name>` hívást MikroB hajtotta végre (fullstack a
+self-pace governance hard-gate miatt nem írhat `/api/schedules`-t, lásd a kártya 40924
+kommentjét) -- 2026-12-01 10:17 CET körül, egyenként HTTP 200, visszaolvasva mind 1440,
+`enabled: true`. Ez a bekezdés az a tartós audit-nyom, amire a kártya 185b1374 F-2 lelete
+(cybersec2, komment 42853) rámutatott: a kanban-komment (ede22e3b #40926) addig az egyetlen
+feljegyzés volt, ami egy kártya-archiválással elveszhetne.
+
+Ellenőrzés (QA2 PASS, kártya ede22e3b, komment 42702; CYBERSEC GO, komment 42853): 3 egymást
+követő napi `fired` futás a `task_runs`-ban (2026-12-02, 2026-12-03, 2026-12-04), checkpoint-kor
+<24ó a gate idején, scratch-klónon futtatott restore-próba sikeres.
+
+Ismert, szándékosan nyitva hagyott kérdés (cybersec2 F-3, komment 42853; nem változott
+némán): a 22 közül csak 4-nek van bármilyen seed-másolata a repóban (`kanban-audit`,
+`nap-zaro` a `seed-scheduled-tasks/`-ban, `memoria-heartbeat`, `reggeli-napindito` a
+gyökér `scheduled-tasks/`-ban) -- ezeknél a seed eredetileg nem tartalmazta az 1440-et
+(kártya 185b1374 zárta: a self-pace governance hard-gate fullstacknak nem engedi a
+`scheduled-tasks/`/`seed-scheduled-tasks/` alatti írást még a saját worktree-jében sem,
+ezért MikroB írta be mind a 4 fájlba a `catchUpMaxAgeMinutes: 1440` sort, fullstack csak
+a pinned regressziós tesztet (`src/__tests__/seed-schedule-liveness.test.ts`) és ezt a
+bejegyzést írta). A többi 18 feladatnak nincs semmilyen repo-beli seed-je, ezért rájuk
+`ensureDefaultScheduledTasks()`/`update.sh` reseed-je nem is nyúl -- nincs "elveszik egy
+reseed-nél" kockázatuk, mert nincs mihez visszaállni.
+
+**Ki döntött:** Peti (jóváhagyás, Telegram 15014, "azonnal"), MikroB (a hatókör bővítése a
+self-audit 3. kör (g) sorából, üzenet 27181/40916, a 22 PUT végrehajtása).
+**Hivatkozás:** kártya ede22e3b (gyökérok, fix, gate-ek); komment 40916 (hatókör-bővítés),
+40924 (gyökérok + a 22 feladat teljes listája), 40926 (a 22 PUT, audit), 42702 (QA2 PASS),
+42853 (CYBERSEC GO, az F-2/F-3 leletek forrása); kártya 185b1374 (ez a bejegyzés, az F-2/F-3
+follow-up).
+
+**Utólagos frissítés (2026-12-05, kártya 185b1374 F-3 lezárása):** Peti döntött (Telegram
+15246): a `reggeli-napindito` catch-up ablaka 1440 percről 180 percre csökkent (az 1. opció --
+a reggeli összefoglaló legfeljebb 3 órát késhet, nem 24-et), a `nap-zaro` marad 1440-en. Élő
+config: MikroB a `PUT /api/schedules/reggeli-napindito`-val állította be; a seed
+(`scheduled-tasks/reggeli-napindito/task-config.json`) és a pinned teszt
+(`src/__tests__/seed-schedule-liveness.test.ts`) ugyanerre követi (MikroB commitja, a
+self-pace hard-gate miatt).
+
 ## 2026-12-05 -- Kártya c0190969: per-agent scoped API keys ENFORCE round, F-A/F-B/F-D carry-in zárva, F-C döntésre vár
 
 A kártya (a01d8a3d-ból kiemelt ENFORCE kör) négy carry-in leletet hagyott hátra (komment 35035):
@@ -42795,3 +42915,38 @@ backend (mérés, F-A/F-B/F-D megvalósítás, F-C eszkalálása).
 **Hivatkozás:** kártya c0190969; kártya a01d8a3d; kártya 52114c2f; komment 35035; komment 42954
 (a spec és a mérés); inter-agent üzenet 28711 (F-C eszkalálás); Gate-SHA
 9830c52d0352315ab9a059f53d54e9c104af8787.
+
+## 2026-12-05 -- Kártya c0190969: F-C döntés -- ENFORCE csak `device`-hívóknál, a token-ág tartós figyelmeztetés marad (MikroB jóváhagyás, üzenet 28712)
+
+**Döntés:** a `warnIfAgentMismatch()` eltérés-ellenőrzés tényleges ELUTASÍTÁSRA (ENFORCE) csak akkor
+vált `auth.kind === 'device'` hívónál -- egy kriptográfiailag hitelesített, per-agent kulccsal
+rendelkező hívónál a `declaredAgent !== callerIdentity` eset valódi hamisítást jelez, amit
+biztonságosan el lehet utasítani. A `auth.kind === 'token'` ágon (megosztott bearer token +
+önbevallott `X-Agent-Id` fejléc) az összehasonlítás TARTÓSAN csak figyelmeztető marad -- nem
+ideiglenes állapot, nem egy következő kártyára halasztott döntés, hanem véglegesen elfogadott
+korlátozás.
+
+**Miért (MikroB indoklása, üzenet 28712):** "an X-Agent-Id header is self-declared, refusing on it
+buys no security" -- egy hívó, aki hazudna a `data.agent` mezőben, ugyanúgy hazudhatna az
+X-Agent-Id fejlécben is, tehát az elutasítás ezen az ágon NEM valódi védelmi vonal, csak egy
+UX-hátrány (legitim hívók véletlen hibáját büntetné) anélkül, hogy egy tényleges támadót
+megállítana. A `device`-ág ezzel szemben kriptográfiailag kötött (52114c2f per-agent kulcs), ott az
+elutasítás valódi.
+
+**Megtartva:** az F-A vak-folt-számláló (`logIfBlindSpotCaller()`) MARAD, pontosan azért, hogy a
+token-megosztás aránya látható legyen akkor is, ha az összehasonlítás sosem utasít el semmit ezen
+az ágon -- a "0 eltérés" állítás így nem válik hamisan megnyugtatóvá egy olyan ágon, ami definíció
+szerint sosem büntet.
+
+**CYBERSEC gate-je ettől függetlenül megkérdőjelezheti** (MikroB szó szerint: "CYBERSEC gate may
+still challenge it; that is their call") -- ez a döntés a termék-oldali scope-ot zárja le, nem a
+biztonsági gate saját véleményét.
+
+**Kész, ha (frissítve a kártyán):** az R4 enforce-implementáció a `device`-ágra szűkítve utasítson
+el eltérésnél, a `token`-ág marad figyelmeztető (nem refusal) -- ez a kártya `Kész, ha:` listájának
+F-C sora, nem egy külön követelmény.
+
+**Ki döntött:** MikroB (jóváhagyás, inter-agent üzenet 28712, a backend által 28711-ben eszkalált
+F-C-re válaszul).
+**Hivatkozás:** kártya c0190969; inter-agent üzenet 28711 (eszkalálás); inter-agent üzenet 28712
+(jóváhagyás); a fenti 2026-12-05 bejegyzés (F-A/F-B/F-D, ugyanaz a kártya).
