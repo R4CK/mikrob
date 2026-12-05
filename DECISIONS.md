@@ -42567,3 +42567,38 @@ belső QUOTED_LITERAL_RX-scoped stripHeredocBodies() hívása); `src/__tests__/s
 `src/__tests__/self-pace-english-word-binaries.test.ts` (442f3289 regresszió-védelem);
 `src/__tests__/governance-gates.test.ts` (a meglévő stripHeredocBodies-tesztek); Gate-SHA
 d3e7e0f333b0598d4a3ea86361c569f23d352208.
+
+## 2026-12-04 -- self-pace-gate: N-1/N-2 heredoc-pipe és nested-group reader lezárva (card 84ef00fb, CYBERSEC NO-GO 42842)
+
+**Döntés:** CYBERSEC NO-GO 42842 (cybersec2) két MEDIUM leletét zártuk, mindkettőt a d3e7e0f33
+fix-kör mellékhatásaként feltárt, de ott nem lefedett maradék esetre.
+**N-1 (heredoc body pipe-olva shellbe):** `heredocOwnerRunsBody()` csak a heredoc TULAJDONOS szavát
+nézte; egy `cat <<'EOF' | bash` alak esetén a `cat` maga nem futtatja a bodyt, de a pipe a bash
+STDIN-jére adja, ami pontosan úgy futtatja, mintha ő maga birtokolná a redirectet. Új
+`heredocPipesIntoShell()` a heredoc-nyitó token saját parancssorát (a body ELSŐ sora, ami még
+parancs-szintaxis, nem body-szöveg) vizsgálja pipe-láncra sudo/env/nice/time/exec/command/nohup/
+stdbuf prefixeken át is, tetszőleges számú köztes pipe-szakaszon keresztül (`| tee x | bash`).
+**N-2 (nested group/subshell reader elvesztése):** a `groupStack` pop egy frame `sawReader`-jét
+EGYENES hozzárendeléssel tette `f.pendingGroupReader`-be; a következő elválasztó (a két egymást
+követő close közötti `;`/`)`) ezt false-ra reseteli, MIELŐTT egy KÜLSŐ close olvasná -- egy
+egynél mélyebb csoport/subshell-ben ülő reader (`{ { bash x.sh; }; } < <(...)`) így elveszett.
+Javítás: a popolt `sawReader` a SZÜLŐ frame-be is OR-olva megy (mindkét pop-helyen, `}` és `)`),
+így túléli a közbeeső resetet.
+**Ki döntött:** cybersec2 (NO-GO 42842 lelet + irány); backend (megvalósítás).
+**Ellenőrzés:** `self-pace-proc-sub-sibling-shapes.test.ts` 4 új eset (N-1 deny, N-1 kontroll, N-2
+deny, N-2 kontroll). Mutáció-ellenőrzött: önmagában visszaállítva az N-1 fix pontosan a saját 6 új
+esetét bukja (kontroll érintetlen); az N-2 mindkét pop-helyét visszaállítva plain assignmentre
+pontosan az 5 beágyazott esete bukik (az 1-szintű alapeset és a reader-nélküli kontroll érintetlen).
+Célzott regresszió (`self-pace-proc-sub-sibling-shapes.test.ts`, `self-pace-english-word-binaries.test.ts`,
+`governance-gates.test.ts`): `Test Files 3 passed (3)`, `Tests 383 passed (383)`. Teljes 1597-fájlos
+regresszió (`fleet-test.sh --ref 8712dffcda8455d176097b4b40b1c27594bae31a`): `Test Files 1 failed |
+1593 passed | 3 skipped (1597)`, `Tests 1 failed | 57200 passed | 163 skipped (57364)` -- az 1 bukás
+(`wsl-watchdog-disable-flag-early-exit.test.ts`) a kártya diffjében (`DECISIONS.md`,
+`scripts/self-pace-gate.mjs`, `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`) nem
+szereplő, idegen fájlra esik (card e137f8fd/3f6bb903 területe); a selftest szkript önállóan, 3/3
+lefuttatva ugyanazon worktree-ben mindig PASS, ami a fleet-test.sh megosztott-fa terhelés alatti
+ismert, a teszt saját kommentjében is dokumentált CPU-kontenció-érzékenységre utal, nem valódi
+regresszióra.
+**Hivatkozás:** kártya 84ef00fb; CYBERSEC NO-GO 42842 (cybersec2); `scripts/self-pace-gate.mjs`
+(`heredocPipesIntoShell()`, a `}`/`)` pop-helyek OR-fixje); `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`;
+Gate-SHA 8712dffcda8455d176097b4b40b1c27594bae31a.
