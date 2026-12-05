@@ -43406,3 +43406,68 @@ sérülés nélkül maradjon.
 ellenőrzött tesztekkel az üres-string esetre és M8-ra, mért/dokumentált rés M7-re).
 **Hivatkozás:** kártya c0190969; komment 42981 (CYBERSEC NO-GO); inter-agent üzenet 28743
 (MikroB kiegészítés); a fenti 2026-12-05 N-1..N-4 bejegyzés.
+
+## 2026-12-05 -- Kártya fe6668aa: c0190969 utókövetés -- F-1..F-3 robosztusság, F-4 M6c pin, F-5/R-2 command/preCheck/telegramChatId tiltás
+
+**Kontextus:** c0190969 (per-agent scoped API keys ENFORCE round) landolt (develop @ 15b865203),
+CYBERSEC GO 42984 és CYBERED GO 42985 mindketten LOW/INFO utókövetést hagytak, nem blokkolva a
+landolást. Ez a kártya (fe6668aa) ezeket zárja, az `e9a028f9` kulcs-minting kártya előtt (MikroB
+döntés, komment 42986): a kulcsok kiosztása pont azokat a lyukakat tenné éles kockázattá, amiket
+ez a kör zár.
+
+**F-1 (CYBERSEC GO 42984 F-1):** a POST/PUT `agent` mezőre az üres-string ellenőrzés
+(`!data.agent.trim()`) feltételezte, hogy `data.agent` string -- egy `null`, szám vagy tömb
+egyenesen a `.trim()`-re futott, elkapatlan `TypeError`-t dobva (a route-kezelő felső `catch`-e
+500-ra fordította, "Szerver hiba"). Javítás: típusellenőrzés ELŐBB (`typeof data.agent !== 'string'
+|| !data.agent.trim()`), mind POST, mind PUT oldalon -- most tiszta 400.
+
+**F-2/R-1 (CYBERSEC GO 42984 F-2, CYBERED GO 42985 R-1):** a pending-retry cancel útvonal
+(`pendingCancelMatch`, DELETE a visszavonásra váró retry id-jére) a kártya eredeti öt útvonalán
+KÍVÜL esett, és semmilyen tulajdonos-ellenőrzést nem futtatott -- egy device-kulcs egy MÁSIK agent
+várakozó retry-ját tudta visszavonni (a sor már tartalmazza az `agent_name`-et, csak nem volt
+kiolvasva a törlés előtt). Új `getPendingTaskRetryById(id)` (db.ts) a sor tulajdonosának
+lekérdezésére, majd a meglévő `refuseIfDeviceAgentMismatch()` segítővel ugyanaz a hatásos-tulajdonos
+mintázat, mint a DELETE/toggle/run-now útvonalaknál (N-4).
+
+**F-3/R-3 (CYBERSEC GO 42984 F-3, CYBERED GO 42985 R-3):** ha a tárolt `agent` mező (egy kézzel
+szerkesztett vagy sérült `task-config.json`-ból) nem string, vagy a deklarált `targetSession` nem
+string (pl. tömb), a `sanitizeForLog()` a naplózás közben `.replace`-re futott és elszállt -- az
+EGYETLEN útvonal, amelynek fail-closed KELLENE lennie egy azonosság-problémán, 500-cal nyitva
+hagyta a kérést (bár semmi nem íródott, tehát nem bypass, csak robosztussági hiba). Javítás:
+`sanitizeForLog()` paramétere `unknown`-ra bővült, nem-string értékre egy biztonságos
+`'[non-string]'` placeholdert ad vissza -- ez a `agentMismatch()`/`refuseIfDeviceTargetSession()`
+MINDKÉT hívási helyét lefedi egyetlen, DRY javítással, a visszautasítás logikáját nem kellett
+máshol módosítani (egy igaz, nem-string `declaredAgent`/`targetSession` már korábban is helyesen
+"visszautasítva" ágra futott, csak a NAPLÓZÁS hibázott).
+
+**F-4 (CYBERSEC GO 42984 F-4):** M6c mutáns (a POST üres-agent ellenőrzés `.trim()`-je sima
+falsy-ellenőrzésre cserélve) túlélte a 32 tesztet -- semmi nem pinnelte, hogy egy csupa-whitespace
+`agent` értéket a `.trim()` (nem a sima falsy) utasít el. Ma ártalmatlan (egy tárolt `"   "`
+tulajdonos igaz értékű marad, és továbbra is összehasonlításra kerül), de unpinnelt. Új teszt:
+POST és PUT `agent: "   "` -- 400, nem jön létre / nem változik. Mutáció-ellenőrzve: a `.trim()`-et
+visszaállítva sima falsy-ellenőrzésre a teszt pirosra vált (a kódban ez most nem történt meg, a
+teszt csak a MEGLÉVŐ `.trim()`-et pinneli).
+
+**F-5/R-2 (MikroB döntés, komment 42986, kiterjesztve CYBERSEC GO 42984 F-5 / CYBERED GO 42985
+R-2-ből):** egy device-kulcsos hívó NEM hozhat létre `command` típusú feladatot, NEM válthat egy
+feladatot `command` típusúra, és NEM állíthat/módosíthat `preCheck`-et vagy `telegramChatId`-t --
+SAJÁT feladatán SEM, mert mindhárom az agent saját sessionjén KÍVÜL fut vagy irányít (a `command`
+egy nyers shell parancsot futtat, a `preCheck` egy scriptet, a `telegramChatId` egy tetszőleges
+Telegram chat-be irányítja a kézbesítést). Új `refuseIfDeviceRestrictedField()` segítő, hívva
+mind POST-on (csak a `type: command` létrehozás számít, a POST kézzel épít fel a `writeScheduledTask`
+hívást, `preCheck`/`telegramChatId` nem is jut át rajta), mind PUT-on (mind a három mező számít,
+mert a PUT a teljes body-t továbbküldi). Prompt-típusú feladatok és más mezők (pl. `prompt`,
+`schedule`) változatlanul engedélyezettek -- a szabály SZŰKEN a három execute/route-kiterjedő
+mezőre vonatkozik, nem a feladatra általában. Token-hívókra ez a szabály NEM vonatkozik
+(megegyezik a megosztott token mai hatókörével, R-2 saját megjegyzése szerint: "az identitás-őr
+nem képesség-őr").
+
+**Minden tétel:** piros-előbb teszt (red előtte, green utána), majd mutáció-ellenőrzés (a javítás
+visszaállítása a megfelelő új tesztet pirosra fordítja -- mind az öt tételre egyenként futtatva és
+visszaállítva).
+
+**Ki döntött:** cybersec (GO 42984, F-1..F-4 leletek); cybered (GO 42985, R-1..R-3 leletek,
+komment 42986 F-5/R-2 hatókör-kiegészítés); MikroB (dispatch, F-5/R-2 policy döntés kimondása);
+backend (a javítás, mind az öt tétel mutáció-ellenőrzött tesztekkel).
+**Hivatkozás:** kártya fe6668aa; kártya c0190969 komment 42984 (CYBERSEC GO) és 42985 (CYBERED
+GO); kártya fe6668aa komment 42986 (MikroB scope addendum).
