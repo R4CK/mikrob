@@ -43477,3 +43477,49 @@ backend2 (a mérés ami megcáfolta a hipotézist, a valódi gyökér-ok, a jav�
 **Hivatkozás:** kártya cec65565; komment 42994 (FINDING, a mérés); store/fleet-nudger.sh
 (`NUDGER_STALE_WARN_S`, a staleness-warn blokk); store/fleet-nudger.selftest.sh
 (stale-unanswered/fresh-unanswered); Gate-SHA c53c31620.
+
+## 2026-12-05 -- fix round: missing-seat staleness warn did not fire on a quiet board (CYBERSEC NO-GO 42998, card cec65565)
+
+**CYBERSEC NO-GO 42998** found the first round's staleness check (previous DECISIONS entry, same
+card) lived inside the `else` branch of fleet-nudger.sh's no-change fingerprint precheck. Measured
+by the gate's own probe: run 1 with a huge threshold enters the branch and burns `gateFp`; run 2 on
+the SAME unchanged board with the real threshold hits the precheck's short-circuit and never
+re-enters the branch, so `STALE-WARN` never prints -- exactly the quiet-board failure mode the card
+exists to fix. Three more findings on the same round: F-2 the warn marker was written before the
+send and the POST result ignored (same decide-vs-deliver pattern as the card's own root cause, one
+level up); F-3 nothing pinned the dedupe marker itself (S3/S4 mutants survived, because the
+precheck's own short-circuit -- not the dedupe -- was what made "run 2 does not re-warn" pass);
+F-4 the persisted `updated_at` reached bash arithmetic with no numeric guard under `set -u`.
+
+**A javítás (MikroB's accepted direction, cybersec F-5):** warn-only stays (no re-nudge -- would
+reintroduce the exact resend cost the existing fingerprints exist to prevent). Split the mechanism
+in two: (1) at DECISION time (inside the precheck's else-branch, where the designation loop already
+runs), persist `pendingSeat:<agent>` = `<card>:<updated_at>`; (2) UNCONDITIONALLY, outside the
+if/else, evaluate staleness against that persisted record and the CURRENT snapshot's `updated_at`
+(from the same `_meta` already fetched -- no extra per-card call), so a quiet board still gets
+checked every pass. The warn marker now persists only after a confirmed 2xx from the messages
+endpoint in live mode (F-2); dry-run mode persists it directly (no real send to confirm against),
+keeping the dedupe behaviour testable. A numeric guard (F-4) skips a non-numeric/empty
+`updated_at` instead of crashing.
+
+**Ellenőrzés:** `store/fleet-nudger.selftest.sh` extended with a dedicated quiet-board pin
+(mirrors the gate's own probe shape: huge-threshold run burns the fingerprint without warning,
+then a SAME-board, lowered-threshold run must still warn while `GATE-WORK` shows the no-change
+short-circuit) plus a standalone F-2 unit check (extracts the real `case "$http_code" in 2??)`
+line via grep and asserts it persists on 200, not on 500). 31/31 selftest cases pass. Mutation:
+applied the exact S3 (dedupe comparison disabled) and S4 (marker persistence removed) mutants
+CYBERSEC's probe found surviving -- both now go red (the new quiet-board pin and the original
+stale-unanswered run 2 case); separately mutated the fix itself back to the ORIGINAL bug shape
+(re-gating the staleness block behind the precheck) -- the new quiet-board pin's run 2 goes red,
+confirming it is a real regression guard for F-1, not just a restatement of the fix; restored,
+re-ran, back to 31/31. `bash -n` on both files: syntax ok. Targeted vitest regression via
+store/fleet-test.sh (FLEET_TEST_CALLER_AGENT=backend2): store-selftests-all-run.test.ts (auto-
+discovers the extended selftest) + the three fleet-nudger-*.test.ts files -- 4 files / 210 tests,
+all PASS, confirmed via the self-notify message (msg 28796), closed after reading.
+
+**Ki döntött:** cybersec (NO-GO 42998, F-1..F-5); MikroB (accepted cybersec's F-5 direction,
+dispatch msg_id 28794, instructed the exact fix shape); backend2 (implementation + the three
+mutation-confirmed pins).
+**Hivatkozás:** kártya cec65565; komment 42998 (CYBERSEC NO-GO); inter-agent üzenet 28794
+(MikroB dispatch); the prior 2026-12-05 DECISIONS entry for this card's first round;
+Gate-SHA ffb7f4d65.
