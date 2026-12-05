@@ -190,9 +190,10 @@ describe('self-pace-gate: process-substitution sibling shapes (card 84ef00fb)', 
     // if/for/function whose combined output is piped to a shell AFTER the heredoc closes; a
     // heredoc read through a command substitution that is itself piped to a shell; and a
     // process-substitution owner whose OWN paren-counter (heredocInsideExecutedProcSub) was fooled
-    // by an extra $( ) or quoted ')' before the heredoc. Fix-Direction 42927 (MikroB): replace the
-    // per-shape parser with one conservative rule -- blank only when NO executing token (shell
-    // name, source/./eval/xargs, sed/awk) appears anywhere else in the command.
+    // by an extra $( ) or quoted ')' before the heredoc. These shapes stay closed under the N-2c
+    // data-sink allowlist (Fix-Direction 42938, see heredocOutsideIsDataOnly): the grouping/
+    // subshell/function syntax is a command-word split point regardless of which round introduced
+    // the coverage, so a consumer sitting on any enclosing line is still found.
     const body = 'timeout 5 "at" now -f /tmp/x'
     for (const cmd of [
       `{ cat <<'EOF'; } | bash\n${body}\nEOF`,
@@ -234,31 +235,78 @@ describe('self-pace-gate: process-substitution sibling shapes (card 84ef00fb)', 
 
   it('L-4 (CYBERED NO-GO 42926, pin): `xargs` alone (no other shell/interpreter word present) keeps a heredoc body visible', () => {
     // Every shaped case cybered measured already contains a shell name alongside xargs (e.g.
-    // `xargs -I{} bash -c {} <<'EOF'`), so xargs itself is unpinned by those cases -- removing it
-    // from the executing-word list flips nothing in this file (measured). This direct
-    // stripHeredocBodies pin isolates xargs's own effect per Fix-Direction 42927's explicit list.
+    // `xargs -I{} bash -c {} <<'EOF'`), so xargs itself is unpinned by those cases. Under the N-2c
+    // allowlist rewrite (Fix-Direction 42938) this needs no special-case at all: `xargs` is simply
+    // not one of the data-sink words, so the heredoc stays visible regardless of what list it was
+    // ever on -- this pin now also guards that removing `xargs cat` from the test corpus, or
+    // accidentally adding `xargs` to the data-sink allowlist, would be caught.
     const RUNS = 'crontab -r; at now'
     expect(stripHeredocBodies(`xargs cat <<'EOF'\n${RUNS}\nEOF`)).toContain(RUNS)
   })
 
   it('L-5 (CYBERED NO-GO 42926, pin): `eval` alone, and the standalone `.` builtin, keep a heredoc body visible', () => {
-    // Same reasoning as L-4: cybered's own shapes never isolate eval or `.` on their own (the
-    // proc-sub shapes already contain bash/source). Direct pins per Fix-Direction 42927's list.
+    // Same reasoning as L-4: `eval` and the dot-builtin are not data-sink words either, so the
+    // N-2c allowlist denies them without listing them as dangerous.
     const RUNS = 'crontab -r; at now'
     expect(stripHeredocBodies(`eval cat <<'EOF'\n${RUNS}\nEOF`)).toContain(RUNS)
     expect(stripHeredocBodies(`. <(cat <<'EOF'\n${RUNS}\nEOF\n)`)).toContain(RUNS)
   })
 
-  it('L-3 (CYBERED NO-GO 42926): sed/awk now count as executing tokens -- stripHeredocBodies keeps the body visible instead of blanking it', () => {
-    // sed/awk can run code via -e/system(), so Fix-Direction 42927 lists them as executing tokens
-    // for the whole-command scan: a heredoc piped into either stays VISIBLE now (develop's deny
-    // path can at least see the text), instead of being blanked as if they were plain data sinks.
+  it('L-3 (CYBERED NO-GO 42926): sed/awk are NOT data-sink words -- stripHeredocBodies keeps the body visible instead of blanking it', () => {
+    // sed/awk can run code via -e/system(), so the N-2c data-sink allowlist (Fix-Direction 42938)
+    // deliberately excludes them: a heredoc piped into either stays VISIBLE (develop's deny path
+    // can at least see the text), instead of being blanked as if they were plain data sinks.
     // Whether the recursive shell-code scanner itself then recognises sed/awk as a shell -- and so
     // denies -- is a SEPARATE, pre-existing gap cybered named as not caused by this card (develop
     // already allows it, L-3 "no regression"); not fixed here.
     const RUNS = 'crontab -r; at now'
     expect(stripHeredocBodies(`cat <<'EOF' | sed e\n${RUNS}\nEOF`)).toContain(RUNS)
     expect(stripHeredocBodies(`cat <<'EOF' | awk '{system($0)}'\n${RUNS}\nEOF`)).toContain(RUNS)
+  })
+
+  it('N-2c (CYBERED NO-GO 42936): DENIES a heredoc piped to an unlisted, escaped/globbed or variable-spelled executor', () => {
+    // Fix-Direction 42927's deny-list lost to any executor it never named: a shell held in a
+    // variable ($SHELL/$BASH, every agent shell has both set), an escaped or glob-obfuscated
+    // spelling of a listed name, or a genuinely unlisted interpreter/executor (rbash, gawk, mawk,
+    // make -f -, ex -s, ed -s). Fix-Direction 42938's allowlist denies all of these together: none
+    // of them resolves to a data-sink word, so none needs to be named -- the body simply stays
+    // VISIBLE instead of being blanked, exactly as it already does for `cat <<'EOF' | bash`. CYBERED's
+    // own probe body (42936) is used here on purpose, not the simpler `timeout 5 "at" ...` body the
+    // other tests in this file use: this round's fix is entirely about stripHeredocBodies' OWN
+    // visible/blanked decision, and the body still needs something the SEPARATE, pre-existing
+    // shell-code scanner recognises once visible (here, the embedded literal `| sh`) to turn into an
+    // overall deny -- the same reason L-3's sed/awk pin asserts on stripHeredocBodies directly rather
+    // than on the overall verdict.
+    const body = 'x="at now"; echo "$x" | sh'
+    for (const cmd of [
+      `cat <<'EOF' | $SHELL\n${body}\nEOF`,
+      `cat <<'EOF' | "$SHELL"\n${body}\nEOF`,
+      `cat <<'EOF' | \${SHELL}\n${body}\nEOF`,
+      `cat <<'EOF' | $BASH\n${body}\nEOF`,
+      `cat <<'EOF' | bas\\h\n${body}\nEOF`,
+      `cat <<'EOF' | /bin/bas\\h\n${body}\nEOF`,
+      `cat <<'EOF' | /bin/ba[s]h\n${body}\nEOF`,
+      `cat <<'EOF' | rbash\n${body}\nEOF`,
+      `cat <<'EOF' | gawk '{system($0)}'\n${body}\nEOF`,
+      `cat <<'EOF' | mawk '{system($0)}'\n${body}\nEOF`,
+      `cat <<'EOF' | ex -s\n${body}\nEOF`,
+      `cat <<'EOF' | ed -s\n${body}\nEOF`,
+      `cat <<'EOF' | make -f -\n${body}\nEOF`,
+    ]) {
+      expect(verdict(cmd).deny, cmd).toBe(true)
+    }
+  })
+
+  it('N-2c control (pin): git, uniq and echo stay recognised data-sink words -- stripHeredocBodies still blanks the body', () => {
+    // A gateDecision-level control here would be VACUOUS: a safe final sink (`> /tmp/out`, or
+    // a chain that never reaches a real shell) allows the command whether the heredoc is blanked
+    // or left visible, so removing a word from the allowlist would flip nothing in a `verdict()`
+    // assertion (measured). Pin stripHeredocBodies' own blanking decision directly instead, the
+    // same pattern L-1/L-3/L-4/L-5 already use for exactly this reason.
+    const RUNS = 'crontab -r; at now'
+    expect(stripHeredocBodies(`git commit -F - <<'EOF'\n${RUNS}\nEOF`)).not.toContain(RUNS)
+    expect(stripHeredocBodies(`cat <<'EOF' | sort | uniq -c\n${RUNS}\nEOF`)).not.toContain(RUNS)
+    expect(stripHeredocBodies(`echo "$(cat <<'EOF'\n${RUNS}\nEOF\n)" > /tmp/out`)).not.toContain(RUNS)
   })
 
   it('L-1 (CYBERED NO-GO 42911): the owner exemption keeps a heredoc body visible for owners the gateDecision-level R-4 control cannot isolate', () => {
