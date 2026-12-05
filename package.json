@@ -1,6 +1,6 @@
 {
   "name": "marveen",
-  "version": "1.45.0+mikrob.1381",
+  "version": "1.45.0+mikrob.1386",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -57,7 +57,8 @@
     "qs": ">=6.16.1 <7",
     "body-parser": ">=2.4.0 <3",
     "zod": ">=4.6.6 <5",
-    "@hono/node-server": ">=2.1.6 <3"
+    "@hono/node-server": ">=2.1.6 <3",
+    "cross-spawn": ">=7.1.0 <8"
   },
   "pnpm": {
     "overrides": {
@@ -66,7 +67,8 @@
       "qs": ">=6.16.1 <7",
       "body-parser": ">=2.4.0 <3",
       "zod": ">=4.6.6 <5",
-      "@hono/node-server": ">=2.1.6 <3"
+      "@hono/node-server": ">=2.1.6 <3",
+      "cross-spawn": ">=7.1.0 <8"
     }
   }
 }

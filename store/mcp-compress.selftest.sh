@@ -74,6 +74,60 @@ else
   printf '\n// tampered by selftest\n' >> "$tmpdir/pkg-tampered/dist/index.js"
   check "locally tampered dist/: FAIL + non-zero exit" 1 "tree:    FAIL" \
     env MCP_COMPRESSOR_PKG="$tmpdir/pkg-tampered" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" "$SCRIPT" doctor
+
+  # Card 988e18f3 (RedHat non-blocking LOW-ok on 1bb57483):
+  # F1: a locally tampered node_modules/ or package.json must also be caught by the tree hash --
+  # the original scope (dist/ + native/ only) never covered either, even though both are inside the
+  # same installed package tree an attacker (or a careless `npm install` without --ignore-scripts
+  # re-run) could modify.
+  cp -r "$REAL_PKG" "$tmpdir/pkg-tampered-pkgjson"
+  printf '\n' >> "$tmpdir/pkg-tampered-pkgjson/package.json"
+  check "locally tampered package.json: FAIL + non-zero exit" 1 "tree:    FAIL" \
+    env MCP_COMPRESSOR_PKG="$tmpdir/pkg-tampered-pkgjson" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" "$SCRIPT" doctor
+
+  if [ -d "$REAL_PKG/node_modules" ]; then
+    cp -r "$REAL_PKG" "$tmpdir/pkg-tampered-nm"
+    nm_file="$(find "$tmpdir/pkg-tampered-nm/node_modules" -type f -name '*.js' | head -1)"
+    if [ -n "$nm_file" ]; then
+      printf '\n// tampered by selftest\n' >> "$nm_file"
+      check "locally tampered node_modules/ file: FAIL + non-zero exit" 1 "tree:    FAIL" \
+        env MCP_COMPRESSOR_PKG="$tmpdir/pkg-tampered-nm" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" "$SCRIPT" doctor
+    else
+      skip "no .js file found under node_modules/ to tamper"
+    fi
+  else
+    skip "real install has no node_modules/ -- F1 node_modules case skipped"
+  fi
+
+  # F2: a literal tilde in a PATH entry must be treated the same as its expanded form -- bash's own
+  # PATH search DOES tilde-expand at command-lookup time (measured: a command placed at a literal
+  # `~/foo` PATH entry still runs), but `realpath -m` does NOT expand `~` (it treats it as a literal
+  # path segment under the cwd), so the old comparison silently missed this exact bypass shape.
+  check "literal-tilde PATH bypass: FAIL + non-zero exit" 1 "PATH:    FAIL" \
+    env MCP_COMPRESSOR_PKG="$REAL_PKG" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" PATH="~/.npm-tools/bin:$PATH" HOME="$HOME" "$SCRIPT" doctor
+
+  # F2 delta (CYBERSEC2 NO-GO 42623 / QA FAIL 42632 / QA2 FAIL 42633): bash ALSO resolves a
+  # `~user/...` PATH entry via that user's own home directory (getent passwd), not only the bare
+  # `~`/`~/` forms -- the original fix only covered the latter two, so `~$(id -un)/...` still
+  # bypassed the check.
+  check "tilde-username PATH bypass: FAIL + non-zero exit" 1 "PATH:    FAIL" \
+    env MCP_COMPRESSOR_PKG="$REAL_PKG" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" PATH="~$(id -un)/.npm-tools/bin:$PATH" HOME="$HOME" "$SCRIPT" doctor
+
+  # QA2 FAIL 42668 (delta round): an UNRESOLVABLE ~name entry (no such local account) must leave the
+  # entry literal, matching bash's own fallback, and the doctor must COMPLETE its full report --
+  # before the fix, `getent passwd <unknown>` exiting non-zero under `set -euo pipefail` aborted the
+  # whole script (truncated report, exit 2) instead of falling back to the literal path.
+  check "unresolvable tilde-username: doctor still completes, PATH OK" 0 "tree:    OK" \
+    env MCP_COMPRESSOR_PKG="$REAL_PKG" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" PATH="~nosuchuser_zz/.npm-tools/bin:$PATH" HOME="$HOME" "$SCRIPT" doctor
+
+  # F3: a SKIPPED check (integrity unverifiable because npm view failed) must not exit 0 -- an
+  # unverified check is not a passed check, and doctor's whole purpose is to be gate-able.
+  fakebin="$tmpdir/fakebin-npm-fail"
+  mkdir -p "$fakebin"
+  printf '#!/bin/bash\nexit 1\n' > "$fakebin/npm"
+  chmod +x "$fakebin/npm"
+  check "integrity SKIPPED (npm view fails): non-zero exit, not a silent pass" 1 "integrity: SKIPPED" \
+    env MCP_COMPRESSOR_PKG="$REAL_PKG" MCP_COMPRESSOR_BIN_DIR="$REAL_BIN" PATH="$fakebin:$PATH" "$SCRIPT" doctor
 fi
 
 # ---- hermetic: missing-package case needs no real install ----

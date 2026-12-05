@@ -203,9 +203,15 @@ GATES = GATE_ROLES
 # silently returned [] for exactly these REVIEWs -- this file's own `main()` happens to fall back
 # to the gate verdicts' own Gate-SHA in that case (see the `if not declared` branch), which is why
 # it was never noticed here; a caller with no verdict to fall back to (card 507e8167's new
-# landing-review-gate-sha-parse.py) has nothing to fall back to and got a bare NONE instead. Never
-# applies to `verdict_of()`'s match: rule 4c fixes the verdict word as the comment's absolute first
-# line, so a verdict comment never has `Skills:` before it.
+# landing-review-gate-sha-parse.py) has nothing to fall back to and got a bare NONE instead.
+#
+# ALSO APPLIES to `verdict_of()`'s match (card dd8a9939, CYBERSEC GO 29676 L2 -- a previous
+# version of this comment claimed otherwise). Rule 4c's convention is the verdict word FIRST,
+# but `verdict_of()` runs the SAME `_LEAD_SKIP` strip before its own `_VERDICT` match (see
+# `body = content[_LEAD_SKIP.match(content).end():]` below), so a gate that writes `Skills:`
+# (or `Gate-SHA:`, or a blank line) before the verdict word still parses -- measured live:
+# comment 29169 (qa2 on 1ce1059a, "Skills: ...\n\nQA2 PASS") was NOT a recognized verdict before
+# this skip existed and IS now; that card's closure line stayed AGREE both before and after.
 _LEAD_SKIP = re.compile(r"^(?:\s*Gate-SHA:[^\n]*\n|\s*Skills:[^\n]*\n|\s*\n)*", re.IGNORECASE)
 #
 # `(?![-\w])` rather than `\b`: `\b` matches between the S of PASS and the hyphen of
@@ -262,8 +268,13 @@ _SHA_TOKEN = re.compile(r"\b[0-9a-fA-F]{7,40}\b")
 # FIRST hex token -- see `_line_shas()` -- never to the first one, which fixes the actual
 # 553a2f05 incident without needing a marker list for every possible wording of "this is the
 # PREVIOUS/REFERENCE commit" (a marker-less later sha, e.g. a genuine rule-4b list, still counts).
+# CARD c4abf913, REAL INCIDENT 4af036ab (comment 38469/38894): the separator between the marker
+# word and the hex token was `[\s:]+` only, so "base @ <sha>" (an '@' naming the reference, as
+# opposed to a bare ':'/space) did not match -- the aside's sha survived blanking and was read as
+# a second, later Gate-SHA claim, which gate_sha_tip_check() then took as the expected tip and
+# refused a correctly-gated land. '@' added to the separator class.
 _PARENT_MARKED_SHA = re.compile(
-    r"\b(?:szulo|szülő|parent|merge-base|tip|base|relative\s+to)[\s:]+[0-9a-fA-F]{7,40}\b",
+    r"\b(?:szulo|szülő|parent|merge-base|tip|base|relative\s+to)[\s:@]+[0-9a-fA-F]{7,40}\b",
     re.IGNORECASE,
 )
 _HEX_ONLY_SEGMENT = re.compile(r"^[0-9a-fA-F]{7,40}$")
@@ -497,7 +508,52 @@ def _latest_declaring_review(comments):
     lose its sole sha this way). A REVIEW with NO Gate-SHA line at all is still skipped silently on
     purpose: that REVIEW said nothing about a sha, which is different from saying something
     unreadable, and falling back to an earlier declaration is the right read for silence.
+
+    A GATE-SEAT AUTHOR CAN NEVER SUPPLY OR RESET THE DECLARATION (card dd8a9939, CYBERSEC GO
+    29676 L1, revised after CYBERSEC NO-GO 42602 + CYBERSEC2 NO-GO 42624): a REVIEW-shaped comment
+    from ANY non-generated author used to always become the new "latest declaring REVIEW", so a
+    gate's own "REVIEW (addendum)" -- which only ever reiterates a sha it already verdicted, never
+    declares new code -- could silently swap out the real builder's comment, losing whatever that
+    comment carried (e.g. a `Landing: n/a` exemption). CYBERSEC's P3 probe measured this. The
+    FIRST attempt at this fix anchored on "whoever posted the card's first REVIEW-opening comment"
+    and ignored every later REVIEW from a different author outright; that regressed in BOTH
+    directions and was rejected: it hid a genuinely NEW sha from a different BUILDER's legitimate
+    second round (42602 F-1: gates judged the old sha, the new one went unverified, and the card
+    still read AGREE instead of STALE), it let an earlier gate-seat comment become the wrong
+    anchor and silence the real builder's later declaration instead (42624 probes S2/S4), and it
+    mis-read a legitimate same-builder-stack handoff as UNRESOLVED (42624 probe S3). Fixed at the
+    actual source instead: a comment whose author speaks for a GATE_ROLES seat
+    (`author_role(author) is not None` -- QA/CYBERSEC/CYBERED and their siblings/aliases) never
+    qualifies as a declaring REVIEW at all, because a gate seat reviews code, it does not declare
+    it. Every other (builder) author keeps the OLD, un-anchored latest-wins behaviour -- a later
+    REVIEW from ANY non-gate author, same or different, still updates the declaration and can
+    still trip STALE against gate verdicts that never saw it (fixes 42602 F-1 and 42624 S3), while
+    an earlier gate-seat comment can no longer poison the selection (fixes 42624 S2/S4).
+
+    GATE-SEAT FALLBACK WHEN THE BUILDER IS ITSELF A GATE SEAT (card dd8a9939, CYBERSEC NO-GO
+    42678 F-1): excluding gate-seat authors outright has its own fail-open when the card's
+    BUILDER happens to be one of the agents that also sits in GATE_ROLES (e.g. `cybersec` or
+    `qa2` building their own card) -- the exclusion above then finds NOTHING at all, and this
+    function silently returns None, which `check()` reads as "no sha was ever declared" and
+    defaults to AGREE regardless of what the gates actually verdicted (probes I/J/K: PRE STALE,
+    unfixed-gate-exclusion NEW AGREE). The two real cards measured on the live board
+    (f2ea28e9, 048ab6bc) happen to have their gated sha equal their declared sha today, so this
+    was latent, not yet a live false-AGREE -- but 048ab6bc has an open code round in flight. Fix:
+    run the exclusion pass first; ONLY if it finds nothing at all, run it again allowing gate-seat
+    authors to supply the declaration, so a gate-seat-only builder's card is not permanently
+    exempt from staleness checking. A blank author is skipped in BOTH passes either way (L-1,
+    cybersec OBSERVATION MC): an unreliable author never qualifies, gate-seat or not.
     """
+    found = _latest_declaring_review_pass(comments, allow_gate_seat=False)
+    if found is None:
+        found = _latest_declaring_review_pass(comments, allow_gate_seat=True)
+    return found
+
+
+def _latest_declaring_review_pass(comments, allow_gate_seat):
+    """One scan of _latest_declaring_review()'s selection rule. `allow_gate_seat=False` is the
+    normal pass (a gate-seat author's REVIEW never qualifies); `allow_gate_seat=True` is the
+    card-dd8a9939-F-1 fallback the caller runs only when the normal pass found nothing."""
     found = None
     for i, c in enumerate(comments):
         if _is_generated_author(c):
@@ -506,6 +562,15 @@ def _latest_declaring_review(comments):
         if not isinstance(content, str):
             continue
         if not _REVIEW_OPEN.match(content[_LEAD_SKIP.match(content).end():]):
+            continue
+        author = ((c or {}).get("author") or "").strip().lower()
+        if not author:
+            # No reliable author (fail closed, same convention _retraction_shas_after() already
+            # uses) -- never qualifies, in either pass.
+            continue
+        if not allow_gate_seat and author_role(author) is not None:
+            # A gate seat speaking, normal pass -- a gate reviews code, it never declares a new
+            # sha, so its REVIEW-shaped comment cannot supply or reset this card's declaration.
             continue
         if _is_na_gate_sha_line(content):
             # Explicit "nothing to check" (card 1aeed1ca, L1): resets any earlier REVIEW's sha
@@ -520,8 +585,7 @@ def _latest_declaring_review(comments):
                 # docstring paragraph above).
                 found = []
             continue
-        review_author = ((c or {}).get("author") or "").strip().lower()
-        if sha_sets_agree(shas, _retraction_shas_after(comments, i, review_author)):
+        if sha_sets_agree(shas, _retraction_shas_after(comments, i, author)):
             continue
         found = (i, content)
     return found

@@ -41450,37 +41450,6 @@ terv + a megvalósítás + a mérés).
 **Hivatkozás:** kártya 481b6aed; parent Fázis 2658f4f8; grillezett terv komment 41735; kártya
 26b0a814 (F1 terv-fázis); Gate-SHA adfbde252f35e4c9249e1eed52fa4cb18b0d870b.
 
-## 2026-12-04 -- Restart protocol F3: structural drain_id tag on safe-point messages (cbeccdfc)
-
-A leállás-oldali "stop at a safe point" üzenet mostantól egy strukturális `drain_id` jelölőt
-kaphat (precedens: `[SYSTEM-DIREKTIVA msg_id:N]`, hamisíthatatlan mert `from=` szerver-állított).
-`agent_messages.drain_id` új oszlop; a POST-oldali beállítás ugyanazt a mechanizmust használja mint
-a meglévő `urgent` flag (`mayMarkUrgent`), de SAJÁT, elkülönített konfig-konstanssal
-(`MESSAGE_DRAIN_DEVICE_IDS`), least-privilege okból nem osztva meg az `urgent`-tel. A sima
-megosztott dashboard-token NEM állíthatja (403); csak egy az install által felsorolt
-full-scope device-key teheti. `store/fleet-drain-state.json` (R3: egyetlen sor ágensenként,
-`{agent, drain_id, state: draining|parked, started_at, ttl_sec}`, csak két állapot -- a
-visszatérés a sor HIÁNYA, nem egy harmadik állapot) ekkor íródik, fail-closed a sérült-fájl esetre.
-`agent-boot-reconcile.sh` egy drain-sweep-et kapott: minden ágensre lekéri a `pending` üzeneteket,
-a `drain_id`-vel jelölteket lezárja (a scriptnek már meglévő megosztott-token jogosultságával,
-`to_agent`-megkötés nélkül), a jelöletleneket érintetlenül hagyja.
-
-**Hatókör:** csak a leállás-oldali jelölés + a boot-oldali lezárás-egyeztetés. NEM tartalmazza a
-boot-oldali gate-szelektor drain-state olvasását (az F1 egy másik kártyájára esik, R4), és nincs
-hozzá élesben provisionolt device-key (ugyanaz a hiány, mint `MESSAGE_URGENT_DEVICE_IDS`-nél ma) --
-a képesség megépült és tesztelve van, de operatívan még nincs felfegyverezve.
-
-**Miért:** a grillezett F1 terv (komment 41735 a 2658f4f8 kártyán) R3/R7 pontja -- a backend 835
-perc késésű, lezáratlan leállás-üzenetet kapott a 12-02-es boot után, mert a korábbi "stop at a
-safe point" szöveg szabadszöveges volt, a boot-oldal nem tudta strukturálisan megkülönböztetni és
-lezárni.
-
-**Ki döntött:** MikroB (restart-protokoll Fázis jóváhagyása, Peti 15138, Telegram); backend (a
-terv + a megvalósítás + a mérés).
-
-**Hivatkozás:** kártya cbeccdfc; parent Fázis 2658f4f8; grillezett terv komment 41735; Gate-SHA
-f2a39fb29d23863068a6656d679c1f759905d5be.
-
 ## 2026-12-04 -- Kártya 048ab6bc: a WSL interop PowerShell emelt jogon fut -- ok mérve, nem emelt indítási út javaslata (Peti jóváhagyására vár)
 **Mit mértem (csak olvasás, semmit nem módosítottam, a WSL-t nem indítottam újra):** a jelenlegi VM
 2026-12-04 06:12:27-kor indult (Windows boot 06:12:13). Az interop folyamatok szülője egy
@@ -42321,6 +42290,501 @@ fullstack (a javítás + a teszt-corpus kiterjesztése).
 **Hivatkozás:** kártya fa57aa48 (a4689243 követő); QA FAIL komment 42615; CYBERED NO-GO komment
 42618; MikroB Fix-Direction komment 42620; Gate-SHA cbb2c9ece896f9c7f4cf9c4f9359101a3a8d6a08.
 
+## 2026-12-04 -- mcp-compress doctor: tilde PATH, node_modules/package.json coverage, SKIPPED fail-closed (988e18f3)
+
+Three non-blocking LOW findings from RedHat's CYBERED GO on 1bb57483 (msg 14534). The doctor
+subcommand in `store/mcp-compress.sh` is a supply-chain integrity check for the pinned
+`@atlassian/mcp-compressor` install: (1) `realpath -m` does not expand a leading `~`, so a literal
+`~/.npm-tools/bin` PATH entry bypassed the PATH-bypass check even though bash itself would still
+run the bin from there -- fixed by expanding `~` before comparing; (2) the installed-tree sha256
+only covered `dist/` and `native/`, missing the package's own `node_modules/` (78 sub-dependency
+dirs) and `package.json` -- extended the hashed scope and recomputed `PINNED_TREE_SHA256`; (3) both
+SKIPPED branches (integrity check offline, tree hash uncomputable) exited 0, reading "could not
+verify" as "verified OK" -- both now set `doctor_fail=1`.
+
+**Scope:** only the three named findings, all inside `store/mcp-compress.sh`'s `doctor` subcommand
+and its selftest. Does not change the compression call path (`compressToolListing`) or the
+version pin (still 0.36.0).
+
+**Miért:** RedHat's own non-blocking findings on an already-gated card, picked up as a follow-up
+rather than reopening the gated card.
+
+**Ki döntött:** backend (fix + measurement); cybered/RedHat (original findings, msg 14534).
+
+**Hivatkozás:** kártya 988e18f3; forrás 1bb57483; Gate-SHA d3f33af2ef48a91113189ae74ac81bd4cd6523ad.
+
+## 2026-12-04 -- mcp-compress doctor: ~user PATH form delta fix (988e18f3, GATE-BOUNCE override)
+
+CYBERSEC2 NO-GO 42623 + QA FAIL 42632 + QA2 FAIL 42633 on the prior round's tilde fix: it covered
+only the bare `~` and `~/...` forms, not `~name[/rest]` -- bash's own command lookup resolves that
+form via the named user's home directory, which the doctor's realpath-based comparison did not.
+Fixed via `getent passwd <name>` (field 6, the same source bash consults); a lookup failure leaves
+the entry literal, matching bash's own fallback. Added one selftest case
+(`~$(id -un)/.npm-tools/bin`), mutation-verified.
+
+**Miért:** mikrob's GATE-BOUNCE override (comment 42635): the three verdicts were one finding seen
+three times, confirmed independently by QA, so blocking stands even though CYBERSEC's own GO
+(42616) had scored it non-blocking LOW.
+
+**Ki döntött:** mikrob (override decision, Fix-Direction); backend (fix + measurement); cybersec2 +
+QA + QA2 (independent reproduction of the gap).
+
+**Hivatkozás:** kártya 988e18f3; komment 42623/42631/42632/42633/42635; Gate-SHA
+49917384115b9eb13b532870f90d9904aa38cc3c.
+
+## 2026-12-04 -- mcp-compress doctor: getent lookup fail-open-under-set-e regression fix (988e18f3)
+
+QA2 FAIL 42668 on the prior round's `~name[/rest]` getent fix (comment 42643/42644): `getent passwd
+<unknown-name>` exits non-zero, and under `set -euo pipefail` that aborted the whole doctor script
+mid-run (truncated report, exit 2) instead of leaving the entry literal as the round's own code
+comment promised. Fixed by appending `|| true` to the `tilde_home="$(getent ... | cut ...)"`
+assignment; `cut` on getent's empty stdout already yields an empty string, so the literal-fallback
+behaviour for a genuine lookup failure is otherwise unchanged. Added one selftest case
+(`~nosuchuser_zz/.npm-tools/bin`, expecting the doctor to COMPLETE with `PATH: OK`), mutation-
+verified: removing `|| true` turns exactly this 1 case red (13 passed, 1 failed), nothing else.
+
+**Miért:** mikrob's Fix-Direction (comment 42695): QA2 found a regression this round's own fix
+introduced (not a pre-existing gap), and QA PASS 42666 on the same sha does not lift it -- the
+whole doctor must keep producing its full report even for an unresolvable PATH entry, since its
+purpose is to be gate-able automation, not just correct in the happy path.
+
+**Ki döntött:** mikrob (Fix-Direction); backend (fix + measurement); qa2 (regression finding
+42668).
+
+**Hivatkozás:** kártya 988e18f3; komment 42668/42695; Gate-SHA 012c0ba238d081c93d3422c9c979583daad94062.
+
+## 2026-12-04 -- gate-closure-check REVIEW-detection: author-scoped declaring review + Skills-skip comment fix (dd8a9939)
+
+Follow-up of 507e8167 (CYBERSEC GO 29676, two LOWs). `_latest_declaring_review()` in
+`store/gate-closure-check.py` used to accept a REVIEW-opening comment from ANY non-generated
+author as the authoritative source of the card's declared sha. CYBERSEC's P3 probe measured this
+letting a later, unrelated comment from a DIFFERENT author (e.g. a gate's own "REVIEW
+(addendum)") re-declare or reset the judged sha -- a stale ref plus such a foreign comment could
+read as "already landed". Fixed by scoping the selection to the author of the card's EARLIEST
+REVIEW-opening comment; a later REVIEW-opening comment from a different author is now ignored for
+this purpose, same as a non-REVIEW comment already was. Also corrected a code comment that
+claimed the `Skills:`-line skip never reaches `verdict_of()`'s own match -- it does, measured live
+(comment 29169) -- and added a direct selftest pin for that shape (previously only reachable via
+mutation testing of a different script).
+
+**Scope:** only `_latest_declaring_review()`'s author-scoping and one code comment + new selftest
+cases. Does NOT touch the Skills-skip's own parsing logic (already landed, 507e8167) or any of
+the other declared_shas()/check() branches.
+
+**Miért:** CYBERSEC's own finding on an already-landed card, left as a non-blocking LOW for
+follow-up rather than reopening the gated card.
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (the original finding, comment
+29676).
+
+**Hivatkozás:** kártya dd8a9939; parent 507e8167; Gate-SHA 71534047e922817a2f6fe50d600ab53b95912ed8.
+
+## 2026-12-04 -- gate-closure-check REVIEW-detection: author-anchoring replaced with gate-seat exclusion (dd8a9939, correction)
+
+The author-anchoring fix above (entry directly above this one) was itself a regression,
+caught by two independent NO-GOs before it ever landed: CYBERSEC NO-GO 42602 (F-1) and
+CYBERSEC2 NO-GO 42624 (F-1, probes S2/S3/S4). Anchoring on "whoever posted the card's first
+REVIEW-opening comment" and ignoring every later REVIEW from a different author broke in BOTH
+directions: it hid a genuinely new, never-verdicted sha from a different BUILDER's legitimate
+second round (gates judged the old sha, the card still read AGREE instead of STALE -- 42602),
+it let an earlier sha-less or gate-authored comment become the wrong anchor and silence the
+real builder's later declaration (42624 probes S2/S4), and it mis-read a legitimate
+different-builder handoff as UNRESOLVED (42624 probe S3) -- contrary to the first entry's own
+claim that the change "has no other effect" on the board.
+
+Fixed by removing the anchoring scheme entirely and excluding only GATE-SEAT authors
+(`author_role(author) is not None` -- QA/CYBERSEC/CYBERED and their siblings/aliases) from ever
+supplying or resetting the declared sha: a gate reviews code, it never declares a new one, so
+its REVIEW-shaped "addendum" comment (the actual P3 shape) cannot override the real builder's
+declaration. Every other (builder) author keeps the original, un-anchored latest-wins
+behaviour -- a later REVIEW from ANY non-gate author, same or different, still updates the
+declaration and can still trip STALE.
+
+**Scope:** only `_latest_declaring_review()`'s selection rule (the anchoring block replaced by
+a single `author_role(author) is not None` exclusion) + four new selftest cases pinning the
+42602 and 42624 probes directly, mutation-verified against both the rejected anchoring scheme
+and the gate-seat exclusion itself.
+
+**Miért:** two independent gate NO-GOs on the first fix round, both demonstrating a fail-open
+regression on the closure authority before it reached develop.
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (NO-GO 42602); cybersec2 (NO-GO
+42624); mikrob (Fix-Direction, comment 42613).
+
+**Hivatkozás:** kártya dd8a9939; CYBERSEC NO-GO 42602; CYBERSEC2 NO-GO 42624.
+
+## 2026-12-04 -- gate-closure-check: gate-seat fallback for cards whose BUILDER is itself a gate seat (dd8a9939, CYBERSEC NO-GO 42678 F-1)
+
+The gate-seat exclusion in the entry above had its own fail-open: excluding gate-seat authors
+OUTRIGHT means that when a card's BUILDER happens to be one of the agents that also sits in
+GATE_ROLES (e.g. `cybersec` or `qa2` building their own card), `_latest_declaring_review()`
+finds NOTHING at all and returns `None` -- read by `check()` as "no sha was ever declared",
+defaulting to AGREE regardless of what the gates actually verdicted. CYBERSEC's probes I/J/K
+measured this: a gate-seat builder's genuinely new, never-verdicted sha read AGREE instead of
+STALE/UNRESOLVED. The two real cards on the live board with this shape (f2ea28e9, 048ab6bc)
+happened to have their gated sha equal their declared sha, so this was latent rather than a
+live false-AGREE -- but 048ab6bc has an open code round in flight, so the gap was not
+theoretical.
+
+Fixed by running the selection TWICE: first excluding gate-seat authors as before, and ONLY if
+that finds nothing at all, running it again allowing gate-seat authors to supply the
+declaration. A non-gate (builder) author's REVIEW still wins whenever one exists; the
+gate-seat fallback only ever fires when no non-gate author ever declared anything on the card.
+Also pinned (CYBERSEC OBSERVATION MC, previously unmeasured): a REVIEW-opening comment with no
+reliable (blank) author must never supply the declaration, in EITHER pass.
+
+**Scope:** `_latest_declaring_review()` split into a two-pass selection (`_latest_declaring_review_pass`
+with an `allow_gate_seat` flag) + two new selftest cases (the probe-I shape, and the blank-author
+pin), mutation-verified independently: removing the fallback turns only the probe-I case red;
+removing the blank-author skip turns only the blank-author case red.
+
+**Miért:** a third CYBERSEC-seat NO-GO on the same card; MikroB declined to override because the
+fix is a single function, already independently verified, and a new sha needed a CYBERSEC-seat
+verdict either way (CYBERSEC2 NO-GO 42624 on the prior sha still stands).
+
+**Ki döntött:** backend (the fix + the measurement); cybersec (NO-GO 42678, F-1); mikrob
+(Fix-Direction, comment 42679, no override).
+
+**Hivatkozás:** kártya dd8a9939; CYBERSEC NO-GO 42678.
+
+## 2026-12-04 -- self-pace-gate: process-substitution fail-open closed (card 4d2ad3ad)
+
+**Döntés:** a self-pace kapu három, cybered által mért fail-open alakot zárt le: egy `<(...)`
+process-substitution, amit egy shell/reader NEM közvetlenül a shell neve után kap (hanem egy opció
+mögött, pl. `bash -n <(...)`), vagy stdin-redirectként, amíg a readernek MÁR van saját szkript-forrása
+(pl. `source lib.sh < <(...)`), eddig átment, mert a tartalma ártalmatlannak tűnt vagy egy külső
+fájlból (nem látott bájtfolyamból) jött. Két gyökér-ok: (1) az opció-scan korábban nem különböztette
+meg "a proc-sub a shell neve utáni ELSŐ szó" és "egy valódi opció már elfogyott előtte" eseteket --
+mindkettőnél az opció-scan jelzője még igaz volt; (2) a reader-mentesítés (ami a reader SAJÁT szkript
+operandusára volt szánva, mert az már a rekurzív tartalom-ítélőbe kerül) véletlenül minden redirect
+targetet is lefedett, beleértve egy sima stdin-redirectet is, miközben a reader saját, külön szkriptje
+már adott volt. Mindkettő `dynamic-command` indokkal denyel most.
+**Miért:** a kapu minden Bash-hívást véd a flottában; egy statikus szövegvizsgáló nem láthatja, mit
+csinál egy külső szkript a saját stdin-jével, ezért a pozíció (nem a láncolt tartalom) alapján kell
+fail-closed döntenie, amikor a reader stdinje egy process-substitution.
+**Ki döntött:** MikroB Fix-Direction (CYBERED-nyomkövetés, kártya 4d2ad3ad); backend a konkrét
+megvalósítás.
+**Hivatkozás:** kártya 4d2ad3ad; `scripts/self-pace-gate.mjs` (sh.optSeen, f.inputTarget);
+`src/__tests__/self-pace-dynamic-command-word.test.ts`; mutáció-ellenőrzött (a mutánson pontosan az
+új teszt bukott, 2614/2615, más nem mozdult); 32 self-pace-gate-et importáló teszt-fájl, 2615/2615
+zöld (98 előzetes skip), fixelés előtt és után mérve; Gate-SHA 757e9e9f8f831bc5cebe3974ad8abb10cc171e26.
+
+## 2026-12-04 -- Kártya e096564f: mattpocock/skills follow-up 58af1d77 -> 5da0a43 (4a8c6e4d utóélete)
+
+Peti 15144 ("mindig a legújabbra") szabály szerinti follow-up kör, MikroB kérésére (üzenet 28368,
+"the e4d08bbd mattpocock follow-up round"). A clone-ban e4d08bb volt a kérés időpontjában a tip,
+de a kör futtatásakor az upstream már tovább lépett -- a szabály szerint a TÉNYLEGES tipig
+(`5da0a4333732cf4228a9a8cdb3559d0032ae96ef`) néztem a diffet, nem csak az e4d08bb-ig.
+
+Diffstat a vendorolt hatókörre (skills/productivity, skills/engineering/{grill-with-docs,
+domain-modeling,wizard}) 58af1d77..5da0a43: 2 fájl.
+- `domain-modeling/SKILL.md`: 1 soros prózai bővítés (Fowler bounded-context link).
+- `wizard/template.sh`: 4 soros tput-robusztusság javítás (#1540): `tput dim` hibájára fallback
+  ANSI escape-re, a többi `tput` hívásra `|| true`, hogy a wizard ne álljon le olyan terminálon,
+  ami a `dim` attribútumot nem támogatja.
+
+Nincs exec/hálózat/függőség-változás, mindkettő próza illetve terminál-kompatibilitási javítás.
+
+Resync `store/vendor-skill.sh`-val (saját worktree, NEM az élő checkout -- a live-checkout-write-
+guard jelezte, hogy az élő fán futtattam volna elsőre, visszaálltam onnan `git checkout --`-tal,
+mielőtt commitolás történt volna). A resync két meglévő, a scriptből eredő regressziót is
+visszaállított utólag, kézzel:
+1. `seed-skills/wizard/SKILL.md` elvesztette a `version: "1.0.0"` mezőt -- ezt a 69699ab7 kártya
+   vette fel eredetileg (fleet-test által elvárt mező), a vendor-skill.sh friss futása nem tudja
+   róla, mert az upstream SKILL.md-ben ez sosem volt benne. Visszaírva.
+2. `seed-skills/wizard/VENDORED.md` a "watch clone" és a "Re-vendor" parancs `--dest` mezőjében
+   a FUTTATÓ worktree literális abszolút útját írta ki, nem a `{{INSTALL_DIR}}` placeholdert
+   (ami a 69699ab7 fix szerint a helyes forma egy repóba commitolt vendorolt másolatnál).
+   Kézzel visszaírva `{{INSTALL_DIR}}`-ra.
+Mindkettő script-eredetű, nem kártya-specifikus hiba -- a vendor-skill.sh maga nem ismeri ezt a
+két, kézzel utólag bevezetett konvenciót. Követő kártyaként érdemes lenne a scriptbe építeni
+(nincs ide nyitva, mert a hatókör ettől a kártyától nagyobb volna).
+Harmadik regresszió: a `template.sh` executable bit-je (100755) 100644-re esett a friss
+másolásnál -- `chmod 755`-tel visszaállítva, ellenőrizve `git diff --stat` után (mode nem
+szerepel többé a diffben).
+
+Ellenőrzés: mindhárom célmásolat (`~/.claude/skills/domain-modeling`, `~/.claude/skills/wizard`,
+`seed-skills/wizard`) byte-egyezik a store/adopted/mattpocock__skills klón 5da0a43 tartalmával
+(`diff -q`, mindhárom csendes). `vendored-skill-integrity.py --record` után plain futás:
+`ALERT:no unsanctioned=0` (378/378).
+
+**Ki döntött:** MikroB (28368, a follow-up kör kiadása), backend2 (a diff-felmérés, a resync és a
+két script-eredetű regresszió visszaállítása).
+**Hivatkozás:** kártya e096564f; kártya 4a8c6e4d; MikroB üzenet 28368; kártya 69699ab7 (a
+`version` mező és a `{{INSTALL_DIR}}` konvenció eredeti forrása).
+
+## 2026-12-04 -- Kártya d9fdc25c: fleet-test F1 -- sha+lockfile eredmény-cache, csak tiszta futásra
+
+**Miért:** parent dd1cd810 mért problémája: QA, CYBERSEC és CYBERED mindhárman lefuttatják a teljes
+suite-ot UGYANAZON a sha-n, 10+ perces futásonként, és ez önmagában hozzájárult a mért load-guard
+HOLD-okhoz (2026-12-02 11:12-14:05, 2026-12-03 20:47). A parent saját Gate-sora szerint "a rossz
+cache-hit = hamis zöld gate", tehát a tervet a kódolás előtt FINDING-kommentként posztoltam a
+kártyára (42160), rule 1b szerint.
+
+**Mit csináltam:** `store/fleet-test.sh`-ban (nem a ROOT_GUARD_BLOCK-ban, azután): cache-kulcs =
+$TARGET sha + $ROOT/package-lock.json sha256 (NEM $TARGET committed lockfile-ja -- lásd alább,
+miért ez a helyes dimenzió). Lookup a TARGET feloldása UTÁN, de a CPU-slot-várakozás ÉS a fa-flock
+ELŐTT fut: egy cache-hit se a shared CPU-poolt, se a tree-lockot nem veszi igénybe, tehát a terheltség
+alatt is azonnali. Store a lint-ratchet UTÁN, a végső `$status` ismeretében, csak "tiszta" futásra:
+NEM `is_incomplete_run()` (meglévő, tesztelt helper) ÉS nincs másik CPU_LOCK_PREFIX-N.lock foglalva
+(új `fleet_test_cache_probe_contention`, best-effort kontencia-proxy, NEM garancia -- a kódban és a
+REVIEW-ban is explicit limitációként jelölve, rule 4g). `FLEET_TEST_NO_CACHE=1` mindkét oldalt
+kikapcsolja (`fleet_test_cache_should_check`).
+
+**Miért $ROOT lockfile-ja, nem $TARGET committed lockfile-ja:** a fájl saját, meglévő
+`root_node_modules_is_stale()` kommentje (d1641163/508153a9/6070f801) már leírja, hogy
+`sync_live_install()` land-enként fast-forwardolja $ROOT forrását, de SOHA nem futtat `npm ci`-t
+ott -- tehát $ROOT/node_modules (amit minden TEST_TREE megosztva symlinkel) elkophat $ROOT saját
+lockfile-jától függetlenül a $TARGET sha-tól. Ugyanaz a $TARGET sha ma és egy független dependency-
+bump land után MÁS tényleges node_modules-szal futhat -- a cache-kulcsnak ezt a driftet kell
+tükröznie, nem a $TARGET commitjába fagyott, de a futáshoz esetleg nem releváns lockfile-tartalmat.
+
+**Tesztelés:** új `store/fleet-test-result-cache.selftest.sh`, 27/27 zöld, a meglévő
+`fleet-test-incomplete-run.selftest.sh` sed-extrakciós konvencióját követve. A store()-ra
+mutáció-teszt (a clean-guard eltávolítása tényleg tárol egy nem-tiszta futást -- bizonyítva, hogy
+az A4 eset load-bearing). A kontencia-probe-ra VALÓDI, másik process által tartott flock-kal (nem
+ugyanazon process más fd-jével -- az a flock-szemantika miatt hamis-pozitív lenne, lásd a
+`CPU_SLOT_INDEX` saját kommentjét). A `--cache-key`/`--cache-dir`/`--cache-lookup` diagnosztikai
+flagek (ugyanaz a "a kérdés ingyen van" minta mint a meglévő `--lock-path`/`--cpu-slot-path`)
+lehetővé teszik a VALÓDI CLI végponttól-végpontig tesztelését anélkül, hogy egy selftest valaha
+reálisan lezárt zárat vagy vitestet indítana a megosztott gépen -- egy valódi (flag nélküli)
+cache-hit invokálás is biztonságos, mert pontosan AZÉRT lép ki a lock/slot/checkout előtt, amiért
+ez a terv eleve odahelyezte a lookupot. A meglévő fleet-test-*.selftest.sh fájlok mind zöldek
+maradtak (nincs regresszió).
+
+**Mit NEM fed le ez a kártya:** F2 (affected-only szelekció, kártya 217ee793) -- ez a cache csak
+teljes-suite futásra (ARGS üres) vonatkozik, scope szerint.
+
+**Hivatkozás:** parent dd1cd810; kártya d9fdc25c; FINDING-terv komment 42160; dedup-ellenőrzés
+e99c3dc1 ellen (lock-sorrendezés, nem eredmény-cache -- nem ugyanaz a probléma).
+
+## 2026-12-04 -- Kártya d9fdc25c fix round: CYBERSEC NO-GO 42195, Fix-Direction 42196
+
+**F-1 (HIGH, a kötelező pont): a landolás SOHA nem fogyaszthatja a cache-t.** A merge sha
+kiszámítható módon (tree+parents+message+identity+timestamp) adódik, tehát egy másik ügynök --
+vagy egy elavult/véletlen bejegyzés -- előre elhelyezhetne egy zöld entryt, és a landolás (vagy az
+óránkénti `--all` sweep) ezt valódi futás helyett elfogadná. Megoldás: `export
+FLEET_TEST_NO_CACHE=1` a `land_one()` és a `land_batch()` függvény ELEJÉN, UGYANÚGY egyszer
+exportolva, mint a meglévő `FLEET_TEST_PRIORITY=land` (ugyanaz a minta, minden `run_fg_killable`
+hívás örökli). Önálló teszt (`fleet-test-no-cache-on-land.selftest.sh`): strukturálisan ellenőrzi,
+hogy az export a FUNKCIÓ TESTÉBEN, az ELSŐ fleet-test.sh hívás ELŐTT szerepel (mutáns: az export
+sor törlése a vizsgálatot hamisra fordítja), ÉS viselkedésileg lefuttatja a valódi export-sorokat
+egy subshellben, igazolva, hogy egy gyerek process TÉNYLEG látja `FLEET_TEST_NO_CACHE=1`-et.
+
+**F-1/F-2 (entry-integritás): a bejegyzés TARTALMA most saját magát igazolja, nem csak a mappa
+neve.** Cybersec mérése: egy entry szó szerint átmásolva egy MÁSIK sha kulcs-nevére is HIT-et adott
+-- semmi a bejegyzésben nem nevezte meg, melyik sha-hoz/lockfile-hoz/script-testhez tartozik. Fix:
+minden tárolt entry most tartalmazza a `target_sha`/`lockfile_hash`/`script_id` (a futó
+fleet-test.sh saját sha256-ja -- F-2: "a test-set identitás") mezőket, és a lookup MIND A HÁROMAT
+összeveti a jelenlegi futás elvárt értékeivel -- bármelyik eltérés MISS, akkor is, ha minden fájl
+fizikailag jelen van. Ez zárja az F-2 regressziót is (a dual-copy szabály: egy MÁSIK
+fleet-test.sh-testtel tárolt entry sosem HIT-elhet egy ELTÉRŐ testtel futó ellenőrzésnél).
+Jogosultság szigorítva F-1 javaslata szerint: a mappa 0700, a fájlok 0600 (umask 077 a store()
+belsejében, chmod a mentés után) -- ez tamper-DETEKCIÓ véletlen/más-ügynök-hiba ellen, NEM védelem
+ugyanazon uid ellen (cybersec saját megfogalmazása).
+
+**F-3 (regresszió, pre-existing pin): a `--cache-key`/`--cache-dir`/`--cache-lookup` három ága
+literálisan megismételte a `cd "$ROOT" || die 3 "cannot cd to $ROOT"` szöveget**, amire a
+`fleet-test-tree-readonly-after-guard.test.ts` saját detektora keres, hogy megtalálja "a VALÓDI
+cd"-t a ROOT_GUARD_BLOCK után -- a három extra előfordulás miatt a detektor az ELSŐ (egy diag-ág
+saját cd-je) után állt meg, a kinyert ablak a `case` közepén szakadt, és bash szintaxis-hibával
+halt el a tesztben. Fix: egy `_fleet_test_cache_flag_resolve_target()` segédfüggvény, MÁSKÉNT
+megfogalmazott szöveggel, veszi át a cd+rev-parse logikát mindhárom ágban -- a ténylegesen futó
+egyetlen valódi `cd "$ROOT"` (a fő folyamban, a flag-ek feldolgozása UTÁN) érintetlen marad. Mind
+a hat, cybersec által mért vitest-fájl (readonly-after-guard, no-test-tree-reassignment,
+relative-tree-is-root, refuses-test-tree-is-root, land-priority-verified, serialises-runs,
+store-shell-scripts-syntax-sweep) újra lefutva: 413/413 zöld, 0 piros (readonly-after-guard
+korábban 2/15 piros volt ezen az ágon).
+
+**F-4 (8 túlélő mutáns a card saját "Kész, ha" pontjára -- "megszakított/kontencionált futás nem
+tárolódik"):** a 8-ból ötöt ez a kör VALÓDI teszttel zár: (f) parciális entry (csak status fájl)
+MOST MISS; a lookup-integritás mutáns (target_sha-összevetés eltávolítva) bizonyítottan
+load-bearing; (e) egy VALÓDI CLI-híváson keresztül bizonyítva, hogy egy tárolt piros (status=1)
+entry a CLI-t 1-gyel lépteti ki, nem kódolja be a 0-t minden HIT-re; (g) már a korábbi körben
+javítva (mktemp+cp), újra megerősítve. A maradék három (a/b/c/d -- a hívási-oldal
+is_incomplete_run/kontencia-logika kikapcsolva/mindig-tárol/soha-nem-tárol) NYITVA MARADT: ezek a
+FŐ futási ág (checkout+build+vitest) belsejében élnek, valódi meghívásuk egy selftestből valódi
+suite-futást jelentene egy megosztott hoston -- ezt a fájl saját korábbi kommentje is kizárja. Ez
+ŐSZINTÉN kimondva marad a REVIEW-ban, nem elfedve.
+
+**F-5 (reds sosem évülnek el):** `fleet_test_cache_store()` most MAGA refuseálja a tárolást, ha
+`status != "0"` -- egy load-flake vagy egy később javuló környezeti piros többé nem szolgálódik ki
+minden hívónak a lockfile változásáig. Mutáns (a `status == "0"` guard eltávolítva) bizonyítottan
+load-bearing.
+
+**F-6 (malformed status fail-closed):** `""`, `"256"`, `"-1"`, `"abc"`, `"0 1"`, `"999"` MOST
+mind plain MISS-t ad, nem esik át egy fallthrough ágba (korábban `"abc"`/`"0 1"` a VALÓDI futási
+útra csúszott át, kiírva a hamis logot ÉS elindítva egy valódi futást is egyszerre).
+
+**Ki döntött:** mikrob Fix-Direction (42196), binding scope szerint; backend3 a megvalósítás.
+**Hivatkozás:** kártya d9fdc25c; CYBERSEC NO-GO 42195; parent dd1cd810.
+
+## 2026-12-04 -- Kártya d9fdc25c: kis delta kör (CYBERSEC NO-GO 42245, Fix-Direction 42247)
+
+CYBERSEC NO-GO 42245 a HIGH-t (F-1 cache-elkerülés a landoláson) lezártnak mondta, de két új
+MEDIUM hibát talált az előző kör leadásában (N-1/N-2), plusz egy alacsonyabb súlyú pontossági/
+hardening csokrot (N-3/N-4/N-5). MikroB Fix-Direction 42247 mind a négyet kötelezővé tette.
+
+**N-1 (landolás elutasítaná ezt a shát):** a `store/fleet-test-result-cache.selftest.sh` fájl
+`100644` módban volt commitolva (`shebang-files-executable.test.ts` ezért pirosan jelezte), noha
+a 133 másik selftest és az új `fleet-test-no-cache-on-land.selftest.sh` is `100755`. Javítva
+`chmod +x` + újracommitolás; a vitest teszt most zölden fut ezen a fájlon.
+
+**N-2 (a regresszió-teszt MAGA futtatott volna éles landoló kódot):** a
+`fleet-test-no-cache-on-land.selftest.sh` viselkedés-tesztje egy awk RANGE-t
+(`/^  export FLEET_TEST_PRIORITY=land$/,/^  export FLEET_TEST_NO_CACHE=1$/`) használt a
+`export`-sorok kinyeréséhez. Ha a NO_CACHE sor hiányzik -- pontosan az a regresszió, amire a
+teszt épül --, a range sosem zár, és awk a FÜGGVÉNY TÖBBI RÉSZÉT (merge, `git reset --hard`,
+`git push origin HEAD:$DEFAULT_BRANCH`, worktree-törlés) adja ki, amit a teszt `bash -c`-vel
+LEFUTTATOTT. Cybersec saját mérése: a mutáns futtatása percnyi hangre fagyott, éles landoló kódot
+futtatva egy élő checkoutban (mielőtt megölte). JAVÍTVA: a range helyett a KÉT PONTOS sor
+kinyerése `grep -x`-szel (hiányzó sor -> üres kimenet, nincs mit futtatni, nincs hang) --
+`extract_and_run_exports()` függvénybe szervezve, `timeout 2`-vel védve (védelmi réteg, nem a
+tényleges javítás). Mutáns: a NO_CACHE sor eltávolítva a mutáns forrásból -- a kinyerés üresen
+tér vissza < 1 másodperc alatt, nincs futtatás, bizonyítva hogy a javítás tényleg zárja a lyukat.
+
+**N-3 (F-4 állítás pontosítva, nem újra-állítva):** az előző REVIEW "5 of 8 killed"-et mondott;
+cybersec saját lejátszása szerint a valóság **1 of 8** (a stored-red-visszaadás mutáns). A többi
+négy állítólagos "killed" valójában a 1-2. körből már meglévő fix volt (nem ÚJ teszt ebben a
+körben), vagy cybersec mérése szerint továbbra is SURVIVE (g: a HIT-ág run_log-ja még mindig a
+cache-fájlra mutat, amit az exit-trap törölhetne; h: CPU_SLOT_INDEX nem kerül rögzítésre; az
+id-függvény maga nincs pinnelve, csak az összehasonlítás sora). Ez a bejegyzés a REVIEW-ban
+EXPLICITEN korrigálva, nem újraállítva: a nyitott F-4 tételek MikroB döntése szerint (42196 pont
+5) elfogadott maradék, nem blokkoló.
+
+**N-4 (hamis "stored" üzenet piros futásra):** `fleet_test_cache_store()` a `clean != 0` és a
+`status != "0"` ágakon `return 0`-t adott, így a hívó `cmd && echo "stored this clean run..."`
+sora MINDEN elutasított tárolásnál is kiírta a hamis sikerüzenetet (a fájlrendszeren semmi nem
+íródott, de a log azt állította, hogy igen). JAVÍTVA: mindkét ág `return 1`-re cserélve; a hívó
+kapott egy `||`-ágat is, ami egy pontos "not storing ... status X is not a clean pass" sort ír,
+így egy piros futás SOHA nem állítja magáról, hogy tárolva lett. A két `sed`-alapú mutáns-
+konstrukció (F-5/A4 teszt) a régi `return 0` szöveget keresi -- frissítve `return 1`-re, különben
+a mutáns-forrás szó szerint megegyezett volna a valódival és a teszt vacuous lett volna.
+
+**N-5 (unset egy KÉSŐBBI hívás előtt nem volt lefedve):** a korábbi strukturális teszt csak azt
+nézte, hogy az `export FLEET_TEST_NO_CACHE=1` sor megelőzi az ELSŐ `fleet-test.sh`-hívást --
+`land_one`/`land_batch` mindkettő 3 hívást tartalmaz, és egy `unset FLEET_TEST_NO_CACHE` a MÁSODIK
+vagy HARMADIK hívás előtt észrevétlen maradt volna (cybersec saját, pontosan ezt célzó mutánsa
+túlélte). JAVÍTVA: új `no_unset_between_export_and_last_call()` predikátum, ami az export-sor és
+az UTOLSÓ hívás közötti teljes szövegsávot átvizsgálja `unset`/üres-újraírás mintára. Mutáns:
+`unset FLEET_TEST_NO_CACHE` beszúrva az utolsó hívás elé -- a predikátum false-ra vált, bizonyítva
+load-bearing.
+
+**Ellenőrzés:** `fleet-test-result-cache.selftest.sh` 49/49 (volt 47, +2 az N-4 rc-tételekkel);
+`fleet-test-no-cache-on-land.selftest.sh` 10/10 (volt 6, +4 az N-2 mutáns + N-5 teszt+mutáns
+sorokkal); a cybersec által nevezett 7 vitest fájl (shebang-files-executable,
+fleet-test-relative-tree-is-root, fleet-test-tree-readonly-after-guard,
+fleet-test-refuses-test-tree-is-root, fleet-test-no-test-tree-reassignment-after-guard,
+fleet-test-land-priority-verified, fleet-test-serialises-runs) a szemafor-szkripten
+(`store/fleet-test.sh`) át lefuttatva, a futás eredménye a REVIEW-ban.
+
+**Ki döntött:** MikroB Fix-Direction 42247, CYBERSEC NO-GO 42245 alapján; backend3 a konkrét
+megvalósítás.
+**Hivatkozás:** kártya d9fdc25c; CYBERSEC NO-GO 42245 (Supersedes 42195); Fix-Direction 42247;
+`store/fleet-test.sh`, `store/fleet-test-result-cache.selftest.sh`,
+`store/fleet-test-no-cache-on-land.selftest.sh`.
+
+**Pont 4 (szerzői döntés, "gate evidence never comes from the cache"):** MikroB kimondta, hogy a
+cache KIZÁRÓLAG szerzői iterációra való -- minden gate/landolási út (`FLEET_TEST_NO_CACHE=1`-et
+már exportál mindkettő, lásd N-5 fent) soha nem olvas/ír bejegyzést. Ez most 3 helyen van
+kimondva, nem csak egyben: (1) a `store/fleet-test.sh` cache-blokkjának fejléc-kommentje előtt egy
+új bekezdés; (2) a `seed-skills/gate-worktree-pattern/SKILL.md` Pitfalls szekciója egy új
+bekezdéssel, ami kimondja, hogy egy gate-worktree-ben futó `fleet-test.sh`-nak is
+`FLEET_TEST_NO_CACHE=1`-et kell kapnia; (3) a cache HIT ág üzenete `"fleet-test.sh: STORED RESULT
+reused..."`-ról `"fleet-test.sh: CACHED RESULT, not gate evidence -- ..."`-ra cserélve, hogy egy
+embernek vagy ügynöknek a konzol-kimenet önmagában jelezze, hogy ez nem friss mérés. A
+`fleet-test-result-cache.selftest.sh` pinnelt szöveg-asszerciója (`"STORED RESULT reused"`)
+frissítve az új szövegre, különben a saját tesztem bukott volna a saját szövegváltásomon.
+
+**Ellenőrzés (pont 4):** mindhárom selftest újra lefuttatva a szöveg-változás után:
+`fleet-test-result-cache.selftest.sh` 49/49, `fleet-test-no-cache-on-land.selftest.sh` 10/10,
+`bash -n` mindhárom módosított fájlon tiszta.
+
+## 2026-12-01 -- Kártya 595c8f7c: card_landings.card_mode follow-up (cybersec2 41076 a landolt da11fbb3-on)
+
+Kontextus: da11fbb3 landolt és lezárult, mielőtt cybersec2 kései CYBERSEC GO 41076 verdiktje
+(Gate-SHA 0f0f4c284b239cb3a98a6e7cf5b85e47bda970a6) megérkezett volna. Ez a kör a verdikt három
+leletét zárja, mielőtt F8 elkezdené olvasni a `card_mode` oszlopot.
+
+1. **F-2 (MEDIUM)**: a `--batch` landolási útvonal (`marveen-land.sh`, `land_batch()`) a
+   `/api/card-landings` POST-ban a `CARD_BRANCH_MODE` globális változót küldte `card_mode`-ként,
+   de ezt a változót KORÁBBAN csak a `--batch` CLI-dispatch blokk állította `1`-re -- egy direkt
+   `land_batch()`-hívás (minden selftest-eset ezt teszi) a változó globális alapértékén (`0`)
+   maradt, tehát minden batch-landolás `card_mode: false`-t írt a sorba, holott egy batch-tag
+   KIZÁRÓLAG kártya:ágens párokból áll, tehát definíció szerint card-mode. Mérve: egy
+   `"card_mode": false`-ra hardkódolt mutáns (Q1) zölden maradt a teljes
+   `store-selftests-all-run` suite-on (188/188), mert a `--selftest-land-batch` korábbi
+   eseteiben semmi nem olvasta vissza a tényleges POST-testet.
+   **Buktató a javítás során:** az első próbálkozás (`CARD_BRANCH_MODE=1` beállítása
+   `land_batch()` ELEJÉN) rossz megoldás volt -- a `CARD_BRANCH_MODE` NEM csak ezt a payloadot
+   vezérli, hanem `land_one` MEGOSZTOTT elutasítás-logikáját is (`verdict_mode="refuse"`,
+   carry-forward kapcsoló), amit a batch-selftest számos esete (C, M, N) SZÁNDÉKOSAN
+   report-módban (`0`) gyakorol, mert a batch a hibás kártyákat elnézi/elhagyja, nem
+   kemény-elutasítja egyenként. A globális állítás ezt a megosztott viselkedést is átkapcsolta,
+   és 3 korábban zöld esetet pirosra vitt -- mérve, visszaállítva. A VÉGLEGES javítás a
+   payloadban `"card_mode": True`-t hardkódol (a `$CARD_BRANCH_MODE` olvasás helyett), mert a
+   batch-landolás a saját argumentum-alakja miatt MINDIG card-mode -- ez nem köthető a
+   megosztott, más célú változóhoz. Új "case F2" eset a `--selftest-land-batch`-ben a már
+   létező (case F) valódi HTTP-stubot kiterjeszti: elmenti a `/api/card-landings` POST-testet
+   kártyánként (`landing-<card_id>.ndjson`, ugyanaz a forma mint a `--card` oldali
+   `marveen-land-card-branch.selftest.sh`-ban), és mindkét batch-túlélőre (f1 ÉS f2, utóbbi a
+   case F szerint 500-at kap vissza, de a payload maga ugyanúgy helyes) assertálja a
+   `"card_mode": true`-t. Teljes `--selftest-land-batch` a javítás UTÁN: 22/22 PASS (a baseline,
+   origin/develop tipjén futtatva külön worktree-ben: 21/21 PASS, az F2 eset nélkül).
+2. **F-1 (LOW)**: a `card_landings.card_mode` oszlop ALTER TABLE migrációjának try/catch blokkja
+   (`src/db.ts`) MINDEN hibát elnyelt, nem csak a "már létezik" esetet. Javítás: a predikátum
+   kiemelve egy exportált `isDuplicateColumnError(err)` függvénybe (`/duplicate column name/i`
+   mintával), a catch csak ezt nyeli el, minden mást újra dob. Két új teszt
+   (`src/__tests__/card-landings-schema.test.ts`): a predikátum felismeri a "duplicate column
+   name" hibát, és elutasít egy másikat (SQLITE_CORRUPT, SQLITE_FULL, nem-Error érték) -- egy
+   valódi, NEM-duplicate-column sqlite-hibát ezen a konkrét ALTER-en gyakorlatilag nem lehet
+   reprodukálni, ezért a predikátum közvetlen pinelése a megbízható ellenőrzés, nem egy
+   fabrikált integrációs eset.
+3. **F-3 (INFO, dokumentálva, nem kódváltozás)**: a `card_mode` oszlop ÖNBEVALLOTT -- a hívó
+   (`--card` vagy `--batch` dispatch, ill. a közvetlen `record_card_landing`/`kanban-comment-lib.sh`
+   hívó) állítja, nincs szerver-oldali ellenőrzés arra, hogy egy adott landolás TÉNYLEG
+   kártya-módban történt-e. ELSŐ-ÍRÓ-NYER: a `(repo, merge_sha, card_id)` unique indexen az
+   `INSERT OR IGNORE` miatt egy ugyanarra a hármasra érkező második írás a `card_mode` értékét
+   NEM frissíti, csak az első beírt érték marad. Tanácsadó jellegű mező, F8 (jövőbeli kártya)
+   ezt kell figyelembe vegye, amikor elkezdi olvasni.
+
+**Mért számok:** `src/db.ts` + `src/__tests__/card-landings-schema.test.ts` célzott futás és a
+teljes `store-selftests-all-run.test.ts` szám a REVIEW-ban, Gate-SHA-val jelölve.
+
+**Ki döntött:** cybersec2 (lelet, GO 41076), MikroB (dispatch 595c8f7c), fullstack (javítás).
+**Hivatkozás:** kártya 595c8f7c; kártya da11fbb3 (F8 prep, a `card_mode` oszlop eredeti bevezetése);
+CYBERSEC GO 41076.
+## 2026-12-04 -- Restart protocol F3: structural drain_id tag on safe-point messages (cbeccdfc)
+
+A leállás-oldali "stop at a safe point" üzenet mostantól egy strukturális `drain_id` jelölőt
+kaphat (precedens: `[SYSTEM-DIREKTIVA msg_id:N]`, hamisíthatatlan mert `from=` szerver-állított).
+`agent_messages.drain_id` új oszlop; a POST-oldali beállítás ugyanazt a mechanizmust használja mint
+a meglévő `urgent` flag (`mayMarkUrgent`), de SAJÁT, elkülönített konfig-konstanssal
+(`MESSAGE_DRAIN_DEVICE_IDS`), least-privilege okból nem osztva meg az `urgent`-tel. A sima
+megosztott dashboard-token NEM állíthatja (403); csak egy az install által felsorolt
+full-scope device-key teheti. `store/fleet-drain-state.json` (R3: egyetlen sor ágensenként,
+`{agent, drain_id, state: draining|parked, started_at, ttl_sec}`, csak két állapot -- a
+visszatérés a sor HIÁNYA, nem egy harmadik állapot) ekkor íródik, fail-closed a sérült-fájl esetre.
+`agent-boot-reconcile.sh` egy drain-sweep-et kapott: minden ágensre lekéri a `pending` üzeneteket,
+a `drain_id`-vel jelölteket lezárja (a scriptnek már meglévő megosztott-token jogosultságával,
+`to_agent`-megkötés nélkül), a jelöletleneket érintetlenül hagyja.
+
+**Hatókör:** csak a leállás-oldali jelölés + a boot-oldali lezárás-egyeztetés. NEM tartalmazza a
+boot-oldali gate-szelektor drain-state olvasását (az F1 egy másik kártyájára esik, R4), és nincs
+hozzá élesben provisionolt device-key (ugyanaz a hiány, mint `MESSAGE_URGENT_DEVICE_IDS`-nél ma) --
+a képesség megépült és tesztelve van, de operatívan még nincs felfegyverezve.
+
+**Miért:** a grillezett F1 terv (komment 41735 a 2658f4f8 kártyán) R3/R7 pontja -- a backend 835
+perc késésű, lezáratlan leállás-üzenetet kapott a 12-02-es boot után, mert a korábbi "stop at a
+safe point" szöveg szabadszöveges volt, a boot-oldal nem tudta strukturálisan megkülönböztetni és
+lezárni.
+
+**Ki döntött:** MikroB (restart-protokoll Fázis jóváhagyása, Peti 15138, Telegram); backend (a
+terv + a megvalósítás + a mérés).
+
+**Hivatkozás:** kártya cbeccdfc; parent Fázis 2658f4f8; grillezett terv komment 41735; Gate-SHA
+f2a39fb29d23863068a6656d679c1f759905d5be.
+
 ## 2026-12-04 -- Kártya cbeccdfc: drain-sweep staleness-fix dokumentálása + land-refusal javítás (stale wake-pin)
 
 A fenti cbeccdfc-bejegyzés (f2a39fb29) a régi, FELTÉTEL NÉLKÜLI drain-sweepet írta le. CYBERSEC2
@@ -42364,3 +42828,33 @@ közvetlenül érintett fájlra: Test Files 4 passed (4), Tests 22 passed (22).
 megvalósítás.
 **Hivatkozás:** kártya cbeccdfc; `src/__tests__/message-wake-field.test.ts`;
 `src/web/routes/messages.ts`; Gate-SHA 04d2eaf716b68622b1b4cd183392e5485be90bc2.
+
+## 2026-12-05 -- Kártya cbeccdfc: origin/develop merge, DECISIONS.md tail-append javítás (land refusal, rc=4)
+
+`marveen-land.sh` 09:56-kor rc=4-gyel visszadobta a landolást: a kártya `DECISIONS.md`-je nem
+tartotta meg a develop tipjét byte-pontos prefixként, mert a branch bázisa (`c29e70a1`) elmaradt
+a tényleges develop-tipptől. Ok: a card/cbeccdfc ág korábban (41452. sor körül) merge-elt
+develop-ből, majd a saját bejegyzéseit ARRA a régi tippre appendelte -- közben develop tovább
+nőtt (048ab6bc, 5a7e32e1, 4a8c6e4d, e137f8fd, fa57aa48 körök), így a branch saját fájljában a
+kártya-bejegyzések a régi develop-tartalom UTÁN, de az ÚJ develop-tartalom ELŐTT ékelődtek be --
+ez sérti a tail-append invariánst, akkor is, ha minden egyes bejegyzés önmagában helyes.
+
+Javítás: `git merge origin/develop` lefuttatva, a `DECISIONS.md` konfliktusát KÉZZEL (nem
+automatikus mergeléssel) oldtam fel -- az origin/develop teljes, jelenlegi tartalmát vettem
+byte-pontos prefixnek, és csak a kártya VALÓDI, egyedi bejegyzéseit appendeltem a végére.
+A kártya ág saját appendje (41453-42366. sor a merge előtti fájlban) 18 `##`-fejléces
+bejegyzésből állt; ebből 15 KORÁBBAN MÁR landolt más kártyákról (048ab6bc 3 kör, 5a7e32e1 4 kör,
+4a8c6e4d, e137f8fd 6 kör, fa57aa48 2 bejegyzés) -- ezek byte-pontosan megegyeznek a mai develop
+tartalmával (ellenőrizve diff-fel, az egyetlen eltérés egy határoló üres sor), tehát eldobhatók
+duplikáció nélkül. A VALÓDI, cbeccdfc-saját 3 bejegyzés ("Restart protocol F3: structural
+drain_id tag", "drain-sweep staleness-fix", "whole-file wake/quietClass absence pin
+visszaállítva") a fájl végére kerül, ebben a sorrendben, változatlan szöveggel.
+
+A `src/db.ts`, `scripts/self-pace-gate.mjs` és a többi kód-/teszt-fájl ütközés nélkül
+automatikusan merge-elt (git), ezeket nem érintettem kézzel.
+
+**Ki döntött:** MikroB (msg_id:28692, a land-refusal diagnózisa + a javítás iránya); backend (a
+tail-append invariáns pontos megállapítása és a kézi konfliktus-feloldás).
+**Hivatkozás:** kártya cbeccdfc; inter-agent üzenet 28692; `marveen-land.sh` rc=4 (09:56); merge-base
+c29e70a1963245e46556a90a555113fd9fe0b573; origin/develop tip
+6a0f366bd6e270bdc9fe722b04a08c7c7cbfc5f0.
