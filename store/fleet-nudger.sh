@@ -81,7 +81,7 @@ for cid in gate_cards:
     c=by_id.get(cid) or {}
     labels=",".join((l.get("name") or "").lstrip("@") for l in (c.get("labels") or []))
     matches=gate_line_rx.findall(c.get("description") or "")
-    meta[cid]={"labels": labels, "gate_line": (matches[-1] if matches else "")}
+    meta[cid]={"labels": labels, "gate_line": (matches[-1] if matches else ""), "updated_at": c.get("updated_at")}
 out={a:plan[a] for a in eng}
 out["_gate_cards"]=gate_cards
 out["_meta"]=meta
@@ -447,6 +447,7 @@ meta = json.load(sys.stdin).get("_meta", {})
 cache = sys.argv[1]
 for cid, m in meta.items():
     with open(os.path.join(cache, cid + ".labels"), "w") as f: f.write(m.get("labels", ""))
+    with open(os.path.join(cache, cid + ".updated_at"), "w") as f: f.write(str(m.get("updated_at") or ""))
 ' "$CACHE" 2>/dev/null
 # GATE_LINE (card a8b94a18): sourced from gate-dispatch-check.sh's own `extract-gate-line`
 # subcommand instead of a second, independently-drifted regex copy in the Python block above --
@@ -498,5 +499,64 @@ for a in $GATE_WITH_WORK; do
   [ -n "$card_id" ] && msg="$msg KONKRET KARTYA amin meg nincs a verdikted: $card_id (ezzel kezdd, ne scannelj vegig mindent)."
   nudge "agent-$a" "$msg"
 done
+# MISSING-SEAT STALENESS WARN, decision-time half (card cec65565, fix round after CYBERSEC NO-GO
+# 42998 F-1/F-2/F-4). Persist WHICH (agent, card, updated_at) is still pending right here, where the
+# designation loop just did the real work of deciding it -- the actual staleness EVALUATION happens
+# UNCONDITIONALLY below, OUTSIDE this if/else, specifically so a quiet board (fp unchanged, this
+# whole branch skipped) still gets checked every run. F-1 measured (probe): putting the evaluation
+# inside this else-branch, as the first round did, meant it never fired on exactly the board state
+# the card exists for -- a dropped nudge on an otherwise-quiet board.
+for a in $GATE; do
+  wc_var="WORK_CARD_$a"
+  card_id="${!wc_var:-}"
+  if [ -n "$card_id" ]; then
+    state_set "pendingSeat:$a" "$card_id:$(cat "$CACHE/$card_id.updated_at" 2>/dev/null)"
+  else
+    state_set "pendingSeat:$a" ""   # this run's fresh decision found no work for $a -> nothing pending
+  fi
+done
 fi
+# MISSING-SEAT STALENESS WARN, evaluation half -- UNCONDITIONAL, runs every pass regardless of the
+# no-change precheck above. Reads only the persisted pendingSeat:<agent> record plus this run's own
+# $WORK snapshot (_meta, already fetched -- no extra per-card gate-dispatch-check call), so it stays
+# cheap even though it runs every time. Threshold default 1200s (20 min): longer than one measured
+# 15-min nudger cycle (systemd timer OnCalendar=*:0/15) plus margin, so ordinary timer jitter cannot
+# false-positive.
+STALE_WARN_S="${NUDGER_STALE_WARN_S:-1200}"
+NOW_TS="$(date +%s)"
+CUR_META_JSON="$(echo "$WORK" | python3 -c 'import json,sys;print(json.dumps(json.load(sys.stdin).get("_meta",{})))' 2>/dev/null)"
+for a in $GATE; do
+  pending="$(state_get "pendingSeat:$a")"
+  [ -n "$pending" ] || continue
+  p_card="${pending%%:*}"
+  p_updated_at="${pending#*:}"
+  cur_updated_at="$(printf '%s' "$CUR_META_JSON" | python3 -c 'import json,sys
+d=json.load(sys.stdin); m=d.get(sys.argv[1])
+print(m.get("updated_at") if m else "")' "$p_card" 2>/dev/null)"
+  if [ "$cur_updated_at" != "$p_updated_at" ]; then
+    state_set "pendingSeat:$a" ""   # verdict/new comment landed, or the card left the candidate set
+    continue
+  fi
+  case "$p_updated_at" in ''|*[!0-9]*) continue ;; esac   # F-4: non-numeric/empty updated_at -> skip, do not crash under set -u
+  age=$(( NOW_TS - p_updated_at ))
+  [ "$age" -ge "$STALE_WARN_S" ] || continue
+  warn_key="staleWarn:$a:$p_card"
+  [ "$(state_get "$warn_key")" = "$p_updated_at" ] && continue  # already warned for this exact state
+  stale_msg="MISSING-SEAT WARN: $a verdiktje hianyzik a $p_card kartyarol mar ${age}s (>= ${STALE_WARN_S}s kuszob) ota, a kartya legutobbi aktivitasa ota (updated_at=$p_updated_at). A designalt gate-sor szerint $a-nak van meg dolga itt, de semmi uj nem erkezett. Ha a nudge nem erte el (nincs session / foglalt pane), ez az egyetlen jelzes rola."
+  if [ "$DRY_RUN" = "1" ]; then
+    # Dry-run never sends, so it persists the marker directly -- simulating a confirmed delivery --
+    # so the dedupe behaviour stays observable/testable without a real send. Live mode below is the
+    # one that must actually wait for a 2xx (F-2).
+    echo "STALE-WARN:$a $p_card"
+    state_set "$warn_key" "$p_updated_at"
+  else
+    # F-2: the marker is persisted ONLY after a confirmed 2xx -- a dropped/failed send must stay
+    # retryable next run, not be recorded as delivered (the same root-cause pattern this card
+    # exists to fix, one level up: decide != deliver).
+    http_code="$(python3 -c 'import json,sys; print(json.dumps({"from":"mikrob","to":"mikrob","content":"[fleet-nudger, automatikus jelzes]\n\n"+sys.argv[1]}))' "$stale_msg" \
+      | curl -s -o /dev/null -w '%{http_code}' -H @"$hdr_file" -H 'Content-Type: application/json' \
+          -X POST "$MSG_API" --data-binary @- 2>/dev/null)"
+    case "$http_code" in 2??) state_set "$warn_key" "$p_updated_at" ;; esac
+  fi
+done
 exit 0
