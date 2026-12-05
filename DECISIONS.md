@@ -43682,3 +43682,6 @@ komment 40738/40740, a DECISIONS-bejegyzés formáját is kimondva); backend (a 
 Gate-SHA: 9a4576a832afc067bcaeb8e11418a036e66d5829 (csak a runbook-dokumentáció + ez a bejegyzés;
 a kulcs-mintelés maga a helyi `dashboard-user` CLI-n át ment, nincs commit a produktumkódban
 rajta kívül).
+
+(Kártya 52a08a2c, Gate-SHA-korrekciós utókövetés: a fenti bejegyzés Gate-SHA sora a runbook+
+DECISIONS commitra mutat; ez a sor csak a kártya-ID-re való gate-hivatkozást pinneli.)
