@@ -43471,3 +43471,52 @@ komment 42986 F-5/R-2 hatókör-kiegészítés); MikroB (dispatch, F-5/R-2 polic
 backend (a javítás, mind az öt tétel mutáció-ellenőrzött tesztekkel).
 **Hivatkozás:** kártya fe6668aa; kártya c0190969 komment 42984 (CYBERSEC GO) és 42985 (CYBERED
 GO); kártya fe6668aa komment 42986 (MikroB scope addendum).
+
+## 2026-12-05 -- Kártya fe6668aa, 2. kör: CYBERSEC NO-GO 43000 -- command mező, command-feladat teljes PUT-tiltás, channelProvider/sendDigestDirect, R10 pin
+
+**Kontextus:** CYBERSEC (NO-GO 43000) az első kör Gate-SHA-ján (860e5597) élő probét futtatott
+egy VALÓS device-kulccsal egy SAJÁT, meglévő `command` típusú feladaton -- a REVIEW "R-2 closed"
+állítása nem volt pinnelve a `command` mezőre, csak a `type` mezőre. Talált: (P1) egy device-kulcsos
+hívó PUT-tal felül tudta írni a SAJÁT command-feladatának `command` mezőjét (a nyers shell parancs,
+ami tényleg végrehajtódik), bár a `type:command`, `preCheck`, `telegramChatId` már tiltva volt;
+(P2) `timeoutMs`/`failThreshold`/`preCheckTimeoutSeconds` is módosítható maradt egy command-feladaton;
+(P3) `channelProvider`/`sendDigestDirect` (kézbesítés-irányítás, ugyanaz a család mint
+`telegramChatId`) is módosítható maradt; (R10 mutáns) a `preCheck`/`telegramChatId` null-ra
+gyengített ellenőrzés túlélte a tesztkészletet (a kód már helyesen tiltott, csak nem volt pinnelve).
+
+**F-1 (CYBERSEC NO-GO 43000 F-1, MEDIUM):** `refuseIfDeviceRestrictedField()` kibővült a
+`data.command !== undefined` feltétellel (bármilyen típus, `null` is), ugyanaz a fail-closed
+forma mint `preCheck`-nél. Ez POST-on (bár a POST amúgy sem továbbítja a `command` mezőt
+tároláshoz, a hívás szintjén is tiltva) ÉS PUT-on egyaránt lefut. Új pin-teszt: device POST
+`command` mezővel (típus nélkül) -- 403, nem jön létre; device PUT `command`-ot a SAJÁT meglévő
+command-feladatára -- 403, a tárolt `command` változatlan.
+
+**F-2 (MikroB döntés, nem utókövetés, a kártya saját hatóköre):** mivel a command-feladat MINDEN
+mezője (`timeoutMs`, `failThreshold`, `preCheckTimeoutSeconds`, és bármi, ami ezután bekerül)
+befolyásolja, mit futtat vagy hogyan riaszt a feladat, egy mezőnkénti felsorolás helyett új
+`refuseIfDeviceEditingCommandTask()` segítő: egy device-kulcsos hívó EGYÁLTALÁN NEM PUT-olhat egy
+`command` típusú feladatot, függetlenül attól, milyen mezőt küld. Emellett `channelProvider` és
+`sendDigestDirect` (a kézbesítés-irányítás családja, mint `telegramChatId`) bekerült a
+`refuseIfDeviceRestrictedField()` mezőlistájába -- ezek PROMPT-típusú feladaton is tiltottak, nem
+csak command-feladaton. Új tesztek: device PUT `timeoutMs`-t egy SAJÁT command-feladatra -- 403,
+tárolt érték változatlan (blanket block); kontroll: token-hívó PUT `timeoutMs`-t egy command-
+feladatra -- 200 (a teljes-tiltás KIZÁRÓLAG device-kulcsra vonatkozik); device PUT
+`channelProvider`/`sendDigestDirect`-et egy SAJÁT prompt-feladatra -- 403 mindkettőre.
+
+**F-3 (CYBERSEC NO-GO 43000 F-3, R10 pin-rés):** a kód már helyesen tiltotta a `preCheck: null`
+és `telegramChatId: null` eseteket (a `=== undefined` ellenőrzés `null`-t NEM enged át), csak
+nem volt teszt, ami ezt bizonyítaná -- egy jövőbeli `=== undefined` -> `== null` gyengítés
+észrevétlenül átment volna. Új pin-tesztek mindkét mezőre, kódváltozás nélkül.
+
+**Minden tétel:** piros-előbb teszt (5 új teszt, mind piros a javítás előtt a várt 200-zal, zöld
+utána), majd mutáció-ellenőrzés: (1) a `command`/`channelProvider`/`sendDigestDirect` feltételek
+visszavonása a megfelelő 3 tesztet pirosra fordítja (a command-feladatra PUT-olt `command` tesztet
+a külön blanket-block fedi, átfedő védelem, nem hiba); (2) a `refuseIfDeviceEditingCommandTask()`
+bekötésének eltávolítása PONTOSAN 1 tesztet (a `timeoutMs` blanket-block teszt) fordít pirosra,
+semmi mást.
+
+**Ki döntött:** cybersec (NO-GO 43000, F-1..F-3 leletek, élő probe egy SAJÁT command-feladaton);
+MikroB (F-2 kiterjesztés kimondása, inter-agent dispatch 28829); backend (a javítás, mind az öt
+új eset mutáció-ellenőrzött tesztekkel).
+**Hivatkozás:** kártya fe6668aa; komment 43000 (CYBERSEC NO-GO); inter-agent üzenet 28829
+(MikroB dispatch); a fenti 2026-12-05 F-1..F-5/R-2 bejegyzés (1. kör).
