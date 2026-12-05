@@ -85,6 +85,21 @@ with tempfile.TemporaryDirectory() as root:
     check("quote-split eval (ev''al \"D=...\"): LOUD, not silently resolved",
           rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
 
+    # Round 2, CYBERSEC NO-GO 43028 F-1 (regression): an UNRELATED command substitution
+    # elsewhere in the command (the fleet's own documented auth-header pattern) must NOT
+    # disqualify a name whose own assignment is a single literal with no other mention --
+    # a subshell command substitution cannot write back into the parent shell's variables.
+    rc, out, err = run(f'D={clean}; printf "Authorization: Bearer %s\\n" "$(echo faketoken)" | cat >/dev/null; {SEND}')
+    check("F-1: unrelated command substitution elsewhere still resolves (no over-broad block)",
+          rc == 0 and not loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+    # Round 2, CYBERSEC NO-GO 43028 F-2 (claim/implementation mismatch): TWO literal
+    # assignments to the same name must be LOUD, not silently resolved to the textually-last
+    # one -- the card's own requirement is "one literal assignment, no other mention".
+    rc, out, err = run(f'D={clean}; D={dirty}; {SEND}')
+    check("F-2: two literal assignments to the same name: LOUD, not silently last-wins",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
 print()
 if failed:
     print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)

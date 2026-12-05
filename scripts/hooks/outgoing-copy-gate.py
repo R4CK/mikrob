@@ -3056,21 +3056,41 @@ def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
 # Same inversion principle the removed cross-call cache used (789bd586/41288): a name
 # resolves ONLY when its one literal assignment is the command's ONLY other mention of it,
 # AND the command computes no value dynamically and re-parses no text as new code anywhere.
-# Two disqualifiers, deliberately NOT a list of reassignment shapes (the trap that cost the
-# cache 13 of 13 rounds): (1) ANY command substitution, backtick or ANSI-C quote ANYWHERE in
-# the command -- any of these could compute a name or a value for ANY variable, not just this
-# one, so their mere presence makes every resolution in the command untrustworthy; (2) an
-# invocation anywhere of one of the shell's own text-re-parsing builtins (`.`/source, eval,
-# trap) -- a small, closed set fixed by shell semantics (same closed-set reasoning as this
-# file's own DYN_CODE_READERS sibling in scripts/self-pace-gate.mjs), not an open-ended
-# wrapper-tool-name game. Finding (1) or (2) disqualifies EVERY name in the command, not just
-# the one being resolved, because either can hide a reassignment to any name.
-_IA_DYNAMIC_VALUE_RX = re.compile(r"\$\(|`|\$'")
+#
+# 6821cde8 round 2 (CYBERSEC NO-GO 43028 F-1, QA FAIL 43031): round 1's first disqualifier
+# fired on the mere TEXTUAL PRESENCE of $(...)/backtick/$'...' ANYWHERE in the command, even
+# when the substitution can never touch the name being resolved -- e.g. the fleet's own
+# documented auth-header pattern, `printf 'Authorization: Bearer %s\n' "$(cat token)" | curl
+# ... --data-binary @$D/m.json`, where $D has one literal, no-other-mention assignment and the
+# $(...) only ever feeds the curl header. A command substitution runs in a SUBSHELL and cannot
+# write back into the PARENT shell's variables at all (shell semantics) -- its bare presence
+# proves nothing about NAME. Measured: this blocked inspection on ~97% of the fleet's own real
+# variable-path sends (CYBERSEC's 13-session corpus, 202 of 208). What CAN actually write a
+# variable is a SMALL, CLOSED set of builtins -- so the disqualifier moves from "does this
+# syntax exist anywhere" to "does one of these builtins run anywhere", found the same way as
+# the reparse words below, via the existing _segments_tokens() tokenizer (not a new, position-
+# anchored regex, and it defeats the same quote-split tricks for free). `printf` only counts
+# with a literal `-v` flag (plain printf -- the overwhelming majority of real calls -- never
+# writes a variable); the rest of the set always can, even argument-less (`read` alone writes
+# $REPLY).
+#
+# Three disqualifiers, deliberately NOT a list of reassignment SHAPES (the trap that cost the
+# removed cache 13 of 13 rounds): (1) a variable-writing builtin ANYWHERE in the command (the
+# set above, plus the text-re-parsing set below) -- either can hide a reassignment to ANY
+# name, not just the one being resolved, so finding one disqualifies every name in the command;
+# (2) an invocation anywhere of one of the shell's own text-re-parsing builtins (`.`/source,
+# eval, trap) -- a small, closed set fixed by shell semantics (same closed-set reasoning as
+# this file's own DYN_CODE_READERS sibling in scripts/self-pace-gate.mjs), not an open-ended
+# wrapper-tool-name game; (3) MORE THAN ONE literal assignment to the SAME name (CYBERSEC NO-GO
+# 43028 F-2: the card's own requirement is "one literal assignment, no other mention", and
+# silently keeping the textually-last value when there are two or more is narrower disclosure
+# than that -- an ambiguous case now fails loud instead of guessing which assignment is real).
 _IA_REPARSE_STRIP = {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "builtin", "command"}
 _IA_REPARSE_WORDS = {".", "source", "eval", "trap"}
+_IA_VAR_WRITE_WORDS = {"read", "declare", "typeset", "local", "export", "readonly", "let", "mapfile", "readarray", "getopts", "unset"}
 
 
-def _ia_command_reparses_text(cmd: str) -> bool:
+def _ia_command_rewrites_or_reparses(cmd: str) -> bool:
     try:
         segments = _segments_tokens(cmd)
     except ValueError:
@@ -3078,13 +3098,18 @@ def _ia_command_reparses_text(cmd: str) -> bool:
     for toks in segments:
         while toks and toks[0] in _IA_REPARSE_STRIP:
             toks = toks[1:]
-        if toks and toks[0] in _IA_REPARSE_WORDS:
+        if not toks:
+            continue
+        head = toks[0]
+        if head in _IA_REPARSE_WORDS or head in _IA_VAR_WRITE_WORDS:
+            return True
+        if head == "printf" and "-v" in toks[1:]:
             return True
     return False
 
 
 def _ia_name_disqualified(cmd: str, name: str, spans) -> bool:
-    if _IA_DYNAMIC_VALUE_RX.search(cmd) or _ia_command_reparses_text(cmd):
+    if len(spans) > 1 or _ia_command_rewrites_or_reparses(cmd):
         return True
     masked = cmd
     for start, end in spans:
