@@ -43679,6 +43679,6 @@ komment 40738/40740, a DECISIONS-bejegyzés formáját is kimondva); backend (a 
 **Hivatkozás:** kártya 52a08a2c; kártya 9655494c (a mechanizmus eredeti szállítása); kártya
 85a668aa (a döntés helye); `store/agent-key-provision.sh`; `store/agent-auth-header.sh`;
 `src/web/agent-identity-measure.ts`; `docs/agent-fleet.md` "Dashboard agent-key" szakasz.
-Gate-SHA: n/a (config/provisioning-only -- lásd a REVIEW-t a pontos commit-listáért a dokumentációs
-sorokra; a kulcs-mintelés maga a helyi `dashboard-user` CLI-n át ment, nincs commit a
-produktumkódban rajta kívül).
+Gate-SHA: 9a4576a832afc067bcaeb8e11418a036e66d5829 (csak a runbook-dokumentáció + ez a bejegyzés;
+a kulcs-mintelés maga a helyi `dashboard-user` CLI-n át ment, nincs commit a produktumkódban
+rajta kívül).
