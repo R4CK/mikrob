@@ -43,11 +43,36 @@ function callerAgentIdentity(ctx: RouteContext): string | null {
   return null
 }
 
+// F-B (CYBERSEC GO 35034 carry-in, comment 35035): declaredAgent comes straight from the request
+// body and used to be logged as is -- unbounded length, control chars and all. Cap it to the same
+// 64 chars MikroB's carry-in measured a 200090-byte log line against, and strip control chars, so
+// the logged value can never grow or corrupt the log line itself. Comparison against
+// callerIdentity still uses the RAW value -- only the logged copy is sanitized.
+const MAX_LOGGED_AGENT_LEN = 64
+function sanitizeForLog(value: string): string {
+  return value.replace(/[\u0000-\u001f]/g, '').slice(0, MAX_LOGGED_AGENT_LEN)
+}
+
+// F-A (CYBERED carry-in on 42936's sibling finding, same shadow-mode design): a plain shared
+// token with no X-Agent-Id resolves to a null callerIdentity in callerAgentIdentity() above, so
+// warnIfAgentMismatch() never even looks at it -- this caller shape is invisible to the mismatch
+// count. Without a separate counter, "0 mismatches this shadow window" is unfalsifiable: it reads
+// the same whether every caller was honestly identified or every caller used this blind spot.
+function logIfBlindSpotCaller(ctx: RouteContext, name: string): void {
+  const auth = ctx.auth
+  if (!auth || auth.kind !== 'token' || auth.agent) return
+  logger.info(
+    { name, path: ctx.path },
+    'schedules: shared-token caller declared no agent identity (shadow blind spot, not counted in mismatch check)'
+  )
+}
+
 function warnIfAgentMismatch(ctx: RouteContext, name: string, declaredAgent: string | undefined): void {
+  logIfBlindSpotCaller(ctx, name)
   const callerIdentity = callerAgentIdentity(ctx)
   if (!callerIdentity || !declaredAgent || declaredAgent === callerIdentity) return
   logger.warn(
-    { name, path: ctx.path, callerIdentity, declaredAgent },
+    { name, path: ctx.path, callerIdentity, declaredAgent: sanitizeForLog(declaredAgent) },
     'schedules: caller identity does not match the declared agent field (shadow mode, not refused)'
   )
 }
@@ -317,7 +342,11 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       return true
     }
     if (refuseIfForeign(res, name)) return true
-    warnIfAgentMismatch(ctx, name, data.agent)
+    // F-D (carry-in, comment 35035): data.agent is OPTIONAL on a partial update -- omitting it
+    // used to skip the mismatch check entirely, so a caller could update a schedule it does not
+    // own by simply not mentioning `agent` in the body. Fall back to the schedule's current
+    // stored owner so the check still runs against who the task actually belongs to.
+    warnIfAgentMismatch(ctx, name, data.agent ?? readScheduledTask(name)?.agent)
     const written = writeScheduledTask(name, data)
     if (!registerAfterWrite(res, name, 'api:update', written)) return true
     logger.info({ name }, 'Scheduled task updated')

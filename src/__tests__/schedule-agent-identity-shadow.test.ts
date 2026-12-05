@@ -142,4 +142,89 @@ describe('shadow-mode agent-identity mismatch on POST /api/schedules', () => {
     expect(mismatchLogs()).toHaveLength(1)
     expect(mismatchLogs()[0]![0]).toMatchObject({ callerIdentity: 'backend', declaredAgent: 'cybersec' })
   })
+
+  it('F-D: PUT with NO agent field in the body still checks caller identity against the schedule\'s STORED owner', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'owner-check', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'token' }
+    )
+    warn.mockClear()
+    const state = await call(
+      'PUT', '/api/schedules/owner-check',
+      { prompt: 'p2' },
+      { kind: 'device', device: 'agent:cybersec', deviceId: 2, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(mismatchLogs()).toHaveLength(1)
+    expect(mismatchLogs()[0]![0]).toMatchObject({ callerIdentity: 'cybersec', declaredAgent: 'backend' })
+  })
+
+  it('F-D: PUT by the actual stored owner, no agent field in the body: no warning', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'owner-match', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'token' }
+    )
+    warn.mockClear()
+    const state = await call(
+      'PUT', '/api/schedules/owner-match',
+      { prompt: 'p2' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(mismatchLogs()).toHaveLength(0)
+  })
+
+  it('F-B: an oversized or control-char-bearing declaredAgent is capped and sanitized in the logged object', async () => {
+    const dirty = `${'x'.repeat(100)}\u0000\u0001`
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'shadow-oversized', prompt: 'p', schedule: '0 9 * * *', agent: dirty },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(mismatchLogs()).toHaveLength(1)
+    const logged = mismatchLogs()[0]![0] as { declaredAgent: string }
+    expect(logged.declaredAgent.length).toBeLessThanOrEqual(64)
+    expect(logged.declaredAgent).not.toMatch(/[\u0000-\u001f]/)
+  })
+})
+
+describe('F-A: shared-token-without-X-Agent-Id blind spot counter', () => {
+  let info: ReturnType<typeof vi.spyOn>
+  beforeEach(() => { info = vi.spyOn(logger, 'info').mockImplementation(() => logger) })
+
+  const blindSpotLogs = () =>
+    info.mock.calls.filter((c: unknown[]) => typeof c[1] === 'string' && /shadow blind spot/.test(c[1] as string))
+
+  it('plain shared token, no X-Agent-Id: the blind-spot counter fires (shadow could not check this caller at all)', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'blindspot-post', prompt: 'p', schedule: '0 9 * * *', agent: 'cybersec' },
+      { kind: 'token' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(blindSpotLogs()).toHaveLength(1)
+  })
+
+  it('device-key caller: no blind-spot log (identity was derivable)', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'blindspot-device', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(blindSpotLogs()).toHaveLength(0)
+  })
+
+  it('token caller WITH X-Agent-Id: no blind-spot log (identity was derivable)', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'blindspot-token-identified', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'token', agent: 'backend' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(blindSpotLogs()).toHaveLength(0)
+  })
 })
