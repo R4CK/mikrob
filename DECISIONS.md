@@ -43406,3 +43406,74 @@ sérülés nélkül maradjon.
 ellenőrzött tesztekkel az üres-string esetre és M8-ra, mért/dokumentált rés M7-re).
 **Hivatkozás:** kártya c0190969; komment 42981 (CYBERSEC NO-GO); inter-agent üzenet 28743
 (MikroB kiegészítés); a fenti 2026-12-05 N-1..N-4 bejegyzés.
+
+## 2026-12-05 -- gate dispatcher skips seats when a REVIEW starts with the Gate-SHA line (card cec65565)
+
+**MEGFIGYELÉS:** MikroB flagged two same-day cases where a designated gate seat produced no
+automatic dispatch message at all: f532db2a (CYBERSEC only hand-dispatched at ~08:3x) and
+c0190969 (REVIEW 42982 at 13:44:07, zero gate messages for 16+ minutes, QA+CYBERSEC+CYBERED all
+hand-dispatched by MikroB at ~15:0x). MikroB's own hypothesis (comment 42991): a missing or
+unparsed `Gate:` line in the card description, not the REVIEW first-line shape.
+
+**Mérés, nem találgatás:** running the real `designated_from_gate_line` (store/gate_designation.py)
+against the actual stored Gate lines falsified the hypothesis for BOTH cards:
+- f532db2a's line (`"Gate: QA + WhiteHat (...)"`) -> `{qa, qa2, cybersec, cybersec2}` -- correct,
+  cybered deliberately excluded (the card asked for QA + WhiteHat only).
+- c0190969's line (`"Gate: QA + Cybersec + Cybered"`) -> `{qa, qa2, cybersec, cybered, cybersec2}`
+  -- all three roles correctly designated.
+`gate-dispatch-check.sh selftest` (28 cases, including the REVIEW-vs-Gate-SHA first-line order and
+every Gate-line shape measured on the live board) stayed green throughout -- the designation and
+submission-detection logic were never the bug.
+
+**A valódi rés:** store/fleet-nudger.sh's systemd timer (`mikrob-fleet-nudger.timer`,
+`OnCalendar=*:0/15`, confirmed via `systemctl --user list-timers` + journalctl) runs the nudger
+every 15 minutes, not every minute as the script's own stale comments claim (documentation drift,
+left untouched -- out of this card's surgical scope). The nudger's shared no-change fingerprint
+(`gateFp`) is persisted the MOMENT a run decides to re-check the gate-candidate set
+(fleet-nudger.sh:435, before any `nudge()` call below it runs) -- not after confirmed delivery.
+`nudge()` silently returns with zero persistent trace when its target has no tmux session or a
+busy pane. So a dropped delivery to a designated seat leaves that seat's gate work
+indistinguishable from "already handled" until some OTHER, unrelated waiting card changes the
+shared fingerprint -- which is exactly the silence MikroB had to catch by hand, twice in one day.
+
+**A javítás:** a new, independent staleness check in fleet-nudger.sh, keyed off the card's own
+`updated_at` (bumped by every new comment) rather than touching the existing fp/delivery
+mechanics (narrower blast radius on a shared/core fleet file, per the engineering baseline's
+blast-radius rule). A designated gate seat still unanswered `NUDGER_STALE_WARN_S` seconds
+(default 1200s -- longer than one measured 15-minute cycle plus margin, so ordinary timer jitter
+cannot false-positive) after the card's last activity gets ONE warn message to mikrob
+(`MISSING-SEAT WARN: ...`), deduped per `(agent, card, updated_at)` so it does not repeat on every
+15-minute cycle while the card sits unchanged, and re-arms automatically once the card's own state
+moves again (new comment -> new `updated_at` -> the old dedup marker no longer matches).
+
+**Ellenőrzés:** `store/fleet-nudger.selftest.sh` extended with 3 new cases against a fake board
+with controlled `updated_at` values (stale-unanswered warns once and does not repeat on an
+unchanged card; fresh-unanswered, under the threshold, never warns) -- all 28 cases (25
+pre-existing + 3 new) pass. Mutation check: removed the staleness block, re-ran the selftest --
+exactly the new "stale-unanswered run 1" assertion went red (4/27... /1 fail), every other case
+(including the other two new ones, which assert absence of a warn and therefore pass vacuously
+without the feature) stayed green; restored, re-ran, back to 28/28 green; `git status`/`git diff
+--stat` confirmed the working tree matched the committed state after restoring. `bash -n` on both
+files: syntax ok.
+
+**Kész, ha -- mapped to the card's own criteria:**
+- root cause measured on these two cases: YES, falsified MikroB's hypothesis with a direct
+  function call against the real stored text, then traced the real mechanism through the systemd
+  timer config and the nudger's own fp-persistence code.
+- every seat in the Gate: line dispatched regardless of REVIEW-vs-Gate-SHA first-line order: this
+  was ALREADY true (confirmed by gate-dispatch-check.sh's own existing "Gate-SHA alone counts as a
+  submission" selftest case) -- no change needed, noted rather than touched.
+- regression test with both comment shapes and a 3-seat tier: the pre-existing
+  `fleet-nudger.selftest.sh`/`gate-dispatch-check.sh selftest` suites already cover both REVIEW
+  orderings and multi-seat tiers end to end; this card adds the missing staleness coverage on top.
+- a missing seat after N minutes is surfaced (warn), not silent: YES, the new STALE-WARN mechanism.
+
+**Scope:** store/fleet-nudger.sh + its own selftest only. No change to gate_designation.py,
+gate-dispatch-check.sh, or any dispatch/fp-persistence timing -- the existing mechanics were
+correct where tested, so only the missing signal was added.
+
+**Ki döntött:** MikroB (kártya cec65565, dispatch msg_id 28777, hipotézis komment 42991);
+backend2 (a mérés ami megcáfolta a hipotézist, a valódi gyökér-ok, a javítás + selftest).
+**Hivatkozás:** kártya cec65565; komment 42994 (FINDING, a mérés); store/fleet-nudger.sh
+(`NUDGER_STALE_WARN_S`, a staleness-warn blokk); store/fleet-nudger.selftest.sh
+(stale-unanswered/fresh-unanswered); Gate-SHA c53c31620.
