@@ -42647,3 +42647,48 @@ CPU-kontenció, nem regresszió.
 `scripts/self-pace-gate.mjs` (`heredocPipeStagesAreDataOnly()`, `heredocInsideExecutedProcSub()`);
 `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`; Gate-SHA
 6d5ab07ae7c7c88282be631e0129ff61ccce7163.
+
+## 2026-12-05 -- self-pace-gate: N-1c whole-command executing-token rule (card 84ef00fb, CYBERED NO-GO 42926)
+
+**Döntés:** CYBERED NO-GO 42926 (cybered) harmadik kör ugyanazon az osztályon: az N-1b
+inverzió ("minden szakasz a tulajdonos UTÁN adat-nyelő-e") 14 alakon még fail-open volt, mert a
+valódi fogyasztó NEM a tulajdonos során ül -- egy csoport/subshell/if/for/függvény, amelynek
+EGYÜTTES kimenete megy pipe-ba a heredoc LEZÁRÁSA UTÁN, egy parancs-helyettesítésen át olvasott
+heredoc, amit aztán pipe-olnak, és a `heredocInsideExecutedProcSub` zárójel-számlálóját egy extra
+`$( )` vagy egy idézett `)` megtéveszti. MikroB Fix-Direction 42927: hagyjuk abba az
+alak-alapú parsingot. Egyetlen konzervatív szabály: a quoted heredoc body CSAK akkor blankolható,
+ha a parancs SEHOL máshol (sor, csoport, subshell, parancs-/process-helyettesítés, idézett
+string -- mindegy) nem tartalmaz futtató-tokent (shell/interpreter név, `source`, a `.` builtin,
+`eval`, `xargs`, és futtatóként kezelve a `sed`/`awk`-ot is, mert `-e`/`system()`-en át kódot
+futtathatnak).
+**Megvalósítás:** a `heredocOwnerRunsBody`, `heredocInsideExecutedProcSub` és
+`heredocPipeStagesAreDataOnly` hármat egyetlen `heredocCommandHasExecutingToken` függvény
+váltja: a heredoc SAJÁT tartalmát kivéve (a nyitó sor maradék szövegét -- pl. a "| bash" részt a
+`<<'EOF'` után ugyanazon a soron -- bevonva, mert a regex ezt is a "body" csoportba sodorja) a
+teljes parancsszöveget token-enként megnézi a futtató-szó listán. Ez szándékosan néhány
+ALLOW-esetet elveszít (egy máshol álló futtató-token, ami nem is ennek a heredocnak a fogyasztója)
+-- ez az elfogadott ár egy negyedik parser-lyukért.
+**Ki döntött:** cybered (NO-GO 42926 lelet); MikroB (Fix-Direction 42927); backend (megvalósítás).
+**Ellenőrzés:** cybered mind 14 alakja pinnelve (+ kontroll, ugyanaz a forma fogyasztó nélkül,
+marad ALLOW); L-2 (`source`/`.` process substitution-on át); L-3 (`sed`/`awk` most futtatóként
+számít, a body látható marad -- a rekurzív shell-code scan `sed`/`awk`-ot shellként felismerése
+külön, már-is-nyitott, kártyán-kívüli rés, cybered szerint nem ennek a kártyának a hibája); L-4/L-5
+(`xargs`/`eval`/`.` közvetlen `stripHeredocBodies`-pin, mert cybered saját alakjai mindig egy
+shell-névvel együtt tartalmazzák őket, önmagukban nem pinnelik). Mutáció: a teljes ellenőrzés
+kikapcsolása az egész N-1/N-1b/N-1c/L-1/L-2/L-3 osztályt pirosra fordítja; egyetlen szó
+kivétele a listából pontosan a saját pinjét fordítja pirosra (`sed`, `awk`), vagy semmit ebben a
+fájlban azoknál a szavaknál, amiket cybered alakjai nem izolálnak önmagukban (`xargs`, `eval`,
+`.`) -- ezekhez külön direkt pin zárja a rést.
+Célzott regresszió (`self-pace-proc-sub-sibling-shapes.test.ts`, `self-pace-english-word-binaries.test.ts`,
+`governance-gates.test.ts`): `Test Files 3 passed (3)`, `Tests 393 passed (393)`.
+Teljes 1597-fájlos regresszió (`fleet-test.sh --ref d50b2d22984d7b7f5acd01a6c3b8ef695c2f3c1b`):
+`Test Files 2 failed | 1592 passed | 3 skipped (1597)`, `Tests 2 failed | 57209 passed | 163
+skipped (57374)` -- a 2 bukás mindkettő idegen, kártyán-kívüli flake: a már ismert
+`wsl-watchdog-disable-flag-early-exit.test.ts` (előző két kör is hozta), és egy új,
+`gpu-driver-install-setup` selftest, amit UGYANAZON a fán, izoláltan lefuttatva PASS (1/1) --
+0 fájl-átfedés a kártya diffjével (`scripts/self-pace-gate.mjs` + a kártya saját tesztfájlja),
+ugyanaz a megosztott-fa CPU-kontenció-osztály, nem regresszió.
+**Hivatkozás:** kártya 84ef00fb; CYBERED NO-GO 42926; MikroB Fix-Direction 42927;
+`scripts/self-pace-gate.mjs` (`heredocCommandHasExecutingToken()`);
+`src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`; Gate-SHA
+d50b2d22984d7b7f5acd01a6c3b8ef695c2f3c1b.
