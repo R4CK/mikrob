@@ -8976,6 +8976,14 @@ export function deletePendingTaskRetryById(id: number): boolean {
     .run(id).changes > 0
 }
 
+// fe6668aa F-2/R-1 (CYBERSEC GO 42984 / CYBERED GO 42985 comment 42986): the cancel-by-id route
+// needs the row's agent_name to check ownership BEFORE deleting it.
+export function getPendingTaskRetryById(id: number): PendingTaskRetryRow | undefined {
+  return db
+    .prepare('SELECT * FROM pending_task_retries WHERE id = ?')
+    .get(id) as PendingTaskRetryRow | undefined
+}
+
 export function markPendingTaskRetryAlert(taskName: string, agentName: string, ts: number): boolean {
   return db
     .prepare('UPDATE pending_task_retries SET alert_sent_at = ? WHERE task_name = ? AND agent_name = ? AND alert_sent_at IS NULL')
