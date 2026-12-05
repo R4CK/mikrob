@@ -27,9 +27,11 @@ fail=0
 cat > "$TMP/fakeboard.py" <<'PYEOF'
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SCENARIO, PORT_FILE = sys.argv[1], sys.argv[2]
+NOW = int(time.time())
 
 # Every waiting card is already answered by every gate -> nobody has work.
 # (card 21abfe0b: cybersec2 joined GATE, so it needs its own answer here too, same as qa2's.)
@@ -104,6 +106,25 @@ OUT_OF_SCOPE = {
     ]},
 }
 
+# MISSING-SEAT STALENESS WARN (card cec65565). Measured 2026-12-05 (f532db2a, c0190969): a
+# designated gate seat went unanswered for 16+ minutes with no visible signal anywhere. cybered is
+# designated, has not answered, and the card's updated_at is NOW - 1300s -- older than the nudger's
+# default 1200s threshold, so this must produce a STALE-WARN line.
+STALE_UNANSWERED = {
+    'cards': [{'id': 'c1', 'status': 'waiting', 'title': 'plain card', 'assignee': 'backend',
+               'description': 'Gate: Cybered', 'updated_at': NOW - 1300}],
+    'comments': {'c1': [{'author': 'backend', 'created_at': 100, 'content': 'REVIEW -- kesz'}]},
+}
+
+# Same shape, but updated_at is NOW - 100s -- younger than the default 1200s threshold. Negative
+# control: a seat that is merely still open, not yet stale, must NOT warn (otherwise every ordinary
+# in-flight REVIEW would warn on its very first nudger cycle).
+FRESH_UNANSWERED = {
+    'cards': [{'id': 'c1', 'status': 'waiting', 'title': 'plain card', 'assignee': 'backend',
+               'description': 'Gate: Cybered', 'updated_at': NOW - 100}],
+    'comments': {'c1': [{'author': 'backend', 'created_at': 100, 'content': 'REVIEW -- kesz'}]},
+}
+
 # DESIGNATION end-to-end (card 5bc10089): the card names only QA in its own text, and NOBODY has
 # verdicted yet. Without designation this would be GATE-WORK for all four; with it, only qa/qa2
 # (QA's twin) should show up -- cybersec and cybered are excluded despite having no verdict, because
@@ -171,6 +192,7 @@ ENG_ALWAYS_CARD_VERDICT = {
 FIX = {
     'all-answered': ALL_ANSWERED, 'one-open': ONE_OPEN, 'no-review': NO_REVIEW,
     'designated': DESIGNATED, 'labeled': LABELED, 'out-of-scope': OUT_OF_SCOPE,
+    'stale-unanswered': STALE_UNANSWERED, 'fresh-unanswered': FRESH_UNANSWERED,
     'eng-one-planned': ENG_ONE_PLANNED,
     'eng-planned-moved': ENG_PLANNED_MOVED,
     'eng-always-one-card': ENG_ALWAYS_ONE_CARD,
@@ -474,5 +496,27 @@ print('gateFp' in d, 'engFp:backend' in d)
 if [ "$keys" = "True True" ]; then
   echo "  ok   state file keeps gateFp and engFp:backend together (write merges, not replaces)"
 else echo "  FAIL state merge -> got '$keys', expected 'True True' (one branch clobbered the other)"; fail=1; fi
+
+# MISSING-SEAT STALENESS WARN (card cec65565). Three checks against ONE state file: a stale
+# unanswered seat warns once, a repeat run against the SAME unchanged card does not re-warn (the
+# persisted staleWarn:<agent>:<card> marker matches updated_at), and a fresh (not yet stale) seat
+# never warns at all.
+STALE_STATE_FILE="$TMP/stale-state.json"
+start_board stale-unanswered || { echo "  FAIL stale-unanswered -- fake board never came up"; fail=1; }
+STALE_PID="$BOARD_PID"; STALE_PORT="$BOARD_PORT"
+stale1="$(DASH="http://127.0.0.1:$STALE_PORT" NUDGER_STATE_FILE="$STALE_STATE_FILE" bash "$NUDGER" --dry-run 2>/dev/null | sed -n 's/^STALE-WARN://p')"
+stale2="$(DASH="http://127.0.0.1:$STALE_PORT" NUDGER_STATE_FILE="$STALE_STATE_FILE" bash "$NUDGER" --dry-run 2>/dev/null | sed -n 's/^STALE-WARN://p')"
+kill "$STALE_PID" 2>/dev/null; wait "$STALE_PID" 2>/dev/null
+if [ "$(echo $stale1)" = "cybered c1" ]; then echo "  ok   stale-unanswered run 1 -> warns once, 'cybered c1'"
+else echo "  FAIL stale-unanswered run 1 -> got '$stale1', expected 'cybered c1'"; fail=1; fi
+if [ -z "$stale2" ]; then echo "  ok   stale-unanswered run 2 (same card, unchanged) -> not re-warned"
+else echo "  FAIL stale-unanswered run 2 -> got '$stale2', expected no STALE-WARN line (already warned)"; fail=1; fi
+
+start_board fresh-unanswered || { echo "  FAIL fresh-unanswered -- fake board never came up"; fail=1; }
+FRESH_PID="$BOARD_PID"; FRESH_PORT="$BOARD_PORT"
+fresh1="$(DASH="http://127.0.0.1:$FRESH_PORT" NUDGER_STATE_FILE="$TMP/fresh-state.json" bash "$NUDGER" --dry-run 2>/dev/null | sed -n 's/^STALE-WARN://p')"
+kill "$FRESH_PID" 2>/dev/null; wait "$FRESH_PID" 2>/dev/null
+if [ -z "$fresh1" ]; then echo "  ok   fresh-unanswered -> not stale enough yet, no warn"
+else echo "  FAIL fresh-unanswered -> got '$fresh1', expected no STALE-WARN line (under threshold)"; fail=1; fi
 
 [ $fail -eq 0 ] && { echo "selftest: PASS"; exit 0; } || { echo "selftest: FAIL"; exit 1; }

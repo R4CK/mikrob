@@ -81,7 +81,7 @@ for cid in gate_cards:
     c=by_id.get(cid) or {}
     labels=",".join((l.get("name") or "").lstrip("@") for l in (c.get("labels") or []))
     matches=gate_line_rx.findall(c.get("description") or "")
-    meta[cid]={"labels": labels, "gate_line": (matches[-1] if matches else "")}
+    meta[cid]={"labels": labels, "gate_line": (matches[-1] if matches else ""), "updated_at": c.get("updated_at")}
 out={a:plan[a] for a in eng}
 out["_gate_cards"]=gate_cards
 out["_meta"]=meta
@@ -447,6 +447,7 @@ meta = json.load(sys.stdin).get("_meta", {})
 cache = sys.argv[1]
 for cid, m in meta.items():
     with open(os.path.join(cache, cid + ".labels"), "w") as f: f.write(m.get("labels", ""))
+    with open(os.path.join(cache, cid + ".updated_at"), "w") as f: f.write(str(m.get("updated_at") or ""))
 ' "$CACHE" 2>/dev/null
 # GATE_LINE (card a8b94a18): sourced from gate-dispatch-check.sh's own `extract-gate-line`
 # subcommand instead of a second, independently-drifted regex copy in the Python block above --
@@ -497,6 +498,41 @@ for a in $GATE_WITH_WORK; do
   msg="$NUDGE_GATE"
   [ -n "$card_id" ] && msg="$msg KONKRET KARTYA amin meg nincs a verdikted: $card_id (ezzel kezdd, ne scannelj vegig mindent)."
   nudge "agent-$a" "$msg"
+done
+# MISSING-SEAT STALENESS WARN (card cec65565). Measured 2026-12-05 (f532db2a, c0190969): a
+# designated gate seat can go unanswered for 16+ minutes with NOTHING visible anywhere -- MikroB
+# only found out by hand-checking, twice in one day. The nudge above already fires every run for
+# any agent still in GATE_WITH_WORK, but a nudge delivery can silently drop (no tmux session, busy
+# pane -- see nudge()'s own comment), and there was no independent signal that a seat is STILL
+# missing regardless of why. This does not touch the nudge/fingerprint mechanics above (narrower,
+# lower blast-radius than reworking gateFp's persistence timing) -- it only adds the missing
+# "surfaced, not silent" signal the card's own Kesz-ha asks for, keyed off the card's own
+# updated_at (bumped by db.ts on every new comment, so "no comment yet" is exactly "updated_at
+# unchanged since the nudge started being due").
+#
+# Threshold default 1200s (20 min): longer than one 15-min nudger cycle (systemd timer
+# OnCalendar=*:0/15, measured) plus margin, so ordinary timer jitter cannot false-positive.
+STALE_WARN_S="${NUDGER_STALE_WARN_S:-1200}"
+NOW_TS="$(date +%s)"
+for a in $GATE_WITH_WORK; do
+  wc_var="WORK_CARD_$a"
+  card_id="${!wc_var:-}"
+  [ -n "$card_id" ] || continue
+  card_updated_at="$(cat "$CACHE/$card_id.updated_at" 2>/dev/null)"
+  [ -n "$card_updated_at" ] || continue
+  age=$(( NOW_TS - card_updated_at ))
+  [ "$age" -ge "$STALE_WARN_S" ] || continue
+  warn_key="staleWarn:$a:$card_id"
+  [ "$(state_get "$warn_key")" = "$card_updated_at" ] && continue  # already warned for this exact state
+  state_set "$warn_key" "$card_updated_at"
+  stale_msg="MISSING-SEAT WARN: $a verdiktje hianyzik a $card_id kartyarol mar ${age}s (>= ${STALE_WARN_S}s kuszob) ota, a kartya legutobbi aktivitasa ota (updated_at=$card_updated_at). A designalt gate-sor szerint $a-nak van meg dolga itt, de semmi uj nem erkezett. Ha a nudge nem erte el (nincs session / foglalt pane), ez az egyetlen jelzes rola."
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "STALE-WARN:$a $card_id"
+  else
+    python3 -c 'import json,sys; print(json.dumps({"from":"mikrob","to":"mikrob","content":"[fleet-nudger, automatikus jelzes]\n\n"+sys.argv[1]}))' "$stale_msg" \
+      | curl -s -o /dev/null -H @"$hdr_file" -H 'Content-Type: application/json' \
+          -X POST "$MSG_API" --data-binary @- 2>/dev/null || true
+  fi
 done
 fi
 exit 0
