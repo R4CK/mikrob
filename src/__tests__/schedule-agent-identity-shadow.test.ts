@@ -25,6 +25,10 @@ vi.mock('../web/schedule-registry.js', () => ({
   unregisterScheduledTask: () => true,
 }))
 
+vi.mock('../web/schedule-runner.js', () => ({
+  runScheduledTaskNow: async () => ({ ok: true, result: 'mocked' }),
+}))
+
 const tmpHome = mkdtempSync(join(tmpdir(), 'schedule-agent-identity-shadow-home-'))
 const realHome = process.env.HOME
 process.env.HOME = tmpHome
@@ -263,5 +267,188 @@ describe('F-A: shared-token-without-X-Agent-Id blind spot counter', () => {
     )
     expect(state.statusCode).toBe(200)
     expect(blindSpotLogs()).toHaveLength(0)
+  })
+})
+
+// CYBERED NO-GO 42980 (Gate-SHA 033f4a3f): the device-only refuse compared the REQUEST BODY,
+// not the effective owner, so four neighbouring shapes reached a cross-agent write the headline
+// test cases above never exercised. Each block below pins exactly one of N-1..N-4.
+describe('CYBERED NO-GO 42980 fix: N-1 POST with agent OMITTED entirely', () => {
+  it('device caller posting with no agent field: refused (would silently own as MAIN_AGENT_ID)', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'n1-post-no-agent', prompt: 'p', schedule: '0 9 * * *' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(403)
+    expect(io.readScheduledTask('n1-post-no-agent')).toBeNull()
+  })
+
+  it('token caller posting with no agent field: unaffected, write succeeds (owned by MAIN_AGENT_ID)', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'n1-post-no-agent-token', prompt: 'p', schedule: '0 9 * * *' },
+      { kind: 'token' }
+    )
+    expect(state.statusCode).toBe(200)
+  })
+})
+
+describe('CYBERED NO-GO 42980 fix: N-2 PUT with own agent field, task owned by SOMEONE ELSE', () => {
+  it('device caller PUTs its OWN agent in the body onto a task stored under a different agent: refused', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n2-foreign-own-field', prompt: 'p', schedule: '0 9 * * *', agent: 'cybersec' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'PUT', '/api/schedules/n2-foreign-own-field',
+      { agent: 'backend', prompt: 'stolen' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(403)
+    expect(io.readScheduledTask('n2-foreign-own-field')?.prompt).toBe('p')
+  })
+
+  it('device caller PUTs its OWN agent in the body onto its OWN task: succeeds (control, not blanket-failing)', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n2-own-task', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'PUT', '/api/schedules/n2-own-task',
+      { agent: 'backend', prompt: 'updated' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(io.readScheduledTask('n2-own-task')?.prompt).toBe('updated')
+  })
+})
+
+describe('CYBERED NO-GO 42980 fix: N-3 targetSession refused for device callers', () => {
+  it('device caller sets targetSession on POST: refused', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'n3-post-target-session', prompt: 'p', schedule: '0 9 * * *', agent: 'backend', targetSession: 'mikrob' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(403)
+    expect(io.readScheduledTask('n3-post-target-session')).toBeNull()
+  })
+
+  it('device caller sets targetSession on PUT: refused', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n3-put-target-session', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    const state = await call(
+      'PUT', '/api/schedules/n3-put-target-session',
+      { targetSession: 'mikrob' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(403)
+  })
+
+  it('token caller sets targetSession: unaffected (unchanged scope, device-only enforcement)', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'n3-post-target-session-token', prompt: 'p', schedule: '0 9 * * *', agent: 'backend', targetSession: 'mikrob' },
+      { kind: 'token', agent: 'backend' }
+    )
+    expect(state.statusCode).toBe(200)
+  })
+
+  it('device caller posting WITHOUT targetSession: not refused by this check (control)', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'n3-post-no-target-session', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
+  })
+})
+
+describe('CYBERED NO-GO 42980 fix: N-4 DELETE/toggle/run had no identity check', () => {
+  it('device caller DELETEs a task owned by a different agent: refused, file not removed', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n4-delete-foreign', prompt: 'p', schedule: '0 9 * * *', agent: 'cybersec' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'DELETE', '/api/schedules/n4-delete-foreign', {},
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(403)
+    expect(io.readScheduledTask('n4-delete-foreign')).not.toBeNull()
+  })
+
+  it('device caller DELETEs its OWN task: succeeds (control)', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n4-delete-own', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'DELETE', '/api/schedules/n4-delete-own', {},
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(io.readScheduledTask('n4-delete-own')).toBeNull()
+  })
+
+  it('device caller toggles a task owned by a different agent: refused, enabled state unchanged', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n4-toggle-foreign', prompt: 'p', schedule: '0 9 * * *', agent: 'cybersec' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'POST', '/api/schedules/n4-toggle-foreign/toggle', {},
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(403)
+    expect(io.readScheduledTask('n4-toggle-foreign')?.enabled).not.toBe(false)
+  })
+
+  it('device caller toggles its OWN task: succeeds (control)', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n4-toggle-own', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'POST', '/api/schedules/n4-toggle-own/toggle', {},
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
+  })
+
+  it('device caller runs (fires now) a task owned by a different agent: refused', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n4-run-foreign', prompt: 'p', schedule: '0 9 * * *', agent: 'cybersec' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'POST', '/api/schedules/n4-run-foreign/run', {},
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(403)
+  })
+
+  it('device caller runs (fires now) its OWN task: succeeds (control, mocked runner)', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n4-run-own', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'POST', '/api/schedules/n4-run-own/run', {},
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(200)
   })
 })

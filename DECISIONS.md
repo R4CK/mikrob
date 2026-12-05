@@ -42950,3 +42950,35 @@ F-C sora, nem egy külön követelmény.
 F-C-re válaszul).
 **Hivatkozás:** kártya c0190969; inter-agent üzenet 28711 (eszkalálás); inter-agent üzenet 28712
 (jóváhagyás); a fenti 2026-12-05 bejegyzés (F-A/F-B/F-D, ugyanaz a kártya).
+
+## 2026-12-05 -- Kártya c0190969: CYBERED NO-GO 42980 javítás -- a `device`-elutasítás a HATÁSOS tulajdonost nézi, nem a kérés testét (N-1..N-4)
+
+**A lelet (CYBERED NO-GO 42980, Gate-SHA 033f4a3f):** a fenti F-C elutasítás a kérés TESTÉBEN
+(`data.agent`) szereplő értéket hasonlította a hívó azonosságához, nem azt, aki a tényleges írás
+UTÁN a schedule tulajdonosa lenne, vagy aki MOST az. Négy szomszédos alak ezen át ment keresztül,
+amit a meglévő tesztek nem fedtek:
+- **N-1:** POST `agent` mező nélkül -- a tárolt tulajdonos csendben `MAIN_AGENT_ID` lett, az
+  elutasítás a hiányzó mezőn soha nem futott (`declaredAgent` falsy -> `agentMismatch` korai return).
+- **N-2:** PUT, ahol a hívó a SAJÁT agentjét adja meg a testben, de a schedule egy MÁSIK agenthez
+  van rendelve -- az F-D javítás csak a HIÁNYZÓ `agent` mezőre nézte a tárolt tulajdonost, a
+  MEGADOTT mezőre nem.
+- **N-3:** `targetSession` validálatlanul, szó szerint megy a `schedule-runner.ts` `resolveTaskTarget`
+  tmux-session-feloldásába -- egy becsületesen SAJÁT agentet megadó hívó is átirányíthatta volna a
+  promptot bármelyik (pl. az orchestrátor fő csatorna-) sessionbe.
+- **N-4:** DELETE, toggle és run-now útvonalaknak EGYÁLTALÁN nem volt azonosság-ellenőrzésük.
+
+**A javítás:** a meglévő `refuseIfDeviceAgentMismatch()` segédfüggvényt (nem egy új architektúrát)
+hívjuk minden írási útvonalon a HATÁSOS tulajdonossal -- POST-nál `data.agent || MAIN_AGENT_ID`
+(amivel a sor valójában ír), PUT-nál KÉTSZER (a schedule JELENLEGI tárolt tulajdonosával ÉS az ÚJ
+cél-tulajdonossal, a kettő együtt zárja N-2-t és az F-D-t is), DELETE/toggle/run-nál a tárolt
+tulajdonossal. `targetSession`-t egy új `refuseIfDeviceTargetSession()` egyszerűen elutasítja minden
+`device`-hívónál (nincs legitim indok, amiért egy device-kulcsnak felül kellene írnia a saját
+session-feloldását) -- nem validálja, mert nincs biztonságos validálható forma, ami a kriptográfiai
+kötést megtartaná.
+
+**Hatókör változatlan:** csak `auth.kind === 'device'` hívókra vonatkozik, a fenti F-C döntés
+(token-ág tartós figyelmeztetés) nem változik.
+
+**Ki döntött:** cybered (NO-GO lelet + Fix-Direction, komment 42980); backend (a javítás, mutáció-
+ellenőrzött tesztekkel N-1..N-4-re).
+**Hivatkozás:** kártya c0190969; komment 42980 (CYBERED NO-GO); a fenti 2026-12-05 F-C bejegyzés.

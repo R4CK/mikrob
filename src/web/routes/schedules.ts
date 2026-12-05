@@ -109,6 +109,23 @@ function refuseIfDeviceAgentMismatch(
   return true
 }
 
+// N-3 (CYBERED NO-GO 42980): targetSession is a free-form override, used VERBATIM as the tmux
+// session the prompt is written to (schedule-runner.ts resolveTaskTarget), AHEAD of the normal
+// agent-derived session. Even a device caller honestly declaring its own agent could redirect
+// delivery into an arbitrary session (e.g. the main orchestrator's channel session) through this
+// field alone -- the agent-identity check above never looks at it. No device-kind caller has a
+// legitimate reason to override it, so it is refused outright rather than validated.
+function refuseIfDeviceTargetSession(res: RouteContext['res'], ctx: RouteContext, targetSession: string | undefined): boolean {
+  if (ctx.auth?.kind !== 'device') return false
+  if (!targetSession) return false
+  logger.warn(
+    { path: ctx.path, targetSession: sanitizeForLog(targetSession) },
+    'schedules: device caller attempted to set targetSession (refused)'
+  )
+  json(res, { error: 'Device callers may not set targetSession' }, 403)
+  return true
+}
+
 // Resolve a URL-supplied schedule name to an on-disk dir, blocking path
 // traversal. sanitizeScheduleName strips everything outside [a-z0-9-] (so no
 // "." or "/" survives), the empty check rejects a name that sanitized away
@@ -312,13 +329,19 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     const dir = join(SCHEDULED_TASKS_DIR, name)
     if (existsSync(dir)) { json(res, { error: 'Schedule already exists' }, 409); return true }
 
-    if (refuseIfDeviceAgentMismatch(res, ctx, name, data.agent)) return true
+    if (refuseIfDeviceTargetSession(res, ctx, data.targetSession)) return true
+    // N-1 (CYBERED NO-GO 42980): the refuse check used to compare against the RAW (possibly
+    // undefined) data.agent, so a device caller omitting `agent` entirely slipped through
+    // (declaredAgent undefined -> agentMismatch short-circuits) and silently became owned by
+    // MAIN_AGENT_ID below. Compare against the SAME value that ends up stored instead.
+    const targetAgent = data.agent || MAIN_AGENT_ID
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, targetAgent)) return true
     warnIfAgentMismatch(ctx, name, data.agent)
     const written = writeScheduledTask(name, {
       description: data.description || '',
       prompt: data.prompt.trim(),
       schedule: data.schedule.trim(),
-      agent: data.agent || MAIN_AGENT_ID,
+      agent: targetAgent,
       enabled: true,
       type: data.type || 'task',
       skipIfBusy: data.skipIfBusy === true,
@@ -375,11 +398,19 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       return true
     }
     if (refuseIfForeign(res, name)) return true
+    if (refuseIfDeviceTargetSession(res, ctx, data.targetSession)) return true
     // F-D (carry-in, comment 35035): data.agent is OPTIONAL on a partial update -- omitting it
     // used to skip the mismatch check entirely, so a caller could update a schedule it does not
     // own by simply not mentioning `agent` in the body. Fall back to the schedule's current
     // stored owner so the check still runs against who the task actually belongs to.
-    const effectiveAgent = data.agent ?? readScheduledTask(name)?.agent
+    const storedAgent = readScheduledTask(name)?.agent
+    // N-2 (CYBERED NO-GO 42980): F-D's fallback only ran when `agent` was OMITTED -- a device
+    // caller that supplied its OWN agent in the body (so the fallback never triggered) passed
+    // the check below even when the schedule is stored under a DIFFERENT agent, because nothing
+    // ever compared against the CURRENT owner in that case. Check the stored owner on its own,
+    // in addition to (not instead of) the target-owner check that follows.
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, storedAgent)) return true
+    const effectiveAgent = data.agent ?? storedAgent
     if (refuseIfDeviceAgentMismatch(res, ctx, name, effectiveAgent)) return true
     warnIfAgentMismatch(ctx, name, effectiveAgent)
     const written = writeScheduledTask(name, data)
@@ -394,6 +425,9 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!resolved) { json(res, { error: 'Schedule not found' }, 404); return true }
     const { name, dir } = resolved
     if (!existsSync(dir)) { json(res, { error: 'Schedule not found' }, 404); return true }
+    // N-4 (CYBERED NO-GO 42980): DELETE had no identity check at all -- any device key could
+    // delete another agent's schedule. Refuse unless the caller owns it.
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, readScheduledTask(name)?.agent)) return true
     // Scheduled-task registry: a deleted task leaves no trust behind -- a later plant with
     // the same name and bytes must not inherit the old registration. Unregister
     // FIRST and fail the request if that fails: answering 200 with the files gone
@@ -420,6 +454,9 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!resolved) { json(res, { error: 'Schedule not found' }, 404); return true }
     const { name, dir } = resolved
     if (!existsSync(dir)) { json(res, { error: 'Schedule not found' }, 404); return true }
+    // N-4 (CYBERED NO-GO 42980): toggle had no identity check -- any device key could enable or
+    // disable another agent's schedule. Refuse unless the caller owns it.
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, readScheduledTask(name)?.agent)) return true
 
     if (refuseIfForeign(res, name)) return true
     const configPath = join(dir, 'task-config.json')
@@ -446,6 +483,9 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!resolved) { json(res, { error: 'Schedule not found' }, 404); return true }
     const { name, dir } = resolved
     if (!existsSync(dir)) { json(res, { error: 'Schedule not found' }, 404); return true }
+    // N-4 (CYBERED NO-GO 42980): run-now had no identity check -- any device key could fire
+    // another agent's schedule on demand. Refuse unless the caller owns it.
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, readScheduledTask(name)?.agent)) return true
     const result = await runScheduledTaskNow(name)
     if (!result.ok) { json(res, { error: result.error }, 400); return true }
     logger.info({ name, result: result.result }, 'Scheduled task run-now fired')
