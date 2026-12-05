@@ -24,6 +24,7 @@ import {
 } from '../schedule-registry.js'
 import { runScheduledTaskNow } from '../schedule-runner.js'
 import { agentKeyToAgentId } from '../auth-device-keys.js'
+import type { ChannelProviderType } from '../../channel-provider.js'
 import type { RouteContext } from './types.js'
 
 // Card a01d8a3d (shadow mode, before any enforce): POST/PUT /api/schedules take the agent whose
@@ -123,23 +124,45 @@ function refuseIfDeviceAgentMismatch(
   return true
 }
 
-// F-5/R-2 (MikroB policy decision, card fe6668aa, scope addendum comment 42986): a device-key
-// caller may not create a task of type `command`, change a task TO type `command`, or set/change
-// `preCheck` or `telegramChatId` on any task, even its own -- all three execute or route outside
-// the agent's own session (a command task runs a raw shell command, preCheck runs a script,
-// telegramChatId redirects delivery to an arbitrary chat). Only the owner via the shared
-// token/dashboard path may touch these; prompt-type tasks and their other fields stay allowed.
+// F-5/R-2 (MikroB policy decision, card fe6668aa, scope addendum comment 42986), extended by
+// CYBERSEC NO-GO 43000 (F-1/F-2): a device-key caller may not create a task of type `command`,
+// change a task TO type `command`, set/change the raw `command` field itself, or set/change
+// `preCheck`, `telegramChatId`, `channelProvider` or `sendDigestDirect` on any task, even its own
+// -- all of these execute or route outside the agent's own session (a command task runs a raw
+// shell command, preCheck runs a script, the other three redirect delivery to an arbitrary
+// chat/channel). Only the owner via the shared token/dashboard path may touch these; prompt-type
+// tasks and their other fields stay allowed.
 function refuseIfDeviceRestrictedField(
   res: RouteContext['res'], ctx: RouteContext,
-  data: { type?: string; preCheck?: unknown; telegramChatId?: unknown },
+  data: { type?: string; command?: unknown; preCheck?: unknown; telegramChatId?: unknown; channelProvider?: unknown; sendDigestDirect?: unknown },
 ): boolean {
   if (ctx.auth?.kind !== 'device') return false
-  if (data.type !== 'command' && data.preCheck === undefined && data.telegramChatId === undefined) return false
+  if (
+    data.type !== 'command' &&
+    data.command === undefined &&
+    data.preCheck === undefined &&
+    data.telegramChatId === undefined &&
+    data.channelProvider === undefined &&
+    data.sendDigestDirect === undefined
+  ) return false
   logger.warn(
     { path: ctx.path },
-    'schedules: device caller attempted to set type:command, preCheck, or telegramChatId (refused)'
+    'schedules: device caller attempted to set a restricted field (type:command, command, preCheck, telegramChatId, channelProvider, sendDigestDirect) (refused)'
   )
-  json(res, { error: 'Device callers may not set type: command, preCheck, or telegramChatId' }, 403)
+  json(res, { error: 'Device callers may not set type: command, command, preCheck, telegramChatId, channelProvider, or sendDigestDirect' }, 403)
+  return true
+}
+
+// F-2 (CYBERSEC NO-GO 43000, MikroB decision): the field-by-field refusal above cannot enumerate
+// every command-only knob (timeoutMs, failThreshold, preCheckTimeoutSeconds, and anything added
+// later) -- all of them change what a command task executes or how it alerts. Rather than extend
+// the list forever, a device caller may not PUT a command-type task AT ALL, regardless of which
+// fields the body carries.
+function refuseIfDeviceEditingCommandTask(res: RouteContext['res'], ctx: RouteContext, storedType: string | undefined): boolean {
+  if (ctx.auth?.kind !== 'device') return false
+  if (storedType !== 'command') return false
+  logger.warn({ path: ctx.path }, 'schedules: device caller attempted to PUT a command-type task (refused)')
+  json(res, { error: 'Device callers may not modify a command-type task' }, 403)
   return true
 }
 
@@ -418,7 +441,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       throw err
     }
     const data = JSON.parse(body.toString()) as {
-      description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; preCheck?: string; telegramChatId?: string
+      description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; command?: string; preCheck?: string; telegramChatId?: string; channelProvider?: ChannelProviderType | null; sendDigestDirect?: boolean
     }
     if (data.once !== undefined && typeof data.once !== 'boolean') {
       json(res, { error: 'once must be true or false' }, 400)
@@ -457,7 +480,9 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     // used to skip the mismatch check entirely, so a caller could update a schedule it does not
     // own by simply not mentioning `agent` in the body. Fall back to the schedule's current
     // stored owner so the check still runs against who the task actually belongs to.
-    const storedAgent = readScheduledTask(name)?.agent
+    const storedTask = readScheduledTask(name)
+    const storedAgent = storedTask?.agent
+    if (refuseIfDeviceEditingCommandTask(res, ctx, storedTask?.type)) return true
     // N-2 (CYBERED NO-GO 42980): F-D's fallback only ran when `agent` was OMITTED -- a device
     // caller that supplied its OWN agent in the body (so the fallback never triggered) passed
     // the check below even when the schedule is stored under a DIFFERENT agent, because nothing
