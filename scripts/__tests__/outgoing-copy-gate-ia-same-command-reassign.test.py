@@ -116,6 +116,20 @@ with tempfile.TemporaryDirectory() as root:
     check("F-3 control: 'declare -n D' (nameref, not a plain assignment): still LOUD",
           rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
 
+    # MikroB decision (comment 43040, gate-bounce 43039): the carve-out is the EXACT form
+    # `<builtin> NAME=literal` only -- exactly one operand. A flag stays loud (pinned above),
+    # and so must TWO operands, even though both are plain NAME=value shaped.
+    rc, out, err = run(f'declare D={clean} OTHER=x; {SEND}')
+    check("F-3 control: 'declare D=... OTHER=...' (two operands): still LOUD",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+    # MikroB decision: NAME must appear nowhere else in the command -- a later BARE re-mention
+    # of the exact-form name (not a $D/${D} use, which the resolver is built to allow) keeps it
+    # loud; the exact-form carve-out does not bypass the pre-existing bare-word-mask rule.
+    rc, out, err = run(f'export D={clean}; echo D >/dev/null; {SEND}')
+    check("F-3 control: 'export D=...' with a later bare re-mention of D: still LOUD",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
     # Mutation-isolating control: a non-plain-assignment-shape invocation of an UNRELATED
     # name (E has nothing to do with D) must still blanket-disqualify E too (the "any one
     # risky construct disqualifies every name in the command" rule) -- this is the one case

@@ -3094,22 +3094,28 @@ def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
 # then independently disqualified the SAME occurrence a second time, merely because one of
 # those six keywords is present anywhere -- unconditionally breaking the fleet's ordinary
 # `export D=/tmp/x; ... @$D/...` one-liner, a real, previously-working shape no test covered.
-# Fix: these six ASSIGNMENT-CAPABLE builtins disqualify only when the command's own tokens
-# AFTER the keyword do NOT look like a plain `NAME=value [NAME2=value2 ...]` list (a bare
-# name, a flag such as `-n`/`-i`/`-A`/`-r`, or nothing at all) -- that residual shape is exactly
-# the one _IA_ASSIGN cannot see (a nameref, a bare declaration, `export` toggling an existing
-# variable with no value of its own). The remaining builtins (`read`, `mapfile`, `readarray`,
-# `getopts`, `unset`) take bare names, never `NAME=value`, so they keep disqualifying
-# unconditionally, same as round 2.
+# Fix (MikroB decision, comment 43040, gate-bounce 43039: narrow, no new name list, stop
+# rule if this round also NO-GO/FAILs): these six ASSIGNMENT-CAPABLE builtins disqualify
+# unless the command's own tokens after the keyword are the EXACT form `<builtin> NAME=literal`
+# -- no option flags, exactly ONE operand, and that operand matches _IA_ASSIGN's own literal
+# shape (plain/double/single-quoted, no `$`/backtick). Anything else -- a flag such as
+# `-n`/`-i`/`-A`/`-r`, two or more operands, a bare name, or a non-literal value -- stays loud.
+# That lone exact-form case is exactly the one legitimate, single-mention literal assignment
+# _IA_ASSIGN already resolves without the keyword at all; everything wider is the genuinely
+# risky residual case _IA_ASSIGN cannot see (a nameref, a multi-name declare, `export` toggling
+# an existing variable with no value of its own). Deliberately not a list of NAMES -- this
+# checks the SHAPE of the operand, not which name it names. The remaining builtins (`read`,
+# `mapfile`, `readarray`, `getopts`, `unset`) take bare names, never `NAME=value`, so they keep
+# disqualifying unconditionally, same as round 2.
 _IA_REPARSE_STRIP = {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "builtin", "command"}
 _IA_REPARSE_WORDS = {".", "source", "eval", "trap"}
 _IA_ASSIGN_CAPABLE_WORDS = {"declare", "typeset", "local", "export", "readonly", "let"}
 _IA_BARE_WRITE_WORDS = {"read", "mapfile", "readarray", "getopts", "unset"}
-_IA_PLAIN_ASSIGN_TOKEN_RX = re.compile(r"^[A-Za-z_]\w*=")
+_IA_PLAIN_ASSIGN_TOKEN_RX = re.compile(r"""^[A-Za-z_]\w*=(?:"[^"$`]*"|'[^']*'|[^\s;&|$`'"()]*)$""")
 
 
-def _ia_segment_is_plain_assignment_list(toks) -> bool:
-    return bool(toks) and all(_IA_PLAIN_ASSIGN_TOKEN_RX.match(t) for t in toks)
+def _ia_segment_is_single_literal_assignment(toks) -> bool:
+    return len(toks) == 1 and bool(_IA_PLAIN_ASSIGN_TOKEN_RX.match(toks[0]))
 
 
 def _ia_command_rewrites_or_reparses(cmd: str) -> bool:
@@ -3125,7 +3131,7 @@ def _ia_command_rewrites_or_reparses(cmd: str) -> bool:
         head = toks[0]
         if head in _IA_REPARSE_WORDS or head in _IA_BARE_WRITE_WORDS:
             return True
-        if head in _IA_ASSIGN_CAPABLE_WORDS and not _ia_segment_is_plain_assignment_list(toks[1:]):
+        if head in _IA_ASSIGN_CAPABLE_WORDS and not _ia_segment_is_single_literal_assignment(toks[1:]):
             return True
         if head == "printf" and "-v" in toks[1:]:
             return True
