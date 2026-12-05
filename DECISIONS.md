@@ -42564,3 +42564,11 @@ self-audit 3. kör (g) sorából, üzenet 27181/40916, a 22 PUT végrehajtása).
 40924 (gyökérok + a 22 feladat teljes listája), 40926 (a 22 PUT, audit), 42702 (QA2 PASS),
 42853 (CYBERSEC GO, az F-2/F-3 leletek forrása); kártya 185b1374 (ez a bejegyzés, az F-2/F-3
 follow-up).
+
+**Utólagos frissítés (2026-12-05, kártya 185b1374 F-3 lezárása):** Peti döntött (Telegram
+15246): a `reggeli-napindito` catch-up ablaka 1440 percről 180 percre csökkent (az 1. opció --
+a reggeli összefoglaló legfeljebb 3 órát késhet, nem 24-et), a `nap-zaro` marad 1440-en. Élő
+config: MikroB a `PUT /api/schedules/reggeli-napindito`-val állította be; a seed
+(`scheduled-tasks/reggeli-napindito/task-config.json`) és a pinned teszt
+(`src/__tests__/seed-schedule-liveness.test.ts`) ugyanerre követi (MikroB commitja, a
+self-pace hard-gate miatt).
