@@ -325,6 +325,13 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!data.schedule?.trim()) { json(res, { error: 'Schedule is required' }, 400); return true }
     if (!isValidCronShape(data.schedule)) { json(res, { error: 'Invalid cron expression' }, 400); return true }
     if (data.once !== undefined && typeof data.once !== 'boolean') { json(res, { error: 'once must be true or false' }, 400); return true }
+    // CYBERSEC NO-GO 42981 (P1b/P4b class): an explicit empty-string `agent` is rejected outright
+    // rather than silently falling back to MAIN_AGENT_ID -- a fallback-on-falsy here would also
+    // orphan the OWNER COMPARISON for every later write (an empty stored agent is itself
+    // falsy, so agentMismatch's own !declaredAgent guard would then let ANY caller through).
+    if (data.agent !== undefined && !data.agent.trim()) {
+      json(res, { error: 'agent, if provided, must be a non-empty string' }, 400); return true
+    }
 
     const dir = join(SCHEDULED_TASKS_DIR, name)
     if (existsSync(dir)) { json(res, { error: 'Schedule already exists' }, 409); return true }
@@ -379,6 +386,13 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       json(res, { error: 'once must be true or false' }, 400)
       return true
     }
+    // CYBERSEC NO-GO 42981 (P4b): see the matching check in POST -- an empty-string `agent`
+    // must be rejected here too, or it silently reassigns the schedule to MAIN_AGENT_ID AND
+    // orphans the owner comparison for every later write on this task.
+    if (data.agent !== undefined && !data.agent.trim()) {
+      json(res, { error: 'agent, if provided, must be a non-empty string' }, 400)
+      return true
+    }
     // The body goes to writeScheduledTask whole, so a preCheck of any JSON
     // type used to be stored as is. The runner and the registry hash treat a
     // non-string as no script (#2100), so storing one only leaves a config
@@ -410,7 +424,13 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     // ever compared against the CURRENT owner in that case. Check the stored owner on its own,
     // in addition to (not instead of) the target-owner check that follows.
     if (refuseIfDeviceAgentMismatch(res, ctx, name, storedAgent)) return true
-    const effectiveAgent = data.agent ?? storedAgent
+    // CYBERSEC NO-GO 42981 (F-2/P4b): `?? ` only falls back on null/undefined, so an explicit
+    // `agent: ''` in the body kept the empty string as the target owner instead of falling back
+    // to the stored owner -- `agentMismatch()`'s own `!declaredAgent` guard then treated the
+    // empty string as "nothing declared" and skipped the comparison entirely. Use the same
+    // falsy-coalescing `||` the POST path uses so an empty string falls back exactly like a
+    // missing field does.
+    const effectiveAgent = data.agent || storedAgent
     if (refuseIfDeviceAgentMismatch(res, ctx, name, effectiveAgent)) return true
     warnIfAgentMismatch(ctx, name, effectiveAgent)
     const written = writeScheduledTask(name, data)

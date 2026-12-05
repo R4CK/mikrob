@@ -204,7 +204,11 @@ describe('shadow-mode agent-identity mismatch on POST /api/schedules', () => {
   })
 
   it('F-B: an oversized or control-char-bearing declaredAgent is capped and sanitized in the logged object (token caller, write succeeds)', async () => {
-    const dirty = `${'x'.repeat(100)}\u0000\u0001`
+    // Control chars at position 10 (within the kept 64-char slice), not at the tail -- a dirty
+    // string with the control chars PAST position 64 passes this assertion whether or not the
+    // strip actually runs (slice(0,64) alone would already exclude them), which is exactly the
+    // vacuous-guard shape CYBERSEC 42981 (M4) found: the strip-removed mutant stayed green.
+    const dirty = `${'x'.repeat(10)}\u0000\u0001${'y'.repeat(100)}`
     const state = await call(
       'POST', '/api/schedules',
       { name: 'shadow-oversized', prompt: 'p', schedule: '0 9 * * *', agent: dirty },
@@ -218,7 +222,7 @@ describe('shadow-mode agent-identity mismatch on POST /api/schedules', () => {
   })
 
   it('F-B/F-C: sanitization also applies on the REFUSED (device) path\'s log line', async () => {
-    const dirty = `${'x'.repeat(100)}\u0000\u0001`
+    const dirty = `${'x'.repeat(10)}\u0000\u0001${'y'.repeat(100)}`
     const state = await call(
       'POST', '/api/schedules',
       { name: 'shadow-oversized-device', prompt: 'p', schedule: '0 9 * * *', agent: dirty },
@@ -292,6 +296,16 @@ describe('CYBERED NO-GO 42980 fix: N-1 POST with agent OMITTED entirely', () => 
     )
     expect(state.statusCode).toBe(200)
   })
+
+  it('P1b (CYBERSEC 42981): posting agent as an EMPTY STRING is rejected as invalid input (any caller) rather than silently falling back to MAIN_AGENT_ID', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'n1-post-empty-agent', prompt: 'p', schedule: '0 9 * * *', agent: '' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(400)
+    expect(io.readScheduledTask('n1-post-empty-agent')).toBeNull()
+  })
 })
 
 describe('CYBERED NO-GO 42980 fix: N-2 PUT with own agent field, task owned by SOMEONE ELSE', () => {
@@ -323,6 +337,53 @@ describe('CYBERED NO-GO 42980 fix: N-2 PUT with own agent field, task owned by S
     )
     expect(state.statusCode).toBe(200)
     expect(io.readScheduledTask('n2-own-task')?.prompt).toBe('updated')
+  })
+
+  it('P4b (CYBERSEC 42981): PUTting agent as an EMPTY STRING onto a task owned by SOMEONE ELSE is rejected as invalid input, never reaches the write', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n2-foreign-empty-agent', prompt: 'p', schedule: '0 9 * * *', agent: 'cybersec' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'PUT', '/api/schedules/n2-foreign-empty-agent',
+      { agent: '', prompt: 'hijacked' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(400)
+    expect(io.readScheduledTask('n2-foreign-empty-agent')?.prompt).toBe('p')
+  })
+
+  it('P4b variant: PUTting agent as an EMPTY STRING onto its OWN task is also rejected (an empty agent would otherwise silently reassign to MAIN_AGENT_ID and orphan the owner check)', async () => {
+    await call(
+      'POST', '/api/schedules',
+      { name: 'n2-own-empty-agent', prompt: 'p', schedule: '0 9 * * *', agent: 'backend' },
+      { kind: 'token' }
+    )
+    const state = await call(
+      'PUT', '/api/schedules/n2-own-empty-agent',
+      { agent: '', prompt: 'should-not-apply' },
+      { kind: 'device', device: 'agent:backend', deviceId: 1, scope: 'full' }
+    )
+    expect(state.statusCode).toBe(400)
+    expect(io.readScheduledTask('n2-own-empty-agent')?.prompt).toBe('p')
+  })
+})
+
+describe('CYBERSEC NO-GO 42981 fix: M8 pin -- agentMismatch() does not flag an UNDECLARED agent', () => {
+  let warn: ReturnType<typeof vi.spyOn>
+  beforeEach(() => { warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger) })
+  const mismatchLogs = () =>
+    warn.mock.calls.filter((c: unknown[]) => typeof c[1] === 'string' && /caller identity does not match/.test(c[1] as string))
+
+  it('token caller WITH a derivable identity, POST omitting the agent field entirely: no warning (nothing was declared to compare)', async () => {
+    const state = await call(
+      'POST', '/api/schedules',
+      { name: 'm8-token-no-agent', prompt: 'p', schedule: '0 9 * * *' },
+      { kind: 'token', agent: 'backend' }
+    )
+    expect(state.statusCode).toBe(200)
+    expect(mismatchLogs()).toHaveLength(0)
   })
 })
 
