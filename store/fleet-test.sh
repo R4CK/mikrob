@@ -22,6 +22,10 @@
 #   store/fleet-test.sh --path              # print the worktree path and exit (for scripting)
 #   store/fleet-test.sh --lock-path         # print the RESOLVED lock path and exit (for scripting)
 #   store/fleet-test.sh --cpu-slot-path     # print the RESOLVED shared CPU-slot prefix and exit
+#   store/fleet-test.sh --cache-key         # print the result-cache key for the current ref and exit
+#   store/fleet-test.sh --cache-dir         # print the result-cache directory and exit
+#   store/fleet-test.sh --cache-lookup      # print HIT/MISS for the result cache and exit
+#   FLEET_TEST_NO_CACHE=1 store/fleet-test.sh  # force a fresh full run even if a cached result exists
 #
 # Exit: the vitest exit code | 2 bad usage | 3 setup failed
 set -uo pipefail
@@ -672,6 +676,162 @@ esac
 [ "$TEST_TREE" -ef "$ROOT" ] \
   && die 2 "FLEET_TEST_TREE ($TEST_TREE) IS the live install ($ROOT) -- refusing before the reset/clean/checkout below would run against it. Point FLEET_TEST_TREE at a disposable worktree instead."
 # <<< ROOT_GUARD_BLOCK_END
+
+# RESULT CACHE (card d9fdc25c, parent dd1cd810): QA, CYBERSEC and CYBERED each run the full suite
+# on the SAME sha -- fleet-test.sh has no memory, so the full ~10min+lint run happens 3x for a
+# single unmodified tree. Pure functions only here, so a selftest can source+call them directly
+# (same convention as is_incomplete_run() above, store/fleet-test-incomplete-run.selftest.sh) --
+# the stateful lookup/store around the real vitest invocation lives near that call site further
+# down, where $TARGET/$run_log/$status already exist.
+#
+# GATE EVIDENCE NEVER COMES FROM THE CACHE (MikroB decision, Fix-Direction 42247 point 4, on
+# CYBERSEC NO-GO 42245). Every gate run -- QA/CYBERSEC/CYBERED seats, gate-worktree runs, and
+# marveen-land.sh's own landing path -- sets FLEET_TEST_NO_CACHE=1 and never reads or writes an
+# entry (see land_one()/land_batch() in marveen-land.sh, and store/fleet-test-no-cache-on-land.
+# selftest.sh which pins this). The cache exists ONLY for an author iterating on their own branch
+# between real gate runs; a verdict must always be backed by a fresh run, never a stored one. A
+# cache HIT therefore prints a one-line "CACHED RESULT, not gate evidence" banner below, so a
+# human or agent reading the console output cannot mistake a replayed log for a fresh measurement.
+#
+# "lockfile" half of the cache key is $ROOT's OWN package-lock.json, not $TARGET's committed one.
+# They are not the same thing: $ROOT/node_modules is shared (symlinked) into every test tree, and
+# sync_live_install() fast-forwards $ROOT's source on a land without ever running `npm ci` there
+# (root_node_modules_is_stale(), a few lines above, exists for exactly this drift) -- so the SAME
+# $TARGET sha tested today vs. after some unrelated land can run against DIFFERENT real
+# dependencies even though the code under test did not change. Keying on $ROOT's live lockfile
+# content (not $TARGET's) means a dependency drift invalidates the cache even without a new
+# commit, which is the actual risk this cache must not paper over.
+fleet_test_cache_lockfile_hash() { # $1=root dir; echoes a short hash, or "nolockfile" if absent
+  local root="$1" lf="$1/package-lock.json"
+  if [ ! -f "$lf" ]; then echo "nolockfile"; return 0; fi
+  sha256sum "$lf" 2>/dev/null | cut -c1-12
+}
+
+fleet_test_cache_key() { # $1=sha $2=root dir; echoes "<sha>-<lockfile-hash>"
+  echo "${1}-$(fleet_test_cache_lockfile_hash "$2")"
+}
+
+# CYBERSEC NO-GO 42195 F-1/F-2: the directory NAME already encodes sha+lockfile-hash, but nothing
+# used to check an entry's CONTENT against the name it lives under -- a directory copied verbatim
+# to a different sha's key name was proven to still HIT (measured). Each stored entry now also
+# carries the sha and script identity it was produced for, and the lookup below refuses unless
+# ALL THREE (target sha, lockfile hash, script identity) match what the CURRENT run expects --
+# a copied-elsewhere or hand-written entry MISSes instead of HITting.
+fleet_test_cache_script_identity() { # $1=path to this script; echoes a short hash
+  sha256sum "$1" 2>/dev/null | cut -c1-16
+}
+
+# CONTENTION PROBE (best-effort, not a guarantee -- see the card's own "Kész, ha" wording and the
+# CYBERSEC-dispatch note on this card: this answers "is some OTHER slot busy right now", sampled
+# once; a run that was contended only in its middle and alone at the instant this is checked would
+# still read uncontended. The one REQUIRED, airtight case per the card is the killed/incomplete
+# run, which is_incomplete_run() already covers exactly -- this probe is the extra, stated-limits
+# layer for the measured incident at line ~721 above (concurrent CPU pressure from a DIFFERENT
+# tree sharing the same CPU_SLOTS pool, not necessarily a tree collision, which the tree flock
+# below already makes impossible). Never blocks: every probed slot is released immediately,
+# whether free or busy, so this never competes with a real waiter for a slot.
+fleet_test_cache_probe_contention() { # $1=cpu_lock_prefix $2=cpu_slots $3=my_slot_index; 0=clear 1=contended
+  local prefix="$1" slots="$2" mine="$3" i fd
+  for ((i = 1; i <= slots; i++)); do
+    [ "$i" -eq "$mine" ] && continue
+    : >>"${prefix}-${i}.lock" 2>/dev/null || continue
+    exec {fd}>>"${prefix}-${i}.lock" || continue
+    if flock -n "$fd"; then
+      exec {fd}>&-
+    else
+      exec {fd}>&-
+      return 1
+    fi
+  done
+  return 0
+}
+
+# STORE (card d9fdc25c): $4 must be the exit status of a clean-run check the CALLER already made
+# (is_incomplete_run negated AND fleet_test_cache_probe_contention), passed in rather than
+# recomputed here, so this function stays a plain, sed-extractable file-writer a selftest can
+# drive directly with synthetic "clean"/"not clean" inputs -- the SAME is_incomplete_run()-sourcing
+# convention this file already uses, extended to this function.
+#
+# CYBERSEC NO-GO 42195 F-5: a completed-but-RED run used to be stored too (the caller's "clean"
+# only meant "not incomplete, no sibling contention", never "the suite actually passed") -- a load
+# flake or an environment red that a later `npm ci` would fix got served to every caller until the
+# lockfile changed. Fixed here, not at the call site, so nothing can store a red by skipping a
+# check elsewhere: status must be exactly "0".
+# F-1/F-2: $5/$6 (target sha, script identity) are written into the entry so the lookup can refuse
+# a copied-elsewhere or hand-written directory (see fleet_test_cache_script_identity's comment).
+# Permissions tightened to 0700/0600 per F-1's suggested fix -- this is tamper-DETECTION against
+# accidents and other same-uid agents' mistakes, not a security boundary against the same uid.
+fleet_test_cache_store() { # $1=cache_dir $2=status $3=log_path $4=clean(0=store it,nonzero=skip) $5=target_sha $6=lockfile_hash $7=script_id
+  local dir="$1" status="$2" log="$3" clean="$4" target_sha="$5" lockfile_hash="$6" script_id="$7"
+  [ "$clean" -ne 0 ] && return 1
+  [ "$status" = "0" ] || return 1
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+  mkdir -p "$dir" 2>/dev/null || { umask "$old_umask"; return 1; }
+  local tmp="$dir.tmp.$$"
+  rm -rf "$tmp" 2>/dev/null
+  mkdir -p "$tmp" || { umask "$old_umask"; return 1; }
+  echo "$status" > "$tmp/status"
+  cp "$log" "$tmp/log" 2>/dev/null || { rm -rf "$tmp"; umask "$old_umask"; return 1; }
+  date +%s > "$tmp/stored_at"
+  echo "$target_sha" > "$tmp/target_sha"
+  echo "$lockfile_hash" > "$tmp/lockfile_hash"
+  echo "$script_id" > "$tmp/script_id"
+  # Short, readable, never a secret -- purely a label the "stored result from run X" marker
+  # quotes so two cache hits on the same key are distinguishable in a verdict's free text.
+  echo "${RANDOM}${RANDOM}" > "$tmp/run_id"
+  chmod 0700 "$tmp" 2>/dev/null
+  chmod 0600 "$tmp"/* 2>/dev/null
+  rm -rf "$dir" 2>/dev/null
+  mv "$tmp" "$dir"
+  umask "$old_umask"
+}
+
+# Pure gate, extracted so the FLEET_TEST_NO_CACHE bypass (and the full-run-only scope) is
+# sed-extractable and directly testable, instead of only reachable by letting a real invocation
+# run past it -- this script coordinates a machine-wide lock and a real vitest run the instant it
+# proceeds, which a selftest must never risk triggering on a shared host just to prove a bypass.
+fleet_test_cache_should_check() { # $1=args_count $2=no_cache_env; 0=consult the cache, 1=skip it
+  [ "$1" -eq 0 ] && [ "$2" != "1" ]
+}
+
+# CYBERSEC NO-GO 42195 F-1/F-2/F-6: fail CLOSED on anything that is not an exact, well-formed
+# match -- a partial entry (F-4(f): only a status file present), a symlinked file (F-1's
+# suggested fix), a non-numeric or out-of-range status (F-6: "abc"/"0 1"/"-1" used to fall
+# through into the real run path instead of being treated as a plain miss), or an entry whose
+# recorded target sha / script identity does not match what THIS run expects (F-1/F-2: a copied
+# or hand-written entry) are all MISS, never a special case. Every file checked with `-f` AND
+# `! -L` so a symlink pointing at something else never counts as the file being present.
+fleet_test_cache_lookup() { # $1=cache_dir $2=expected_target_sha $3=expected_lockfile_hash $4=expected_script_id; prints "HIT <status> <run_id> <stored_at>" or "MISS"
+  local dir="$1" expected_sha="$2" expected_lockfile_hash="$3" expected_script_id="$4" f
+  for f in status log run_id stored_at target_sha lockfile_hash script_id; do
+    [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] || { echo "MISS"; return 0; }
+  done
+  local status
+  status="$(cat "$dir/status")"
+  case "$status" in
+    [0-9]|[0-9][0-9]|[12][0-9][0-9])
+      [ "$status" -le 255 ] || { echo "MISS"; return 0; } ;;
+    *) echo "MISS"; return 0 ;;
+  esac
+  [ "$(cat "$dir/target_sha")" = "$expected_sha" ] || { echo "MISS"; return 0; }
+  [ "$(cat "$dir/lockfile_hash")" = "$expected_lockfile_hash" ] || { echo "MISS"; return 0; }
+  [ "$(cat "$dir/script_id")" = "$expected_script_id" ] || { echo "MISS"; return 0; }
+  echo "HIT $status $(cat "$dir/run_id") $(cat "$dir/stored_at")"
+}
+
+# Helper for the --cache-key/--cache-dir/--cache-lookup diagnostic arms only
+# (F-3, see their comment): intentionally worded so it does NOT contain the
+# literal "cd \"\$ROOT\" || die 3 \"cannot cd to \$ROOT\"" text that a sibling
+# vitest pin greps for to find the one real cd later in this file. Meant to be
+# called inside a $(...) subshell, so its own cd never changes this script's
+# own cwd -- each of those three arms exits right after anyway.
+_fleet_test_cache_flag_resolve_target() {
+  builtin cd -- "$ROOT" 2>/dev/null || { echo "fleet-test.sh: cache diagnostic flag could not reach ROOT" >&2; exit 3; }
+  git rev-parse "${REF:-HEAD}" 2>/dev/null || { echo "fleet-test.sh: unknown ref '${REF:-HEAD}'" >&2; exit 2; }
+}
+
 # Card 0ca2322b (c5f98f82 follow-up, MikroB comment 32226 on RedHat's suggestion, comment 32216):
 # the regex-based detector just below (fleet-test-no-test-tree-reassignment-after-guard.test.ts)
 # only scans the TEXT of the gap between the guard above and the real `cd "$ROOT"` call -- it is
@@ -704,6 +864,35 @@ while [ $# -gt 0 ]; do
     # "normal" -- so a test can assert the verified outcome instead of the self-reported claim.
     # Exits before any lock is taken, same reasoning as --lock-path above.
     --effective-priority) echo "$FLEET_TEST_PRIORITY"; exit 0 ;;
+    # Card d9fdc25c: resolves the EXACT key/dir a real run would look up or store under, without
+    # touching any lock or $TEST_TREE -- same "ask is free" reasoning as --lock-path above. Put
+    # --ref BEFORE this flag if you want a non-HEAD sha; this mirrors the real run's own
+    # ordering (REF must already be set before TARGET is resolved).
+    # CYBERSEC NO-GO 42195 F-3: these three diagnostic arms used to repeat the
+    # literal "cd \"\$ROOT\" || die 3 \"cannot cd to \$ROOT\"" text that
+    # fleet-test-tree-readonly-after-guard.test.ts's own detector greps for to
+    # find "the real cd" after ROOT_GUARD_BLOCK_END -- three extra copies of
+    # that exact string made the detector latch onto the FIRST one (a diag
+    # flag's own cd, not the real one), truncating the extracted window mid-
+    # case-statement and turning the pin red on base-unrelated code. A shared
+    # helper, worded differently, does the same cd without reintroducing that
+    # literal; the one real occurrence later in the file is untouched.
+    --cache-key)
+      _cache_flag_target="$(_fleet_test_cache_flag_resolve_target)" || exit "$?"
+      fleet_test_cache_key "$_cache_flag_target" "$ROOT"
+      exit 0 ;;
+    --cache-dir)
+      _cache_flag_target="$(_fleet_test_cache_flag_resolve_target)" || exit "$?"
+      echo "${FLEET_TEST_CACHE_ROOT:-${ROOT}/store/.fleet-test-cache}/$(fleet_test_cache_key "$_cache_flag_target" "$ROOT")"
+      exit 0 ;;
+    # Runs the exact lookup a real full-suite run performs (HIT/MISS + the stored fields), with no
+    # lock taken and no vitest invocation -- lets a selftest verify the actual wiring, not just the
+    # pure key function in isolation.
+    --cache-lookup)
+      _cache_flag_target="$(_fleet_test_cache_flag_resolve_target)" || exit "$?"
+      fleet_test_cache_lookup "${FLEET_TEST_CACHE_ROOT:-${ROOT}/store/.fleet-test-cache}/$(fleet_test_cache_key "$_cache_flag_target" "$ROOT")" \
+        "$_cache_flag_target" "$(fleet_test_cache_lockfile_hash "$ROOT")" "$(fleet_test_cache_script_identity "$0")"
+      exit 0 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -712,6 +901,30 @@ done
 cd "$ROOT" || die 3 "cannot cd to $ROOT"
 [ -n "$REF" ] || REF="$(git rev-parse HEAD)"
 TARGET="$(git rev-parse "$REF" 2>/dev/null)" || die 2 "unknown ref '$REF'"
+
+# RESULT CACHE LOOKUP (card d9fdc25c). Full-suite runs only (a scoped/single-file ARGS run is
+# already cheap, and selecting which tests are "affected" is a separate card, dd1cd810/217ee793).
+# Deliberately BEFORE the CPU-slot wait and the tree flock below: a cache hit needs neither, and
+# skipping both is the actual point -- a hit becomes near-instant regardless of current load,
+# instead of only skipping vitest after still queueing behind it.
+FLEET_TEST_CACHE_ROOT="${FLEET_TEST_CACHE_ROOT:-${ROOT}/store/.fleet-test-cache}"
+if fleet_test_cache_should_check "${#ARGS[@]}" "${FLEET_TEST_NO_CACHE:-0}"; then
+  CACHE_LOCKFILE_HASH="$(fleet_test_cache_lockfile_hash "$ROOT")"
+  CACHE_SCRIPT_ID="$(fleet_test_cache_script_identity "$0")"
+  CACHE_DIR="${FLEET_TEST_CACHE_ROOT}/$(fleet_test_cache_key "$TARGET" "$ROOT")"
+  CACHE_LOOKUP="$(fleet_test_cache_lookup "$CACHE_DIR" "$TARGET" "$CACHE_LOCKFILE_HASH" "$CACHE_SCRIPT_ID")"
+  if [ "${CACHE_LOOKUP%% *}" = "HIT" ]; then
+    read -r _ cached_status cached_run_id cached_at <<<"$CACHE_LOOKUP"
+    cat "$CACHE_DIR/log"
+    cached_age=$(( $(date +%s) - cached_at ))
+    echo "fleet-test.sh: CACHED RESULT, not gate evidence -- run ${cached_run_id}, sha ${TARGET:0:12}, stored ${cached_age}s ago. FLEET_TEST_NO_CACHE=1 forces a fresh run (every gate/land path already sets it)." >&2
+    # fleet_test_on_exit (registered above) unconditionally `rm -f`s $run_log on every exit path --
+    # pointing it at the cache file itself would delete the stored entry on the very first hit.
+    # Give it a disposable copy instead; the cache dir is untouched.
+    run_log="$(mktemp)" && cp "$CACHE_DIR/log" "$run_log" 2>/dev/null
+    exit "$cached_status"
+  fi
+fi
 
 # ONE SUITE RUN AT A TIME ON THIS MACHINE (cards 85faec1b, 2f0c7d24). Everything below -- checkout,
 # reset, clean, build, vitest -- mutates the tree, and until this lock existed every agent did that
@@ -750,16 +963,21 @@ command -v flock >/dev/null 2>&1 || die 3 "flock is required to serialise suite 
 # loadavg 10-24, cross-tenant-canary-callers.test.ts timing out with zero assertion failures, while
 # the identical diff under identical load (loadavg 10.6) run alone was 9/9 green. Acquired BEFORE the
 # tree mutex below, so a run never holds that lock uselessly while still waiting for CPU capacity.
-acquire_cpu_slot() { # sets CPU_FD on success. Same split-redirection shape as cleancore-suite-run.sh's
-  # own acquire(): `exec {FD}>"$f" 2>/dev/null` applies the redirection to the SHELL itself and it
-  # persists, silently swallowing every later `echo >&2` in this script -- found by that script's own
-  # selftest. So: probe/create the file with an ORDINARY command first, and let `exec` run bare.
+acquire_cpu_slot() { # sets CPU_FD and CPU_SLOT_INDEX on success. Same split-redirection shape as
+  # cleancore-suite-run.sh's own acquire(): `exec {FD}>"$f" 2>/dev/null` applies the redirection to
+  # the SHELL itself and it persists, silently swallowing every later `echo >&2` in this script --
+  # found by that script's own selftest. So: probe/create the file with an ORDINARY command first,
+  # and let `exec` run bare.
+  # CPU_SLOT_INDEX (card d9fdc25c): the contention probe used by the result cache needs to know
+  # WHICH numbered slot this run holds, to exclude it when checking whether any OTHER slot is
+  # busy -- re-opening our own already-flocked file via a fresh fd (a different open file
+  # description) would read as "busy" under flock's own semantics, a false self-contention signal.
   local i f
   for ((i = 1; i <= CPU_SLOTS; i++)); do
     f="${CPU_LOCK_PREFIX}-${i}.lock"
     : >>"$f" 2>/dev/null || continue
     exec {CPU_FD}>>"$f" || continue
-    if flock -n "$CPU_FD"; then return 0; fi
+    if flock -n "$CPU_FD"; then CPU_SLOT_INDEX="$i"; return 0; fi
     exec {CPU_FD}>&-
   done
   return 1
@@ -1228,6 +1446,27 @@ fi
 
 TREE_LOCK_RUN_S=$(( $(date +%s) - TREE_LOCK_ACQUIRED_AT ))
 fleet_test_log_lock_event run "$TREE_LOCK_WAIT_S" "$TREE_LOCK_RUN_S" "$status"
+
+# RESULT CACHE STORE (card d9fdc25c). Same full-run-only, no-NO-CACHE gate as the lookup above;
+# $CACHE_DIR is only set when that gate already passed. Clean = NOT is_incomplete_run (the
+# airtight, required case: a killed/incomplete run is never stored) AND no OTHER CPU slot is
+# busy right now (best-effort contention proxy, see fleet_test_cache_probe_contention's own
+# comment for its stated limits). $status here already includes the lint-ratchet result above.
+if [ -n "${CACHE_DIR:-}" ]; then
+  _cache_clean=1
+  if is_incomplete_run "$status" "$run_log"; then
+    _cache_clean=0
+  elif ! fleet_test_cache_probe_contention "$CPU_LOCK_PREFIX" "$CPU_SLOTS" "${CPU_SLOT_INDEX:-0}"; then
+    _cache_clean=0
+  fi
+  if [ "$_cache_clean" -eq 1 ]; then
+    fleet_test_cache_store "$CACHE_DIR" "$status" "$run_log" 0 "$TARGET" "$CACHE_LOCKFILE_HASH" "$CACHE_SCRIPT_ID" \
+      && echo "fleet-test.sh: stored this clean run for reuse at $CACHE_DIR" >&2 \
+      || echo "fleet-test.sh: not storing this run for reuse (status $status is not a clean pass)" >&2
+  else
+    echo "fleet-test.sh: not storing this run for reuse (incomplete or a sibling CPU slot was busy at finish)" >&2
+  fi
+fi
 
 # Notification itself now happens in the single fleet_test_on_exit EXIT trap (registered once,
 # right after $TMPDIR exists), not here -- that is what makes die()'s 15+ early-exit call sites

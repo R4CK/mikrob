@@ -891,6 +891,25 @@ case("a short Gate-SHA with a 'tip <sha>' aside still resolves to the first-cite
 # vacuously green on a plain AGREE check. MUTATION-CHECKED: removing that rule from `_line_shas()`
 # keeps this AGREE but turns the message generic/"unchecked" -- the second check below is the one
 # that actually catches it.
+# CARD c4abf913, REAL INCIDENT 4af036ab (comment 38469/38894): an '@' between the marker word and
+# the hex token ("base @ <sha>", written when the aside names a reference commit using an '@'
+# rather than a bare ':'/space) was NOT matched by `_PARENT_MARKED_SHA`'s `[\s:]+` separator, so the
+# aside's sha survived blanking and was read as a SECOND, LATER Gate-SHA claim on the line.
+# marveen-land.sh's gate_sha_tip_check() then IFS-comma-read the line and took that bogus LAST
+# token as the expected tip, refusing a correctly-gated land as "ahead of the REVIEW".
+case("a 'base @ <sha>' marker (an '@' before the hex, real incident 4af036ab) beside the real sha "
+     "is not a cited sha",
+     [c("backend", "REVIEW\nGate-SHA: 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42 (worktree card/X, "
+                   "base @ b655e95a732179f6be345946c8c175058a8d9e32)"),
+      c("qa", V % "1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42")],
+     "AGREE", gates="qa")
+case("...and it is blanked only where it is MARKED as a 'base @' -- a gate that genuinely "
+     "verdicted on the ancestor commit still disagrees, it is not silently folded into the "
+     "child's citation",
+     [c("cybersec", "CYBERSEC GO\nGate-SHA: 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42 (worktree "
+                    "card/X, base @ b655e95a732179f6be345946c8c175058a8d9e32)"),
+      c("qa", V % "b655e95a732179f6be345946c8c175058a8d9e32")],
+     "DISAGREE", gates="qa,cybersec")
 case("a BARE 'Gate-SHA: tip <sha>' with no other sha reads AGREE...",
      [c("backend", "REVIEW\nGate-SHA: tip 1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42"),
       c("qa", V % "1a0f656aae86c4c7ecd4cb23f2a68bec6e233c42")],

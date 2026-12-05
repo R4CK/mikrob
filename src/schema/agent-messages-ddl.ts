@@ -79,4 +79,12 @@ export const AGENT_MESSAGES_ALTER_COLUMNS: readonly string[] = [
   // completion receipt sent back over the bridge names the message the PEER knows -- our local
   // id means nothing on the other system. Null for local rows and for federated rows from before.
   `ALTER TABLE agent_messages ADD COLUMN remote_ref TEXT`,
+  // Card cbeccdfc (Restart protocol F3, parent 2658f4f8, plan 41735 R7): an opaque drain id,
+  // present only on a "stop at a safe point" shutdown broadcast. Structural, not text-matched:
+  // agent-boot-reconcile.sh closes any PENDING row carrying one instead of letting a fresh boot
+  // deliver a stop order for a shutdown that already happened. Settable only via an in-process
+  // writer or a device key listed in MESSAGE_DRAIN_DEVICE_IDS (routes/messages.ts) -- the shared
+  // dashboard token cannot set it, same authentication shape as stop_authorized/urgent above.
+  // NULL for every row that is not a drain broadcast (the overwhelming majority).
+  `ALTER TABLE agent_messages ADD COLUMN drain_id TEXT`,
 ]
