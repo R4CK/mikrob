@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  listPendingTaskRetries, deletePendingTaskRetryById, listTaskRunHistory,
+  listPendingTaskRetries, deletePendingTaskRetryById, getPendingTaskRetryById, listTaskRunHistory,
 } from '../../db.js'
 import { MAIN_AGENT_ID, currentBotName } from '../../config.js'
 import { runAgent } from '../../agent.js'
@@ -24,6 +24,7 @@ import {
 } from '../schedule-registry.js'
 import { runScheduledTaskNow } from '../schedule-runner.js'
 import { agentKeyToAgentId } from '../auth-device-keys.js'
+import type { ChannelProviderType } from '../../channel-provider.js'
 import type { RouteContext } from './types.js'
 
 // Card a01d8a3d (shadow mode, before any enforce): POST/PUT /api/schedules take the agent whose
@@ -49,7 +50,13 @@ function callerAgentIdentity(ctx: RouteContext): string | null {
 // the logged value can never grow or corrupt the log line itself. Comparison against
 // callerIdentity still uses the RAW value -- only the logged copy is sanitized.
 const MAX_LOGGED_AGENT_LEN = 64
-function sanitizeForLog(value: string): string {
+// F-3 (CYBERSEC GO 42984 F-3 / CYBERED GO 42985 R-3): the stored `agent` field (task-config.json,
+// read with no runtime type check) or a declared `targetSession` can be a non-string value on a
+// hand-edited or corrupted file -- this used to reach `.replace` directly and throw, so the ONE
+// path meant to fail closed on an identity problem (refuseIfDeviceAgentMismatch /
+// refuseIfDeviceTargetSession) crashed into an uncaught 500 instead of refusing with 403/409.
+function sanitizeForLog(value: unknown): string {
+  if (typeof value !== 'string') return '[non-string]'
   return value.replace(/[\u0000-\u001f]/g, '').slice(0, MAX_LOGGED_AGENT_LEN)
 }
 
@@ -114,6 +121,48 @@ function refuseIfDeviceAgentMismatch(
     'schedules: caller identity does not match the declared agent field (device caller, refused)'
   )
   json(res, { error: 'Caller identity does not match the declared agent', callerIdentity: mismatch.callerIdentity }, 403)
+  return true
+}
+
+// F-5/R-2 (MikroB policy decision, card fe6668aa, scope addendum comment 42986), extended by
+// CYBERSEC NO-GO 43000 (F-1/F-2): a device-key caller may not create a task of type `command`,
+// change a task TO type `command`, set/change the raw `command` field itself, or set/change
+// `preCheck`, `telegramChatId`, `channelProvider` or `sendDigestDirect` on any task, even its own
+// -- all of these execute or route outside the agent's own session (a command task runs a raw
+// shell command, preCheck runs a script, the other three redirect delivery to an arbitrary
+// chat/channel). Only the owner via the shared token/dashboard path may touch these; prompt-type
+// tasks and their other fields stay allowed.
+function refuseIfDeviceRestrictedField(
+  res: RouteContext['res'], ctx: RouteContext,
+  data: { type?: string; command?: unknown; preCheck?: unknown; telegramChatId?: unknown; channelProvider?: unknown; sendDigestDirect?: unknown },
+): boolean {
+  if (ctx.auth?.kind !== 'device') return false
+  if (
+    data.type !== 'command' &&
+    data.command === undefined &&
+    data.preCheck === undefined &&
+    data.telegramChatId === undefined &&
+    data.channelProvider === undefined &&
+    data.sendDigestDirect === undefined
+  ) return false
+  logger.warn(
+    { path: ctx.path },
+    'schedules: device caller attempted to set a restricted field (type:command, command, preCheck, telegramChatId, channelProvider, sendDigestDirect) (refused)'
+  )
+  json(res, { error: 'Device callers may not set type: command, command, preCheck, telegramChatId, channelProvider, or sendDigestDirect' }, 403)
+  return true
+}
+
+// F-2 (CYBERSEC NO-GO 43000, MikroB decision): the field-by-field refusal above cannot enumerate
+// every command-only knob (timeoutMs, failThreshold, preCheckTimeoutSeconds, and anything added
+// later) -- all of them change what a command task executes or how it alerts. Rather than extend
+// the list forever, a device caller may not PUT a command-type task AT ALL, regardless of which
+// fields the body carries.
+function refuseIfDeviceEditingCommandTask(res: RouteContext['res'], ctx: RouteContext, storedType: string | undefined): boolean {
+  if (ctx.auth?.kind !== 'device') return false
+  if (storedType !== 'command') return false
+  logger.warn({ path: ctx.path }, 'schedules: device caller attempted to PUT a command-type task (refused)')
+  json(res, { error: 'Device callers may not modify a command-type task' }, 403)
   return true
 }
 
@@ -337,7 +386,10 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     // rather than silently falling back to MAIN_AGENT_ID -- a fallback-on-falsy here would also
     // orphan the OWNER COMPARISON for every later write (an empty stored agent is itself
     // falsy, so agentMismatch's own !declaredAgent guard would then let ANY caller through).
-    if (data.agent !== undefined && !data.agent.trim()) {
+    // F-1 (CYBERSEC GO 42984): `data.agent` is parsed JSON, not guaranteed a string -- `null` or a
+    // number used to reach `.trim()` directly and throw (uncaught -> 500, nothing written but the
+    // caller got a server error instead of a validation error). Check the type first.
+    if (data.agent !== undefined && (typeof data.agent !== 'string' || !data.agent.trim())) {
       json(res, { error: 'agent, if provided, must be a non-empty string' }, 400); return true
     }
 
@@ -345,6 +397,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (existsSync(dir)) { json(res, { error: 'Schedule already exists' }, 409); return true }
 
     if (refuseIfDeviceTargetSession(res, ctx, data.targetSession)) return true
+    if (refuseIfDeviceRestrictedField(res, ctx, data)) return true
     // N-1 (CYBERED NO-GO 42980): the refuse check used to compare against the RAW (possibly
     // undefined) data.agent, so a device caller omitting `agent` entirely slipped through
     // (declaredAgent undefined -> agentMismatch short-circuits) and silently became owned by
@@ -388,7 +441,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       throw err
     }
     const data = JSON.parse(body.toString()) as {
-      description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; preCheck?: string
+      description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; command?: string; preCheck?: string; telegramChatId?: string; channelProvider?: ChannelProviderType | null; sendDigestDirect?: boolean
     }
     if (data.once !== undefined && typeof data.once !== 'boolean') {
       json(res, { error: 'once must be true or false' }, 400)
@@ -397,7 +450,8 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     // CYBERSEC NO-GO 42981 (P4b): see the matching check in POST -- an empty-string `agent`
     // must be rejected here too, or it silently reassigns the schedule to MAIN_AGENT_ID AND
     // orphans the owner comparison for every later write on this task.
-    if (data.agent !== undefined && !data.agent.trim()) {
+    // F-1 (CYBERSEC GO 42984): see the matching check in POST -- type-check before .trim().
+    if (data.agent !== undefined && (typeof data.agent !== 'string' || !data.agent.trim())) {
       json(res, { error: 'agent, if provided, must be a non-empty string' }, 400)
       return true
     }
@@ -421,11 +475,14 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     }
     if (refuseIfForeign(res, name)) return true
     if (refuseIfDeviceTargetSession(res, ctx, data.targetSession)) return true
+    if (refuseIfDeviceRestrictedField(res, ctx, data)) return true
     // F-D (carry-in, comment 35035): data.agent is OPTIONAL on a partial update -- omitting it
     // used to skip the mismatch check entirely, so a caller could update a schedule it does not
     // own by simply not mentioning `agent` in the body. Fall back to the schedule's current
     // stored owner so the check still runs against who the task actually belongs to.
-    const storedAgent = readScheduledTask(name)?.agent
+    const storedTask = readScheduledTask(name)
+    const storedAgent = storedTask?.agent
+    if (refuseIfDeviceEditingCommandTask(res, ctx, storedTask?.type)) return true
     // N-2 (CYBERED NO-GO 42980): F-D's fallback only ran when `agent` was OMITTED -- a device
     // caller that supplied its OWN agent in the body (so the fallback never triggered) passed
     // the check below even when the schedule is stored under a DIFFERENT agent, because nothing
@@ -543,6 +600,13 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
   if (pendingCancelMatch && method === 'DELETE') {
     const id = parseInt(pendingCancelMatch[1], 10)
     if (!Number.isFinite(id)) { json(res, { error: 'Invalid id' }, 400); return true }
+    const row = getPendingTaskRetryById(id)
+    if (!row) { json(res, { error: 'Pending retry not found' }, 404); return true }
+    // F-2/R-1 (CYBERSEC GO 42984 F-2, CYBERED GO 42985 R-1/comment 42986): a pending retry belongs
+    // to the agent whose schedule is waiting to re-fire; a device key cancelling another agent's
+    // queued retry is the same identity violation N-4 refused on DELETE/toggle/run-now. The row
+    // already carries agent_name, so route it through the same effective-owner helper.
+    if (refuseIfDeviceAgentMismatch(res, ctx, row.task_name, row.agent_name)) return true
     const removed = deletePendingTaskRetryById(id)
     if (!removed) { json(res, { error: 'Pending retry not found' }, 404); return true }
     logger.info({ id }, 'Pending scheduled-task retry cancelled via API')
