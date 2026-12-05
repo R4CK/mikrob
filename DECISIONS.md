@@ -42754,3 +42754,63 @@ teljes `store-selftests-all-run.test.ts` szám a REVIEW-ban, Gate-SHA-val jelöl
 **Ki döntött:** cybersec2 (lelet, GO 41076), MikroB (dispatch 595c8f7c), fullstack (javítás).
 **Hivatkozás:** kártya 595c8f7c; kártya da11fbb3 (F8 prep, a `card_mode` oszlop eredeti bevezetése);
 CYBERSEC GO 41076.
+
+## 2026-12-04 -- email-approval-gate owner-CC hardening: WhiteHat F1-F4 residuals (f532db2a)
+
+Four MEDIUM non-blocking residuals from WhiteHat's GO comment 24657 on card 2337e4b0 (which landed
+the owner-CC check itself, Gate-SHA 6dba61d6):
+
+**F1 (update_draft recipient-change gap):** `update_draft` carries only the changed fields, so a
+call that never touches to/cc/bcc stayed a safe, unchecked edit -- but a call that DID change
+to/cc/bcc (e.g. dropping the owner from cc) went through unchecked, and the later `send_draft`
+carries no recipient of its own to re-check. Added `_update_draft_has_recipients()`: a generic
+(non-ms365) `update_draft` call now enters the owner-CC gate whenever it carries any of
+to/cc/bcc, and is denied if the owner is absent from the PRESENT fields; a changed-fields-only
+update that never touches a recipient field stays allowed, unchanged. The ms365 update tools
+(`update_mail_message`/`update_shared_mailbox_message`) were already covered via the existing
+`_maybe_ms365_tool` branch, confirmed by reading `classify_mail_tool`/`ms365_tool_kind` live.
+
+**F2 (hyphenated connector verb):** `_CONNECTOR_SEND_VERB_RE` matched `send[-_]?message` with an
+optional hyphen but `reply_all`/`replyall`/`reply`/`forward` only in their underscore form, so a
+hyphenated verb sitting in a tool name's prefix/middle (not already caught by
+`classify_mail_tool`'s own suffix-anchored, hyphen-normalizing check) skipped the owner-CC check
+entirely. Fixed by normalizing `-` to `_` on the bare tool name before matching, mirroring the
+normalization `manage_email` already does elsewhere in the same file.
+
+**F3 (display-name/comment address spoof):** the plain (non-ms365) to/cc/bcc read used
+`_ADDR.findall()`, a naive regex pulling every address-shaped token out of a raw header string --
+so a quoted display name or parenthetical comment carrying the owner's address
+(`'"owner@x" <attacker@evil>'` or `'attacker@evil (owner@x)'`) counted as "owner present" even
+though the real wire recipient was only the bracketed/bare attacker address. Replaced with
+`email.utils.getaddresses()`, which parses the RFC 2822 shape and returns (display_name, address)
+pairs; only the address half is compared. The ms365 (Graph) path was not affected: its recipients
+already come through `_MS365_ADDR_RE`-validated structured fields, never a free-text header string.
+
+**F4 (.env parsing fragility):** `owner_cc_address()` read `MAIL_OWNER_CC=` with a bare
+`line.startswith(...)` check, so an `export ` prefix, a leading space before the key, or a BOM on
+line 1 silently read as "unset" -- switching the whole owner-CC check OFF with no trace. Reused the
+sibling pre-push gate's (`scripts/git-hooks/pre-push-review-gate.py`) `cfg()` parsing shape (BOM
+dropped via `utf-8-sig`, trimmed lines, `export ` prefix accepted, first `=` splits, one pair of
+matching quotes stripped, last occurrence wins) -- but NOT its env-first precedence: this setting
+still reads ONLY from the install `.env`, never from the process environment, per the existing
+security rationale in the function's own docstring. A value with two addresses or a trailing
+inline comment still locks every send out (fail-closed); that is unchanged and now documented as
+deliberate, not a bug.
+
+**Scope:** `scripts/hooks/email-approval-gate.py` only (the four functions named above);
+`scripts/__tests__/email-approval-gate.test.py` gained 11 new cases (3 F1, 1 F2, 3 F3, 4 F4). Does
+not touch `scripts/git-hooks/pre-push-review-gate.py`, `scripts/email-send-gate.mjs`, or the ms365
+test file -- none of the four findings touch those paths.
+
+**Nincs benne:** `send_draft` itself still cannot be checked (no envelope of its own) and remains a
+documented residual, per the card's own note. The live install's `.env` has no `MAIL_OWNER_CC`
+line, so the check stays inert on this install; this work does not add or set it.
+
+**Miért:** WhiteHat's own non-blocking residuals on an already-gated card, picked up as a
+self-advance follow-up card rather than reopening 2337e4b0.
+
+**Ki döntött:** backend (fix + tests, all four mutation-verified individually: reverting each fix
+in turn turns exactly its own new test case(s) red and nothing else); WhiteHat (original findings
+and fix directions, comment 24657).
+
+**Hivatkozás:** kártya f532db2a; forrás 2337e4b0, komment 24657.
