@@ -7635,6 +7635,9 @@ export interface AgentMessage {
   // The SENDER's own id for a federated inbound row (the bridge's `ref`), so a completion
   // receipt can name the message the peer knows. Null for local rows and older federated ones.
   remote_ref?: string | null
+  // Card cbeccdfc: an opaque drain id on a "stop at a safe point" shutdown broadcast (see the
+  // migration). Null for every row that is not a drain broadcast.
+  drain_id?: string | null
 }
 
 export function createAgentMessage(
@@ -7646,7 +7649,7 @@ export function createAgentMessage(
   // Card 795d1f48 (a) / 71263d15 (C): urgent/stopAuthorized are IN-PROCESS-ONLY grants -- the whole
   // point is that POST /api/messages on the shared dashboard token can never set them (see the
   // migration comments), so they live next to quietClass rather than in a route-reachable opts bag.
-  opts?: { quietClass?: string; urgent?: boolean; stopAuthorized?: boolean; priority?: 0 | 1; remoteRef?: string | null },
+  opts?: { quietClass?: string; urgent?: boolean; stopAuthorized?: boolean; priority?: 0 | 1; remoteRef?: string | null; drainId?: string | null },
 ): AgentMessage {
   const now = Math.floor(Date.now() / 1000)
   // A wake:false message waits for the receiver's NEXT NATURAL CHECK -- so the
@@ -7691,9 +7694,13 @@ export function createAgentMessage(
   // per-pair budget, decidePriority). An urgent row is above high by its own column; the route stores it 0.
   const priority: 0 | 1 = opts?.priority === 1 ? 1 : 0
   const remoteRef = opts?.remoteRef ?? null
+  // Card cbeccdfc: a drain id travels only when the caller explicitly asks (opts.drainId) --
+  // the HTTP route (routes/messages.ts) is the one place that decides WHO may ask; this
+  // function stores whatever it is given, same division of labor as stopAuthorized above.
+  const drainId = opts?.drainId ?? null
   const info = db.prepare(
-    'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, wake, urgent, stop_authorized, priority, remote_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, wake, urgent, stopAuthorized, priority, remoteRef)
+    'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, wake, urgent, stop_authorized, priority, remote_ref, drain_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, wake, urgent, stopAuthorized, priority, remoteRef, drainId)
   return {
     id: Number(info.lastInsertRowid),
     from_agent: from, to_agent: to, content, status: 'pending',
@@ -7707,6 +7714,7 @@ export function createAgentMessage(
     stop_authorized: stopAuthorized,
     priority,
     remote_ref: remoteRef,
+    drain_id: drainId,
   }
 }
 

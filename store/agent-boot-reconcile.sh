@@ -70,8 +70,10 @@ FIXTURE_DIR="${AGENT_BOOT_RECONCILE_FIXTURE_DIR:-}"
 START_RECORDER="${AGENT_BOOT_RECONCILE_START_BIN:-}"
 MESSAGE_RECORDER="${AGENT_BOOT_RECONCILE_MESSAGE_BIN:-}"
 TELEGRAM_RECORDER="${AGENT_BOOT_RECONCILE_TELEGRAM_BIN:-}"
+DRAIN_CLOSE_RECORDER="${AGENT_BOOT_RECONCILE_DRAIN_CLOSE_BIN:-}"
 HARDSTOP_FILE="${AGENT_BOOT_RECONCILE_HARDSTOP_FILE:-$ROOT/store/weekly-hard-stop.json}"
 PAUSE_FILE="${AGENT_BOOT_RECONCILE_PAUSE_FILE:-$ROOT/store/manual-dispatch-pause.json}"
+DRAIN_STATE_FILE="${AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE:-$ROOT/store/fleet-drain-state.json}"
 GATECLOSURE_BIN="${AGENT_BOOT_RECONCILE_GATECLOSURE_BIN:-$ROOT/store/gate-closure-check.py}"
 # F2 (card 481b6aed, Restart protocol F1's narrowest slice, comment 41735 on 2658f4f8): the role
 # selector above only ever starts an agent that is a card's ASSIGNEE. A gate agent (qa/qa2/cybersec/
@@ -147,6 +149,9 @@ _get() {
       /api/kanban/*/comments)
         local cid="${1#/api/kanban/}"; cid="${cid%/comments}"
         cat "$FIXTURE_DIR/comments-$cid.json" 2>/dev/null ;;
+      /api/messages\?agent=*)
+        local agent="${1#/api/messages?agent=}"; agent="${agent%%&*}"
+        cat "$FIXTURE_DIR/pending-$agent.json" 2>/dev/null ;;
       *) echo "" ;;
     esac
     return
@@ -201,6 +206,21 @@ print("1" if d.get("targetRunning") is False else "0")
   echo "${code}|${recipient_stopped}"
 }
 
+# $1 = message id; echoes the resulting HTTP status code (or whatever the recorder prints for
+# tests). CLOSES the message as done, notify:false -- the shared dashboard token can close ANY
+# open row this way (routes/messages.ts: a plain-token caller is not restricted to rows addressed
+# to itself, unlike a device-key/sub-agent-token caller), which is exactly why this script, not an
+# HTTP-exposed "drain sweep" endpoint, is the right place for this: it already runs with that
+# token's privilege for the start/message calls above.
+_close_drain_message() {
+  if [ -n "$DRAIN_CLOSE_RECORDER" ]; then
+    bash "$DRAIN_CLOSE_RECORDER" "$1"
+    return
+  fi
+  curl -s -o /dev/null -w '%{http_code}' --max-time 15 -H @"$hf" -X PUT "${DASH}/api/messages/$1" \
+    -H 'Content-Type: application/json' --data-binary '{"status":"done","notify":false}' 2>/dev/null
+}
+
 # $1 = summary text. Boot-reconcile has no Telegram channel of its own (only mikrob-channels does),
 # so it reaches Telegram the same way quota-shutdown-guard.sh's send_telegram() does: an inter-agent
 # message mikrob sends to itself, which its own channels session relays.
@@ -222,6 +242,96 @@ fi
 
 printf '%s' "$KANBAN_JSON" > "$cards_f"
 printf '%s' "$AGENTS_JSON" > "$agents_f"
+
+# --- Card cbeccdfc (Restart protocol F3, parent 2658f4f8, plan 41735 R7): close any PENDING
+# message tagged with a drain_id before resuming/starting anyone, so a stale "stop at a safe
+# point" order from the shutdown that just ended never greets a freshly-booted agent as if it
+# were still live. Structural match on the drain_id column, never on message text. Runs for
+# EVERY known agent, not only ones with qualifying kanban work below -- a drain-tagged message to
+# an agent with no other reason to be running today is exactly the stale-order case this closes.
+# Untagged messages are never touched here; they deliver exactly as before.
+#
+# CYBERSEC NO-GO 42567/F-1: this script is not boot-only (install-guard-timers.sh runs it on a
+# 5-minute backstop cadence too), so an unscoped sweep would close a LIVE, still-pending
+# safe-point order the instant a tick fires, silently defeating the drain it was meant to enforce.
+# Fixed: a tagged row is closed ONLY when src/web/fleet-drain-state.ts's own staleness rule says
+# so -- the agent's fleet-drain-state.json row carries the SAME drain_id and
+# started_at + ttl_sec is already in the past (the exact definition that file's own header
+# comment states). No matching row, a different drain_id, or an unreadable/corrupt state file all
+# fail CLOSED toward "do not close" -- a row we cannot prove stale is left for delivery, never
+# guessed stale.
+DRAIN_CLOSED=""
+ALL_AGENT_NAMES="$(python3 -c '
+import json
+agents = json.load(open("'"$agents_f"'"))
+for a in agents:
+    n = a.get("name") or a.get("agent_id") or ""
+    if n:
+        print(n)
+' 2>/dev/null)"
+NOW_EPOCH="$(date +%s)"
+while IFS= read -r dagent; do
+  [ -z "$dagent" ] && continue
+  pending_json="$(_get "/api/messages?agent=$dagent&status=pending")"
+  drain_rows="$(printf '%s' "$pending_json" | python3 -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(rows, list):
+    sys.exit(0)
+for r in rows:
+    if isinstance(r, dict) and r.get("drain_id"):
+        print(str(r.get("id")) + "|" + str(r.get("drain_id")))
+' 2>/dev/null)"
+  [ -z "$drain_rows" ] && continue
+  while IFS='|' read -r mid mdrain; do
+    [ -z "$mid" ] && continue
+    case "$mid" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    is_stale="$(DRAIN_STATE_FILE="$DRAIN_STATE_FILE" DAGENT="$dagent" MDRAIN="$mdrain" NOW_EPOCH="$NOW_EPOCH" python3 -c '
+import json, os
+path = os.environ["DRAIN_STATE_FILE"]
+agent = os.environ["DAGENT"]
+drain_id = os.environ["MDRAIN"]
+now = int(os.environ["NOW_EPOCH"])
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        raw = f.read()
+except FileNotFoundError:
+    state = {}
+except Exception:
+    state = None
+else:
+    try:
+        parsed = json.loads(raw)
+        state = parsed if isinstance(parsed, dict) else None
+    except Exception:
+        state = None
+if state is None:
+    print("0")  # unreadable/corrupt state file -- fail closed, do not close
+else:
+    row = state.get(agent)
+    if not isinstance(row, dict) or row.get("drain_id") != drain_id:
+        print("0")  # no matching row -- cannot prove staleness, do not close
+    else:
+        try:
+            started_at = float(row.get("started_at"))
+            ttl_sec = float(row.get("ttl_sec"))
+        except (TypeError, ValueError):
+            print("0")
+        else:
+            print("1" if (started_at + ttl_sec) < now else "0")
+' 2>/dev/null)"
+    [ "$is_stale" != "1" ] && continue
+    close_code="$(_close_drain_message "$mid")"
+    case "$close_code" in
+      2??) DRAIN_CLOSED="$DRAIN_CLOSED $dagent#$mid" ;;
+    esac
+  done <<<"$drain_rows"
+done <<<"$ALL_AGENT_NAMES"
 
 # F2: the allowlist of agent names this run may ever start/message -- EXACTLY the names this same
 # /api/agents fetch returned, nothing guessed and nothing from the card's own assignee text alone.
@@ -455,9 +565,9 @@ done <<<"$GATE_WORK"
 
 if [ "$PAUSE_ACTIVE" = "1" ]; then
   if [ -n "$WOULD_START" ]; then
-    echo "agent-boot-reconcile: manual-dispatch-pause active -- would start:$WOULD_START (logged only, nothing started)"
+    echo "agent-boot-reconcile: manual-dispatch-pause active -- would start:$WOULD_START (logged only, nothing started)${DRAIN_CLOSED:+ drain-closed:$DRAIN_CLOSED}"
   else
-    echo "agent-boot-reconcile: manual-dispatch-pause active -- no agent had qualifying work"
+    echo "agent-boot-reconcile: manual-dispatch-pause active -- no agent had qualifying work${DRAIN_CLOSED:+ (drain-closed:$DRAIN_CLOSED)}"
   fi
   exit 0
 fi
@@ -466,18 +576,19 @@ if [ -n "$STARTED" ] || [ -n "$FAILED" ]; then
   SUMMARY="Flotta: boot-reconcile $(date '+%H:%M')-kor -- elinditva:${STARTED:- (semmi)}."
   [ -n "$FAILED" ] && SUMMARY="$SUMMARY HIBAK:$FAILED"
   [ -n "$STOPPED_RECIPIENTS" ] && SUMMARY="$SUMMARY A resume-uzenet celzottja meg nem futott, amikor a kuldes megtortent (ujra kell probalni):$STOPPED_RECIPIENTS"
+  [ -n "$DRAIN_CLOSED" ] && SUMMARY="$SUMMARY Elzart stale drain-uzenet(ek) (cbeccdfc):$DRAIN_CLOSED"
   _send_telegram_summary "$SUMMARY"
 fi
 
 if [ -n "$STARTED" ]; then
-  echo "agent-boot-reconcile: started:$STARTED${FAILED:+ FAILED:$FAILED}"
+  echo "agent-boot-reconcile: started:$STARTED${FAILED:+ FAILED:$FAILED}${DRAIN_CLOSED:+ drain-closed:$DRAIN_CLOSED}"
 elif [ -n "$FAILED" ]; then
-  echo "agent-boot-reconcile: FAILED:$FAILED"
+  echo "agent-boot-reconcile: FAILED:$FAILED${DRAIN_CLOSED:+ drain-closed:$DRAIN_CLOSED}"
 else
   if [ "$NOTHING_TO_DO" = "1" ]; then
-    echo "agent-boot-reconcile: no agent had qualifying work -- nothing to do"
+    echo "agent-boot-reconcile: no agent had qualifying work -- nothing to do${DRAIN_CLOSED:+ (drain-closed:$DRAIN_CLOSED)}"
   else
-    echo "agent-boot-reconcile: all agents with work already running -- nothing to do"
+    echo "agent-boot-reconcile: all agents with work already running -- nothing to do${DRAIN_CLOSED:+ (drain-closed:$DRAIN_CLOSED)}"
   fi
 fi
 exit 0

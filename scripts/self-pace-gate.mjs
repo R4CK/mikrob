@@ -4926,7 +4926,10 @@ function codeSegments(command) {
 // could not be split (unterminated quote) or hides such a word behind $'..' or a
 // brace expansion.
 const HIDDEN_NAMES = new Set([...SHELL_NAMES, 'eval', 'trap', 'tmux', 'systemctl'])
-const CMD_WRAPPERS = new Set(['env', 'sudo', 'command', 'builtin', 'exec', 'nohup', 'nice', 'time', 'stdbuf', 'setsid', 'xargs'])
+// Card 84ef00fb R-1.4: flock/ionice/taskset/runuser/doas/busybox are pass-through wrappers the same
+// way sudo/env/nice already are -- the word that follows (or, for busybox, its applet-name argument)
+// is what actually runs, so it must be the one judged, not the wrapper's own name.
+const CMD_WRAPPERS = new Set(['env', 'sudo', 'command', 'builtin', 'exec', 'nohup', 'nice', 'time', 'stdbuf', 'setsid', 'xargs', 'flock', 'ionice', 'taskset', 'runuser', 'doas', 'busybox'])
 const RESERVED_LEAD = new Set(['!', '{', 'if', 'then', 'elif', 'else', 'do', 'while', 'until'])
 // Index of the command word in a segment: the first word that is not a VAR=val
 // assignment, a wrapper or a reserved leading word; -1 if there is none.
@@ -4968,6 +4971,8 @@ const DYN_WRAPPER_VALUE_OPTS = {
   stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'],
   xargs: ['-I', '-n', '-P', '-L', '-s', '-d', '-E', '-a', '--max-args', '--max-procs', '--max-lines', '--max-chars', '--delimiter', '--eof', '--arg-file', '--replace'],
   time: ['-f', '-o', '--format', '--output'],
+  runuser: ['-u', '--user'],
+  doas: ['-u', '-C'],
 }
 // env's short options in one word (-iS, -vu, -C/tmp): split = the bundle holds an S, whose rest of the word (or, when it ends the
 // bundle, the next word) env runs as a command line; attached = a value follows the letter inside the word. null: no S / u / C.
@@ -5171,7 +5176,7 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
 
   // Shell code: the top level, $(...), `...` and <(...). From i, until its closer (or the end).
   function scanCode(i, close) {
-    const f = { atCmd: true, wrapped: null, wraps: 0, assigned: false, redirected: false, timeKw: false, valueNext: false, operandNext: false, afterFunction: false, dbl: false, afterFor: false, eval: false, shell: null, hereString: false, hereSubst: false, cmdHeredocs: [], target: false, inputTarget: false, paren: 0, word: null, reader: false, heredocs: [] }
+    const f = { atCmd: true, wrapped: null, wraps: 0, assigned: false, redirected: false, timeKw: false, valueNext: false, operandNext: false, afterFunction: false, dbl: false, afterFor: false, eval: false, shell: null, hereString: false, hereSubst: false, cmdHeredocs: [], target: false, inputTarget: false, inputTargetProcSeen: false, pendingGroupReader: false, stdinDangerousWrapper: false, paren: 0, word: null, reader: false, heredocs: [] }
     let ended = false
     const word = () => (f.word ??= newWord())
     // Card 29206a91 (CONTROL regression, card 84e31b40 F-8's own CONTROL "...and when the
@@ -5187,6 +5192,13 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
     // 'word' (reading `case WORD`), 'pattern' (reading a pattern, including a `|`-joined alternation)
     // or 'body' (an arm body -- an ordinary command context again).
     const caseStack = []
+    // Card 84ef00fb R-1.3b: `{ bash x.sh; } < <(...)` and `( source lib.sh ) < <(...)` -- a redirect
+    // on a GROUP/SUBSHELL feeds every command inside it that has no redirect of its own, but this
+    // scanner has one reused frame `f`, not a stack of frames, so the inner command's own f.reader is
+    // already gone (reset by its own separate()) by the time the group closes and the redirect is
+    // seen. One entry per open `{`/`(`, pushed where each is recognised below; `sawReader` is set true
+    // the moment ANY inner simple command's f.reader does.
+    const groupStack = []
 
     // a word is complete: decide what it was
     const finish = () => {
@@ -5238,16 +5250,29 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
         // Card 4d2ad3ad: narrower than the comment above describes -- this ALSO intercepts every
         // later argument word of a reader (not just its first), before `argumentWord()` ever sees
         // it (the `!f.atCmd` routing below never runs when this returns first). For `source`/`.`
-        // (no f.shell) or an unmodelled shell (zsh/ksh/no SHELL_C_RX modelling) keep the original,
-        // unconditional exemption -- untouched by this card. For a MODELLED shell (bash/sh/dash),
-        // only the proc-sub reached before any real OPTION was consumed (`sh.optSeen` still false,
-        // the exact "bash <(echo echo hi)" shape 29206a91 pins) stays exempt; once an option came
-        // first (`bash -n <(sed ... lib.sh)`), fall through so argumentWord()'s own sh.opts/optSeen
-        // check (same file, a few lines down) judges it -- it now denies that shape (dynamic-command).
+        // (no f.shell) keep the original, unconditional exemption -- untouched by this card. For ANY
+        // recognised shell, modelled or not, only the proc-sub reached before any real OPTION was
+        // consumed (`sh.optSeen` still false, the exact "bash <(echo echo hi)" shape 29206a91 pins)
+        // stays exempt; once an option came first (`bash -n <(sed ... lib.sh)`, `zsh -n <(...)`), fall
+        // through so argumentWord()'s own check (same file, a few lines down) judges it.
+        //
+        // Card 84ef00fb R-1.5: the `!sh.modelled` half of this used to exempt EVERY unmodelled
+        // shell's proc-sub unconditionally, option or not -- `zsh -n <(...)`/`ksh -n <(...)` fell
+        // through this `return` and never reached argumentWord() at all. Dropping it does not change
+        // a MODELLED shell's behaviour (its own optSeen check already decided that, independent of
+        // this flag) or an unmodelled shell with NO option yet (still exempt, below, parity with
+        // bash). It only removes the special case for an unmodelled shell WITH optSeen true, which
+        // now falls through to argumentWord()'s pre-existing `!sh.modelled` branch -- untouched by
+        // this card -- and denies there, the same way it already denies a modelled shell's `-n`.
         const sh = f.shell
-        if (!sh || !sh.modelled || !sh.optSeen) return
+        if (!sh || !sh.optSeen) return
       }
       if (f.reader && f.inputTarget && w.proc) found = true
+      // Card 84ef00fb R-1.2: a redirect BEFORE the command word (`< <(...) bash x.sh`) finishes this
+      // proc-sub target while f.reader is still false (the command word has not been read yet), so
+      // the immediate check above cannot fire for it. Remember it unconditionally and let settle()
+      // (which runs once f.reader IS known, at the end of the simple command) decide.
+      if (f.inputTarget && w.proc) f.inputTargetProcSeen = true
       if (f.target) {
         f.target = false
         f.inputTarget = false
@@ -5285,9 +5310,25 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       }
       if (f.afterFunction) { f.afterFunction = false; return } // the NAME of function NAME { ...; }
       if (w.plain === 'function') { f.afterFunction = true; return }
+      // Card 84ef00fb R-1.3b: `{` opens a group frame on groupStack (popped, with its sawReader, when
+      // the matching `}` is read below); `(`/`)` subshells push/pop the same stack at their own
+      // (character-level, not word-level) handling further down in scanCode.
+      if (w.plain === '{') groupStack.push({ sawReader: false })
+      else if (w.plain === '}' && groupStack.length) {
+        // CYBERSEC NO-GO 42842 N-2: a popped frame's sawReader must OR into the parent
+        // frame (not just into f.pendingGroupReader), or a reader nested one group/subshell
+        // deeper than the outermost close loses it the moment the inner `}`/`)` closes --
+        // the outer close then overwrites f.pendingGroupReader with its OWN (still false)
+        // sawReader, dropping the inner reader entirely (`{ { bash x.sh; }; } < <(...)`).
+        const popped = groupStack.pop()
+        if (groupStack.length) groupStack[groupStack.length - 1].sawReader ||= popped.sawReader
+        f.pendingGroupReader ||= popped.sawReader
+      }
       if (DYN_RESERVED.has(w.plain)) return
       const base = baseName(w.plain)
-      if (DYN_WRAPPERS.has(base)) { f.wrapped = base; f.wraps++; f.timeKw = f.wraps === 1 && w.raw === 'time'; f.operandNext = base === 'timeout' || base === 'gtimeout'; return }
+      // Card 84ef00fb R-1.4: flock's lockfile and taskset's CPU mask are a bare (non-flag) operand,
+      // exactly like timeout/gtimeout's duration -- reusing f.operandNext skips it the same way.
+      if (DYN_WRAPPERS.has(base)) { f.wrapped = base; f.wraps++; f.timeKw = f.wraps === 1 && w.raw === 'time'; f.operandNext = base === 'timeout' || base === 'gtimeout' || base === 'flock' || base === 'taskset'; return }
       // `command -v` / `-V` only looks the name up, nothing runs
       if (f.wrapped === 'command' && /^-[a-zA-Z]*[vV]/.test(w.plain)) { f.atCmd = false; f.wrapped = null; return }
       if (f.wrapped && (DYN_WRAPPER_VALUE_OPTS[f.wrapped] ?? []).includes(w.plain)) { f.valueNext = true; return }
@@ -5298,6 +5339,15 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       f.atCmd = false
       f.wrapped = null
       f.reader = DYN_CODE_READERS.has(base)
+      // Card 84ef00fb R-1.3b: a reader anywhere inside an open group/subshell marks it, so the
+      // group's OWN trailing redirect (closed `}`/`)`, read above/below) is judged once it ends.
+      if (f.reader && groupStack.length) groupStack[groupStack.length - 1].sawReader = true
+      // Card 84ef00fb R-1.3a: `exec` is already tracked as a wrapper (f.wrapped stays 'exec' through
+      // to settle() when nothing real command follows it in the same statement, e.g. bare
+      // `exec 3< <(...)`); `su` is not a wrapper (it runs AS the command, taking its own operands),
+      // but feeds its OWN stdin to whatever it execs (-c string or an interactive shell) exactly the
+      // same way a reader does, so a plain input-target proc-sub on it is the same risk.
+      if (base === 'su') f.stdinDangerousWrapper = true
       // inside [[ ... ]] the && || ( ) join operands, they start no command. [[ is a keyword only as the bare first word
       // of a command: quoted ("[[", \[[), behind a NAME=value, a redirection or a wrapper (env, command, timeout ...;
       // only the bare keyword time, with -p at most, keeps it a keyword) it is an ordinary command name, and a following
@@ -5371,6 +5421,11 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
     // the end of a simple command: a shell without -c reads its stdin as the script, so a substitution in a
     // here-string or in an unquoted heredoc handed to it is code (the redirection may come before the command word)
     const settle = () => {
+      // Card 84ef00fb R-1.2/R-1.3: order-independent -- f.reader (or the group/subshell this redirect
+      // closes, or exec/su's own stdin-feeding nature) is final by now, whichever side of the command
+      // word the redirect sat on. Checked BEFORE the !f.shell early return so `source lib.sh` / `.
+      // lib.sh` (DYN_CODE_READERS, no f.shell) are covered too, not just a recognised shell.
+      if ((f.reader || f.pendingGroupReader || f.stdinDangerousWrapper || f.wrapped === 'exec') && f.inputTargetProcSeen) found = true
       if (!f.shell || f.shell.c) return
       if (f.hereSubst) found = true
       for (const h of f.cmdHeredocs) h.shellScript = true
@@ -5397,6 +5452,9 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
       f.cmdHeredocs = []
       f.target = false
       f.inputTarget = false
+      f.inputTargetProcSeen = false
+      f.pendingGroupReader = false
+      f.stdinDangerousWrapper = false
       f.reader = false
     }
     const bodyRunsSubst = (body, h) => substitutionInCommandPosition(body, { heredoc: true, any: h.shellScript, bodies })
@@ -5503,9 +5561,15 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
         const dup = s[i - 1] === '&' && /[\d-]/.test(s[i] ?? '')
         while (dup && i < s.length && /[\d-]/.test(s[i])) i++
         f.target = !dup
-        // Card 4d2ad3ad: a plain INPUT redirect (`<`, not a here-string, not an output `>`/`&>`)
-        // feeding the target word to the reader's stdin -- see the f.inputTarget use above.
-        f.inputTarget = f.target && !f.hereString && opText.includes('<') && !opText.includes('>')
+        // Card 4d2ad3ad: a plain INPUT redirect (`<`, not a here-string) feeding the target word to
+        // the reader's stdin -- see the f.inputTarget use above. Card 84ef00fb R-1.1: `<>` (read-write)
+        // feeds the SAME stdin just as surely as a plain `<` (bash opens the file/proc-sub for both
+        // read and write and still connects it to fd 0) -- dropping the `!opText.includes('>')`
+        // exclusion that previously carved it out. An output-only redirect (`>`, `&>`, `>>`) never
+        // sets f.target to a word this scanner treats as a reader's stdin source in the first place
+        // (that is what f.target itself already gates; `>`'s "target" is where output goes, not where
+        // stdin comes from), so this does not need a separate guard against a true output redirect.
+        f.inputTarget = f.target && !f.hereString && opText.includes('<')
         continue
       }
       // Card 29206a91 (F-8 parity): a case PATTERN's `|` joins alternatives -- it is not a pipe, and
@@ -5558,10 +5622,21 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
         i = scanBalanced(i + 1, f.word, 'subscript')
         continue
       }
-      if (c === '(') { separate(); f.paren++; i++; continue }
+      // Card 84ef00fb R-1.3b: pushed/popped in lockstep with f.paren itself (not every bare `)`, e.g.
+      // a case-pattern close with no matching open, decrements it -- see the `f.paren > 0` guard
+      // below, mirrored here so a pattern-close can never pop an unrelated, still-open group).
+      if (c === '(') { separate(); f.paren++; groupStack.push({ sawReader: false }); i++; continue }
       if (c === ')') {
         separate()
-        if (f.paren > 0) f.paren--
+        if (f.paren > 0) {
+          f.paren--
+          // CYBERSEC NO-GO 42842 N-2, same fix as the `}` site above: OR into the parent frame too.
+          if (groupStack.length) {
+            const popped = groupStack.pop()
+            if (groupStack.length) groupStack[groupStack.length - 1].sawReader ||= popped.sawReader
+            f.pendingGroupReader ||= popped.sawReader
+          }
+        }
         // Card 29206a91 (F-8 parity): the `)` that ENDS a pattern separates the pattern from the arm
         // body, which is a fresh command context (the generic separate() above already resets atCmd
         // for it) -- so the state must move on, or a real pipe inside the arm body would be read as

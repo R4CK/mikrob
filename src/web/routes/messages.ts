@@ -18,7 +18,8 @@ import { isAllowedVoiceChannelDevice } from '../voice-channel-device-allowlist.j
 import { sanitizeAgentIdent } from '../../prompt-safety.js'
 import { isKnownAgent, readAgentPullDelivery } from '../agent-config.js'
 import { isReservedSenderId, SYSTEM_DIRECTIVE_SENDER, LEGACY_SYSTEM_SENDER } from '../system-directive-id.js'
-import { MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, OWNER_NAME, VOICE_CHANNEL_ID_INVALID, VOICE_CHANNEL_DISABLED_BY, DEFAULT_VOICE_CHANNEL_ID, SYSTEM_SENDER_IDS, parseSystemSenderIds, MESSAGE_URGENT_DEVICE_IDS, parseDeviceKeyIds } from '../../config.js'
+import { MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, OWNER_NAME, VOICE_CHANNEL_ID_INVALID, VOICE_CHANNEL_DISABLED_BY, DEFAULT_VOICE_CHANNEL_ID, SYSTEM_SENDER_IDS, parseSystemSenderIds, MESSAGE_URGENT_DEVICE_IDS, MESSAGE_DRAIN_DEVICE_IDS, parseDeviceKeyIds } from '../../config.js'
+import { recordDrainBroadcast } from '../fleet-drain-state.js'
 import { measureAgentIdentityClaim } from '../agent-identity-measure.js'
 import { isAgentRunning } from '../agent-process.js'
 import { MESSAGE_ABANDON_WINDOW_MS } from '../message-abandon.js'
@@ -168,6 +169,8 @@ export const VOICE_MAILBOX_RESULT = 'voice-channel mailbox: no session delivery;
 const SYSTEM_SENDERS = parseSystemSenderIds(SYSTEM_SENDER_IDS, sanitizeAgentIdent)
 // Card 795d1f48 (a): the device keys the install lists for urgent rows (config.ts), frozen the same way.
 const URGENT_DEVICE_KEY_IDS = parseDeviceKeyIds(MESSAGE_URGENT_DEVICE_IDS)
+// Card cbeccdfc: the device keys the install lists for drain-id rows (config.ts), frozen the same way.
+const DRAIN_DEVICE_KEY_IDS = parseDeviceKeyIds(MESSAGE_DRAIN_DEVICE_IDS)
 
 /**
  * Card 795d1f48 (a): may this request mark a row urgent? Only a FULL device key whose id the install lists. A device
@@ -266,10 +269,10 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
 
   if (path === '/api/messages' && method === 'POST') {
     const body = await readBody(req)
-    let from: string, to: string, content: string, origin_note: string | undefined, priority: unknown, urgent: unknown
+    let from: string, to: string, content: string, origin_note: string | undefined, priority: unknown, urgent: unknown, drain_id: unknown
     try {
-      ;({ from, to, content, origin_note, priority, urgent } = JSON.parse(body.toString()) as
-        { from: string; to: string; content: string; origin_note?: string; priority?: unknown; urgent?: unknown })
+      ;({ from, to, content, origin_note, priority, urgent, drain_id } = JSON.parse(body.toString()) as
+        { from: string; to: string; content: string; origin_note?: string; priority?: unknown; urgent?: unknown; drain_id?: unknown })
     } catch {
       json(res, { error: 'Invalid JSON body' }, 400)
       return true
@@ -308,6 +311,27 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     if (urgent === true && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS)) {
       logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: urgent without a listed device key')
       json(res, { error: 'urgent delivery requires a device key listed in MESSAGE_URGENT_DEVICE_IDS; the shared dashboard token (the agent API) cannot send an urgent row' }, 403)
+      return true
+    }
+    // Card cbeccdfc (Restart protocol F3, parent 2658f4f8, plan 41735 R7): a drain_id is a
+    // structural "stop at a safe point" tag agent-boot-reconcile.sh matches to CLOSE a pending
+    // row instead of letting a fresh boot deliver a stop order for a shutdown that already
+    // happened. Same authentication shape as urgent above: a non-string is a 400 (a typo must
+    // not silently send an untagged row believing it was tagged), and only a device key listed
+    // in MESSAGE_DRAIN_DEVICE_IDS may set one -- the shared dashboard token cannot, for the same
+    // reason it cannot mark urgent (it can mint its own device key, so a device key ALONE is not
+    // the boundary; being on the configured allowlist is).
+    if (drain_id !== undefined && typeof drain_id !== 'string') {
+      json(res, { error: 'drain_id must be a string' }, 400)
+      return true
+    }
+    if (drain_id !== undefined && drain_id.trim() === '') {
+      json(res, { error: 'drain_id must not be empty' }, 400)
+      return true
+    }
+    if (drain_id !== undefined && !mayMarkUrgent(ctx.auth, DRAIN_DEVICE_KEY_IDS)) {
+      logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: drain_id without a listed device key')
+      json(res, { error: 'drain_id requires a device key listed in MESSAGE_DRAIN_DEVICE_IDS; the shared dashboard token (the agent API) cannot tag a drain row' }, 403)
       return true
     }
     // HBTEMPLATELEAK1002: a heartbeat report that still carries its template's
@@ -601,7 +625,16 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       : rankedSenders().includes(from.trim())
         ? { priority: parsedPriority.level === 'high' ? 1 as const : 0 as const, downgraded: false }
         : decidePriority(parsedPriority.level, from.trim(), storedTo, Math.floor(Date.now() / 1000))
-    const msg = createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority })
+    const drainId = typeof drain_id === 'string' ? drain_id.trim() : null
+    const msg = createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, drainId })
+    // Card cbeccdfc R3: the boot side's contract (fleet-drain-state.json) is written here, at the
+    // same moment the structural tag is stored, so the two halves of the drain never disagree
+    // about whether a given drain_id is "live" for this agent. Only for a qualified single
+    // agent id, not a federated 'peer/agent' address: the boot-time reconciler only ever runs
+    // against local agents.
+    if (drainId && isKnownAgent(storedTo)) {
+      recordDrainBroadcast(storedTo, drainId)
+    }
     if (isVoiceMailbox) {
       markMessageDone(msg.id, VOICE_MAILBOX_RESULT)
       logger.info({ id: msg.id, from: msg.from_agent, to: msg.to_agent }, 'Voice-channel answer stored in the mailbox (no session delivery)')
