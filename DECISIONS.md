@@ -42754,3 +42754,44 @@ teljes `store-selftests-all-run.test.ts` szám a REVIEW-ban, Gate-SHA-val jelöl
 **Ki döntött:** cybersec2 (lelet, GO 41076), MikroB (dispatch 595c8f7c), fullstack (javítás).
 **Hivatkozás:** kártya 595c8f7c; kártya da11fbb3 (F8 prep, a `card_mode` oszlop eredeti bevezetése);
 CYBERSEC GO 41076.
+
+## 2026-12-05 -- Kártya c0190969: per-agent scoped API keys ENFORCE round, F-A/F-B/F-D carry-in zárva, F-C döntésre vár
+
+A kártya (a01d8a3d-ból kiemelt ENFORCE kör) négy carry-in leletet hagyott hátra (komment 35035):
+F-A (a sima megosztott token X-Agent-Id nélkül láthatatlan a mismatch-számlálónak), F-B
+(declaredAgent korlátlan hosszban, nyersen loggolva), F-C (a token-ágon az identitás
+önbevallott), F-D (a PUT csak a `data.agent`-et nézi, a kihagyott mezőt nem).
+
+**Mérés a kódolás előtt:** minden megtartott `dashboard.log` + rotált `.gz` archívum
+(2026-11-21 .. 2026-12-05, dashboard pid 616 futva, log level=info) átnézve a shadow-warn
+szövegre -- 0 valódi mismatch 14 nap élő forgalomban, ami jóval meghaladja a kártya 24 órás
+minimumát és egy héttel követi az 52114c2f landolását.
+
+**F-A/F-B/F-D megoldva (kódjavítás, nem terméki döntés):** `logIfBlindSpotCaller()` külön
+számlálót logol, amikor a hívó sima megosztott tokent használ X-Agent-Id nélkül (a mismatch-
+ellenőrzés ezt sosem látja), hogy a jövőbeli "0 mismatch" szám értelmezhető legyen a vak-folt
+hívásszámmal együtt. `sanitizeForLog()` 64 karakterre vágja és kontrollkaraktertől megtisztítja
+a loggolt `declaredAgent`-et (az összehasonlítás továbbra is a nyers értéket használja). A PUT
+útvonal mostantól a kártya jelenlegi, tárolt tulajdonosára esik vissza
+(`readScheduledTask(name)?.agent`), ha a body nem ad `agent`-et -- eddig ez a mező hiánya
+teljesen kikapcsolta az ellenőrzést.
+
+**F-C NYITOTT, terméki döntésre vár (MikroB-nak jelezve, üzenet 28711):** a token-ágon az
+identitás (X-Agent-Id fejléc) nem kriptográfiailag a hívóhoz kötött -- az, aki hazudna a
+`data.agent`-ben, ugyanúgy hazudhatna az X-Agent-Id-ben is, tehát ezen az ágon az ENFORCE
+(elutasítás) nem ad valódi biztonságot. Javaslat: ENFORCE csak `auth.kind==='device'` hívóknál
+(kriptográfiailag hitelesített kulcs), a token-ág marad örökre csak-figyelmeztető ezen az
+összehasonlításon. Amíg a döntés nincs meg, az R4 (tényleges elutasítás) nem indul.
+
+**Mutáció:** a vak-folt-számláló kikapcsolása, a `sanitizeForLog()` no-op-ra cserélése és az
+F-D visszaállítás egyenként pontosan a saját új tesztjét fordítja pirosra (1-1 bukás), a többi
+11/12 zöld marad. Célzott regresszió (`schedule-agent-identity-shadow.test.ts` +
+`schedules-summary.test.ts` + `schedules-list-without-prompt.test.ts` + `schedules-module.test.ts`):
+`Test Files 4 passed (4)`, `Tests 32 passed (32)`. `tsc --noEmit` tiszta, `eslint` tiszta (az egy
+jelzett hiba, a `readFileOr` import, a kártya előtti állapotban is megvan).
+
+**Ki döntött:** cybered/MikroB (a01d8a3d + 52114c2f eredeti design és carry-in, komment 35035);
+backend (mérés, F-A/F-B/F-D megvalósítás, F-C eszkalálása).
+**Hivatkozás:** kártya c0190969; kártya a01d8a3d; kártya 52114c2f; komment 35035; komment 42954
+(a spec és a mérés); inter-agent üzenet 28711 (F-C eszkalálás); Gate-SHA
+9830c52d0352315ab9a059f53d54e9c104af8787.
