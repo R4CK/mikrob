@@ -42692,3 +42692,54 @@ ugyanaz a megosztott-fa CPU-kontenció-osztály, nem regresszió.
 `scripts/self-pace-gate.mjs` (`heredocCommandHasExecutingToken()`);
 `src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`; Gate-SHA
 d50b2d22984d7b7f5acd01a6c3b8ef695c2f3c1b.
+
+## 2026-12-05 -- self-pace-gate: N-2c data-sink allowlist helyett deny-lista (kártya 84ef00fb, CYBERED NO-GO 42936)
+
+**Döntés:** negyedik NO-GO kör ugyanazon az osztályon. Az N-1c kör (előző bejegyzés) a
+shape-enkénti parsert egyetlen, a parancsban BÁRHOL futtató-szót keresű DENY-LISTÁVAL váltotta --
+cybered (42936) megtalálta, hogy egy deny-lista bármilyen fel-nem-sorolt névvel elveszít: `$SHELL`/
+`${SHELL}`/`$BASH` (minden ügynök-shellben be van állítva mindkettő), egy escapelt/globozott
+írásmód egy listázott névre (`bas\h`, `/bin/ba[s]h`), `rbash`, `gawk`/`mawk` (kódot futtatnak
+`system()`-en át), `ex`/`ed` (shell-escape), `make -f -`. MikroB Fix-Direction 42938, cybered saját
+javasolt megfordítása szerint: ne listázzunk futtatókat. Blankoljuk a quotolt heredoc body-t
+KIZÁRÓLAG akkor, ha a body-n KÍVÜLI MINDEN parancsszó egy rövid, explicit, nem-futtató
+data-sink allowlistre (`cat`/`tee`/`grep`/`sort`/`head`/`tail`/`wc`/`cut`/`tr`/`jq`/`git`/`uniq`/
+`echo`) oldódik fel -- bármi, ami nem oldódik fel tisztán egyikükre (fel-nem-sorolt futtató,
+változó-behelyettesítés, escape/glob miatt azonosítóvá sem parse-olható írásmód), marad
+develop denikus deny-je. Ez egyszerre zárja az N-1c pozíció-függetlenségét ÉS az N-2c
+deny-lista-lyukat: a csoportosító/subshell/function szintaxis (`( ) { }`) és a `$`/backtick is
+parancsszó-határ, úgy hogy egy `$( )`/backtick csomagolás átlátszó legyen (a saját első szava,
+pl. `cat`, továbbra is ellenőrződik) -- ezért marad allowed az `echo "$(cat <<'EOF' ...)" > file`,
+miközben ugyanaz a capture egy `bash`-ra pipelve nem.
+**Megvalósítás:** `heredocCommandHasExecutingToken`/`HEREDOC_EXECUTING_WORD_RX` helyett
+`heredocOutsideIsDataOnly`/`HEREDOC_DATA_SINK_RX`/`HEREDOC_OUTSIDE_SPLIT_RX`/`heredocFragmentWord`:
+a body-n kívüli szöveget a szeparátorok (`;`/`&`/`|`/`&&`/`||`/newline) ÉS a csoportosító
+szintaxis (`( ) { }`) ÉS `$`/backtick mentén darabokra bontja, minden darab ELSŐ szavát (quote/
+backslash lenyesve, abszolút útnál basename-re redukálva) az allowlisten ellenőrzi; egy bare
+redirekt-farok (`> /tmp/out`) nem számít parancsnak.
+**Ki döntött:** cybered (NO-GO 42936 lelet); MikroB (Fix-Direction 42938); backend (megvalósítás).
+**Ellenőrzés:** cybered mind 13 N-2c alakja (`$SHELL`, `"$SHELL"`, `${SHELL}`, `$BASH`, `bas\h`,
+`/bin/bas\h`, `/bin/ba[s]h`, `rbash`, `gawk`, `mawk`, `ex -s`, `ed -s`, `make -f -`) cybered saját
+próba-testjével (beágyazott, valódi `| sh`-val, mert ez a kör csak a stripHeredocBodies
+látható/blankolt döntéséről szól -- a tényleges deny-hez a MÁR MEGLÉVŐ, külön shell-code-scan kell,
+hogy felismerje a most látható body-t, pont úgy, mint a `cat <<'EOF' | bash` esetén). Direkt
+`stripHeredocBodies`-pin (nem `verdict()`-állítás, az vacuous lenne itt) győzi meg, hogy `git`/
+`uniq`/`echo` továbbra is data-sink szó. Mutáció: a teljes ellenőrzés kikapcsolása 14 tesztet
+pirosra fordít (a teljes N-1/N-1b/N-1c/N-2c/L-1..L-5 osztály); `echo`/`git`/`uniq` kivétele az
+allowlistről pontosan a saját pinjét (`git` esetén 7-et, mert a `governance-gates.test.ts` saját
+git-commit-message pinjei is érintettek) fordítja pirosra; a `$`/backtick kivétele a
+szeparátor-készletről az N-2c pint fordítja pirosra; a szó-kinyerő regex (javítva, hogy abszolút
+útvonalat is feloldjon, `/usr/bin/env` -> `env`) visszaállítva a régi, csak betű/pont-kezdetű
+alakra a meglévő N-1b `/usr/bin/env bash` ÉS az új N-2c `/bin/bas\h` esetet is pirosra fordítja.
+Célzott regresszió (`self-pace-proc-sub-sibling-shapes.test.ts`, `self-pace-english-word-binaries.test.ts`,
+`governance-gates.test.ts`): `Test Files 3 passed (3)`, `Tests 395 passed (395)`.
+Teljes regresszió (`fleet-test.sh --ref 47e56ad0798d866eefbf2ab51e82376fcc738d3b`): vitest
+`Test Files 1 failed | 1593 passed | 3 skipped (1597)`, `Tests 1 failed | 57212 passed | 163
+skipped (57376)`; az 1 bukás a már dokumentált, előzetesen ismert flake
+(`wsl-watchdog-disable-flag-early-exit.test.ts`, egy WSL-watchdog telepítő selftest-scriptet hív,
+nincs kapcsolata a `self-pace-gate.mjs`-sel). `lint-ratchet.sh`: egy szabály sem romlott (276
+lelet, a baseline tartja). Új, erre a round-ra visszavezethető regresszió nem volt.
+**Hivatkozás:** kártya 84ef00fb; CYBERED NO-GO 42936; MikroB Fix-Direction 42938;
+`scripts/self-pace-gate.mjs` (`heredocOutsideIsDataOnly()`);
+`src/__tests__/self-pace-proc-sub-sibling-shapes.test.ts`; Gate-SHA
+47e56ad0798d866eefbf2ab51e82376fcc738d3b.
