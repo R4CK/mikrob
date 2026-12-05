@@ -43571,3 +43571,45 @@ ellenőrzött tesztekkel a 4 nevezett alakra).
 **Hivatkozás:** kártya 6821cde8; kártya 789bd586 (eredeti lelet helye); komment 41876 (CYBERSEC
 NO-GO, F-3); komment 41900 (MikroB felelős-kijelölés); `scripts/hooks/outgoing-copy-gate.py`
 (`_ia_resolve_local_vars`, `_ia_name_disqualified`, `_ia_command_reparses_text`).
+
+## 2026-12-05 -- outgoing-copy-gate: F-1/F-2 round-2 fix (CYBERSEC NO-GO 43028, QA FAIL 43031, kártya 6821cde8)
+
+**A lelet:** a round-1 javítás (ld. fenti bejegyzés) "dinamikus érték bárhol" diszkvalifikálója a
+parancs-behelyettesítés és backtick/ANSI-C-idézet szöveg puszta JELENLÉTÉRE tüzelt a teljes
+parancsban, akkor is, ha a helyettesítés sosem érhetné el a feloldandó nevet -- pl. a flotta
+saját dokumentált auth-header mintája (egy `printf` sor, amely egy másik parancs-behelyettesítés
+kimenetét olvassa be a Bearer fejlécbe, és egy `curl --data-binary @$D/m.json` hívás, ahol `D`
+egyetlen literál, máshol nem említett hozzárendeléssel rendelkezik). Egy parancs-behelyettesítés
+ALSHELL-ben fut, és nem tud visszaírni a SZÜLŐ shell változóiba -- a puszta jelenléte semmit nem
+bizonyít `D`-ről. CYBERSEC mérése (13 session-es korpusz): 202/208 valódi, változó-útvonalas
+küldés elvesztette a vizsgálatot. CYBERSEC és QA egymástól függetlenül ugyanerre jutott (F-1,
+MEDIUM regresszió), plusz egy második lelet (F-2): a feloldó a NÉV TÖBBSZÖRI literál egyezésénél
+a szövegileg UTOLSÓ értéket tartotta meg, szűkebb nyilvánosságot adva, mint a kártya saját,
+kimondott megfordítás-elve ("egy literál hozzárendelés, nincs más említés").
+
+**A javítás:** a "bárhol van parancs-behelyettesítés" ellenőrzést egy KICSI, ZÁRT változó-író
+builtin-halmazra cseréltem (`read`, `declare`, `typeset`, `local`, `export`, `readonly`, `let`,
+`mapfile`, `readarray`, `getopts`, `unset`, plusz a `printf` CSAK `-v` kapcsolóval), a meglévő
+`_segments_tokens()` tokenizálón át, a text-reparse ellenőrzéssel (a dot builtin, `source`,
+`eval`, `trap`) egy közös függvénybe (`_ia_command_rewrites_or_reparses`) olvasztva. F-2: a
+feloldó most diszkvalifikál, ha egy névnek EGYNÉL TÖBB literál egyezése van (`len(spans) > 1`),
+a sima utolsó-érték-győz helyett.
+
+**Ellenőrzés:** 2 új teszt (F-1: a flotta auth-header mintája KÜLSŐ parancs-behelyettesítéssel
+ÉS egyetlen literál `D` hozzárendeléssel -- fel kell oldódnia, nincs regresszió; F-2: két literál
+hozzárendelés ugyanarra a névre -- hangosnak kell lennie). Mindkettő piros a 358e041ca sha-n,
+zöld a javítás után. QA FAIL 43031 pontos repróját közvetlenül lefuttattam a hookon: zöld (a
+szóban forgó parancs most feloldódik, nincs figyelmeztetés). Mutáció: a `len(spans) > 1`
+feltétel kikapcsolása pontosan az F-2 tesztet pirosra fordítja; a teljes
+`_ia_command_rewrites_or_reparses` kikapcsolása pontosan a computed-name és a dot-source
+teszteket (a printf -v bare és az eval alak a szó-maszkolás ágon átfedésben marad, ugyanaz az
+átfedés, mint az 1. körben); a `printf -v` ág önálló kikapcsolása pontosan a computed-name
+tesztet. Célzott regresszió: mind a 11 `outgoing-copy-gate*.test.py` zöld, a 364 vitest teszt
+(`governance-gates.test.ts` + 10 `outgoing-copy-gate-*.test.ts`) zöld, `npx tsc --noEmit` tiszta.
+
+**Ki döntött:** cybersec (NO-GO 43028, F-1 lelet, 13 session-es korpuszméréssel); qa (FAIL 43031,
+független repró ugyanarra a leletre, plusz F-2 lelet a teszt-hiányra); backend (a javítás,
+mutáció-ellenőrzött tesztekkel).
+**Hivatkozás:** kártya 6821cde8; komment 43028 (CYBERSEC NO-GO); komment 43031 (QA FAIL); a fenti
+2026-12-05 bejegyzés (1. kör); `scripts/hooks/outgoing-copy-gate.py`
+(`_ia_command_rewrites_or_reparses`, `_ia_name_disqualified`); a REVIEW a teljes Gate-SHA-ért.
