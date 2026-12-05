@@ -43666,3 +43666,30 @@ does not count.
 
 Per the card's own Kész-ha: this fix restarts the F8 (4465c76c) 7-day warn-only clean-log clock
 from this landing's timestamp.
+
+## 2026-12-05: card-landings-guard F-1/F-2 follow-up (Cybersec NO-GO, comment 43076 on card 275a2dac)
+
+Round 1's widening (above) anchored the `review` marker with only a word boundary, not to the
+start of its own line. Because `GATE_SHA_LINE_RX` is non-global, `exec()` returns the LEFTMOST
+match in the whole comment text, so an earlier mid-line mention such as "...the previous review
+Gate-SHA: OLD" could out-rank the real declaration line that came after it in the SAME comment
+(F-1, MEDIUM), and the first cut also dropped the old regex's optional leading whitespace, so an
+indented `Gate-SHA:` line under a REVIEW stopped matching (F-2, LOW).
+
+Fix (Cybersec's own Fix-Direction, applied as given): both alternatives now anchor to their own
+line start (`^[ \t]*` / `^[ \t]*review\b[.:]?[ \t]+`), so a quoted older sha only wins if it is
+ALSO written as its own line-start declaration -- mid-sentence quoting of either shape is
+rejected regardless of position in the comment.
+
+Pin rows added (`src/__tests__/kanban-card-landings-guard.test.ts`): a mid-line "previous review
+Gate-SHA: OLD" before a REVIEW's own real line binds NEW, not OLD; the same mid-line mention does
+not bind OLD either when a row names OLD; a later non-REVIEW comment quoting "review Gate-SHA:
+OLD" (with OLD previously gate-confirmed) does not override the latest real REVIEW naming NEW;
+an indented Gate-SHA line (spaces and tab) under a REVIEW is still recognized. Mutation-checked:
+reverting the anchor turns exactly these 5 new rows red, the other 47 unaffected.
+
+F-3/F-4 (test-pin gap naming the dangerous shape explicitly; DECISIONS dash cleanup) addressed in
+this same round. F-5 (pre-existing hole, a line-initial older confirmed sha in a later non-REVIEW
+non-gate comment) and F-6/F-7 (REVIEW text accuracy, full suite/tsc/lint not yet run by the gate)
+are the gate's own findings on round 1's REVIEW text, not production bugs -- this round's REVIEW
+states the actual file/test count and reports full suite + tsc + lint run by the builder.
