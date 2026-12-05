@@ -43255,3 +43255,154 @@ nem érintik a `stripHeredocBodies()`-t vagy a heredoc-body-tartalom kezelését
 backend (a visszaállítás + a független R-1 javítások szétválasztása + a regressziós pinek).
 **Hivatkozás:** kártya 84ef00fb; CYBERED NO-GO 42842/42911/42926/42936/42955; MikroB
 Fix-Direction 42927/42938/42958; MikroB gate-bounce döntés 42957; Gate-SHA a kártya REVIEW-jában.
+
+## 2026-12-05 -- Kártya c0190969: per-agent scoped API keys ENFORCE round, F-A/F-B/F-D carry-in zárva, F-C döntésre vár
+
+A kártya (a01d8a3d-ból kiemelt ENFORCE kör) négy carry-in leletet hagyott hátra (komment 35035):
+F-A (a sima megosztott token X-Agent-Id nélkül láthatatlan a mismatch-számlálónak), F-B
+(declaredAgent korlátlan hosszban, nyersen loggolva), F-C (a token-ágon az identitás
+önbevallott), F-D (a PUT csak a `data.agent`-et nézi, a kihagyott mezőt nem).
+
+**Mérés a kódolás előtt:** minden megtartott `dashboard.log` + rotált `.gz` archívum
+(2026-11-21 .. 2026-12-05, dashboard pid 616 futva, log level=info) átnézve a shadow-warn
+szövegre -- 0 valódi mismatch 14 nap élő forgalomban, ami jóval meghaladja a kártya 24 órás
+minimumát és egy héttel követi az 52114c2f landolását.
+
+**F-A/F-B/F-D megoldva (kódjavítás, nem terméki döntés):** `logIfBlindSpotCaller()` külön
+számlálót logol, amikor a hívó sima megosztott tokent használ X-Agent-Id nélkül (a mismatch-
+ellenőrzés ezt sosem látja), hogy a jövőbeli "0 mismatch" szám értelmezhető legyen a vak-folt
+hívásszámmal együtt. `sanitizeForLog()` 64 karakterre vágja és kontrollkaraktertől megtisztítja
+a loggolt `declaredAgent`-et (az összehasonlítás továbbra is a nyers értéket használja). A PUT
+útvonal mostantól a kártya jelenlegi, tárolt tulajdonosára esik vissza
+(`readScheduledTask(name)?.agent`), ha a body nem ad `agent`-et -- eddig ez a mező hiánya
+teljesen kikapcsolta az ellenőrzést.
+
+**F-C NYITOTT, terméki döntésre vár (MikroB-nak jelezve, üzenet 28711):** a token-ágon az
+identitás (X-Agent-Id fejléc) nem kriptográfiailag a hívóhoz kötött -- az, aki hazudna a
+`data.agent`-ben, ugyanúgy hazudhatna az X-Agent-Id-ben is, tehát ezen az ágon az ENFORCE
+(elutasítás) nem ad valódi biztonságot. Javaslat: ENFORCE csak `auth.kind==='device'` hívóknál
+(kriptográfiailag hitelesített kulcs), a token-ág marad örökre csak-figyelmeztető ezen az
+összehasonlításon. Amíg a döntés nincs meg, az R4 (tényleges elutasítás) nem indul.
+
+**Mutáció:** a vak-folt-számláló kikapcsolása, a `sanitizeForLog()` no-op-ra cserélése és az
+F-D visszaállítás egyenként pontosan a saját új tesztjét fordítja pirosra (1-1 bukás), a többi
+11/12 zöld marad. Célzott regresszió (`schedule-agent-identity-shadow.test.ts` +
+`schedules-summary.test.ts` + `schedules-list-without-prompt.test.ts` + `schedules-module.test.ts`):
+`Test Files 4 passed (4)`, `Tests 32 passed (32)`. `tsc --noEmit` tiszta, `eslint` tiszta (az egy
+jelzett hiba, a `readFileOr` import, a kártya előtti állapotban is megvan).
+
+**Ki döntött:** cybered/MikroB (a01d8a3d + 52114c2f eredeti design és carry-in, komment 35035);
+backend (mérés, F-A/F-B/F-D megvalósítás, F-C eszkalálása).
+**Hivatkozás:** kártya c0190969; kártya a01d8a3d; kártya 52114c2f; komment 35035; komment 42954
+(a spec és a mérés); inter-agent üzenet 28711 (F-C eszkalálás); Gate-SHA
+9830c52d0352315ab9a059f53d54e9c104af8787.
+
+## 2026-12-05 -- Kártya c0190969: F-C döntés -- ENFORCE csak `device`-hívóknál, a token-ág tartós figyelmeztetés marad (MikroB jóváhagyás, üzenet 28712)
+
+**Döntés:** a `warnIfAgentMismatch()` eltérés-ellenőrzés tényleges ELUTASÍTÁSRA (ENFORCE) csak akkor
+vált `auth.kind === 'device'` hívónál -- egy kriptográfiailag hitelesített, per-agent kulccsal
+rendelkező hívónál a `declaredAgent !== callerIdentity` eset valódi hamisítást jelez, amit
+biztonságosan el lehet utasítani. A `auth.kind === 'token'` ágon (megosztott bearer token +
+önbevallott `X-Agent-Id` fejléc) az összehasonlítás TARTÓSAN csak figyelmeztető marad -- nem
+ideiglenes állapot, nem egy következő kártyára halasztott döntés, hanem véglegesen elfogadott
+korlátozás.
+
+**Miért (MikroB indoklása, üzenet 28712):** "an X-Agent-Id header is self-declared, refusing on it
+buys no security" -- egy hívó, aki hazudna a `data.agent` mezőben, ugyanúgy hazudhatna az
+X-Agent-Id fejlécben is, tehát az elutasítás ezen az ágon NEM valódi védelmi vonal, csak egy
+UX-hátrány (legitim hívók véletlen hibáját büntetné) anélkül, hogy egy tényleges támadót
+megállítana. A `device`-ág ezzel szemben kriptográfiailag kötött (52114c2f per-agent kulcs), ott az
+elutasítás valódi.
+
+**Megtartva:** az F-A vak-folt-számláló (`logIfBlindSpotCaller()`) MARAD, pontosan azért, hogy a
+token-megosztás aránya látható legyen akkor is, ha az összehasonlítás sosem utasít el semmit ezen
+az ágon -- a "0 eltérés" állítás így nem válik hamisan megnyugtatóvá egy olyan ágon, ami definíció
+szerint sosem büntet.
+
+**CYBERSEC gate-je ettől függetlenül megkérdőjelezheti** (MikroB szó szerint: "CYBERSEC gate may
+still challenge it; that is their call") -- ez a döntés a termék-oldali scope-ot zárja le, nem a
+biztonsági gate saját véleményét.
+
+**Kész, ha (frissítve a kártyán):** az R4 enforce-implementáció a `device`-ágra szűkítve utasítson
+el eltérésnél, a `token`-ág marad figyelmeztető (nem refusal) -- ez a kártya `Kész, ha:` listájának
+F-C sora, nem egy külön követelmény.
+
+**Ki döntött:** MikroB (jóváhagyás, inter-agent üzenet 28712, a backend által 28711-ben eszkalált
+F-C-re válaszul).
+**Hivatkozás:** kártya c0190969; inter-agent üzenet 28711 (eszkalálás); inter-agent üzenet 28712
+(jóváhagyás); a fenti 2026-12-05 bejegyzés (F-A/F-B/F-D, ugyanaz a kártya).
+
+## 2026-12-05 -- Kártya c0190969: CYBERED NO-GO 42980 javítás -- a `device`-elutasítás a HATÁSOS tulajdonost nézi, nem a kérés testét (N-1..N-4)
+
+**A lelet (CYBERED NO-GO 42980, Gate-SHA 033f4a3f):** a fenti F-C elutasítás a kérés TESTÉBEN
+(`data.agent`) szereplő értéket hasonlította a hívó azonosságához, nem azt, aki a tényleges írás
+UTÁN a schedule tulajdonosa lenne, vagy aki MOST az. Négy szomszédos alak ezen át ment keresztül,
+amit a meglévő tesztek nem fedtek:
+- **N-1:** POST `agent` mező nélkül -- a tárolt tulajdonos csendben `MAIN_AGENT_ID` lett, az
+  elutasítás a hiányzó mezőn soha nem futott (`declaredAgent` falsy -> `agentMismatch` korai return).
+- **N-2:** PUT, ahol a hívó a SAJÁT agentjét adja meg a testben, de a schedule egy MÁSIK agenthez
+  van rendelve -- az F-D javítás csak a HIÁNYZÓ `agent` mezőre nézte a tárolt tulajdonost, a
+  MEGADOTT mezőre nem.
+- **N-3:** `targetSession` validálatlanul, szó szerint megy a `schedule-runner.ts` `resolveTaskTarget`
+  tmux-session-feloldásába -- egy becsületesen SAJÁT agentet megadó hívó is átirányíthatta volna a
+  promptot bármelyik (pl. az orchestrátor fő csatorna-) sessionbe.
+- **N-4:** DELETE, toggle és run-now útvonalaknak EGYÁLTALÁN nem volt azonosság-ellenőrzésük.
+
+**A javítás:** a meglévő `refuseIfDeviceAgentMismatch()` segédfüggvényt (nem egy új architektúrát)
+hívjuk minden írási útvonalon a HATÁSOS tulajdonossal -- POST-nál `data.agent || MAIN_AGENT_ID`
+(amivel a sor valójában ír), PUT-nál KÉTSZER (a schedule JELENLEGI tárolt tulajdonosával ÉS az ÚJ
+cél-tulajdonossal, a kettő együtt zárja N-2-t és az F-D-t is), DELETE/toggle/run-nál a tárolt
+tulajdonossal. `targetSession`-t egy új `refuseIfDeviceTargetSession()` egyszerűen elutasítja minden
+`device`-hívónál (nincs legitim indok, amiért egy device-kulcsnak felül kellene írnia a saját
+session-feloldását) -- nem validálja, mert nincs biztonságos validálható forma, ami a kriptográfiai
+kötést megtartaná.
+
+**Hatókör változatlan:** csak `auth.kind === 'device'` hívókra vonatkozik, a fenti F-C döntés
+(token-ág tartós figyelmeztetés) nem változik.
+
+**Ki döntött:** cybered (NO-GO lelet + Fix-Direction, komment 42980); backend (a javítás, mutáció-
+ellenőrzött tesztekkel N-1..N-4-re).
+**Hivatkozás:** kártya c0190969; komment 42980 (CYBERED NO-GO); a fenti 2026-12-05 F-C bejegyzés.
+
+## 2026-12-05 -- Kártya c0190969: CYBERSEC NO-GO 42981 javítás -- üres-string bypass zárása, M4/M8 pin, M7 elfogadott rés
+
+**A lelet (CYBERSEC NO-GO 42981):** a fenti N-1..N-4 javítás ugyanazt a négy alakot fedte le MÁSIK
+méréssel (valódi handler-probe, nem direkt guard-függvény hívás), plusz három további tétel:
+- **F-2 kiegészítés:** PUT `{agent: ""}` (explicit üres string) a `??`-alapú visszaesés mellett
+  ÁTMENT a tulajdonos-ellenőrzésen, és a tárolt rekordot üres-string tulajdonosra írta volna --
+  ami MINDEN JÖVŐBELI ellenőrzést vacuoussá tett volna ugyanazon a rekordon (üres string maga is
+  falsy, az `agentMismatch()` `!declaredAgent` őre pedig ezt is "nincs deklarálva"-ként kezeli).
+- **F-5 mutánsok:** M4 (a `sanitizeForLog()` control-char-stripje), M7 (a `warnIfAgentMismatch()`
+  device-early-return-je), M8 (az `agentMismatch()` `!declaredAgent` őre) túlélte a 14 tesztet.
+
+**A javítás:**
+- Bemenet-validáció: `agent: ''` (explicit üres string, nem hiányzó mező) 400-at kap MIND POST-on,
+  MIND PUT-on, minden hívónál (nem csak device-nél) -- ez egyszerűbb és szélesebb védelem, mint egy
+  `??`→`||` csere a tulajdonos-összehasonlításban, mert azzal is csak a HASONLÍTÁST zárta volna le,
+  a TÁROLÁST (a rekordot magát) nem.
+- PUT `effectiveAgent` számítása `data.agent ?? storedAgent`-ről `data.agent || storedAgent`-re
+  változott (a validáció miatt itt már csak hiányzó mezőre esik vissza, de a `||` a defenzív forma).
+- M4: a teszt-fixture volt vacuous (a control charakterek a 64 karakteres megtartott szeleten TÚL
+  álltak), nem az implementáció -- a fixture-t javítottuk, a `sanitizeForLog()`-ot nem.
+- M8: új teszt egy olyan tokenes hívóval, akinek van deklarált azonossága (X-Agent-Id), de a
+  testben nincs `agent` mező -- a mutáns (az `!declaredAgent` őr eltávolítása) `sanitizeForLog(undefined)`-on
+  elszáll, a teszt pirosra vált.
+- M7: a `warnIfAgentMismatch()` device-early-return-je MEGFIGYELÉSILEG HATÁSTALAN a jelenlegi két
+  hívási helyen (POST, PUT) -- mindkettőn a `refuseIfDeviceAgentMismatch()` AZONOS vagy szigorúbb
+  hatásos-agent értékkel már lefut KÖZVETLENÜL ELŐTTE, tehát egy device-hívó MINDIG vagy korábban
+  visszatér (refuse), vagy a deklarált érték falsy és az `agentMismatch()` saját `!declaredAgent`
+  őre amúgy is null-t ad. Elfogadott rés, nem hallgatva el: a kódban kommentben dokumentálva
+  (`schedules.ts` `warnIfAgentMismatch()` felett), izolált unit teszt helyett, mert az a függvény
+  exportálását vagy a kód tesztelhetőség-céljára történő átalakítását igényelné holt-kóddal
+  egyenértékű viselkedésért.
+
+**Mellékes (F-6):** `origin/develop` DECISIONS.md-je +381 sorral mozdult a kártya-ág alapjától --
+`origin/develop` merge-ölve a kártya-ágba, konfliktus feloldva byte-pontos prefix + farok-appendálással
+(nem kézi szöveg-szerkesztéssel), hogy a fájl append-only konvenciója (lásd fent, dontesnaplo.md)
+sérülés nélkül maradjon.
+
+**Ki döntött:** cybersec (NO-GO lelet, komment 42981); MikroB (kiegészítés, inter-agent üzenet
+28743, mindhárom tétel "killelésére" + F-6 merge-re utasítva); backend (a javítás, mutáció-
+ellenőrzött tesztekkel az üres-string esetre és M8-ra, mért/dokumentált rés M7-re).
+**Hivatkozás:** kártya c0190969; komment 42981 (CYBERSEC NO-GO); inter-agent üzenet 28743
+(MikroB kiegészítés); a fenti 2026-12-05 N-1..N-4 bejegyzés.

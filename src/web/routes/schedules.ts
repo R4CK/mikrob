@@ -43,13 +43,95 @@ function callerAgentIdentity(ctx: RouteContext): string | null {
   return null
 }
 
-function warnIfAgentMismatch(ctx: RouteContext, name: string, declaredAgent: string | undefined): void {
+// F-B (CYBERSEC GO 35034 carry-in, comment 35035): declaredAgent comes straight from the request
+// body and used to be logged as is -- unbounded length, control chars and all. Cap it to the same
+// 64 chars MikroB's carry-in measured a 200090-byte log line against, and strip control chars, so
+// the logged value can never grow or corrupt the log line itself. Comparison against
+// callerIdentity still uses the RAW value -- only the logged copy is sanitized.
+const MAX_LOGGED_AGENT_LEN = 64
+function sanitizeForLog(value: string): string {
+  return value.replace(/[\u0000-\u001f]/g, '').slice(0, MAX_LOGGED_AGENT_LEN)
+}
+
+// F-A (CYBERED carry-in on 42936's sibling finding, same shadow-mode design): a plain shared
+// token with no X-Agent-Id resolves to a null callerIdentity in callerAgentIdentity() above, so
+// warnIfAgentMismatch() never even looks at it -- this caller shape is invisible to the mismatch
+// count. Without a separate counter, "0 mismatches this shadow window" is unfalsifiable: it reads
+// the same whether every caller was honestly identified or every caller used this blind spot.
+function logIfBlindSpotCaller(ctx: RouteContext, name: string): void {
+  const auth = ctx.auth
+  if (!auth || auth.kind !== 'token' || auth.agent) return
+  logger.info(
+    { name, path: ctx.path },
+    'schedules: shared-token caller declared no agent identity (shadow blind spot, not counted in mismatch check)'
+  )
+}
+
+function agentMismatch(
+  ctx: RouteContext, declaredAgent: string | undefined
+): { callerIdentity: string; declaredAgent: string } | null {
   const callerIdentity = callerAgentIdentity(ctx)
-  if (!callerIdentity || !declaredAgent || declaredAgent === callerIdentity) return
+  if (!callerIdentity || !declaredAgent || declaredAgent === callerIdentity) return null
+  return { callerIdentity, declaredAgent }
+}
+
+// F-C (MikroB decision, inter-agent msg 28712, DECISIONS.md 2026-12-05): ENFORCE (refuse) only for
+// `device`-kind callers -- a device key is cryptographically bound to the caller (52114c2f), so a
+// mismatch there is a real identity violation. A `token`-kind caller's identity is a self-declared
+// X-Agent-Id header: a caller willing to lie in `data.agent` could lie in that header just as
+// easily, so refusing on it buys no real security, only breaks a legitimate caller's honest
+// mistake. That comparison stays warn-only PERMANENTLY, not as an interim step.
+// CYBERSEC NO-GO 42981 (F-5/M7): the device early-return below is observationally inert at
+// both current call sites -- each one calls refuseIfDeviceAgentMismatch() immediately before
+// this, with an effective-agent value that already guarantees agentMismatch() returns null for
+// any device caller reaching this line (either the refuse call already returned true and exited,
+// or the declared value is falsy and agentMismatch's own !declaredAgent guard short-circuits).
+// Kept as defense-in-depth against a future call site that skips the refuse check; a unit test
+// pinning it would require exporting this function or restructuring purely for testability, which
+// is not worth it for dead-code-equivalent behaviour. Stated gap, not silently glossed over.
+function warnIfAgentMismatch(ctx: RouteContext, name: string, declaredAgent: string | undefined): void {
+  logIfBlindSpotCaller(ctx, name)
+  if (ctx.auth?.kind === 'device') return
+  const mismatch = agentMismatch(ctx, declaredAgent)
+  if (!mismatch) return
   logger.warn(
-    { name, path: ctx.path, callerIdentity, declaredAgent },
+    { name, path: ctx.path, callerIdentity: mismatch.callerIdentity, declaredAgent: sanitizeForLog(mismatch.declaredAgent) },
     'schedules: caller identity does not match the declared agent field (shadow mode, not refused)'
   )
+}
+
+// Returns true (and writes the 403 response) when a `device`-kind caller's identity does not
+// match the declared agent -- the only case F-C enforces. Call sites must check this BEFORE
+// writing and return early when it is true.
+function refuseIfDeviceAgentMismatch(
+  res: RouteContext['res'], ctx: RouteContext, name: string, declaredAgent: string | undefined
+): boolean {
+  if (ctx.auth?.kind !== 'device') return false
+  const mismatch = agentMismatch(ctx, declaredAgent)
+  if (!mismatch) return false
+  logger.warn(
+    { name, path: ctx.path, callerIdentity: mismatch.callerIdentity, declaredAgent: sanitizeForLog(mismatch.declaredAgent) },
+    'schedules: caller identity does not match the declared agent field (device caller, refused)'
+  )
+  json(res, { error: 'Caller identity does not match the declared agent', callerIdentity: mismatch.callerIdentity }, 403)
+  return true
+}
+
+// N-3 (CYBERED NO-GO 42980): targetSession is a free-form override, used VERBATIM as the tmux
+// session the prompt is written to (schedule-runner.ts resolveTaskTarget), AHEAD of the normal
+// agent-derived session. Even a device caller honestly declaring its own agent could redirect
+// delivery into an arbitrary session (e.g. the main orchestrator's channel session) through this
+// field alone -- the agent-identity check above never looks at it. No device-kind caller has a
+// legitimate reason to override it, so it is refused outright rather than validated.
+function refuseIfDeviceTargetSession(res: RouteContext['res'], ctx: RouteContext, targetSession: string | undefined): boolean {
+  if (ctx.auth?.kind !== 'device') return false
+  if (!targetSession) return false
+  logger.warn(
+    { path: ctx.path, targetSession: sanitizeForLog(targetSession) },
+    'schedules: device caller attempted to set targetSession (refused)'
+  )
+  json(res, { error: 'Device callers may not set targetSession' }, 403)
+  return true
 }
 
 // Resolve a URL-supplied schedule name to an on-disk dir, blocking path
@@ -251,16 +333,30 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!data.schedule?.trim()) { json(res, { error: 'Schedule is required' }, 400); return true }
     if (!isValidCronShape(data.schedule)) { json(res, { error: 'Invalid cron expression' }, 400); return true }
     if (data.once !== undefined && typeof data.once !== 'boolean') { json(res, { error: 'once must be true or false' }, 400); return true }
+    // CYBERSEC NO-GO 42981 (P1b/P4b class): an explicit empty-string `agent` is rejected outright
+    // rather than silently falling back to MAIN_AGENT_ID -- a fallback-on-falsy here would also
+    // orphan the OWNER COMPARISON for every later write (an empty stored agent is itself
+    // falsy, so agentMismatch's own !declaredAgent guard would then let ANY caller through).
+    if (data.agent !== undefined && !data.agent.trim()) {
+      json(res, { error: 'agent, if provided, must be a non-empty string' }, 400); return true
+    }
 
     const dir = join(SCHEDULED_TASKS_DIR, name)
     if (existsSync(dir)) { json(res, { error: 'Schedule already exists' }, 409); return true }
 
+    if (refuseIfDeviceTargetSession(res, ctx, data.targetSession)) return true
+    // N-1 (CYBERED NO-GO 42980): the refuse check used to compare against the RAW (possibly
+    // undefined) data.agent, so a device caller omitting `agent` entirely slipped through
+    // (declaredAgent undefined -> agentMismatch short-circuits) and silently became owned by
+    // MAIN_AGENT_ID below. Compare against the SAME value that ends up stored instead.
+    const targetAgent = data.agent || MAIN_AGENT_ID
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, targetAgent)) return true
     warnIfAgentMismatch(ctx, name, data.agent)
     const written = writeScheduledTask(name, {
       description: data.description || '',
       prompt: data.prompt.trim(),
       schedule: data.schedule.trim(),
-      agent: data.agent || MAIN_AGENT_ID,
+      agent: targetAgent,
       enabled: true,
       type: data.type || 'task',
       skipIfBusy: data.skipIfBusy === true,
@@ -298,6 +394,13 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       json(res, { error: 'once must be true or false' }, 400)
       return true
     }
+    // CYBERSEC NO-GO 42981 (P4b): see the matching check in POST -- an empty-string `agent`
+    // must be rejected here too, or it silently reassigns the schedule to MAIN_AGENT_ID AND
+    // orphans the owner comparison for every later write on this task.
+    if (data.agent !== undefined && !data.agent.trim()) {
+      json(res, { error: 'agent, if provided, must be a non-empty string' }, 400)
+      return true
+    }
     // The body goes to writeScheduledTask whole, so a preCheck of any JSON
     // type used to be stored as is. The runner and the registry hash treat a
     // non-string as no script (#2100), so storing one only leaves a config
@@ -317,7 +420,27 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       return true
     }
     if (refuseIfForeign(res, name)) return true
-    warnIfAgentMismatch(ctx, name, data.agent)
+    if (refuseIfDeviceTargetSession(res, ctx, data.targetSession)) return true
+    // F-D (carry-in, comment 35035): data.agent is OPTIONAL on a partial update -- omitting it
+    // used to skip the mismatch check entirely, so a caller could update a schedule it does not
+    // own by simply not mentioning `agent` in the body. Fall back to the schedule's current
+    // stored owner so the check still runs against who the task actually belongs to.
+    const storedAgent = readScheduledTask(name)?.agent
+    // N-2 (CYBERED NO-GO 42980): F-D's fallback only ran when `agent` was OMITTED -- a device
+    // caller that supplied its OWN agent in the body (so the fallback never triggered) passed
+    // the check below even when the schedule is stored under a DIFFERENT agent, because nothing
+    // ever compared against the CURRENT owner in that case. Check the stored owner on its own,
+    // in addition to (not instead of) the target-owner check that follows.
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, storedAgent)) return true
+    // CYBERSEC NO-GO 42981 (F-2/P4b): `?? ` only falls back on null/undefined, so an explicit
+    // `agent: ''` in the body kept the empty string as the target owner instead of falling back
+    // to the stored owner -- `agentMismatch()`'s own `!declaredAgent` guard then treated the
+    // empty string as "nothing declared" and skipped the comparison entirely. Use the same
+    // falsy-coalescing `||` the POST path uses so an empty string falls back exactly like a
+    // missing field does.
+    const effectiveAgent = data.agent || storedAgent
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, effectiveAgent)) return true
+    warnIfAgentMismatch(ctx, name, effectiveAgent)
     const written = writeScheduledTask(name, data)
     if (!registerAfterWrite(res, name, 'api:update', written)) return true
     logger.info({ name }, 'Scheduled task updated')
@@ -330,6 +453,9 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!resolved) { json(res, { error: 'Schedule not found' }, 404); return true }
     const { name, dir } = resolved
     if (!existsSync(dir)) { json(res, { error: 'Schedule not found' }, 404); return true }
+    // N-4 (CYBERED NO-GO 42980): DELETE had no identity check at all -- any device key could
+    // delete another agent's schedule. Refuse unless the caller owns it.
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, readScheduledTask(name)?.agent)) return true
     // Scheduled-task registry: a deleted task leaves no trust behind -- a later plant with
     // the same name and bytes must not inherit the old registration. Unregister
     // FIRST and fail the request if that fails: answering 200 with the files gone
@@ -356,6 +482,9 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!resolved) { json(res, { error: 'Schedule not found' }, 404); return true }
     const { name, dir } = resolved
     if (!existsSync(dir)) { json(res, { error: 'Schedule not found' }, 404); return true }
+    // N-4 (CYBERED NO-GO 42980): toggle had no identity check -- any device key could enable or
+    // disable another agent's schedule. Refuse unless the caller owns it.
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, readScheduledTask(name)?.agent)) return true
 
     if (refuseIfForeign(res, name)) return true
     const configPath = join(dir, 'task-config.json')
@@ -382,6 +511,9 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!resolved) { json(res, { error: 'Schedule not found' }, 404); return true }
     const { name, dir } = resolved
     if (!existsSync(dir)) { json(res, { error: 'Schedule not found' }, 404); return true }
+    // N-4 (CYBERED NO-GO 42980): run-now had no identity check -- any device key could fire
+    // another agent's schedule on demand. Refuse unless the caller owns it.
+    if (refuseIfDeviceAgentMismatch(res, ctx, name, readScheduledTask(name)?.agent)) return true
     const result = await runScheduledTaskNow(name)
     if (!result.ok) { json(res, { error: result.error }, 400); return true }
     logger.info({ name, result: result.result }, 'Scheduled task run-now fired')
