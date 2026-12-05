@@ -182,6 +182,13 @@ export function getEmbeddingCacheSize(): number { return embeddingCache.size }
 // STILL gets pre-create + tighten -- this lets the permission tests exercise the
 // tightening logic on a throwaway file instead of touching the prod DB. The
 // STORE_DIR mkdir stays prod-only; a temp-file override owns its own directory.
+// Card 595c8f7c F-1: narrows the card_landings card_mode ALTER TABLE migration's catch to the one
+// expected failure (the column already exists on an install that ran this migration before),
+// exported so the rethrow branch is testable without needing to fabricate a real sqlite error.
+export function isDuplicateColumnError(err: unknown): boolean {
+  return err instanceof Error && /duplicate column name/i.test(err.message)
+}
+
 export function initDatabase(dbPathOverride?: string): void {
   embeddingCache.clear() // ids are per database: a re-init (tests, ':memory:') must not reuse vectors
   const useOverride = dbPathOverride !== undefined
@@ -1152,8 +1159,13 @@ export function initDatabase(dbPathOverride?: string): void {
   // it as a precondition).
   try {
     db.exec('ALTER TABLE card_landings ADD COLUMN card_mode INTEGER NOT NULL DEFAULT 0')
-  } catch {
-    // column already exists
+  } catch (err) {
+    // Card 595c8f7c F-1: only "column already exists" (the expected case on every install that
+    // already ran this migration) is swallowed. Anything else (disk full, locked DB, corrupt
+    // schema) must surface, not be silently absorbed.
+    if (!isDuplicateColumnError(err)) {
+      throw err
+    }
   }
 
   // --- Stuck incidents: the DETECTION as a row, not as prose (card f92671df / ac28bc6e) ---

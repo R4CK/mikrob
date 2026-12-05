@@ -42699,3 +42699,58 @@ frissítve az új szövegre, különben a saját tesztem bukott volna a saját s
 **Ellenőrzés (pont 4):** mindhárom selftest újra lefuttatva a szöveg-változás után:
 `fleet-test-result-cache.selftest.sh` 49/49, `fleet-test-no-cache-on-land.selftest.sh` 10/10,
 `bash -n` mindhárom módosított fájlon tiszta.
+
+## 2026-12-01 -- Kártya 595c8f7c: card_landings.card_mode follow-up (cybersec2 41076 a landolt da11fbb3-on)
+
+Kontextus: da11fbb3 landolt és lezárult, mielőtt cybersec2 kései CYBERSEC GO 41076 verdiktje
+(Gate-SHA 0f0f4c284b239cb3a98a6e7cf5b85e47bda970a6) megérkezett volna. Ez a kör a verdikt három
+leletét zárja, mielőtt F8 elkezdené olvasni a `card_mode` oszlopot.
+
+1. **F-2 (MEDIUM)**: a `--batch` landolási útvonal (`marveen-land.sh`, `land_batch()`) a
+   `/api/card-landings` POST-ban a `CARD_BRANCH_MODE` globális változót küldte `card_mode`-ként,
+   de ezt a változót KORÁBBAN csak a `--batch` CLI-dispatch blokk állította `1`-re -- egy direkt
+   `land_batch()`-hívás (minden selftest-eset ezt teszi) a változó globális alapértékén (`0`)
+   maradt, tehát minden batch-landolás `card_mode: false`-t írt a sorba, holott egy batch-tag
+   KIZÁRÓLAG kártya:ágens párokból áll, tehát definíció szerint card-mode. Mérve: egy
+   `"card_mode": false`-ra hardkódolt mutáns (Q1) zölden maradt a teljes
+   `store-selftests-all-run` suite-on (188/188), mert a `--selftest-land-batch` korábbi
+   eseteiben semmi nem olvasta vissza a tényleges POST-testet.
+   **Buktató a javítás során:** az első próbálkozás (`CARD_BRANCH_MODE=1` beállítása
+   `land_batch()` ELEJÉN) rossz megoldás volt -- a `CARD_BRANCH_MODE` NEM csak ezt a payloadot
+   vezérli, hanem `land_one` MEGOSZTOTT elutasítás-logikáját is (`verdict_mode="refuse"`,
+   carry-forward kapcsoló), amit a batch-selftest számos esete (C, M, N) SZÁNDÉKOSAN
+   report-módban (`0`) gyakorol, mert a batch a hibás kártyákat elnézi/elhagyja, nem
+   kemény-elutasítja egyenként. A globális állítás ezt a megosztott viselkedést is átkapcsolta,
+   és 3 korábban zöld esetet pirosra vitt -- mérve, visszaállítva. A VÉGLEGES javítás a
+   payloadban `"card_mode": True`-t hardkódol (a `$CARD_BRANCH_MODE` olvasás helyett), mert a
+   batch-landolás a saját argumentum-alakja miatt MINDIG card-mode -- ez nem köthető a
+   megosztott, más célú változóhoz. Új "case F2" eset a `--selftest-land-batch`-ben a már
+   létező (case F) valódi HTTP-stubot kiterjeszti: elmenti a `/api/card-landings` POST-testet
+   kártyánként (`landing-<card_id>.ndjson`, ugyanaz a forma mint a `--card` oldali
+   `marveen-land-card-branch.selftest.sh`-ban), és mindkét batch-túlélőre (f1 ÉS f2, utóbbi a
+   case F szerint 500-at kap vissza, de a payload maga ugyanúgy helyes) assertálja a
+   `"card_mode": true`-t. Teljes `--selftest-land-batch` a javítás UTÁN: 22/22 PASS (a baseline,
+   origin/develop tipjén futtatva külön worktree-ben: 21/21 PASS, az F2 eset nélkül).
+2. **F-1 (LOW)**: a `card_landings.card_mode` oszlop ALTER TABLE migrációjának try/catch blokkja
+   (`src/db.ts`) MINDEN hibát elnyelt, nem csak a "már létezik" esetet. Javítás: a predikátum
+   kiemelve egy exportált `isDuplicateColumnError(err)` függvénybe (`/duplicate column name/i`
+   mintával), a catch csak ezt nyeli el, minden mást újra dob. Két új teszt
+   (`src/__tests__/card-landings-schema.test.ts`): a predikátum felismeri a "duplicate column
+   name" hibát, és elutasít egy másikat (SQLITE_CORRUPT, SQLITE_FULL, nem-Error érték) -- egy
+   valódi, NEM-duplicate-column sqlite-hibát ezen a konkrét ALTER-en gyakorlatilag nem lehet
+   reprodukálni, ezért a predikátum közvetlen pinelése a megbízható ellenőrzés, nem egy
+   fabrikált integrációs eset.
+3. **F-3 (INFO, dokumentálva, nem kódváltozás)**: a `card_mode` oszlop ÖNBEVALLOTT -- a hívó
+   (`--card` vagy `--batch` dispatch, ill. a közvetlen `record_card_landing`/`kanban-comment-lib.sh`
+   hívó) állítja, nincs szerver-oldali ellenőrzés arra, hogy egy adott landolás TÉNYLEG
+   kártya-módban történt-e. ELSŐ-ÍRÓ-NYER: a `(repo, merge_sha, card_id)` unique indexen az
+   `INSERT OR IGNORE` miatt egy ugyanarra a hármasra érkező második írás a `card_mode` értékét
+   NEM frissíti, csak az első beírt érték marad. Tanácsadó jellegű mező, F8 (jövőbeli kártya)
+   ezt kell figyelembe vegye, amikor elkezdi olvasni.
+
+**Mért számok:** `src/db.ts` + `src/__tests__/card-landings-schema.test.ts` célzott futás és a
+teljes `store-selftests-all-run.test.ts` szám a REVIEW-ban, Gate-SHA-val jelölve.
+
+**Ki döntött:** cybersec2 (lelet, GO 41076), MikroB (dispatch 595c8f7c), fullstack (javítás).
+**Hivatkozás:** kártya 595c8f7c; kártya da11fbb3 (F8 prep, a `card_mode` oszlop eredeti bevezetése);
+CYBERSEC GO 41076.
