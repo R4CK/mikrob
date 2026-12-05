@@ -101,17 +101,19 @@ describe('seeded schedules can actually run (card 7cc8641a)', () => {
   // seed-scheduled-tasks/ (kanban-audit, nap-zaro), two under the repo-root scheduled-tasks/
   // (memoria-heartbeat, reggeli-napindito). The other 18 have no seed anywhere, so
   // ensureDefaultScheduledTasks()/update.sh's reseed never touches them -- nothing to drop.
-  // Pinned to the live value (1440), not just >=720, so a future edit that halves it is caught too.
+  // Pinned to the live value, not just a lower bound, so a future edit that changes it is caught too.
+  // reggeli-napindito is 180, not 1440: Peti decided (Telegram 15246, 2026-12-05) that a morning
+  // brief older than 3h is stale and should be skipped; nap-zaro stays 1440 (late is still useful).
   it.each([
-    [SEED_DIR, 'kanban-audit'],
-    [SEED_DIR, 'nap-zaro'],
-    [ROOT_SEED_DIR, 'memoria-heartbeat'],
-    [ROOT_SEED_DIR, 'reggeli-napindito'],
+    [SEED_DIR, 'kanban-audit', 1440],
+    [SEED_DIR, 'nap-zaro', 1440],
+    [ROOT_SEED_DIR, 'memoria-heartbeat', 1440],
+    [ROOT_SEED_DIR, 'reggeli-napindito', 180],
   ] as const)(
-    '%s/%s seed carries catchUpMaxAgeMinutes=1440, matching the installed config',
-    (dir, name) => {
+    '%s/%s seed carries catchUpMaxAgeMinutes=%i, matching the installed config',
+    (dir, name, expected) => {
       const cfg = JSON.parse(readFileSync(join(dir, name, 'task-config.json'), 'utf-8')) as TaskCfg
-      expect(cfg.catchUpMaxAgeMinutes).toBe(1440)
+      expect(cfg.catchUpMaxAgeMinutes).toBe(expected)
     },
   )
 })
