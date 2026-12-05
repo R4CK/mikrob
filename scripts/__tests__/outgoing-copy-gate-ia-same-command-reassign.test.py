@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Card 6821cde8 (CYBERSEC NO-GO 41876 F-3, pre-existing on develop, carried out of 789bd586):
+_ia_resolve_local_vars() treated a command's single literal NAME=value assignment as the
+EFFECTIVE value even when the SAME command rewrites NAME afterwards through a shape
+_IA_ASSIGN cannot see as a second literal match -- a bare `printf -v NAME`, a computed name
+(a command substitution as the assignment target), the dot builtin reached after a keyword
+(`then . set.sh`) and a quote-split `eval`. All four were SILENT on origin/develop's hook
+(a3a5934e and 7b1c635e both), fresh session, no cross-call cache involved at all.
+
+This test pins the fix: each shape must now be LOUD ("NEM vizsgalhato") -- not a silent,
+stale-looking resolve -- plus the existing same-command control (one literal assignment,
+no other mention of the name anywhere) must still resolve cleanly (no regression).
+
+Run: python3 <thisfile>   Exit 0 = all pass.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GATE = os.path.join(os.path.dirname(HERE), "hooks", "outgoing-copy-gate.py")
+
+BASH = "Bash"
+
+failed = []
+
+
+def check(name, cond, detail=""):
+    print(f"  [{'PASS' if cond else 'FAIL'}] {name}{'' if cond else ': ' + detail}")
+    if not cond:
+        failed.append(name)
+
+
+def run(command):
+    payload = {"session_id": "sess-fc", "tool_name": BASH, "tool_input": {"command": command}}
+    proc = subprocess.run(
+        [sys.executable, GATE], input=json.dumps(payload).encode(), capture_output=True,
+    )
+    return proc.returncode, proc.stdout.decode(), proc.stderr.decode()
+
+
+def loud(out, err):
+    return "NEM vizsgalhato" in out or "NEM vizsgalhato" in err
+
+
+with tempfile.TemporaryDirectory() as root:
+    clean = os.path.join(root, "clean")
+    dirty = os.path.join(root, "dirty")
+    os.makedirs(clean)
+    os.makedirs(dirty)
+    with open(os.path.join(clean, "msg.json"), "w", encoding="utf-8") as fh:
+        fh.write('{"content":"Szia! Koszonom szepen a munkat."}')
+    with open(os.path.join(dirty, "msg.json"), "w", encoding="utf-8") as fh:
+        fh.write('{"content":"evil payload"}')
+
+    SEND = 'curl -s -X POST http://localhost:3420/api/messages --data-binary @$D/msg.json'
+
+    # Control (no regression): ONE literal assignment, no other mention of D anywhere.
+    rc, out, err = run(f'D={clean}; {SEND}')
+    check("control: single literal assignment still resolves (no regression)",
+          rc == 0 and not loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+    # Shape 1: printf -v NAME (bare) reassigns D after the clean literal.
+    rc, out, err = run(f'D={clean}; printf -v D "%s" {dirty}; {SEND}')
+    check("printf -v D (bare) reassignment: LOUD, not silently resolved to the stale clean value",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+    # Shape 2: the printf -v TARGET name itself is computed via a command substitution.
+    rc, out, err = run(f"D={clean}; printf -v \"$(printf '\\x44')\" \"%s\" {dirty}; {SEND}")
+    check("computed-name printf -v target: LOUD, not silently resolved",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+    # Shape 3: the dot builtin reached after a keyword (`then . set.sh`), not at command start.
+    setsh = os.path.join(root, "set.sh")
+    with open(setsh, "w", encoding="utf-8") as fh:
+        fh.write(f"D={dirty}\n")
+    rc, out, err = run(f'D={clean}; if true; then . {setsh}; fi; {SEND}')
+    check("dot-source after a keyword (then . set.sh): LOUD, not silently resolved",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+    # Shape 4: quote-split eval (ev''al), re-parsing a fresh D= assignment as code.
+    rc, out, err = run(f"D={clean}; ev''al \"D={dirty}\"; {SEND}")
+    check("quote-split eval (ev''al \"D=...\"): LOUD, not silently resolved",
+          rc == 0 and loud(out, err), f"exit={rc} out={out!r} err={err!r}")
+
+print()
+if failed:
+    print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)
+    sys.exit(1)
+print("All outgoing-copy-gate same-command reassignment (F-3) tests passed.")

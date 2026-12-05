@@ -3031,13 +3031,66 @@ _IA_ASSIGN = re.compile(r"""(?:^|[;&|\n(]\s*|\s)(?:export\s+)?([A-Za-z_]\w*)=(?:
 # of this card's cache rounds. A $VAR set in an earlier, separate Bash call is unresolved
 # again (loud "not inspectable" warning), which is correct: fail loud, not fail silent.
 def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
-    local = {}
+    assigns = {}
     for m in _IA_ASSIGN.finditer(cmd):
-        local[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+        name = m.group(1)
+        value = next(g for g in m.groups()[1:] if g is not None)
+        spans = assigns.get(name, ([], None))[0]
+        spans.append(m.span())
+        assigns[name] = (spans, value)
     def sub(m):
         name = m.group(1) or m.group(2)
-        return local.get(name, m.group(0))
+        entry = assigns.get(name)
+        if entry is None or _ia_name_disqualified(cmd, name, entry[0]):
+            return m.group(0)
+        return entry[1]
     return re.sub(r"\$\{(\w+)\}|\$(\w+)", sub, ref)
+
+
+# 6821cde8 (CYBERSEC NO-GO 41876 F-3, pre-existing on develop): _ia_resolve_local_vars's one
+# literal _IA_ASSIGN match for NAME was treated as the command's EFFECTIVE value even when
+# the SAME command rewrites NAME afterwards through a shape the regex cannot see as a second
+# literal match -- a bare `printf -v NAME`, a computed NAME (a command substitution as the
+# assignment/read/unset target), the dot builtin reached after a keyword (`then . set.sh`,
+# `{ . set.sh; }`, `builtin . set.sh`, `command . set.sh`) or a quote-split `eval`/`source`.
+# Same inversion principle the removed cross-call cache used (789bd586/41288): a name
+# resolves ONLY when its one literal assignment is the command's ONLY other mention of it,
+# AND the command computes no value dynamically and re-parses no text as new code anywhere.
+# Two disqualifiers, deliberately NOT a list of reassignment shapes (the trap that cost the
+# cache 13 of 13 rounds): (1) ANY command substitution, backtick or ANSI-C quote ANYWHERE in
+# the command -- any of these could compute a name or a value for ANY variable, not just this
+# one, so their mere presence makes every resolution in the command untrustworthy; (2) an
+# invocation anywhere of one of the shell's own text-re-parsing builtins (`.`/source, eval,
+# trap) -- a small, closed set fixed by shell semantics (same closed-set reasoning as this
+# file's own DYN_CODE_READERS sibling in scripts/self-pace-gate.mjs), not an open-ended
+# wrapper-tool-name game. Finding (1) or (2) disqualifies EVERY name in the command, not just
+# the one being resolved, because either can hide a reassignment to any name.
+_IA_DYNAMIC_VALUE_RX = re.compile(r"\$\(|`|\$'")
+_IA_REPARSE_STRIP = {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "builtin", "command"}
+_IA_REPARSE_WORDS = {".", "source", "eval", "trap"}
+
+
+def _ia_command_reparses_text(cmd: str) -> bool:
+    try:
+        segments = _segments_tokens(cmd)
+    except ValueError:
+        return True  # unparsable: fail loud, same direction as every other unreadable shape
+    for toks in segments:
+        while toks and toks[0] in _IA_REPARSE_STRIP:
+            toks = toks[1:]
+        if toks and toks[0] in _IA_REPARSE_WORDS:
+            return True
+    return False
+
+
+def _ia_name_disqualified(cmd: str, name: str, spans) -> bool:
+    if _IA_DYNAMIC_VALUE_RX.search(cmd) or _ia_command_reparses_text(cmd):
+        return True
+    masked = cmd
+    for start, end in spans:
+        masked = masked[:start] + " " * (end - start) + masked[end:]
+    masked = re.sub(r"\$\{" + re.escape(name) + r"\}|\$" + re.escape(name) + r"\b", " ", masked)
+    return re.search(r"\b" + re.escape(name) + r"\b", masked) is not None
 
 
 def _curl_payload_raw(cmd: str, toks, all_flags: bool = False):
