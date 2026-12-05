@@ -81,6 +81,14 @@ function agentMismatch(
 // X-Agent-Id header: a caller willing to lie in `data.agent` could lie in that header just as
 // easily, so refusing on it buys no real security, only breaks a legitimate caller's honest
 // mistake. That comparison stays warn-only PERMANENTLY, not as an interim step.
+// CYBERSEC NO-GO 42981 (F-5/M7): the device early-return below is observationally inert at
+// both current call sites -- each one calls refuseIfDeviceAgentMismatch() immediately before
+// this, with an effective-agent value that already guarantees agentMismatch() returns null for
+// any device caller reaching this line (either the refuse call already returned true and exited,
+// or the declared value is falsy and agentMismatch's own !declaredAgent guard short-circuits).
+// Kept as defense-in-depth against a future call site that skips the refuse check; a unit test
+// pinning it would require exporting this function or restructuring purely for testability, which
+// is not worth it for dead-code-equivalent behaviour. Stated gap, not silently glossed over.
 function warnIfAgentMismatch(ctx: RouteContext, name: string, declaredAgent: string | undefined): void {
   logIfBlindSpotCaller(ctx, name)
   if (ctx.auth?.kind === 'device') return

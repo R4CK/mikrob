@@ -43363,3 +43363,46 @@ kötést megtartaná.
 **Ki döntött:** cybered (NO-GO lelet + Fix-Direction, komment 42980); backend (a javítás, mutáció-
 ellenőrzött tesztekkel N-1..N-4-re).
 **Hivatkozás:** kártya c0190969; komment 42980 (CYBERED NO-GO); a fenti 2026-12-05 F-C bejegyzés.
+
+## 2026-12-05 -- Kártya c0190969: CYBERSEC NO-GO 42981 javítás -- üres-string bypass zárása, M4/M8 pin, M7 elfogadott rés
+
+**A lelet (CYBERSEC NO-GO 42981):** a fenti N-1..N-4 javítás ugyanazt a négy alakot fedte le MÁSIK
+méréssel (valódi handler-probe, nem direkt guard-függvény hívás), plusz három további tétel:
+- **F-2 kiegészítés:** PUT `{agent: ""}` (explicit üres string) a `??`-alapú visszaesés mellett
+  ÁTMENT a tulajdonos-ellenőrzésen, és a tárolt rekordot üres-string tulajdonosra írta volna --
+  ami MINDEN JÖVŐBELI ellenőrzést vacuoussá tett volna ugyanazon a rekordon (üres string maga is
+  falsy, az `agentMismatch()` `!declaredAgent` őre pedig ezt is "nincs deklarálva"-ként kezeli).
+- **F-5 mutánsok:** M4 (a `sanitizeForLog()` control-char-stripje), M7 (a `warnIfAgentMismatch()`
+  device-early-return-je), M8 (az `agentMismatch()` `!declaredAgent` őre) túlélte a 14 tesztet.
+
+**A javítás:**
+- Bemenet-validáció: `agent: ''` (explicit üres string, nem hiányzó mező) 400-at kap MIND POST-on,
+  MIND PUT-on, minden hívónál (nem csak device-nél) -- ez egyszerűbb és szélesebb védelem, mint egy
+  `??`→`||` csere a tulajdonos-összehasonlításban, mert azzal is csak a HASONLÍTÁST zárta volna le,
+  a TÁROLÁST (a rekordot magát) nem.
+- PUT `effectiveAgent` számítása `data.agent ?? storedAgent`-ről `data.agent || storedAgent`-re
+  változott (a validáció miatt itt már csak hiányzó mezőre esik vissza, de a `||` a defenzív forma).
+- M4: a teszt-fixture volt vacuous (a control charakterek a 64 karakteres megtartott szeleten TÚL
+  álltak), nem az implementáció -- a fixture-t javítottuk, a `sanitizeForLog()`-ot nem.
+- M8: új teszt egy olyan tokenes hívóval, akinek van deklarált azonossága (X-Agent-Id), de a
+  testben nincs `agent` mező -- a mutáns (az `!declaredAgent` őr eltávolítása) `sanitizeForLog(undefined)`-on
+  elszáll, a teszt pirosra vált.
+- M7: a `warnIfAgentMismatch()` device-early-return-je MEGFIGYELÉSILEG HATÁSTALAN a jelenlegi két
+  hívási helyen (POST, PUT) -- mindkettőn a `refuseIfDeviceAgentMismatch()` AZONOS vagy szigorúbb
+  hatásos-agent értékkel már lefut KÖZVETLENÜL ELŐTTE, tehát egy device-hívó MINDIG vagy korábban
+  visszatér (refuse), vagy a deklarált érték falsy és az `agentMismatch()` saját `!declaredAgent`
+  őre amúgy is null-t ad. Elfogadott rés, nem hallgatva el: a kódban kommentben dokumentálva
+  (`schedules.ts` `warnIfAgentMismatch()` felett), izolált unit teszt helyett, mert az a függvény
+  exportálását vagy a kód tesztelhetőség-céljára történő átalakítását igényelné holt-kóddal
+  egyenértékű viselkedésért.
+
+**Mellékes (F-6):** `origin/develop` DECISIONS.md-je +381 sorral mozdult a kártya-ág alapjától --
+`origin/develop` merge-ölve a kártya-ágba, konfliktus feloldva byte-pontos prefix + farok-appendálással
+(nem kézi szöveg-szerkesztéssel), hogy a fájl append-only konvenciója (lásd fent, dontesnaplo.md)
+sérülés nélkül maradjon.
+
+**Ki döntött:** cybersec (NO-GO lelet, komment 42981); MikroB (kiegészítés, inter-agent üzenet
+28743, mindhárom tétel "killelésére" + F-6 merge-re utasítva); backend (a javítás, mutáció-
+ellenőrzött tesztekkel az üres-string esetre és M8-ra, mért/dokumentált rés M7-re).
+**Hivatkozás:** kártya c0190969; komment 42981 (CYBERSEC NO-GO); inter-agent üzenet 28743
+(MikroB kiegészítés); a fenti 2026-12-05 N-1..N-4 bejegyzés.
