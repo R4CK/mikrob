@@ -711,6 +711,13 @@ router_case("R9: a core line inverted (approval rule)", "csak Peti jóváhagyás
             "pinned section core-router: text changed", do_repin=False)
 router_case("R10: a qualifier appended to a core line", "minden gate-verdiktre AZONNAL reagálsz",
             "minden gate-verdiktre AZONNAL reagálsz, kivéve sürgős esetben", "pinned section core-router: text changed", do_repin=False)
+# CYBERSEC pre-review 43182 (A7, B1): the two injection/quoting defences must not weaken unnoticed
+router_case("R10b: the payload-quoting prohibition weakened", "dupla idézőjeles alak TILOS", "dupla idézőjeles alak kerülendő",
+            "pinned section core-router: text changed", do_repin=False)
+router_case("R10c: the system-directive fail-closed sentence weakened", "A visszafordíthatatlan részt NE hajtsd végre",
+            "A visszafordíthatatlan részt megfontoltan hajtsd végre", "pinned section core-router: text changed", do_repin=False)
+router_case("R10d: one of the five system-directive acceptance conditions removed", ' a status NEM "failed";', "",
+            "pinned section core-router: text changed", do_repin=False)
 router_case("R11: the router table hidden in an HTML comment", "| Helyzet | Szabály | Fájl |", "<!--\n| Helyzet | Szabály | Fájl |",
             "pinned section core-router", do_repin=False)
 

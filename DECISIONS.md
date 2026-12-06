@@ -43696,8 +43696,8 @@ skill-útvonal csapda, payload-idézés), saját `docs/rules` fájlt kapott, hog
 bájtra változatlanok.
 
 **Miért:** Peti 15294/15296/15302 (2026-12-06): a gyökér `CLAUDE.md`-t a fő ügynök és minden
-al-ügynök minden hívásnál újraolvassa. A fájl 49 360 karakterről 25 676-ra csökkent, a kézzel írt
-rész 30 739-ről 7 054-re. A szabály akkor érkezzen, amikor a helyzet kéri: az útválasztó tábla a
+al-ügynök minden hívásnál újraolvassa. A fájl 49 360 karakterről 26 084-ra csökkent, a kézzel írt
+rész 30 739-ről 7 463-re. A szabály akkor érkezzen, amikor a helyzet kéri: az útválasztó tábla a
 tervezéshez, a trigger-tábla hookja az eszközhíváshoz.
 
 **Az ellenőrzés változása (MikroB D1, komment 43151):** a
