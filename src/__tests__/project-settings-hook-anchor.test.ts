@@ -52,6 +52,10 @@ const EXPECTED: Record<string, string[]> = {
     // call or subprocess, and the write is atomic (os.replace). It cannot block
     // a prompt.
     'taskstate-stub.py',
+    // Card 6d68add3 (C2, QA FAIL 43162 / CYBERSEC NO-GO 43163 fix round): just-in-time rule
+    // injection keyed off store/rule-triggers.json. Fail-open structurally (whole-body
+    // try/except -> sys.exit(0)), never calls a model, deterministic regex match only.
+    'rule-trigger-inject.py',
   ],
   PostToolUse: [
     'ledger-outbound.py @ mcp__plugin_telegram_telegram__reply', 'tool-log-capture.py',
@@ -121,6 +125,9 @@ const EXPECTED: Record<string, string[]> = {
     // file, the install's gate wiring -- adopted this round, wired into the repo-root
     // .claude/settings.json (verified: line 96, same matcher).
     'db-write-gate.mjs @ Bash|Write|Edit|MultiEdit|NotebookEdit',
+    // Card 6d68add3 -- same registration as the UserPromptSubmit entry above, matching tool
+    // calls instead of prompts. Never a deny decision, see rule-trigger-inject.py's own header.
+    'rule-trigger-inject.py @ Bash|Write|Edit|MultiEdit',
   ],
   Stop: [
     'marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py',
@@ -234,6 +241,7 @@ const EXPECTED_PRETOOLUSE_PAIRS: HookPair[] = [
   { script: 'live-checkout-write-guard.py', matcher: 'Bash|Write|Edit|MultiEdit|NotebookEdit' },
   { script: 'memory-frontmatter-gate.py', matcher: 'Write|Edit|MultiEdit' },
   { script: 'memory-frontmatter-bash-gate.py', matcher: 'Bash' },
+  { script: 'rule-trigger-inject.py', matcher: 'Bash|Write|Edit|MultiEdit' },
 ]
 
 // One descriptor per handler, in the EXPECTED form: '<script>' or '<script> @ <matcher>'.

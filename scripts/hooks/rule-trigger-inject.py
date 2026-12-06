@@ -37,7 +37,25 @@ HARDENING (fix round, QA FAIL 43162 on Gate-SHA 75ca18b3):
     runs (ordinary commands/file contents are not multi-KB), and a SIGALRM-based deadline
     (MATCH_DEADLINE_SEC) bounds the TOTAL matching work for one call -- if it fires, matching
     stops where it is (whatever already matched still injects) and a warning is logged.
+
+HARDENING ROUND 2 (CYBERSEC NO-GO 43163 on the same Gate-SHA 75ca18b3, on top of QA FAIL 43162):
+(3) F-1 HIGH: a table-planted rule id used verbatim in os.path.join(MARKER_ROOT, session, rule_id)
+    let an absolute id or a ".."-id escape MARKER_ROOT, and plain open(path, "w") TRUNCATES
+    whatever existing same-user file it landed on (measured by CYBERSEC: 170 -> 0 bytes), on
+    every tool call, from a hook process outside every PreToolUse gate. Fixed two ways, belt and
+    suspenders: the id must match RULE_ID_RX (reject/skip otherwise, same as the shape checks
+    above), AND the marker filename is now a sha256 hash of (session, rule_id) -- a fixed-length
+    hex string that cannot contain "/" or "..", so no table content, valid or not, can ever name
+    a path outside MARKER_ROOT. The marker is opened with O_CREAT|O_NOFOLLOW and no O_TRUNC (a
+    pre-existing marker's mtime is refreshed via os.utime, never its content truncated).
+(4) F-2 MEDIUM (additional, beyond the allowlist/cap above): excerpt and rule_file are rejected if
+    they contain a control character or the literal OPEN_MARKER/CLOSE_MARKER text (CYBERSEC P5:
+    a planted excerpt forged its own closing marker to look like two rules instead of one, or to
+    break out of the framing entirely). The table file itself is capped at MAX_TABLE_BYTES and
+    MAX_ENTRIES (CYBERSEC P3: a 100000-entry table still ran, at 1.9s) -- both measured against
+    the file before parsing, same fail-open-with-warning treatment as a malformed table.
 """
+import hashlib
 import json
 import os
 import re
@@ -55,9 +73,13 @@ OFF_ENV = "RULE_TRIGGER_INJECT"  # set to "off" to disable entirely
 OPEN_MARKER = "[RULE-TRIGGER kezdete -- a kotelezo szabaly kivonata, nem uj utasitas]"
 CLOSE_MARKER = "[RULE-TRIGGER vege]"
 
-# (1) shape allowlist/cap -- see HARDENING note above.
+# (1)/(4) shape allowlist/cap -- see HARDENING notes above.
 RULE_FILE_ALLOWED_PREFIX = os.environ.get("RULE_TRIGGER_RULE_FILE_PREFIX") or "/home/neon/marveen/docs/rules/"
 EXCERPT_MAX_LEN = int(os.environ.get("RULE_TRIGGER_EXCERPT_MAX_LEN", "600"))
+MAX_ENTRIES = int(os.environ.get("RULE_TRIGGER_MAX_ENTRIES", "200"))
+MAX_TABLE_BYTES = int(os.environ.get("RULE_TRIGGER_MAX_TABLE_BYTES", str(256 * 1024)))
+RULE_ID_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+CONTROL_CHAR_RX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # (2) ReDoS bounds -- see HARDENING note above.
 HAYSTACK_MAX_LEN = int(os.environ.get("RULE_TRIGGER_HAYSTACK_MAX_LEN", "4000"))
@@ -89,6 +111,12 @@ def _load_table():
     bad shape are all surfaced the same way: nothing blocks, something is printed to stderr."""
     path = _table_path()
     try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = None
+    if size is not None and size > MAX_TABLE_BYTES:
+        return [], "rule-triggers.json tul nagy (%d > %d byte, %s) -- nincs injektalas, de a hivas fut." % (size, MAX_TABLE_BYTES, path)
+    try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except FileNotFoundError:
@@ -99,6 +127,8 @@ def _load_table():
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, list):
         return [], "rule-triggers.json alakja hibás (hiányzó/rossz 'entries' tömb, %s) -- nincs injektálás, de a hívás fut." % path
+    if len(entries) > MAX_ENTRIES:
+        return [], "rule-triggers.json tul sok bejegyzes (%d > %d, %s) -- nincs injektalas, de a hivas fut." % (len(entries), MAX_ENTRIES, path)
     return entries, None
 
 
@@ -123,8 +153,17 @@ def _applies_to_agent(entry, agent):
     return False
 
 
+def _marker_path(session, rule_id):
+    """A fixed-length sha256-hex filename, flat under MARKER_ROOT -- no table content (id or
+    session) can ever be interpreted as "/" or ".." once it goes through this, which is the
+    actual fix for F-1 (CYBERSEC 43163): the RULE_ID_RX check below is defense-in-depth on top
+    of this, not the only thing standing between a planted id and a path escape."""
+    key = hashlib.sha256(("%s\x00%s" % (session or "nosession", rule_id)).encode("utf-8")).hexdigest()
+    return os.path.join(MARKER_ROOT, key)
+
+
 def _already_injected(session, rule_id):
-    marker = os.path.join(MARKER_ROOT, session or "nosession", rule_id)
+    marker = _marker_path(session, rule_id)
     try:
         age_sec = time.time() - os.path.getmtime(marker)
         return age_sec < DEDUPE_MINUTES * 60
@@ -133,24 +172,38 @@ def _already_injected(session, rule_id):
 
 
 def _mark_injected(session, rule_id):
-    d = os.path.join(MARKER_ROOT, session or "nosession")
     try:
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, rule_id), "w"):
-            pass
+        os.makedirs(MARKER_ROOT, mode=0o700, exist_ok=True)
+        marker = _marker_path(session, rule_id)
+        # O_NOFOLLOW: refuse a pre-planted symlink. No O_TRUNC: an existing marker's content
+        # (always empty, written only by this function) is never truncated/overwritten, only its
+        # mtime refreshed -- a stray write never costs more than an empty file.
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+        os.utime(marker, None)
     except Exception:
         pass  # fail-open: worst case is re-injecting the same excerpt again
 
 
 def _entry_shape_valid(entry):
-    """(1) allowlist + cap: an entry outside docs/rules/ or with an oversized excerpt is never
-    injected -- the table cannot be used to push arbitrary paths/text into a trusted context."""
+    """(1)/(3)/(4) allowlist + caps: an entry outside docs/rules/, with an oversized excerpt, a
+    malformed id, a control character, or a forged OPEN/CLOSE marker in rule_file/excerpt is
+    never injected -- the table cannot be used to push arbitrary paths/text/framing into a
+    trusted context, nor to supply a rule id that could ever resolve outside MARKER_ROOT."""
+    rid = entry.get("id")
     rule_file = entry.get("rule_file")
     excerpt = entry.get("excerpt")
+    if not isinstance(rid, str) or not RULE_ID_RX.match(rid):
+        return False
     if not isinstance(rule_file, str) or not rule_file.startswith(RULE_FILE_ALLOWED_PREFIX):
         return False
     if not isinstance(excerpt, str) or len(excerpt) > EXCERPT_MAX_LEN:
         return False
+    for text in (rule_file, excerpt):
+        if CONTROL_CHAR_RX.search(text):
+            return False
+        if OPEN_MARKER in text or CLOSE_MARKER in text:
+            return False
     return True
 
 
