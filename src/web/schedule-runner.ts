@@ -2015,7 +2015,7 @@ async function attemptFireTaskUnguarded(
       // never restarts ("nothing restarts it until the next request", and
       // schedule-runner never makes that request on its own). Without this,
       // a dead sched-worker session would stay down forever with
-      // nothing to actually bring it back. ensureSchedWorkerSession() mirrors
+      // nothing to actually bring it back. The self-heal call below mirrors
       // the boot pre-start (idempotent: a no-op if it raced back up already),
       // so it is safe to call on every tick this session is found missing.
       if (session === schedWorkerSessionName()) {
