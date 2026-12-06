@@ -99,6 +99,27 @@ cc72cb3e delta (MikroB hold 31268 + QA FAIL 31269 on CYBERED GO 9300adbb): three
     into docs/rules/.reachability-baseline.json, to be run in the SAME commit as an intentional
     rule edit (after a human/agent has confirmed the newly-missing lines are a deliberate
     rewording, not an accidental drop -- it does not judge that for you).
+
+Card ca3ef56e (Peti 15302, MikroB decision D1, comment 43151): the per-rule index no longer
+lives in the always-loaded CLAUDE.md. It moved, verbatim, to docs/rules/szabaly-index.md
+(INDEX_FILE); CLAUDE.md keeps a small core section and a ROUTER TABLE (situation -> rule numbers
+-> file). Nothing above was dropped: every index check (bullet floor, per-section numbering,
+verbatim-substring, pinned 19/8a, heading anchors, link form/target) now runs over the visible
+text of CLAUDE.md PLUS the index file, so the bullets are graded exactly as before wherever they
+sit. Added on top, for the text an agent actually reads on every call (check_router,
+check_pinned_sections):
+  - router coverage: every rule number that has an index bullet must appear EXACTLY ONCE in the
+    router table, in a row that links that section's own rule file (a rule dropped from the
+    router, listed twice, or routed to the wrong file is flagged; so is a number with no index
+    bullet behind it).
+  - every docs/rules path in the visible CLAUDE.md must be repo-root-absolute and exist in the
+    tree under test (A8/A9, now for every link on the page, not only bullet links).
+  - the core section and the router table are hand-written paraphrase, so the verbatim check
+    cannot grade them: their exact text is PINNED in the baseline (pinned_sections), the same
+    mechanism as bullets 19/8a. Any edit, inversion included, is red until --update-baseline is
+    run with --allow-pin-change core-router, which prints a diff first.
+  - both section headings must occur exactly once in the visible CLAUDE.md, so hiding the
+    router in a comment or code fence (A3/A10) is red.
 """
 import difflib
 import hashlib
@@ -169,6 +190,137 @@ SECTION_ANCHORS = [
     ("ellenorizheto", "**Ellenőrizhető munka", "ellenorizheto-munka.md"),
     ("szemelyiseg", "**Személyiség**", None),
 ]
+
+
+# Card ca3ef56e: the per-rule index file, and the two always-loaded sections of CLAUDE.md.
+INDEX_FILE = "szabaly-index.md"
+CORE_HEADING = "## Ami mindig érvényes"
+ROUTER_HEADING = "## Útválasztó: helyzet -> szabályfájl"
+PINNED_SECTION_KEY = "core-router"
+# section key -> the word that prefixes that section's rule numbers in a router row
+ROUTER_PREFIX = {"munkavegzesi": "munka", "kodminosegi": "kód", "ellenorizheto": "ell", "szemelyiseg": "személyiség"}
+ROUTER_FILE = {"munkavegzesi": "munkavegzesi-szabalyok.md", "kodminosegi": "kodminosegi-alapelvek.md",
+               "ellenorizheto": "ellenorizheto-munka.md", "szemelyiseg": "szemelyiseg.md"}
+RULES_LINK_RE = re.compile(r"/home/neon/marveen/docs/rules/([^)\s`|,]+\.md)")
+ROUTER_NUM_RE = re.compile(r"^([0-9]+)([a-z]?)$")
+
+
+def extract_core_router(visible: str) -> str | None:
+    """The normalized text from CORE_HEADING to the end of the router section (the next '## '
+    heading or EOF). None if either heading is missing or they are out of order."""
+    a = visible.find(CORE_HEADING)
+    b = visible.find(ROUTER_HEADING)
+    if a < 0 or b < 0 or b < a:
+        return None
+    m = re.compile(r"^## ", re.M).search(visible, b + len(ROUTER_HEADING))
+    end = m.start() if m else len(visible)
+    return "\n".join(normalize(l) for l in visible[a:end].split("\n") if normalize(l))
+
+
+def expand_router_numbers(cell: str) -> tuple[dict[str, list[str]], list[str]]:
+    """'munka 1, 1b-1e, 2; kód 1-15' -> ({'munkavegzesi': ['1','1b',...], 'kodminosegi': [...]}, problems).
+    A range is either N-M (integers) or Na-Nc (same number, consecutive letters)."""
+    out: dict[str, list[str]] = {}
+    problems: list[str] = []
+    by_prefix = {v: k for k, v in ROUTER_PREFIX.items()}
+    for group in [g.strip() for g in cell.split(";") if g.strip()]:
+        word, _, rest = group.partition(" ")
+        if word not in by_prefix:
+            problems.append(f"router: unknown rule-group word {word!r} in cell {cell!r}")
+            continue
+        nums = out.setdefault(by_prefix[word], [])
+        for item in [i.strip() for i in rest.split(",") if i.strip()]:
+            lo, dash, hi = item.partition("-")
+            ml = ROUTER_NUM_RE.match(lo)
+            mh = ROUTER_NUM_RE.match(hi) if dash else None
+            if not ml or (dash and not mh):
+                problems.append(f"router: cannot parse rule item {item!r} in cell {cell!r}")
+                continue
+            if not dash:
+                nums.append(lo)
+            elif not ml.group(2) and not mh.group(2) and int(ml.group(1)) < int(mh.group(1)):
+                nums.extend(str(n) for n in range(int(ml.group(1)), int(mh.group(1)) + 1))
+            elif ml.group(2) and mh.group(2) and ml.group(1) == mh.group(1) and ml.group(2) < mh.group(2):
+                nums.extend(ml.group(1) + chr(c) for c in range(ord(ml.group(2)), ord(mh.group(2)) + 1))
+            else:
+                problems.append(f"router: malformed range {item!r} in cell {cell!r}")
+    return out, problems
+
+
+def check_router(visible: str, bullets: list, rules_dir: Path) -> list[str]:
+    """Card ca3ef56e. `visible` is CLAUDE.md only (inert markup stripped); `bullets` are the
+    index bullets found over CLAUDE.md + INDEX_FILE."""
+    problems = []
+    for heading in (CORE_HEADING, ROUTER_HEADING):
+        cnt = len(re.findall(r"^" + re.escape(heading) + r"\s*$", visible, re.M))
+        if cnt != 1:
+            problems.append(f"heading {heading!r} occurs {cnt} times in the visible CLAUDE.md, want exactly 1")
+
+    # every docs/rules path on the page: absolute form, existing target (in the tree under test)
+    root_prefix = "/home/neon/marveen/"
+    for m in re.finditer(r"docs/rules/([^)\s`|,]+\.md)", visible):
+        before = visible[max(0, m.start() - len(root_prefix)):m.start()]
+        boundary = visible[max(0, m.start() - len(root_prefix) - 1):m.start() - len(root_prefix)]
+        if before != root_prefix or (boundary and boundary not in " `(|\n"):
+            problems.append(f"docs/rules path is not repo-root-absolute: {m.group(0)}")
+        elif not (rules_dir / m.group(1)).is_file():
+            problems.append(f"docs/rules link target does not exist: {m.group(0)}")
+
+    a = visible.find(ROUTER_HEADING)
+    if a < 0:
+        return problems
+    m = re.compile(r"^## ", re.M).search(visible, a + len(ROUTER_HEADING))
+    section = visible[a:(m.start() if m else len(visible))]
+    routed: dict[str, list[str]] = {}
+    rows = 0
+    for line in section.split("\n"):
+        if not line.startswith("|") or re.match(r"^\|\s*-+", line) or line.startswith("| Helyzet"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) != 3:
+            problems.append(f"router row does not have 3 cells: {normalize(line)!r}")
+            continue
+        rows += 1
+        files = set(RULES_LINK_RE.findall(cells[2]))
+        if not files:
+            problems.append(f"router row has no docs/rules link: {normalize(line)!r}")
+        nums, p = expand_router_numbers(cells[1])
+        problems.extend(p)
+        for key, lst in nums.items():
+            if ROUTER_FILE[key] not in files:
+                problems.append(f"router row lists {ROUTER_PREFIX[key]} rules but does not link {ROUTER_FILE[key]}: {normalize(line)!r}")
+            routed.setdefault(key, []).extend(lst)
+    if rows == 0:
+        problems.append("router table has no rows")
+
+    indexed: dict[str, set[str]] = {}
+    for sec, num, _lead, _rest, _link in bullets:
+        indexed.setdefault(sec, set()).add(num)
+    for key in ROUTER_PREFIX:
+        have = routed.get(key, [])
+        for num, cnt in Counter(have).items():
+            if cnt > 1:
+                problems.append(f"router: {ROUTER_PREFIX[key]} rule {num} is routed {cnt} times, want exactly 1")
+        for num in sorted(indexed.get(key, set()) - set(have)):
+            problems.append(f"router: {ROUTER_PREFIX[key]} rule {num} has an index bullet but no router row")
+        for num in sorted(set(have) - indexed.get(key, set())):
+            problems.append(f"router: {ROUTER_PREFIX[key]} rule {num} is routed but has no index bullet in {INDEX_FILE}")
+    return problems
+
+
+def check_pinned_sections(visible: str, baseline: dict) -> list[str]:
+    """Card ca3ef56e: the core section + router table are hand-written, so their exact text is
+    pinned (same idea as PINNED_BULLETS): an inversion or a quiet qualifier is red."""
+    current = extract_core_router(visible)
+    if current is None:
+        return [f"pinned section {PINNED_SECTION_KEY}: core/router headings not found in order in CLAUDE.md"]
+    expected = baseline.get("pinned_sections", {}).get(PINNED_SECTION_KEY)
+    if expected is None:
+        return [f"pinned section {PINNED_SECTION_KEY}: no baseline entry yet -- run --update-baseline once to record it"]
+    if current != expected:
+        diff = [d for d in difflib.unified_diff(expected.split("\n"), current.split("\n"), "baseline", "CLAUDE.md", lineterm="", n=0)][:12]
+        return [f"pinned section {PINNED_SECTION_KEY}: text changed from the baseline (edited without --update-baseline): " + " | ".join(diff)]
+    return []
 
 
 def strip_inert_markup(text: str) -> str:
@@ -353,7 +505,14 @@ def classify_missing_line(line: str, corpus_lines: list[str]) -> tuple[str, str 
 
 def check_index_structure(new_text: str, rules_dir: Path, baseline: dict) -> list[str]:
     problems = []
-    visible = strip_inert_markup(new_text)
+    claude_visible = strip_inert_markup(new_text)
+    index_path = rules_dir / INDEX_FILE
+    if not index_path.is_file():
+        problems.append(f"per-rule index file is missing: {index_path}")
+    # Card ca3ef56e: the per-rule bullets are graded wherever they sit -- CLAUDE.md or the index
+    # file. `visible` below is that union for the unchanged index checks; the protocol-token
+    # floor, the orphan-file check and the router checks read CLAUDE.md alone (claude_visible).
+    visible = claude_visible + "\n" + (strip_inert_markup(index_path.read_text(encoding="utf-8")) if index_path.is_file() else "")
 
     bullets = find_rule_bullets(visible)
     # 37 munkavegzesi (1-22 + letters) + 5 (22a-22e, card cc72cb3e F1) + 15 kodminosegi +
@@ -371,6 +530,8 @@ def check_index_structure(new_text: str, rules_dir: Path, baseline: dict) -> lis
     problems.extend(check_duplicate_headings(visible))
     problems.extend(check_section_numbering(bullets, rules_dir))
     problems.extend(check_pinned_bullets(visible, baseline))
+    problems.extend(check_router(claude_visible, bullets, rules_dir))
+    problems.extend(check_pinned_sections(claude_visible, baseline))
 
     linked_files = set()
     for section, num, lead, rest, link in bullets:
@@ -379,7 +540,7 @@ def check_index_structure(new_text: str, rules_dir: Path, baseline: dict) -> lis
             problems.append(f"rule {num}: link is not repo-root-absolute under docs/rules/: {link}")
             continue
         target = Path(link)
-        if not target.is_file():
+        if not target.is_file() and not (rules_dir / target.name).is_file():
             problems.append(f"rule {num}: link target does not exist: {link}")
             continue
         if num in VERBATIM_ALLOWLIST:
@@ -422,13 +583,14 @@ def check_index_structure(new_text: str, rules_dir: Path, baseline: dict) -> lis
             )
 
     for tok in H1_TOKENS:
-        if tok not in visible:
+        if tok not in claude_visible:
             problems.append(f"protocol token has 0 occurrences in CLAUDE.md: {tok}")
 
     # Every docs/rules/*.md file must be linked from SOMEWHERE in CLAUDE.md -- not only from a
     # numbered bullet (several sections, e.g. Szemelyiseg/Inter-agent, link via their own single
     # pointer line rather than a per-rule bullet).
-    for m in re.finditer(r"/home/neon/marveen/docs/rules/[^)\s`]+\.md", visible):
+    linked_files = set()  # card ca3ef56e: only links on the always-loaded page count, not the index file's own
+    for m in re.finditer(r"/home/neon/marveen/docs/rules/[^)\s`|,]+\.md", claude_visible):
         linked_files.add(Path(m.group(0)).name)
     if rules_dir.is_dir():
         for f in sorted(rules_dir.glob("*.md")):
@@ -530,7 +692,9 @@ def _update_baseline(
     new_text, rules_dir, missing, conservation_missing, corpus_lines_norm = _compute(
         old_ref, new_claude_md_path, docs_rules_dir
     )
-    visible = strip_inert_markup(new_text)
+    claude_visible = strip_inert_markup(new_text)
+    index_path = rules_dir / INDEX_FILE
+    visible = claude_visible + "\n" + (strip_inert_markup(index_path.read_text(encoding="utf-8")) if index_path.is_file() else "")
     corpus_set = set(corpus_lines_norm)
 
     candidate_lines = sorted({line for _, line in missing} | {line for _, line in conservation_missing})
@@ -571,6 +735,16 @@ def _update_baseline(
             pin_changes.append((num, previous, current))
         pins_to_write[num] = current
 
+    sections_to_write = dict(load_baseline(baseline_path).get("pinned_sections", {}))
+    current_section = extract_core_router(claude_visible)
+    if current_section is not None:
+        previous_section = sections_to_write.get(PINNED_SECTION_KEY)
+        if previous_section is not None and previous_section != current_section:
+            diff = "\n      ".join(difflib.unified_diff(
+                previous_section.split("\n"), current_section.split("\n"), "baseline", "CLAUDE.md", lineterm="", n=0))
+            pin_changes.append((PINNED_SECTION_KEY, "(diff below)", diff))
+        sections_to_write[PINNED_SECTION_KEY] = current_section
+
     blocked_pins = [(num, old, new) for num, old, new in pin_changes if num not in allow_pin_change]
     if blocked_pins:
         print("\nPINNED BULLET CHANGED -- refusing without --allow-pin-change <rule-id> (shown so you can judge it, not accepted silently):")
@@ -601,6 +775,7 @@ def _update_baseline(
                     {line for line, _ in rewords} | {line for line, _ in removals}
                 ),
                 "pinned_bullets": pins_to_write,
+                "pinned_sections": sections_to_write,
             },
             ensure_ascii=False, indent=2,
         )

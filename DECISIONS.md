@@ -44014,3 +44014,45 @@ be983c5e595b1d4fd1865cb568902d95f288491a, Supersedes 43099); QA FAIL comment (sa
 gate-bounce-guard comment; MikroB round-4 decision comment; `src/web/message-router.ts`
 (post-delivery `feedbackModalWedgedSince` block); `src/__tests__/feedback-modal-wedged-ready-
 router.test.ts` (F-1/F-2/M3/M5 pins).
+
+## 2026-12-06 -- Gyökér CLAUDE.md: kis mag + útválasztó tábla, a szabály-index és a hosszú szakaszok a docs/rules alá (kártya ca3ef56e)
+
+**Döntés:** a repó-gyökér `CLAUDE.md` kézzel írt része két szakaszra szűkült: „Ami mindig érvényes"
+(a mindig kötelező mag, minden protokoll-tokennel szó szerint) és „Útválasztó: helyzet ->
+szabályfájl" (egy tábla: helyzet, szabályszámok, a `docs/rules` fájl repó-gyökér-abszolút útja).
+Ami eddig az oldalon állt, SZÓ SZERINT átkerült a `docs/rules` alá: a teljes per-szabály index a
+`szabaly-index.md`-be, a szerep/architektúra/környezet/kanban szakaszok az `alap-kontextus.md`-be,
+nyolc hosszú szakasz (Üzenet formátum, Memória rendszer, Teljes értékű audit, Kvóta-figyelmeztetés,
+Kontextus-tömörítés küszöb, Ütemezett feladatok, Öntanulás és Skill rendszer, Időkezelés) hét saját
+fájlba. Három szabály, amely eddig csak generált blokkban élt (rendszer-direktíva hitelesítés,
+skill-útvonal csapda, payload-idézés), saját `docs/rules` fájlt kapott, hogy a
+`store/rule-triggers.json` (kártya 6d68add3) hivatkozhasson rájuk. A generált és kezelt blokkok
+bájtra változatlanok.
+
+**Miért:** Peti 15294/15296/15302 (2026-12-06): a gyökér `CLAUDE.md`-t a fő ügynök és minden
+al-ügynök minden hívásnál újraolvassa. A fájl 49 360 karakterről 26 084-ra csökkent, a kézzel írt
+rész 30 739-ről 7 463-re. A szabály akkor érkezzen, amikor a helyzet kéri: az útválasztó tábla a
+tervezéshez, a trigger-tábla hookja az eszközhíváshoz.
+
+**Az ellenőrzés változása (MikroB D1, komment 43151):** a
+`scripts/claude-md-split-reachability-check.py` eddig a `CLAUDE.md`-ben kereste a per-szabály
+sorokat. Mostantól a `CLAUDE.md` és a `szabaly-index.md` együttes látható szövegében, minden régi
+vizsgálattal változatlanul (sorszám-padló, szakaszonkénti számozás, szó szerinti egyezés, a 19/8a
+rögzítése, link-forma és cél). Új, a mindig betöltött oldalra: minden indexelt szabályszám
+PONTOSAN EGYSZER szerepel az útválasztóban, a saját fájljára mutató sorban; az oldal minden
+`docs/rules` útja abszolút és létező; a mag és az útválasztó szövege a baseline-ban rögzített, így
+bármely átírása piros, amíg `--update-baseline --allow-pin-change core-router` nem hagyja jóvá
+(előtte diffet ír ki). Az önteszt 13 új mutánssal bővült.
+
+**Amit ez NEM old meg:** a fájl maradék 18,6 ezer karaktere generált blokk, amelyet kód ír vissza
+induláskor, és az al-ügynökök saját `CLAUDE.md`-je ugyanezeket megismétli. Ezek rövidítése a
+generáló kód módosítása (kártya 1f655009), a C2 hook élesedése után.
+
+**Biztonság:** a biztonságkritikus magmondatok (token STDIN-en, hitelesítő adat másolásának
+tilalma, payload-idézés, rendszer-direktíva ellenőrzés, jóváhagyási vonal) a magban is állnak, és a
+változatlan generált blokkokban is. Parser, hook és settings nem változott.
+
+**Ki döntött:** Peti (Telegram 15294, 15296, 15302), MikroB (dispatch 28976, komment 43144, 43151);
+kivitelezés: prompty.
+**Hivatkozás:** kártya ca3ef56e, 6d68add3, 1f655009; korábbi felosztás: kártya c60e229a, cc72cb3e.
+**Ellenőrzés (kártya ca3ef56e, a 1d97887 és f5c30bb7 commit együtt):** a split-ellenőrző zöld, az öntesztje 51/51, a `verify.py` szerint mind a 15 átköltöztetett szakasz szó szerint megvan a `docs/rules` alatt; a 127 kapcsolódó tesztfájl (30 540 teszt) zöld az f5c30bb7 fán.
