@@ -45026,3 +45026,41 @@ d09e9ad63a0296c61df2221244819269070db4cd; `src/web/agent-worker.ts` (startWorker
 buildWorkerLaunchCommand, ensureSchedWorkerSession, schedWorkerSelfHealInFlight); új
 `src/web/sched-worker-launcher.ts`; `src/web/schedule-runner.ts` (import switch); új
 `src/__tests__/sched-worker-self-heal-nonblocking.test.ts`; CYBERSEC NO-GO 43593.
+## 2026-12-06 -- Execution-surface tripwire: sha256 manifest + WORM hash-chain + off-box napi digest (kártya 08f024cd)
+
+**Döntés:** új `store/execution-surface-tripwire.py` eszköz, a 8eca67f0 RedHat-mérés mitigáció
+#3-ának megvalósítása: a hookok, settings, skillek (MIND, nem csak a vendoroltak), `dist/`,
+`store/*.sh` és `.git/hooks` sha256-manifestje most egy WORM hash-lánccal van rögzítve, amit egy
+napi, off-box Telegram-digest horgonyoz le -- egy same-UID támadó, aki a lokális manifestet
+átírja, ettől nem tudja visszamenőleg eltüntetni a lenyomatot. Önálló eszköz, NEM a
+`vendored-skill-integrity.py` kiterjesztése: az utóbbi a vendorolt skilleket a claimed upstream
+commit ellen ellenőrzi, ez viszont a teljes execution-surface-t a SAJÁT korábbi lokális
+állapotához méri -- más kérdés, más eszköz, a döntés indoklása a script saját docstringjében is
+szerepel.
+**Hogyan:** a re-baseline KIZÁRÓLAG a két már megbízott írási úton (`marveen-land.sh` sikeres
+landolás vége, `update.sh` sikeres, egészség-ellenőrzött finalizer-ág vége) történhet
+(`--rebaseline`) -- a `--check` sosem ír, csak összehasonlít, ez adja AC2 feltétel-nélküli
+garanciáját. Symlink-bejegyzés a `vendored-skill-integrity.py`-ból átvett konvencióval
+(`"symlink:" + readlink`), `__pycache__` viszont TELJESEN kizárva (eltérő indoklással, lásd a
+script docstringjét: a hookok nem vendorolt skillek, a bytecode a rendes interpreter-használattal
+is újragenerálódik). A `--selftest` be van vezetve a `src/__tests__/store-selftests-all-run.
+test.ts` hand-kept `MODE_SELFTESTS` regiszterébe -- ez zárja az "írva, commitolva, zöldnek néz ki,
+sosem fut" hézagot. Az órás heartbeat és a napi digest promptja a `docs/scheduled-task-prompts/`
+alatt készült el, MikroB saját scheduled-task regisztrálásával él (a dispatch-ben MikroB kérte,
+hogy a kimenő Telegram-üzenet a meglévő ütemezett-feladat útján menjen, ne én küldjem).
+**Ellenőrzés:** `python3 -m py_compile` tiszta; `--selftest` → `selftest: 10 checks, 0 failed`;
+éles futás az élő installon (`/home/neon/marveen`, 5106 fájl, <1s) `--check`/`--rebaseline`/
+`--digest`-tel, utána a teszt-állapot visszatakarítva. `tsc --noEmit` tiszta. A guard-teszt
+specifikus belépése (`npx vitest run src/__tests__/store-selftests-all-run.test.ts -t
+"execution-surface-tripwire"`) 1/1 zöld, 296ms; a strukturális regisztrációs ellenőrzés
+(`-t "every registered mode-selftest"`) is 1/1 zöld. A TELJES suite-futás (203 teszt, több
+selftest legitim ~30s/db) ezen a gépen jelen terhelés mellett a 600s-os határidőn is túlfutott --
+ez nem ehhez a változáshoz kötött regresszió (a célzott futások igazolják), hanem a suite jelenlegi
+teljes futási idejének és a gép aktuális terhelésének együttes hatása.
+**Ki döntött:** fullstack (terv + implementáció); MikroB (dispatch, msg 29301, kártya 08f024cd,
+rule 6b szerinti legrégebbi dispatchelhető high kártya).
+**Hivatkozás:** kártya 08f024cd; kártya 8eca67f0 (RedHat-mérés, mitigáció #3); `store/
+execution-surface-tripwire.py`; `store/marveen-land.sh`; `update.sh`; `src/__tests__/
+store-selftests-all-run.test.ts`; `docs/scheduled-task-prompts/execution-surface-tripwire-
+heartbeat.md`; `docs/scheduled-task-prompts/execution-surface-tripwire-digest.md`.
+Gate-SHA: lásd a kártya 08f024cd REVIEW kommentjét

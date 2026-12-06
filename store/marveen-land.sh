@@ -2366,6 +2366,12 @@ Cards: $merge_cards"
     # Non-fatal by construction, same as the blast-radius/graphify steps above.
     "$(dirname "$0")/kg-check-landing.sh" --repo marveen --repo-dir "$wt" --base "$base_sha" \
       --sha "$merge_sha" --actor "marveen-land:$agent" --main-dist "$MAIN/dist" 2>&1 | sed 's/^/  /' || true
+    # Card 08f024cd: this push is a TRUSTED write path, so it re-baselines the execution-surface
+    # tripwire -- the only way that baseline is allowed to move. Non-fatal by construction, same
+    # shape as the three steps above: a failure here must not report a landing that happened as
+    # one that did not.
+    "$(dirname "$0")/execution-surface-tripwire.py" --rebaseline \
+      --reason "marveen-land:$agent:$merge_sha" 2>&1 | sed 's/^/  /' || true
     echo "$agent: LANDED $branch -> origin/$DEFAULT_BRANCH (develop tip $(git -C "$wt" rev-parse --short HEAD))"
     # Card a8a83d48 (F2.1.2): record this VERIFIED landing. One row per card this push actually
     # carries -- LAND_CARD alone in --card mode (that branch carries exactly one card, by
@@ -3018,6 +3024,9 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
   fi
   "$(dirname "$0")/kg-check-landing.sh" --repo marveen --repo-dir "$wt" --base "$base_sha" \
     --sha "$combined_head" --actor "marveen-land:batch" --main-dist "$MAIN/dist" 2>&1 | sed 's/^/  /' || true
+  # Card 08f024cd: same re-baseline as land_one's copy, once for the combined batch result.
+  "$(dirname "$0")/execution-surface-tripwire.py" --rebaseline \
+    --reason "marveen-land:batch:$combined_head" 2>&1 | sed 's/^/  /' || true
 
   say "batch: LANDED -- ${#survivors[@]} card(s) (${survivors[*]}) -> origin/$DEFAULT_BRANCH (develop tip $(git -C "$wt" rev-parse --short HEAD))"
   echo "Gate-SHA: n/a -- see per-card Merge-SHA below, each card's own merge commit"

@@ -312,6 +312,8 @@ const MODE_SELFTESTS: ReadonlyArray<{ file: string; args: readonly string[] }> =
   // bump-fork-version.sh right above -- wired here at birth instead of joining the "written,
   // committed, green-looking, never run" class this file exists to close.
   { file: 'npm-ci-advisory-check.sh', args: ['--selftest'] },
+  // Card 08f024cd: same shape as vendored-skill-integrity.py above -- wired here at birth.
+  { file: 'execution-surface-tripwire.py', args: ['--selftest'] },
 ]
 
 /** True iff `file` is a same-directory SYMLINK ALIAS of another file already in `files` -- e.g. the
