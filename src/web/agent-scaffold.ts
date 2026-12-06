@@ -4855,37 +4855,27 @@ export function buildBackgroundCheckpointBodyLong(): string {
   ].join('\n')
 }
 
-// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 A8): one line carries the threshold,
-// cadence and the leak-prohibition clause inline (the imperative itself, not just a pointer --
-// P1/P2: this is not an injection-trigger-dependent drop, background-checkpoint has no trigger
-// in store/rule-triggers.json, MikroB msg_id:29221). The link is extra background only.
-function buildBackgroundCheckpointBodyShort(): string {
-  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'hatter-munka-mentes.md')
-  return [
-    '## Hosszú háttér-munka: menet közbeni mentés, folytatás a mentett részből',
-    '',
-    '15 percnél hosszabb háttér-munka kb. 10 percenként mentse a részeredményt fájlba, a',
-    'munkakönyvtárad alatt, git által figyelmen kívül hagyott mappába; a mentésbe NE kerüljön',
-    'titok, token vagy személyes adat. Újraindulás után ELŐBB a mentett részt olvasd be.',
-    `Részletek: ${doc}`,
-  ].join('\n')
-}
-
-export function buildBackgroundCheckpointBody(env: NodeJS.ProcessEnv = process.env): string {
-  return legacyGeneratedBlocksEnabled(env) ? buildBackgroundCheckpointBodyLong() : buildBackgroundCheckpointBodyShort()
+// Card 1f655009 REVERTED (MikroB msg_id:29262): no entry in store/rule-triggers.json v2 covers
+// run_in_background, so there is no live, gated trigger to carry this block's detail -- per
+// 43182's own P1 rule (an imperative about HOW to do something stays inline, a trigger is not a
+// substitute), this block was never a shrink candidate. A short form was attempted and dropped
+// two imperatives the long form carries (the background sub-agent's brief must include the
+// saved-file path; a pointer line on the card/HANDOFF.md naming where the saved part is and the
+// next step) -- both real operational instructions, not background. Stays unshrunk, always Long.
+export function buildBackgroundCheckpointBody(_env: NodeJS.ProcessEnv = process.env): string {
+  return buildBackgroundCheckpointBodyLong()
 }
 
 // Idempotently ensures the background-checkpoint block is present and current
 // in the agent's CLAUDE.md; same contract as ensureMessageCloseSection, called
 // from the same two surfaces (web.ts for the main agent, agent-process.ts for
 // the rest), so an agent carries it from its next start on.
-// Card 1f655009: the short form embeds a PROJECT_ROOT-derived doc link, so this can no longer
-// self-heal the main agent's root CLAUDE.md via content-match idempotency the way the pre-shrink,
-// deployment-independent text could (a differently-mocked PROJECT_ROOT in a test would otherwise
-// make this writer try to "fix" the committed file to a foreign path) -- same reasoning WhiteHat
-// NO-GO B1/card 8a3a1e84 already established for ensureMessageCloseSection and the other
-// PROJECT_ROOT-embedding writers. Root's copy is committed statically instead; this no-ops for
-// the main agent on purpose.
+// Card 1f655009: converted from a ternary self-healing writer to the MAIN_AGENT_ID no-op pattern
+// used by the other exempt writers (e.g. ensureMessageCloseSection) -- root's copy is committed
+// statically and this no-ops for the main agent on purpose, so a test-mocked PROJECT_ROOT or
+// MAIN_AGENT_ID elsewhere in the suite can never make this writer try to "fix" the committed file
+// to a foreign value. The body itself is unchanged (still buildBackgroundCheckpointBodyLong, card
+// 1f655009 reverted the shrink -- see buildBackgroundCheckpointBody above); this is independent.
 export function ensureBackgroundCheckpointSection(name: string): void {
   if (name === MAIN_AGENT_ID) return
   const claudeMdPath = join(agentDir(name), 'CLAUDE.md')

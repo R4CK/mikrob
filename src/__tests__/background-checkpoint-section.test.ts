@@ -90,27 +90,27 @@ describe('background-checkpoint section: what it says, LONG form (BGCHECKPOINT10
   })
 })
 
-// Card 1f655009 (CYBERSEC PRE-REVIEW 43182 A8): the short form is now the default. The
-// imperative (threshold, cadence, leak-prohibition) stays INLINE in the one line -- this is not
-// an injection-trigger-dependent drop (no trigger exists for background-checkpoint), so the
-// Kész-ha condition about "only blocks with a live trigger are dropped" does not apply here: the
-// detail is shortened, never removed from the line the agent actually reads.
-describe('background-checkpoint section: SHORT form is the default (card 1f655009)', () => {
-  it('is short by default, and the legacy flag restores the long pre-shrink wording', () => {
-    expect(legacyGeneratedBlocksEnabled({} as NodeJS.ProcessEnv)).toBe(false)
-    const shortBody = buildBackgroundCheckpointBody({} as NodeJS.ProcessEnv)
+// Card 1f655009, REVERTED (MikroB msg_id:29262): a short form was tried, but no entry in
+// store/rule-triggers.json v2 covers run_in_background, so there was no live, gated trigger to
+// carry the detail -- per 43182's own P1 rule this was never a safe shrink. The short form also
+// measurably dropped two imperatives the long form carries (the background sub-agent's brief
+// must include the saved-file path; a pointer line on the card/HANDOFF.md naming where the saved
+// part is and the next step). buildBackgroundCheckpointBody now always returns the long form,
+// unconditionally -- there is no legacy flag for this block because there is no short form.
+describe('background-checkpoint section: stays unshrunk, always LONG (card 1f655009 reverted)', () => {
+  it('buildBackgroundCheckpointBody always equals the long form, flag or no flag', () => {
+    const body = buildBackgroundCheckpointBody({} as NodeJS.ProcessEnv)
+    expect(body).toBe(buildBackgroundCheckpointBodyLong())
     const onEnv = { [LEGACY_GENERATED_BLOCKS_ENV]: 'on' } as NodeJS.ProcessEnv
-    expect(legacyGeneratedBlocksEnabled(onEnv)).toBe(true)
-    const longBody = buildBackgroundCheckpointBody(onEnv)
-    expect(longBody).toBe(buildBackgroundCheckpointBodyLong())
-    expect(shortBody.length).toBeLessThan(longBody.length)
+    expect(buildBackgroundCheckpointBody(onEnv)).toBe(buildBackgroundCheckpointBodyLong())
   })
 
-  it('the short line still carries the threshold, cadence and leak-prohibition imperative inline', () => {
-    const body = buildBackgroundCheckpointBody({} as NodeJS.ProcessEnv)
-    expect(body).toMatch(/15 percnél hosszabb[\s\S]{0,40}kb\. 10 percenként[\s\S]{0,40}fájlba/)
-    expect(body).toMatch(/NE kerüljön[\s\S]{0,20}titok, token vagy személyes adat/)
-    expect(body).toContain('hatter-munka-mentes.md')
+  it('carries every imperative inline: threshold/cadence, brief-path instruction, and the card/HANDOFF pointer', () => {
+    const body = buildBackgroundCheckpointBody()
+    expect(body).toMatch(/15 percnél tovább[\s\S]{0,60}kb\. 10 percenként[\s\S]{0,40}fájlba/)
+    expect(body).toMatch(/NE kerüljön titok, token vagy személyes adat/)
+    expect(body).toMatch(/briefjébe[\s\S]{0,40}fájl útjával/)
+    expect(body).toMatch(/lapra[\s\S]{0,40}egy sor: hol a mentett rész[\s\S]{0,40}következő lépés/)
   })
 })
 
