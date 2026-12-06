@@ -86,6 +86,33 @@ A mező gép-specifikus: bundle-importkor eltávolításra kerül (lásd lent).
 
 ---
 
+### Dashboard agent-key (per-agent attribúció + visszavonás)
+
+Kártya `52a08a2c` (2520b85a szelet, Peti döntés 2026-11-30, Telegram 14965): minden flotta-ügynök
+saját `agent:<id>` dashboard-kulccsal hívja az API-t, a közös `store/.dashboard-token` helyett.
+**A cél kimondottan ATTRIBÚCIÓ és per-kulcs VISSZAVONÁS, nem elkülönítés** -- minden ügynök
+ugyanazon a UNIX felhasználón fut, tehát egy másik ügynök kulcsfájlja technikailag olvasható
+(`docs/agens-azonositas-api.md` 2026-09-14-es mérése), ezt a mechanizmus nem old meg. A
+`store/agent-auth-header.sh <ügynök>` a hívó saját azonosítását (`MARVEEN_AGENT_ID`/
+`CLAUDE_AGENT_ID`, vagy a `cwd` `agents/<név>` alakja) a saját kulcsfájlhoz köti, és HALOTT
+(visszavont/felülírt) kulcsnál automatikusan a közös tokenre esik vissza -- sosem sikertelen hívás.
+
+**Új ügynök felvételekor (runbook):**
+```bash
+store/agent-key-provision.sh <új-ügynök-neve>      # kulcs mintelés, írja agents/<név>/.dashboard-agent-key-be (0600)
+```
+Idempotens hiba: ha már van kulcsa, a mintelés visszadob (`--rotate` cseréli le). Visszavonás:
+`store/agent-key-provision.sh <név> --revoke` -- a hívó ezután a közös tokenre esik vissza, más
+ügynököt nem érint. Soha nem kell kézzel a kulcsot máshova másolni vagy beégetni: a
+`agent-auth-header.sh` automatikusan megtalálja.
+
+**Mérés:** a `src/web/agent-identity-measure.ts` minden `POST /api/messages` és
+`POST /api/kanban/:id/comments` / `/move` hívásnál logol (`agent-identity-measure: per-agent key,
+claim matches/mismatches` vagy `legacy shared dashboard token`), `store/dashboard.log`-ba --
+innen látszik ügynökönként, hány hívás megy még a közös tokennel.
+
+---
+
 ## 🌐 Távoli (remote) ügynökök
 
 Marveen egy always-on orchestrator gépen fut. Egy ügynök beállítható úgy, hogy a **tmux-session-je egy távoli gépen** (pl. egy fejlesztői gépen) fusson egy ott megadott munkakönyvtárban, miközben Marveen az orchestratorról indítja, állítja le, kérdezi le és üzen neki -- mindezt ssh-n keresztül.
