@@ -43787,3 +43787,17 @@ változatlan).
 `src/web/mikrob-quiet.ts`; `src/db.ts` (`hasOpenTaskRun`); `src/web/routes/agents.ts`
 (`GET /api/agents/mikrob/quiet`, `compactPrompt`); `src/__tests__/mikrob-quiet.test.ts`;
 `src/__tests__/compact-prompt-content.test.ts`.
+
+## 2026-12-06 -- card f419bdae: rebased onto origin/develop after QA FAIL 43170 (stale base, not logic)
+
+QA FAIL 43170 found the prior Gate-SHA (bf84afc49) was built on top of 325c6af94, 4 commits behind
+origin/develop (including card 275a2dac's landing) -- a straight landability issue, not a logic
+defect; QA's own mutation on `mikrobQuietVerdict`'s fail-closed chain already held. Merged
+origin/develop into card/f419bdae: package.json and kanban-card-landings-guard.ts/its test
+auto-merged clean (confirmed, matching QA's own dry-run), only this file's tail conflicted --
+resolved by keeping BOTH appended entries in chronological order, nothing dropped from either
+side. Re-ran `context-compact-monitor.sh --selftest` (73/73), `tsc --noEmit` (clean), and the 9
+vitest files QA named plus `kanban-card-landings-guard.test.ts` (10 files, 124/124) on the merged
+tree -- no production code changed besides the rebase itself.
+
+**Hivatkozás:** kártya f419bdae; QA FAIL 43170; REVIEW 43174, Gate-SHA 88006ada9.
