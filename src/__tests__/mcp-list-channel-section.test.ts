@@ -45,8 +45,8 @@ vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
 }))
 
-const { ensureMcpListChannelSection, buildMcpListChannelBody } = await import('../web/agent-scaffold.js')
-const body = buildMcpListChannelBody()
+const { ensureMcpListChannelSection, buildMcpListChannelBody, buildMcpListChannelBodyLong, legacyGeneratedBlocksEnabled, LEGACY_GENERATED_BLOCKS_ENV } = await import('../web/agent-scaffold.js')
+const body = buildMcpListChannelBodyLong()
 const { REPO_ROOT } = await import('./helpers/repo-location.js')
 const DOC = readFileSync(join(REPO_ROOT, 'docs', 'mcp-list-channel-plugin.md'), 'utf-8')
 
@@ -136,10 +136,16 @@ describe('ensureMcpListChannelSection', () => {
 
 // Card 965b0b2b (WhiteHat NO-GO, H1): the main agent's own PROJECT_ROOT/CLAUDE.md carries a
 // STATICALLY COMMITTED copy of this section (ensureMcpListChannelSection no-ops for the main
-// agent -- see the test above). This body has no PROJECT_ROOT-derived path segments, so an exact
-// match is correct here -- no normalisation needed.
+// agent -- see the test above).
+//
+// Card 1f655009: the short form's link is PROJECT_ROOT-derived (docs/rules/mcp-list-csatorna.md),
+// which is NOT the same literal path in every environment as in the real install -- same trap
+// fleet-auth-section.test.ts's normalizeMechanismPath solves, applied here.
+const DOC_PATH_RE = /\/[^\s)]+\/docs\/rules\/mcp-list-csatorna\.md/g
+const normalizeDocPath = (s: string) => s.replace(DOC_PATH_RE, '<PROJECT_ROOT>/docs/rules/mcp-list-csatorna.md')
+
 describe('the STATIC CLAUDE.md block matches the generator (card 965b0b2b)', () => {
-  it("the committed section in THIS checkout's own CLAUDE.md equals the generator output", async () => {
+  it("the committed section in THIS checkout's own CLAUDE.md equals the generator output, modulo PROJECT_ROOT", async () => {
     const { REPO_ROOT } = await import('./helpers/repo-location.js')
     const claudeMd = readFileSync(join(REPO_ROOT, 'CLAUDE.md'), 'utf-8')
     const start = claudeMd.indexOf(MARKER_BEGIN)
@@ -149,7 +155,30 @@ describe('the STATIC CLAUDE.md block matches the generator (card 965b0b2b)', () 
     const committedBlock = claudeMd.slice(start + MARKER_BEGIN.length, end).trim()
 
     const { buildMcpListChannelBody } = await import('../web/agent-scaffold.js')
-    expect(buildMcpListChannelBody().trim()).toBe(committedBlock)
+    expect(normalizeDocPath(buildMcpListChannelBody().trim())).toBe(normalizeDocPath(committedBlock))
+  })
+})
+
+// Card 1f655009 (CYBERSEC PRE-REVIEW 43182 B3): the one-line prohibition now ships as the
+// default, backed by the live mcp-list-channel trigger in store/rule-triggers.json (294be61b).
+// No per-sub-agent "owns a channel" signal exists in this codebase, so per 43182's fail-safe
+// default this does NOT drop the line for any agent -- only shortens the wording, same as
+// before for every agent.
+describe('mcp-list-channel section: SHORT form is the default (card 1f655009)', () => {
+  it('is short by default, and the legacy flag restores the long pre-shrink wording', () => {
+    expect(legacyGeneratedBlocksEnabled({} as NodeJS.ProcessEnv)).toBe(false)
+    const shortBody = buildMcpListChannelBody({} as NodeJS.ProcessEnv)
+    const onEnv = { [LEGACY_GENERATED_BLOCKS_ENV]: 'on' } as NodeJS.ProcessEnv
+    expect(legacyGeneratedBlocksEnabled(onEnv)).toBe(true)
+    const longBody = buildMcpListChannelBody(onEnv)
+    expect(longBody).toBe(buildMcpListChannelBodyLong())
+    expect(shortBody.length).toBeLessThan(longBody.length)
+  })
+
+  it('the prohibition itself stays inline, not only behind the link (43182 P1)', () => {
+    const shortBody = buildMcpListChannelBody({} as NodeJS.ProcessEnv)
+    expect(shortBody).toMatch(/SOHA ne futtasd a `claude mcp list`-et és ne indíts/)
+    expect(shortBody).toContain('mcp-list-csatorna.md')
   })
 })
 

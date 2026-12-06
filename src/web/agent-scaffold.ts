@@ -5361,7 +5361,7 @@ const MCPLIST_BLOCK_RE = new RegExp(
   `${MCPLIST_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${MCPLIST_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
 )
 
-export function buildMcpListChannelBody(): string {
+export function buildMcpListChannelBodyLong(): string {
   return [
     '## `claude mcp list` és gyerek-`claude` egy csatornát birtokló ügynökben',
     '',
@@ -5377,6 +5377,29 @@ export function buildMcpListChannelBody(): string {
     'mappájára esik vissza, és a fő bot pollerét lövi le. Máshol a parancs hasznos diagnosztika:',
     'a korlát a csatornát birtokló session, nem a parancs.',
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 B3): the prohibition itself stays IN the
+// one line (per P1 -- the trigger below only shapes the NEXT call, not the one being typed), not
+// only behind the link. Emitted unconditionally for every agent, same as the long form was: there
+// is no per-sub-agent "owns a channel" signal in this codebase today to gate the drop on (only
+// CHANNEL_PROVIDER, which is install-wide, for the main agent's own channel) -- 43182's fail-safe
+// default ("unknown or unreadable channel ownership = emit the line") applies, so this does not
+// attempt to drop the line for any agent, only shortens its wording. Backed by the live
+// mcp-list-channel trigger in store/rule-triggers.json (294be61b).
+function buildMcpListChannelBodyShort(): string {
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'mcp-list-csatorna.md')
+  return [
+    '## `claude mcp list` és gyerek-`claude` egy csatornát birtokló ügynökben',
+    '',
+    'Csatornát birtokló sessionben SOHA ne futtasd a `claude mcp list`-et és ne indíts',
+    'gyerek-`claude`-ot az örökölt környezettel: leállítja ennek a sessionnek a pollerét, a',
+    `csatorna-eszközök eltűnnek, és semmi nem jelzi. Részletek: ${doc}`,
+  ].join('\n')
+}
+
+export function buildMcpListChannelBody(env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildMcpListChannelBodyLong() : buildMcpListChannelBodyShort()
 }
 
 // Same five-rule idempotency contract as the sections above -- EXCEPT for the main agent, for the
