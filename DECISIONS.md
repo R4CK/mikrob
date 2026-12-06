@@ -44560,3 +44560,156 @@ Verified via the trusted `fleet-test.sh --ref <sha>`: targeted test passes, and 
 **Ki döntött:** backend (root-cause read of the script + the OK_SHAPES test, minimal fix).
 **Hivatkozás:** kártya fd074adc; FINDING comment 43300; REVIEW comment 43307;
 `store/fleet-test-sandbox.selftest.sh`.
+
+## 2026-12-05 -- outgoing-copy-gate: same-command NAME reassignment (CYBERSEC NO-GO 41876 F-3, pre-existing, kártya 6821cde8)
+
+**A lelet (CYBERSEC NO-GO 41876 F-3, komment 41876, kártya 789bd586):** `_ia_resolve_local_vars()`
+az egyetlen LÁTHATÓ `NAME=ertek` literál egyezést tekintette a parancs HATÁSOS értékének akkor is,
+ha a SAJÁT parancs ezt utólag olyan alakban írja át, amit a `_IA_ASSIGN` regex nem lát meg második
+egyezésként: egy sima `printf -v NAME`, egy kiszámolt NÉV (parancs-behelyettesítés a cél neveként),
+a dot builtin egy kulcsszó UTÁN elérve (`then . set.sh`, `{ . set.sh; }`, `builtin . set.sh`,
+`command . set.sh`) vagy egy quote-split `eval`. Mind a négy alak NÉMÁN maradt (nem adott
+"NEM vizsgalhato" figyelmeztetést) `a3a5934e`-n ÉS a develop tippjén (`7b1c635e`) is, friss
+session-ben, a cache-eltávolítástól (789bd586) FÜGGETLENÜL -- elő-létező hiba.
+
+**A javítás:** megfordítás-elv, UGYANAZ, amit a törölt cross-call cache is próbált (789bd586/
+41288), de a cache-éhez vezető "felsorold a veszélyes alakokat" csapda NÉLKÜL. Két, szándékosan
+NEM-felsorolás-jellegű diszkvalifikáló feltétel -- ha BÁRMELYIK fennáll a teljes parancsban,
+MINDEN névre (nem csak a feloldandóra) elutasítja a feloldást:
+1. **Dinamikus érték bárhol** (`$(...)`, backtick, `$'...'` ANSI-C quote) -- ezek bármelyike
+   bármely nevet vagy értéket kiszámolhat futásidőben, tehát a puszta jelenlétük
+   megbízhatatlanná tesz minden feloldást a parancsban.
+2. **Szöveg-újra-elemző shell-builtin bárhol** (`.`/`source`, `eval`, `trap`) -- ez egy KICSI,
+   ZÁRT halmaz, amit a shell szemantikája rögzít (ugyanaz a zárt-halmaz logika, mint a
+   `scripts/self-pace-gate.mjs` testvér-motorjának `DYN_CODE_READERS` halmaza), NEM egy nyitott
+   wrapper-név-lista.
+A `. set.sh` kulcsszó-utáni/csoport-utáni alakokat a már meglévő `_segments_tokens()` valódi
+tokenizáló adja (nem egy új, pozíció-anchored regex) -- a `then`/`if`/`{`/`builtin`/`command` stb.
+vezető szavak levágása után az első valódi szó dönt, ami a `sou''rce`/`ev''al` quote-split alakot
+is automatikusan megoldja (a `shlex(posix=True)` már összefűzi az idézett töredékeket EGY tokenné,
+mielőtt a diszkvalifikáló lista egyáltalán megnézi).
+
+**Ellenőrzés:** új teszt-fájl `scripts/__tests__/outgoing-copy-gate-ia-same-command-reassign.test.py`
+(+ vitest wrapper), mind a négy CYBERSEC-nevezett alakra 1-1 piros-előtte/zöld-utána teszttel, plusz
+a vezérlő eset (egyetlen literál egyezés, a név máshol nem szerepel -- a meglévő
+`outgoing-copy-gate-ia-var-cache.test.py` ugyanezt már pinnelte, nem regresszált). Mutáció: a teljes
+diszkvalifikáció kikapcsolása mind a 4 új tesztet pirosra fordítja; a dinamikus-érték-ág önálló
+kikapcsolása csak a kiszámolt-nevű tesztet (a `printf -v D` bare alak a szó-maszkolás ágon
+független fedésben marad); az újra-elemző-ág önálló kikapcsolása csak a `. set.sh` tesztet (az
+`eval` alak itt is átfedésben marad, mert a `D=...` szöveg szó szerint megjelenik az `eval`
+argumentumában is); a szó-maszkolás ág önálló kikapcsolása csak a `printf -v D` bare tesztet.
+Célzott regresszió: a teljes `outgoing-copy-gate*.test.py` készlet (11 fájl) és a kapcsolódó
+vitest-wrapperek (`governance-gates.test.ts` + 10 `outgoing-copy-gate-*.test.ts`, összesen 364
+teszt) zöld. `npx tsc --noEmit` és `npx eslint` az új fájlra: tiszta.
+
+**Ki döntött:** cybersec (NO-GO 41876, F-3 lelet, elő-létező, kártya 789bd586-on); MikroB
+(felelős-kijelölés, komment 41900, külön kártyára -- 6821cde8); backend (a javítás, mutáció-
+ellenőrzött tesztekkel a 4 nevezett alakra).
+**Hivatkozás:** kártya 6821cde8; kártya 789bd586 (eredeti lelet helye); komment 41876 (CYBERSEC
+NO-GO, F-3); komment 41900 (MikroB felelős-kijelölés); `scripts/hooks/outgoing-copy-gate.py`
+(`_ia_resolve_local_vars`, `_ia_name_disqualified`, `_ia_command_reparses_text`).
+
+## 2026-12-05 -- outgoing-copy-gate: F-1/F-2 round-2 fix (CYBERSEC NO-GO 43028, QA FAIL 43031, kártya 6821cde8)
+
+**A lelet:** a round-1 javítás (ld. fenti bejegyzés) "dinamikus érték bárhol" diszkvalifikálója a
+parancs-behelyettesítés és backtick/ANSI-C-idézet szöveg puszta JELENLÉTÉRE tüzelt a teljes
+parancsban, akkor is, ha a helyettesítés sosem érhetné el a feloldandó nevet -- pl. a flotta
+saját dokumentált auth-header mintája (egy `printf` sor, amely egy másik parancs-behelyettesítés
+kimenetét olvassa be a Bearer fejlécbe, és egy `curl --data-binary @$D/m.json` hívás, ahol `D`
+egyetlen literál, máshol nem említett hozzárendeléssel rendelkezik). Egy parancs-behelyettesítés
+ALSHELL-ben fut, és nem tud visszaírni a SZÜLŐ shell változóiba -- a puszta jelenléte semmit nem
+bizonyít `D`-ről. CYBERSEC mérése (13 session-es korpusz): 202/208 valódi, változó-útvonalas
+küldés elvesztette a vizsgálatot. CYBERSEC és QA egymástól függetlenül ugyanerre jutott (F-1,
+MEDIUM regresszió), plusz egy második lelet (F-2): a feloldó a NÉV TÖBBSZÖRI literál egyezésénél
+a szövegileg UTOLSÓ értéket tartotta meg, szűkebb nyilvánosságot adva, mint a kártya saját,
+kimondott megfordítás-elve ("egy literál hozzárendelés, nincs más említés").
+
+**A javítás:** a "bárhol van parancs-behelyettesítés" ellenőrzést egy KICSI, ZÁRT változó-író
+builtin-halmazra cseréltem (`read`, `declare`, `typeset`, `local`, `export`, `readonly`, `let`,
+`mapfile`, `readarray`, `getopts`, `unset`, plusz a `printf` CSAK `-v` kapcsolóval), a meglévő
+`_segments_tokens()` tokenizálón át, a text-reparse ellenőrzéssel (a dot builtin, `source`,
+`eval`, `trap`) egy közös függvénybe (`_ia_command_rewrites_or_reparses`) olvasztva. F-2: a
+feloldó most diszkvalifikál, ha egy névnek EGYNÉL TÖBB literál egyezése van (`len(spans) > 1`),
+a sima utolsó-érték-győz helyett.
+
+**Ellenőrzés:** 2 új teszt (F-1: a flotta auth-header mintája KÜLSŐ parancs-behelyettesítéssel
+ÉS egyetlen literál `D` hozzárendeléssel -- fel kell oldódnia, nincs regresszió; F-2: két literál
+hozzárendelés ugyanarra a névre -- hangosnak kell lennie). Mindkettő piros a 358e041ca sha-n,
+zöld a javítás után. QA FAIL 43031 pontos repróját közvetlenül lefuttattam a hookon: zöld (a
+szóban forgó parancs most feloldódik, nincs figyelmeztetés). Mutáció: a `len(spans) > 1`
+feltétel kikapcsolása pontosan az F-2 tesztet pirosra fordítja; a teljes
+`_ia_command_rewrites_or_reparses` kikapcsolása pontosan a computed-name és a dot-source
+teszteket (a printf -v bare és az eval alak a szó-maszkolás ágon átfedésben marad, ugyanaz az
+átfedés, mint az 1. körben); a `printf -v` ág önálló kikapcsolása pontosan a computed-name
+tesztet. Célzott regresszió: mind a 11 `outgoing-copy-gate*.test.py` zöld, a 364 vitest teszt
+(`governance-gates.test.ts` + 10 `outgoing-copy-gate-*.test.ts`) zöld, `npx tsc --noEmit` tiszta.
+
+**Ki döntött:** cybersec (NO-GO 43028, F-1 lelet, 13 session-es korpuszméréssel); qa (FAIL 43031,
+független repró ugyanarra a leletre, plusz F-2 lelet a teszt-hiányra); backend (a javítás,
+mutáció-ellenőrzött tesztekkel).
+**Hivatkozás:** kártya 6821cde8; komment 43028 (CYBERSEC NO-GO); komment 43031 (QA FAIL); a fenti
+2026-12-05 bejegyzés (1. kör); `scripts/hooks/outgoing-copy-gate.py`
+(`_ia_command_rewrites_or_reparses`, `_ia_name_disqualified`); a REVIEW a teljes Gate-SHA-ért.
+
+## 2026-12-05 -- outgoing-copy-gate: F-3 round-3 fix (QA FAIL 43038, kártya 6821cde8)
+
+**A lelet:** a 2. kör javítása (ld. fenti bejegyzés) a hat "változó-író" kulcsszót (`export`,
+`local`, `declare`, `typeset`, `readonly`, `let`) FELTÉTEL NÉLKÜL diszkvalifikáló listába tette,
+pedig az `_IA_ASSIGN` szabály MAGA is pontosan ezt a formát (`export NAME=value` és rokonai)
+ismeri fel az egyetlen, jogos literál hozzárendelésként -- a regex csak egy megelőző
+elválasztó-karaktert követel `NAME=` előtt, a kulcsszó maga mellékes. A 2. kör ezáltal
+feltétel nélkül megtörte a flotta saját, mindennapi `export D=/tmp/x; ... @$D/...` egysoros
+alakját, nulla teszt-lefedettséggel az öt (hatra bővült) előtagra.
+
+**A javítás:** ez a hat hozzárendelés-képes builtin CSAK akkor diszkvalifikál, ha a saját
+tokenjei NEM egy sima `NAME=value [...]` lista (egy puszta név, vagy egy kapcsoló mint `-n` a
+valódi kockázatos maradék eset, amit `_IA_ASSIGN` nem lát -- pl. egy nameref). A maradék builtin-
+halmaz (`read`, `mapfile`, `readarray`, `getopts`, `unset`) továbbra is feltétel nélkül
+diszkvalifikál, ahogy a 2. körben is.
+
+**Ellenőrzés:** 6 új teszt (export/local/declare/typeset/readonly/let, mind egysoros, sima
+`NAME=value` alakban -- fel kell oldódnia), plusz egy meglévő-kockázat kontroll
+(`declare -n D`, névrefre -- hangosnak kell maradnia), plusz egy mutáció-elkülönítő kontroll
+(egy NEM kapcsolódó név `E` is diszkvalifikálódik egy MÁSIK névre, `D`-re vonatkozó kockázatos
+`declare -n D` miatt -- ezt a szó-maszkolás és a többszörös-hozzárendelés ellenőrzés
+KÜLÖN-KÜLÖN nem tudja lefedni, mert D sosem szerepel E feloldásának útjában). Mind a 6
+regressziós teszt piros a 2. kör sháján (c824952f0), zöld a javítás után. QA FAIL 43038 pontos
+repróját közvetlenül lefuttattam a hookon: zöld. Mutáció: a sima-lista kontroll eltávolítása a
+6 regressziós tesztet pirosra fordítja; a teljes új ág hatástalanítása (soha nem diszkvalifikál)
+KIZÁRÓLAG a mutáció-elkülönítő kontrollt fordítja pirosra -- a meglévő kontroll ezt nem fogja
+meg, pont ez indokolta az új teszt felvételét. Célzott regresszió: mind a 11
+`outgoing-copy-gate*.test.py` zöld, a 364 vitest teszt zöld, `npx tsc --noEmit` tiszta.
+
+**Ki döntött:** qa (FAIL 43038, F-3 lelet, Fix-Direction a megoldás alakjára); backend (a
+javítás, mutáció-ellenőrzött tesztekkel, a kontroll-teszt hiányosságát is felismerve és pótolva).
+**Hivatkozás:** kártya 6821cde8; komment 43038 (QA FAIL); a fenti két 2026-12-05 bejegyzés (1-2.
+kör); `scripts/hooks/outgoing-copy-gate.py` (`_ia_segment_is_plain_assignment_list`,
+`_ia_command_rewrites_or_reparses`); a REVIEW a teljes Gate-SHA-ért.
+
+## 2026-12-05 -- outgoing-copy-gate: F-3 fix szűkítve MikroB döntésére (komment 43040, kártya 6821cde8)
+
+**A döntés:** a fenti F-3-javítás (sima `NAME=value [...]` lista engedése) SZÉLESEBB volt, mint
+MikroB kötelező iránya (komment 43040, a gate-bounce 43039 eszkaláció válasza): a carve-out
+KIZÁRÓLAG a pontos `<builtin> NAME=literál` alakra szóljon -- kapcsoló nélkül, PONTOSAN egy
+operandusszal, és NEVE máshol a parancsban nem szerepel. MikroB explicit megállási szabályt is
+adott: ha ez a kör is NO-GO/FAIL-t kap, a 2. kör (46ebcbaf) viselkedése marad, a hamis
+pozitívum DECISIONS.md-be dokumentált, elfogadott korlátozásként -- nincs 4. javítási kör.
+
+**A szűkítés:** `_ia_segment_is_single_literal_assignment` most `len(toks) == 1`-et is megkövetel
+(a korábbi, lista-engedő `all(...)` helyett). Két kötelezően rögzítendő negatív kontroll
+(MikroB saját megnevezése): két operandus (`declare D=... OTHER=...`) és NAME egy KÉSŐBBI puszta
+említése -- mindkettő hangos marad. Mindkettő piros volt a lista-engedő változaton, zöld a
+szűkítés után. A korábbi, nem-kapcsolódó-név mutáció-elkülönítő kontroll (`declare -n D`
+máshol blanket-diszkvalifikál egy nem kapcsolódó `$E`-t) továbbra is érvényes és zöld. MikroB
+saját repróját (export D=...) közvetlenül a hookon futtatva: zöld.
+
+**Ellenőrzés:** mind a 11 `outgoing-copy-gate*.test.py` zöld, a 364 vitest teszt zöld,
+`npx tsc --noEmit` tiszta.
+
+**Ki döntött:** mikrob (komment 43040, a gate-bounce 43039 eszkalációra válaszul, kötelező
+szűkített Fix-Direction + megállási szabály); backend (a szűkítés, mutáció-ellenőrzött
+tesztekkel).
+**Hivatkozás:** kártya 6821cde8; komment 43039 (gate-bounce-guard eszkaláció); komment 43040
+(MikroB döntése); a fenti 2026-12-05 F-3 bejegyzés (a szélesebb, első próbálkozás);
+`scripts/hooks/outgoing-copy-gate.py` (`_ia_segment_is_single_literal_assignment`); a REVIEW a
+teljes Gate-SHA-ért.

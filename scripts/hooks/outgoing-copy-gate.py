@@ -3031,13 +3031,121 @@ _IA_ASSIGN = re.compile(r"""(?:^|[;&|\n(]\s*|\s)(?:export\s+)?([A-Za-z_]\w*)=(?:
 # of this card's cache rounds. A $VAR set in an earlier, separate Bash call is unresolved
 # again (loud "not inspectable" warning), which is correct: fail loud, not fail silent.
 def _ia_resolve_local_vars(cmd: str, ref: str) -> str:
-    local = {}
+    assigns = {}
     for m in _IA_ASSIGN.finditer(cmd):
-        local[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+        name = m.group(1)
+        value = next(g for g in m.groups()[1:] if g is not None)
+        spans = assigns.get(name, ([], None))[0]
+        spans.append(m.span())
+        assigns[name] = (spans, value)
     def sub(m):
         name = m.group(1) or m.group(2)
-        return local.get(name, m.group(0))
+        entry = assigns.get(name)
+        if entry is None or _ia_name_disqualified(cmd, name, entry[0]):
+            return m.group(0)
+        return entry[1]
     return re.sub(r"\$\{(\w+)\}|\$(\w+)", sub, ref)
+
+
+# 6821cde8 (CYBERSEC NO-GO 41876 F-3, pre-existing on develop): _ia_resolve_local_vars's one
+# literal _IA_ASSIGN match for NAME was treated as the command's EFFECTIVE value even when
+# the SAME command rewrites NAME afterwards through a shape the regex cannot see as a second
+# literal match -- a bare `printf -v NAME`, a computed NAME (a command substitution as the
+# assignment/read/unset target), the dot builtin reached after a keyword (`then . set.sh`,
+# `{ . set.sh; }`, `builtin . set.sh`, `command . set.sh`) or a quote-split `eval`/`source`.
+# Same inversion principle the removed cross-call cache used (789bd586/41288): a name
+# resolves ONLY when its one literal assignment is the command's ONLY other mention of it,
+# AND the command computes no value dynamically and re-parses no text as new code anywhere.
+#
+# 6821cde8 round 2 (CYBERSEC NO-GO 43028 F-1, QA FAIL 43031): round 1's first disqualifier
+# fired on the mere TEXTUAL PRESENCE of $(...)/backtick/$'...' ANYWHERE in the command, even
+# when the substitution can never touch the name being resolved -- e.g. the fleet's own
+# documented auth-header pattern, `printf 'Authorization: Bearer %s\n' "$(cat token)" | curl
+# ... --data-binary @$D/m.json`, where $D has one literal, no-other-mention assignment and the
+# $(...) only ever feeds the curl header. A command substitution runs in a SUBSHELL and cannot
+# write back into the PARENT shell's variables at all (shell semantics) -- its bare presence
+# proves nothing about NAME. Measured: this blocked inspection on ~97% of the fleet's own real
+# variable-path sends (CYBERSEC's 13-session corpus, 202 of 208). What CAN actually write a
+# variable is a SMALL, CLOSED set of builtins -- so the disqualifier moves from "does this
+# syntax exist anywhere" to "does one of these builtins run anywhere", found the same way as
+# the reparse words below, via the existing _segments_tokens() tokenizer (not a new, position-
+# anchored regex, and it defeats the same quote-split tricks for free). `printf` only counts
+# with a literal `-v` flag (plain printf -- the overwhelming majority of real calls -- never
+# writes a variable); the rest of the set always can, even argument-less (`read` alone writes
+# $REPLY).
+#
+# Three disqualifiers, deliberately NOT a list of reassignment SHAPES (the trap that cost the
+# removed cache 13 of 13 rounds): (1) a variable-writing builtin ANYWHERE in the command (the
+# set above, plus the text-re-parsing set below) -- either can hide a reassignment to ANY
+# name, not just the one being resolved, so finding one disqualifies every name in the command;
+# (2) an invocation anywhere of one of the shell's own text-re-parsing builtins (`.`/source,
+# eval, trap) -- a small, closed set fixed by shell semantics (same closed-set reasoning as
+# this file's own DYN_CODE_READERS sibling in scripts/self-pace-gate.mjs), not an open-ended
+# wrapper-tool-name game; (3) MORE THAN ONE literal assignment to the SAME name (CYBERSEC NO-GO
+# 43028 F-2: the card's own requirement is "one literal assignment, no other mention", and
+# silently keeping the textually-last value when there are two or more is narrower disclosure
+# than that -- an ambiguous case now fails loud instead of guessing which assignment is real).
+#
+# 6821cde8 round 3 (QA FAIL 43038 F-3): _IA_ASSIGN's own regex requires only a preceding
+# separator character before NAME=value, not a specific leading keyword -- so it already
+# treats `export D=val`, `local D=val`, `declare D=val`, `typeset D=val`, `readonly D=val` and
+# `let D=val` as the SAME plain literal assignment it would see without the keyword at all
+# (the one legitimate, single-mention case this whole resolver exists to support). Round 2
+# then independently disqualified the SAME occurrence a second time, merely because one of
+# those six keywords is present anywhere -- unconditionally breaking the fleet's ordinary
+# `export D=/tmp/x; ... @$D/...` one-liner, a real, previously-working shape no test covered.
+# Fix (MikroB decision, comment 43040, gate-bounce 43039: narrow, no new name list, stop
+# rule if this round also NO-GO/FAILs): these six ASSIGNMENT-CAPABLE builtins disqualify
+# unless the command's own tokens after the keyword are the EXACT form `<builtin> NAME=literal`
+# -- no option flags, exactly ONE operand, and that operand matches _IA_ASSIGN's own literal
+# shape (plain/double/single-quoted, no `$`/backtick). Anything else -- a flag such as
+# `-n`/`-i`/`-A`/`-r`, two or more operands, a bare name, or a non-literal value -- stays loud.
+# That lone exact-form case is exactly the one legitimate, single-mention literal assignment
+# _IA_ASSIGN already resolves without the keyword at all; everything wider is the genuinely
+# risky residual case _IA_ASSIGN cannot see (a nameref, a multi-name declare, `export` toggling
+# an existing variable with no value of its own). Deliberately not a list of NAMES -- this
+# checks the SHAPE of the operand, not which name it names. The remaining builtins (`read`,
+# `mapfile`, `readarray`, `getopts`, `unset`) take bare names, never `NAME=value`, so they keep
+# disqualifying unconditionally, same as round 2.
+_IA_REPARSE_STRIP = {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "builtin", "command"}
+_IA_REPARSE_WORDS = {".", "source", "eval", "trap"}
+_IA_ASSIGN_CAPABLE_WORDS = {"declare", "typeset", "local", "export", "readonly", "let"}
+_IA_BARE_WRITE_WORDS = {"read", "mapfile", "readarray", "getopts", "unset"}
+_IA_PLAIN_ASSIGN_TOKEN_RX = re.compile(r"""^[A-Za-z_]\w*=(?:"[^"$`]*"|'[^']*'|[^\s;&|$`'"()]*)$""")
+
+
+def _ia_segment_is_single_literal_assignment(toks) -> bool:
+    return len(toks) == 1 and bool(_IA_PLAIN_ASSIGN_TOKEN_RX.match(toks[0]))
+
+
+def _ia_command_rewrites_or_reparses(cmd: str) -> bool:
+    try:
+        segments = _segments_tokens(cmd)
+    except ValueError:
+        return True  # unparsable: fail loud, same direction as every other unreadable shape
+    for toks in segments:
+        while toks and toks[0] in _IA_REPARSE_STRIP:
+            toks = toks[1:]
+        if not toks:
+            continue
+        head = toks[0]
+        if head in _IA_REPARSE_WORDS or head in _IA_BARE_WRITE_WORDS:
+            return True
+        if head in _IA_ASSIGN_CAPABLE_WORDS and not _ia_segment_is_single_literal_assignment(toks[1:]):
+            return True
+        if head == "printf" and "-v" in toks[1:]:
+            return True
+    return False
+
+
+def _ia_name_disqualified(cmd: str, name: str, spans) -> bool:
+    if len(spans) > 1 or _ia_command_rewrites_or_reparses(cmd):
+        return True
+    masked = cmd
+    for start, end in spans:
+        masked = masked[:start] + " " * (end - start) + masked[end:]
+    masked = re.sub(r"\$\{" + re.escape(name) + r"\}|\$" + re.escape(name) + r"\b", " ", masked)
+    return re.search(r"\b" + re.escape(name) + r"\b", masked) is not None
 
 
 def _curl_payload_raw(cmd: str, toks, all_flags: bool = False):
