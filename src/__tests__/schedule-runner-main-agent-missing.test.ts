@@ -60,6 +60,26 @@ describe('schedule-runner treats a transiently-down main session as "starting", 
     expect(rationale).toMatch(/race/i)
   })
 
+  it('card abb5785b: a missing sched-worker session gets a self-heal attempt before "starting"', () => {
+    // Unlike mikrob-channels (service-managed: systemd/watchdog.sh/channel-monitor
+    // all already own bringing it back), the dedicated sched-worker session has
+    // no such actor -- worker-liveness.ts only logs its death. Without this call,
+    // a dead sched-worker would return 'starting' forever with nothing to
+    // actually recreate it.
+    const mainBranchIdx = SRC.indexOf('if (isMainAgent)', guardIdx)
+    const startingIdx = SRC.indexOf("return 'starting'", mainBranchIdx)
+    const mainBranch = SRC.slice(mainBranchIdx, startingIdx)
+    expect(mainBranch).toMatch(/schedWorkerSessionName\(\)/)
+    expect(mainBranch).toMatch(/ensureSchedWorkerSession\(\)/)
+    // The self-heal call must be GUARDED by the sched-worker check (not
+    // unconditional -- mikrob-channels must never be "recreated" from here,
+    // that would race the service manager this test file's other cases cover).
+    const sessionCheckIdx = mainBranch.indexOf('schedWorkerSessionName()')
+    const healCallIdx = mainBranch.indexOf('ensureSchedWorkerSession()')
+    expect(sessionCheckIdx).toBeGreaterThan(-1)
+    expect(healCallIdx).toBeGreaterThan(sessionCheckIdx)
+  })
+
   it('a non-main agent with a genuinely missing directory still returns "missing"', () => {
     // The fix must not touch the pre-existing behaviour for real sub-agents:
     // a startAgentProcess failure for them still permanently drops the retry.

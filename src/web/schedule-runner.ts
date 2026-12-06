@@ -9,6 +9,7 @@ import {
   type GapGuardDeps,
 } from './heartbeat-direct-digest.js'
 import { verifyHeartbeatKanban, HEARTBEAT_KANBAN_WINDOW_SEC } from './heartbeat-kanban-verify.js'
+import { schedWorkerSessionName, ensureSchedWorkerSession } from './agent-worker.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -2008,6 +2009,22 @@ async function attemptFireTaskUnguarded(
     // 'starting' directly instead of hitting that misreport -- never restart
     // the session itself here, which would race those other recovery actors.
     if (isMainAgent) {
+      // Card abb5785b: the dedicated sched-worker session is NOT service-managed
+      // the way mikrob-channels is (no systemd/watchdog.sh/channel-monitor
+      // down-cascade owns it) -- worker-liveness.ts only logs its death, it
+      // never restarts ("nothing restarts it until the next request", and
+      // schedule-runner never makes that request on its own). Without this,
+      // a dead sched-worker session would return 'starting' forever with
+      // nothing to actually bring it back. ensureSchedWorkerSession() mirrors
+      // the boot pre-start (idempotent: a no-op if it raced back up already),
+      // so it is safe to call on every tick this session is found missing.
+      if (session === schedWorkerSessionName()) {
+        try {
+          ensureSchedWorkerSession()
+        } catch (err) {
+          logger.warn({ task: task.name, agent: agentName, session, err }, 'Schedule target is the sched-worker session, currently down; recreate attempt failed, will retry')
+        }
+      }
       logger.info({ task: task.name, agent: agentName, session }, 'Schedule target is the main agent session, currently down; will deliver on retry')
       return 'starting'
     }
