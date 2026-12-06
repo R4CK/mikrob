@@ -41,7 +41,7 @@ vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
 }))
 
-const { ensureBackgroundCheckpointSection, buildBackgroundCheckpointBody, buildMessageCloseBody } = await import('../web/agent-scaffold.js')
+const { ensureBackgroundCheckpointSection, buildBackgroundCheckpointBody, buildBackgroundCheckpointBodyLong, buildMessageCloseBody, legacyGeneratedBlocksEnabled, LEGACY_GENERATED_BLOCKS_ENV } = await import('../web/agent-scaffold.js')
 
 const BEGIN = '<!-- BEGIN GENERATED: background-checkpoint (auto-generated, do not edit by hand) -->'
 const END = '<!-- END GENERATED: background-checkpoint -->'
@@ -53,8 +53,8 @@ function setup(agent: string, content: string) {
 }
 const read = (agent: string) => readFileSync(join(tmpRoot, 'agents', agent, 'CLAUDE.md'), 'utf-8')
 
-describe('background-checkpoint section: what it says (BGCHECKPOINT1008)', () => {
-  const body = buildBackgroundCheckpointBody()
+describe('background-checkpoint section: what it says, LONG form (BGCHECKPOINT1008)', () => {
+  const body = buildBackgroundCheckpointBodyLong()
 
   it('names the two causes: the key wall and the restart stop background work', () => {
     expect(body).toMatch(/kulcsfal[\s\S]{0,80}újraindulás[\s\S]{0,160}háttér-alügynököt/)
@@ -87,6 +87,30 @@ describe('background-checkpoint section: what it says (BGCHECKPOINT1008)', () =>
     expect(body.split('\n').filter((l) => l.startsWith('## ')).length).toBe(1)
     expect(body.split('\n').length).toBeLessThanOrEqual(12)
     expect(body).not.toMatch(/[\u2013\u2014]/)
+  })
+})
+
+// Card 1f655009 (CYBERSEC PRE-REVIEW 43182 A8): the short form is now the default. The
+// imperative (threshold, cadence, leak-prohibition) stays INLINE in the one line -- this is not
+// an injection-trigger-dependent drop (no trigger exists for background-checkpoint), so the
+// Kész-ha condition about "only blocks with a live trigger are dropped" does not apply here: the
+// detail is shortened, never removed from the line the agent actually reads.
+describe('background-checkpoint section: SHORT form is the default (card 1f655009)', () => {
+  it('is short by default, and the legacy flag restores the long pre-shrink wording', () => {
+    expect(legacyGeneratedBlocksEnabled({} as NodeJS.ProcessEnv)).toBe(false)
+    const shortBody = buildBackgroundCheckpointBody({} as NodeJS.ProcessEnv)
+    const onEnv = { [LEGACY_GENERATED_BLOCKS_ENV]: 'on' } as NodeJS.ProcessEnv
+    expect(legacyGeneratedBlocksEnabled(onEnv)).toBe(true)
+    const longBody = buildBackgroundCheckpointBody(onEnv)
+    expect(longBody).toBe(buildBackgroundCheckpointBodyLong())
+    expect(shortBody.length).toBeLessThan(longBody.length)
+  })
+
+  it('the short line still carries the threshold, cadence and leak-prohibition imperative inline', () => {
+    const body = buildBackgroundCheckpointBody({} as NodeJS.ProcessEnv)
+    expect(body).toMatch(/15 percnél hosszabb[\s\S]{0,40}kb\. 10 percenként[\s\S]{0,40}fájlba/)
+    expect(body).toMatch(/NE kerüljön[\s\S]{0,20}titok, token vagy személyes adat/)
+    expect(body).toContain('hatter-munka-mentes.md')
   })
 })
 

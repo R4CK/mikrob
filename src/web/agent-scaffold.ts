@@ -4808,7 +4808,7 @@ const BGCHECKPOINT_BLOCK_RE = new RegExp(
   `${BGCHECKPOINT_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${BGCHECKPOINT_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
 )
 
-export function buildBackgroundCheckpointBody(): string {
+export function buildBackgroundCheckpointBodyLong(): string {
   return [
     '## Hosszú háttér-munka: menet közbeni mentés, folytatás a mentett részből',
     '',
@@ -4823,6 +4823,26 @@ export function buildBackgroundCheckpointBody(): string {
     '- Újraindulás vagy kulcsfal után ELŐBB a mentett részt olvasd be, és onnan folytasd, ne elölről.',
     '- A lapra (vagy a HANDOFF.md-be) egy sor: hol a mentett rész (út), és mi a következő lépés.',
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 A8): one line carries the threshold,
+// cadence and the leak-prohibition clause inline (the imperative itself, not just a pointer --
+// P1/P2: this is not an injection-trigger-dependent drop, background-checkpoint has no trigger
+// in store/rule-triggers.json, MikroB msg_id:29221). The link is extra background only.
+function buildBackgroundCheckpointBodyShort(): string {
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'hatter-munka-mentes.md')
+  return [
+    '## Hosszú háttér-munka: menet közbeni mentés, folytatás a mentett részből',
+    '',
+    '15 percnél hosszabb háttér-munka kb. 10 percenként mentse a részeredményt fájlba, a',
+    'munkakönyvtárad alatt, git által figyelmen kívül hagyott mappába; a mentésbe NE kerüljön',
+    'titok, token vagy személyes adat. Újraindulás után ELŐBB a mentett részt olvasd be.',
+    `Részletek: ${doc}`,
+  ].join('\n')
+}
+
+export function buildBackgroundCheckpointBody(env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildBackgroundCheckpointBodyLong() : buildBackgroundCheckpointBodyShort()
 }
 
 // Idempotently ensures the background-checkpoint block is present and current
