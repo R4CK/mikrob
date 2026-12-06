@@ -71,7 +71,7 @@ const WORKER_MODEL_OVERRIDE = process.env.MARVEEN_WORKER_MODEL ?? null
 // The decision now carries `unlaunchable` for an explicit value the measured
 // CLI cannot run (fail-open: an unmeasured CLI flags nothing; a custom-provider
 // model is not a Claude model and is not checked).
-export type WorkerModelSourceLabel = 'env:MARVEEN_WORKER_MODEL' | 'custom-provider' | 'env:DEFAULT_AGENT_MODEL' | 'default'
+export type WorkerModelSourceLabel = 'env:MARVEEN_WORKER_MODEL' | 'custom-provider' | 'env:DEFAULT_AGENT_MODEL' | 'default' | 'fixed-pin'
 export interface WorkerModelDecision {
   model: string
   source: WorkerModelSourceLabel
@@ -160,9 +160,15 @@ export interface WorkerCtx {
   readonly scratchDir: string
   chain: Promise<unknown>
   lastStuckAlert: number
+  // Card abb5785b: a dedicated, narrowly-scoped worker (the scheduled-task
+  // delivery session) pins its OWN model/effort at launch instead of sharing
+  // the slow/fast contexts' resolveWorkerModel() chain (WORKER_MODEL_OVERRIDE /
+  // DEFAULT_AGENT_MODEL), which both existing contexts keep unchanged.
+  readonly fixedModel?: string
+  readonly effort?: string
 }
 
-export function makeWorkerCtx(session: string, homeDir: string): WorkerCtx {
+export function makeWorkerCtx(session: string, homeDir: string, pin?: { model: string; effort?: string }): WorkerCtx {
   return {
     session,
     home: homeDir,
@@ -170,6 +176,8 @@ export function makeWorkerCtx(session: string, homeDir: string): WorkerCtx {
     scratchDir: join(homeDir, 'scratch'),
     chain: Promise.resolve() as Promise<unknown>,
     lastStuckAlert: 0,
+    fixedModel: pin?.model,
+    effort: pin?.effort,
   }
 }
 
@@ -184,8 +192,9 @@ export function makeWorkerCtx(session: string, homeDir: string): WorkerCtx {
  * (configDirKeychainService) is unchanged; any other id derives its own dir,
  * which hashes to its own Keychain service automatically.
  */
-export function workerHomeFor(agentId: string, variant: 'slow' | 'fast'): string {
-  return join(homedir(), `.${agentId}-worker${variant === 'fast' ? '-fast' : ''}`)
+export function workerHomeFor(agentId: string, variant: 'slow' | 'fast' | 'sched'): string {
+  const suffix = variant === 'fast' ? '-fast' : variant === 'sched' ? '-sched' : ''
+  return join(homedir(), `.${agentId}-worker${suffix}`)
 }
 
 /**
@@ -252,6 +261,26 @@ const ctxSlow = makeWorkerCtx(
 const ctxFast = makeWorkerCtx(
   process.env.MARVEEN_WORKER_SESSION_FAST || `${MAIN_AGENT_ID}-worker-fast`,
   process.env.MARVEEN_WORKER_DIR_FAST || workerHomeFor(MAIN_AGENT_ID, 'fast'),
+)
+
+// Card abb5785b: dedicated scheduled-task delivery session, NEVER touched by
+// runViaWorker/classifyPriority (the one-shot sentinel-file protocol ctxSlow/
+// ctxFast already serve for heartbeat digest, memory categorization,
+// llm-breakdown and scaffold generation). schedule-runner.ts targets this
+// session by name via a task-config's targetSession field, using the SAME
+// generic tmux keystroke-injection + busy/ready pane detection it already
+// uses for any other agent session -- reusing this session for that would
+// collide with those sentinel-file calls on the same pane, so it is kept
+// fully separate (own home/config dir, own model/effort pin, own tmux
+// session). Pinned per the card's requirement (rule 18 analog for a primary
+// session, not a subagent): Sonnet 5, medium effort, regardless of
+// WORKER_MODEL_OVERRIDE/DEFAULT_AGENT_MODEL (mikrob's own Opus default).
+const SCHED_WORKER_MODEL = process.env.MARVEEN_SCHED_WORKER_MODEL || 'claude-sonnet-5-5'
+const SCHED_WORKER_EFFORT = process.env.MARVEEN_SCHED_WORKER_EFFORT || 'medium'
+const ctxSched = makeWorkerCtx(
+  process.env.MARVEEN_SCHED_WORKER_SESSION || `${MAIN_AGENT_ID}-sched-worker`,
+  process.env.MARVEEN_SCHED_WORKER_DIR || workerHomeFor(MAIN_AGENT_ID, 'sched'),
+  { model: SCHED_WORKER_MODEL, effort: SCHED_WORKER_EFFORT },
 )
 
 // --- Message priority routing -------------------------------------------------
@@ -646,15 +675,21 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
   // WORKERMODEL1773 (upstream Köteg 17, 0e681c83..9845015f): resolveWorkerModel/
   // notifyWorkerModelFallback already existed in this file (tested, unused) --
   // this call site is what was missing to wire them in.
-  const decision = resolveWorkerModel({
-    override: WORKER_MODEL_OVERRIDE,
-    customProviderModel: null,
-    configuredDefault: DEFAULT_AGENT_MODEL,
-    defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
-    launchableDefault: () => launchableInstallDefaultSync('worker'),
-    launchableFallback: () => launchableDistributionDefaultSync('worker'),
-    installedCli: () => measureClaudeCliVersionSync().version,
-  })
+  // Card abb5785b: a ctx with its own fixedModel (the sched-worker) never
+  // joins the shared WORKER_MODEL_OVERRIDE/DEFAULT_AGENT_MODEL chain below --
+  // that chain is mikrob's own Opus default plus its single global override,
+  // neither of which this dedicated, narrowly-scoped session should follow.
+  const decision: WorkerModelDecision = ctx.fixedModel
+    ? { model: ctx.fixedModel, source: 'fixed-pin', unlaunchable: null }
+    : resolveWorkerModel({
+        override: WORKER_MODEL_OVERRIDE,
+        customProviderModel: null,
+        configuredDefault: DEFAULT_AGENT_MODEL,
+        defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
+        launchableDefault: () => launchableInstallDefaultSync('worker'),
+        launchableFallback: () => launchableDistributionDefaultSync('worker'),
+        installedCli: () => measureClaudeCliVersionSync().version,
+      })
   const workerModel = decision.model
   if (decision.unlaunchable) {
     logger.warn(
@@ -685,7 +720,8 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
     // ROOTRESPAWN1001: IS_SANDBOX=1 on a root host (see root-sandbox-env.ts).
     `${ROOT_SANDBOX_ENV}; ` +
     `cd ${shArg(ctx.home)} && ` +
-    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}`
+    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
+    (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '')
   // D4902522 KC4: worker sessions bind to the same shared default tmux socket
   // as the main agent launch -- reap any orphan there first (see
   // reapOrphanedLocalTmuxServerBeforeLaunch's comment in agent-process.ts).
@@ -707,7 +743,7 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
  * sessions, so a death went unrecorded and the cause stayed unknowable.
  */
 export function workerContexts(): WorkerCtx[] {
-  return [ctxSlow, ctxFast]
+  return [ctxSlow, ctxFast, ctxSched]
 }
 
 export function isWorkerSessionAlive(session: string): boolean {
@@ -721,6 +757,20 @@ export function isWorkerSessionAlive(session: string): boolean {
 export function startWorkerSession(): void {
   startWorkerSessionFor(ctxSlow)
   startWorkerSessionFor(ctxFast)
+  startWorkerSessionFor(ctxSched)
+}
+
+/**
+ * Card abb5785b: the sched-worker's session name, for schedule-runner.ts to
+ * set as targetSession on the listed mechanical tasks, and to recreate the
+ * session (idempotent, mirrors the boot pre-start) when a fire finds it down.
+ */
+export function schedWorkerSessionName(): string {
+  return ctxSched.session
+}
+
+export function ensureSchedWorkerSession(): void {
+  startWorkerSessionFor(ctxSched)
 }
 
 /**
