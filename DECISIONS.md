@@ -44724,3 +44724,24 @@ teljes Gate-SHA-ért.
 **Kiegészítés (2026-12-06, kártya 294be61b):** az öt új szabályfájl négy sort kapott a gyökér `CLAUDE.md` útválasztó táblájában (+495 karakter), mert az elérhetőség-ellenőrző minden `docs/rules/` fájlhoz hivatkozást követel; meglévő sor és szabályszöveg nem változott.
 
 **Javítás (2026-12-06, kártya 294be61b, CYBERSEC 43338 HC-1):** az üzenet-lezárás kivonata és a `docs/rules/uzenet-lezaras.md` az al-ügynök blokk szövegét kapta. A korábbi mondat szerint a `--result-stdin` „nem fut le soha”, pedig egy dupla idézőjeles `echo` csőbe kötve a hívó héjában végrehajtja a behelyettesítést; a biztonságos forma a `--result-file`, vagy az idézett határolójú heredoc. Az önteszt mostantól a kivonatok szövegét is rögzíti (minden kivonat szó szerinti részlet a szabályfájljából), és az üzenet-payload minta `kanban/` utáni szakasza korlátos lett.
+
+**Kártya 96d10bbf + ca83e378 (L-2): repomix update-review a5b6c501..ffbbc17a, doctor
+pin-mismatch javítás.** A felülvizsgált tartomány (upstream yamadashy/repomix) kizárólag
+release-utáni dev-commitokat tartalmaz -- az npm registry "latest" 1.19.0 maradt a teljes
+tartomány alatt (2026-11-08 óta), így pin-bump nem indokolt. Ellátási-lánc kockázat: nincs új/
+törölt dependency, nincs script-változás, a core src/ diff (gitHubArchive.ts tar v8 adaptáció,
+writeOutputToDisk.ts, memoryUtils.ts) nem nyit új exec/network felületet -- a tar-bump biztonsági
+javítás, nem kockázat. Külön, a ca83e378 L-2 beolvasztva: a store/repomix.sh `doctor` eddig a
+`--version` CLI-string-et vetette össze a pinnel, ami bizonyítottan elállhat a tényleges
+installtól (kártya b19055b4). A javítás az installált csomag SAJÁT package.json-ját olvassa
+ground truth-ként, és konkrét reinstall-paranccsal figyelmeztet eltérésnél.
+
+**Nincs benne:** a ca83e378 L-1 (az élő ~/.npm-tools telepítés tényleges 1.19.0-ra bővítése) ez a
+kör NEM tartalmazza -- az `live_dependency_update` jóváhagyás (id ebc07730-e67c-42ff-abe4-
+34900c2c4788) hatálya alá esik, külön követve.
+
+**Ki döntött:** fullstack (felülvizsgálat + javítás); MikroB (dispatch, a két kártya egy leafbe
+olvasztása, msg 29171/29176).
+**Hivatkozás:** kártya 96d10bbf; kártya ca83e378; `store/repomix.sh`;
+`src/__tests__/repomix-wrapper-guard.test.ts`; `store/watched-repos.json`.
+Gate-SHA: 33847651341f02cac2de9dc01de8ddc01d577106
