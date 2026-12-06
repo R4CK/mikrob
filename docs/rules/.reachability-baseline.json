@@ -1,6 +1,10 @@
 {
   "accepted_missing_lines": [
     "-H \"X-Agent-Id: mikrob\" \\",
+    "printf 'Authorization: Bearer %s\\n' \"$(cat /home/neon/marveen/store/.dashboard-token)\" | curl -s -H @- -X POST http://localhost:3420/api/messages -H \"Content-Type: application/json\" -d '{\"from\":\"mikrob\",\"to\":\"mikrob\",\"content\":\"[FELHÍVÁS] CATEGORY_KEY: MIT akartam elvégezni, de level 1 miatt csak jelzek.\"}'",
+    "printf 'Authorization: Bearer %s\\n' \"$(cat /home/neon/marveen/store/.dashboard-token)\" | curl -s -H @- -X POST http://localhost:3420/api/approvals -H \"Content-Type: application/json\" -d '{\"agent_id\":\"mikrob\",\"category\":\"CATEGORY_KEY\",\"action_description\":\"Mit tervezel elvégezni és miért\",\"timeout_seconds\":3600}'",
+    "printf 'Authorization: Bearer %s\\n' \"$(cat /home/neon/marveen/store/.dashboard-token)\" | curl -s -H @- \"http://localhost:3420/api/approvals/<id>\"",
+    "status=approved -> végezd el a műveletet. status=rejected vagy status=timeout -> ne csináld, naplózd az okot.",
     "\"http://localhost:3420/api/memories?agent=mikrob&q=KULCSSZO\"",
     "## Memória-keresés: a FEJLÉCET is olvasd el (KÖTELEZŐ)",
     "## Üzenet lezárása: bejövő riportnál `notify:false`",

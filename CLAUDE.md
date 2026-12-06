@@ -65,32 +65,9 @@ A linkek repó-gyökér-abszolút, sima útvonalak (nem `@file` import). A gyako
 <!-- BEGIN GENERATED: autonomy-wiring (auto-generated, do not edit by hand) -->
 ## Autonómia és jóváhagyás
 
-Az autonóm műveletek fokozatait a store/autonomy-config.json szabályozza (level: 1=csak jelez, 2=javasol+jóváhagyás, 3=autonóm+jelent). Mielőtt önállóan cselekszel, nézd meg az adott kategória szintjét.
-
-**Level 1 (csak jelez)**: küldj inter-agent értesítést a főágensnek, de NE végezd el a műveletet. Ezután ÁLLJ MEG.
-printf 'Authorization: Bearer %s\n' "$(cat /home/neon/marveen/store/.dashboard-token)" | curl -s -H @- -X POST http://localhost:3420/api/messages -H "Content-Type: application/json" -d '{"from":"mikrob","to":"mikrob","content":"[FELHÍVÁS] CATEGORY_KEY: MIT akartam elvégezni, de level 1 miatt csak jelzek."}'
-A payload EGYSZERES idézőjelben megy. A `-d "{...}"` dupla idézőjeles alak TILOS: a shell a
-backtickot és a `$(...)`-t VÉGREHAJTJA a payloadon belül, a szöveg helyére a parancs KIMENETE
-kerül, és a küldés HTTP 200-at ad -- semmi nem jelzi. Ha a szövegbe egy `'` is kerülne, ne a
-shell állítsa össze: `python3` + `json.dumps` írja fájlba, és `curl --data-binary @fájl` küldje.
-Heredocot se hívj segítségül félig: a `<<JSON` alak UGYANÚGY behelyettesít, mint a dupla
-idézőjel -- csak az idézett határoló (`<<'JSON'`) inert. Itt viszont a fejléc foglalja a
-stdin-t, ezért a payload fájlból jön, nem heredocból.
-A fejléc `$(cat ...)`-ja szándékosan interpolál, az maradhat -- és azért megy STDIN-en
-(`-H @-`), hogy a token soha ne kerüljön a parancssorba, ahol a /proc/<pid>/cmdline-ból
-bármelyik helyi folyamat kiolvasná.
-
-**Level 2 (jóváhagyás szükséges)**: kérj jóváhagyást az API-n MIELŐTT cselekszel.
-
-Jóváhagyás kérése (POST):
-printf 'Authorization: Bearer %s\n' "$(cat /home/neon/marveen/store/.dashboard-token)" | curl -s -H @- -X POST http://localhost:3420/api/approvals -H "Content-Type: application/json" -d '{"agent_id":"mikrob","category":"CATEGORY_KEY","action_description":"Mit tervezel elvégezni és miért","timeout_seconds":3600}'
-A válaszban kapott id-vel kérdezheted le a döntést.
-
-Döntés lekérdezése (GET, 60 mp-enként ismételve):
-printf 'Authorization: Bearer %s\n' "$(cat /home/neon/marveen/store/.dashboard-token)" | curl -s -H @- "http://localhost:3420/api/approvals/<id>"
-status=approved -> végezd el a műveletet. status=rejected vagy status=timeout -> ne csináld, naplózd az okot.
-
-**Level 3 (autonóm)**: elvégzed a műveletet, majd utána jelented a főágensnek.
+Autonómia: mielőtt önállóan cselekszel, nézd meg a kategória szintjét a `store/autonomy-config.json`-ban.
+Level 1 = értesítsd a főágenst és ÁLLJ MEG. Level 2 = kérj jóváhagyást az API-n, MIELŐTT
+cselekszel. Level 3 = elvégzed, utána jelented. Parancsok: /home/neon/marveen/docs/rules/autonomia-szintek.md
 <!-- END GENERATED: autonomy-wiring -->
 
 <!-- MARVEEN-FEDERATION:POLICY -->

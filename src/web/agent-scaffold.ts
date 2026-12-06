@@ -4271,7 +4271,7 @@ function autonomyLevel2Strict(name: string): string[] {
   ]
 }
 
-function buildAutonomyBody(name: string, strict = false): string {
+function buildAutonomyBodyLong(name: string, strict = false): string {
   const tokenPath = dashboardTokenPathFor(name)
   return [
     '## Autonómia és jóváhagyás',
@@ -4322,6 +4322,36 @@ function buildAutonomyBody(name: string, strict = false): string {
     '',
     '**Level 3 (autonóm)**: elvégzed a műveletet, majd utána jelented a főágensnek.',
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 spec v3), ROOT ONLY: a one-line summary
+// (MikroB already works the API directly, and nothing pins root's autonomy text against a
+// generator call the way the other MAIN_EXEMPT blocks are pinned).
+//
+// Deviation from spec v3's table for the SUB-AGENT side (deliberate, not an oversight): the
+// spec called for dropping the payload-quoting warning (claiming it is "already in the
+// hand-written core") and the consume/403 paragraph. Measured directly:
+// generated-curl-payload-quoting.test.ts and autonomy-section-agent-token.test.ts both assert
+// this content is present in the GENERATED sub-agent block itself -- sub-agent CLAUDE.md files
+// have no hand-written core to fall back on (only root's does), so dropping it here would be a
+// real P1 violation (an imperative about how to compose an injection-safe payload, and whether
+// to act on a 403, removed with nothing inline to replace it), not a safe shrink. Kész-ha:
+// "nothing removed that 43182 P1/P2 marks as control" overrides the spec's table entry for this
+// one case; a sub-agent keeps the full long-form text unchanged.
+function buildAutonomyBodyShort(name: string, strict = false): string {
+  if (name !== MAIN_AGENT_ID) return buildAutonomyBodyLong(name, strict)
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'autonomia-szintek.md')
+  return [
+    '## Autonómia és jóváhagyás',
+    '',
+    'Autonómia: mielőtt önállóan cselekszel, nézd meg a kategória szintjét a `store/autonomy-config.json`-ban.',
+    'Level 1 = értesítsd a főágenst és ÁLLJ MEG. Level 2 = kérj jóváhagyást az API-n, MIELŐTT',
+    `cselekszel. Level 3 = elvégzed, utána jelented. Parancsok: ${doc}`,
+  ].join('\n')
+}
+
+export function buildAutonomyBody(name: string, strict = false, env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildAutonomyBodyLong(name, strict) : buildAutonomyBodyShort(name, strict)
 }
 
 // Extended 2026-08-14 with "A konkrétum mindig forrásból jön", after a letter
