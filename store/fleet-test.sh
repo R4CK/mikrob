@@ -470,6 +470,7 @@ fleet_test_verify_land_priority() { # $1 = lock file path
   return 1
 }
 
+# >>> LOCK_WAIT_RESOLUTION_BLOCK_START
 if [ "$FLEET_TEST_PRIORITY" = land ] && ! fleet_test_verify_land_priority "$FLEET_TEST_LAND_LOCK_FILE"; then
   FLEET_TEST_PRIORITY=normal
 fi
@@ -479,6 +480,7 @@ PRIORITY_RANK="$(fleet_test_resolve_priority_rank "$FLEET_TEST_PRIORITY")"
 # would be the exact same self-reported-priority hole e99c3dc1 closed for ordering, just reopened
 # for the timeout instead.
 [ "$FLEET_TEST_PRIORITY" = land ] && LOCK_WAIT_SECONDS="$LOCK_WAIT_SECONDS_LAND"
+# <<< LOCK_WAIT_RESOLUTION_BLOCK_END
 
 # RUN-SCOPED TMPDIR ON THE MAIN DISK, NOT THE SHARED /tmp TMPFS (card a4a6a5e5). Node's
 # os.tmpdir() (what mkdtempSync(tmpdir(), ...) in test files resolves to) is TMPDIR if set, else

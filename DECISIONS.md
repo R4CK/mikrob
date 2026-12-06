@@ -45384,3 +45384,55 @@ guards-that-pin-behaviour).
 `store/fleet-test.sh` (`fleet_test_describe_lock_holder`); `store/marveen-land.sh`
 (`LAND_FLEET_LOCK_WAIT_S`, `land_set_fleet_test_lock_wait`, `fleet_test_refusal_label`); a
 REVIEW a teljes Gate-SHA-ert.
+
+## 2026-12-06 -- korrekcio: a 900->1800 emeles holt kod volt, mert a 671a1101 mar 2400s-et ad a verifikalt landolasnak (kartya 0589b2d6, 2. kor)
+
+**A hiba az elozo bejegyzesben:** a fenti `LAND_FLEET_LOCK_WAIT_S`/`FLEET_TEST_LOCK_WAIT=1800`
+emeles sosem erte el az utat, amire epult. `store/fleet-test.sh` 481. sora, FELTETEL NELKUL,
+minden VERIFIKALT land-prioritasu futasnal felulirja a `LOCK_WAIT_SECONDS`-t egy KULON,
+mar meglevo valtozoval (`LOCK_WAIT_SECONDS_LAND`, alapertelmezes 2400s, kartya 671a1101,
+landolva develop-ra 2026-12-06 13:29:22-kor -- ez a kartya sajat branch-je ekkor meg nem is
+letezett). Harom gate (QA2 FAIL 43427, CYBERSEC NO-GO 43431, QA FAIL 43432) fuggetlenul
+olvasva `store/fleet-test.sh`-t talalta meg ugyanazt: az uj export erteke csak az ELLENKEZO
+agban (demotalt/verifikacio-hibas futas) ervenyesult, nem a kartya cimeben allitott
+verifikalt-land agban.
+
+**Ujra-meres (MikroB Fix-Direction 43434, 3. pont):** `store/marveen-fleet-test-lock.log`
+teljes allomanyan (nem csak 7 nap) 24 valodi (nem ref=HEAD selftest-artefakt) land-prioritasu,
+teljes-korunk, 900s-es cap-on bekovetkezo timeout van (2026-11-18 -- 2026-12-05 kozott).
+**MIND a 24 a 671a1101 landolasa (2026-12-06 12:29:22 UTC) ELOTT tortent.** Utana (671a1101
+landolasa ota) NULLA ilyen timeout van a logban -- sem verifikalt, sem demotalt agon
+(a demotalt agat a logban a `priority=normal` mezo jelezte volna egy olyan futasnal, ami
+eredetileg landkent indult; ilyen sem talalhato). Tehat a kartya sajat 4. pontja ("ha 0 (c)
+eset van 13:29 ota, a kartya a 2. ponton zarul") teljesul: a 671a1101-es, mar landolt javitas
+onmagaban lefedi a mert problemat, nincs maradek bug a verifikacios utban.
+
+**A javitas (2. kor):** a `LAND_FLEET_LOCK_WAIT_S` konstans, a `land_set_fleet_test_lock_wait()`
+fuggveny es a ket export (`land_one`, `land_batch`) teljesen kivonva `store/marveen-land.sh`-bol
+(holt kod volt a verifikalt-land utan). MEGMARAD: a `fleet_test_describe_lock_holder()` (a
+lock-timeout die-uzenet megnevezi a tenyleges tartot) es a `fleet_test_refusal_label()` (a
+LOCK-TIMEOUT precondition-refusal megkulonbozteve egy valodi piros teszttol) -- ezeket mind
+harom gate fuggetlenul mukodokent igazolta, a kartya cimeben allitott hiba nem ezeket erinti.
+
+**Uj teszt:** `store/fleet-test-land-wait-resolution.selftest.sh` (uj fajl) a tenyleges
+VEGSO `LOCK_WAIT_SECONDS`-t pinneli -- amit `fleet-test.sh` valojaban HASZNAL --, nem csak amit
+`marveen-land.sh` export. Harom eset: (A) verifikalt land -> `LOCK_WAIT_SECONDS_LAND` (2400s
+alapertelmezes); (B) demotalt land (verifikacio hibas) -> az alap `LOCK_WAIT_SECONDS` (900s);
+(C) kontroll, soha nem is allitott land -> ugyanaz mint B, mas okbol. Mutacio-teszt
+(guards-that-pin-behaviour): a 481. sor felulirasat kivonva (B/C-vel azonos ertekre esik vissza)
+az A eset pirosra valt; a felteteles `[ "$FLEET_TEST_PRIORITY" = land ] &&`-et kivonva (mindig
+felulirva) a B es C esetek valnak pirosra -- mindket iranyu mutans elkapva. A blokk sourced
+kivonattal (`# >>> LOCK_WAIT_RESOLUTION_BLOCK_START/END` uj markerek a 473-482. sorban, csak
+komment, viselkedest nem valtoztat), nem kezzel masolt logikaval van pinnelve.
+
+**Nincs benne:** a verifikacios mechanizmus maga (`fleet_test_verify_land_priority`) erintetlen
+es nem is targya ennek a korrekcionak -- azt mar `src/__tests__/fleet-test-land-priority-verified.test.ts`
+fedi valodi forkolt folyamatokkal. A kartya "Kesz, ha" 2. pontja a 671a1101-es, korabban landolt
+javitas altal mar teljesult, nem ez a kartya hozza letre -- ez a bejegyzes ezt rogziti, nem
+ujra-javitja.
+
+**Ki dontott:** MikroB (Fix-Direction 43434) a harom gate (QA2 43427, CYBERSEC 43431, QA 43432)
+egyezo leletere; backend a meres + visszavonas + uj teszt vegrehajtasa.
+**Hivatkozas:** kartya 0589b2d6; kartya 671a1101 (`f0ffd611d`, a tenyleges javitas);
+`store/fleet-test.sh` (`LOCK_WAIT_RESOLUTION_BLOCK`); `store/fleet-test-land-wait-resolution.selftest.sh`;
+MikroB 43434; QA2 43427; CYBERSEC 43431; QA 43432.
