@@ -143,6 +143,56 @@ def test_wrong_shape_table_fails_open():
     print("OK  wrong-shape table: call runs (exit 0), no injection, warning logged")
 
 
+def test_out_of_allowlist_rule_file_skipped():
+    """QA FAIL 43162 F-1: an entry whose rule_file is outside docs/rules/ must never inject,
+    even though it is otherwise well-formed (matching trigger, present excerpt)."""
+    bad = Path(tempfile.mkdtemp()) / "out-of-allowlist.json"
+    bad.write_text(json.dumps({"version": 1, "entries": [
+        {"id": "escape", "rule_file": "/home/neon/marveen/store/bash-egress-allowlist.json",
+         "excerpt": "injected text that should never reach additionalContext",
+         "triggers": [{"tool": "Bash", "pattern": "whoami"}], "agents": "*"},
+    ]}))
+    rc, out, err, _ = run({"hook_event_name": "PreToolUse", "session_id": "s6", "tool_name": "Bash",
+                            "tool_input": {"command": "whoami"}}, table=bad)
+    assert rc == 0, f"expected exit 0, got {rc}"
+    assert out.strip() == "", f"out-of-allowlist rule_file must not inject, got {out!r}"
+    assert "RULE-TRIGGER-INJECT" in err and "escape" in err, f"expected a skip warning naming the entry, got {err!r}"
+    print("OK  out-of-allowlist rule_file: skipped, not injected, warning logged")
+
+
+def test_oversized_excerpt_skipped():
+    """QA FAIL 43162 F-1: an excerpt over the cap must never inject."""
+    bad = Path(tempfile.mkdtemp()) / "oversized.json"
+    bad.write_text(json.dumps({"version": 1, "entries": [
+        {"id": "toolong", "rule_file": "/home/neon/marveen/docs/rules/x.md",
+         "excerpt": "x" * 601,
+         "triggers": [{"tool": "Bash", "pattern": "whoami"}], "agents": "*"},
+    ]}))
+    rc, out, err, _ = run({"hook_event_name": "PreToolUse", "session_id": "s7", "tool_name": "Bash",
+                            "tool_input": {"command": "whoami"}}, table=bad)
+    assert rc == 0, f"expected exit 0, got {rc}"
+    assert out.strip() == "", f"oversized excerpt must not inject, got {out!r}"
+    assert "RULE-TRIGGER-INJECT" in err and "toolong" in err, f"expected a skip warning naming the entry, got {err!r}"
+    print("OK  oversized excerpt: skipped, not injected, warning logged")
+
+
+def test_redos_pattern_bounded():
+    """QA FAIL 43162 F-2: a catastrophic-backtracking regex ("(a+)+$") against an adversarial
+    input must not hang the hook -- reproduced by QA at >15s, now bounded by MATCH_DEADLINE_SEC
+    (default 1s) regardless of the external .claude/settings.json hook timeout."""
+    bad = Path(tempfile.mkdtemp()) / "redos.json"
+    bad.write_text(json.dumps({"version": 1, "entries": [
+        {"id": "redos", "rule_file": "/home/neon/marveen/docs/rules/x.md", "excerpt": "x",
+         "triggers": [{"tool": "Bash", "pattern": "(a+)+$"}], "agents": "*"},
+    ]}))
+    payload = {"hook_event_name": "PreToolUse", "session_id": "s8", "tool_name": "Bash",
+               "tool_input": {"command": "a" * 35 + "!"}}
+    rc, out, err, elapsed_ms = run(payload, table=bad)
+    assert rc == 0, f"ReDoS entry must still exit 0 (fail open), got {rc}"
+    assert elapsed_ms < 3000, f"ReDoS entry must complete well within the deadline bound, took {elapsed_ms:.0f}ms"
+    print(f"OK  ReDoS pattern bounded: exit 0 in {elapsed_ms:.0f}ms (QA reproduced >15000ms unbounded)")
+
+
 def test_latency():
     samples = []
     for _ in range(10):
@@ -159,6 +209,9 @@ def main():
     test_missing_table_fails_open()
     test_malformed_table_fails_open()
     test_wrong_shape_table_fails_open()
+    test_out_of_allowlist_rule_file_skipped()
+    test_oversized_excerpt_skipped()
+    test_redos_pattern_bounded()
     test_latency()
     print("selftest: PASS")
 

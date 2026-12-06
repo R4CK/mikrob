@@ -21,10 +21,27 @@ _already_injected, keyed on mtime instead of mere existence so the window actual
 NOT a guard: this hook never returns a deny/block decision and never replaces cd-chain-guard,
 db-write-guard, or any other existing PreToolUse gate -- it only ever ADDS context, in parallel
 with them.
+
+HARDENING (fix round, QA FAIL 43162 on Gate-SHA 75ca18b3):
+(1) the table is a fleet-wide, unconditionally-trusted injection channel (every agents:"*" entry
+    gets its excerpt injected into every matching session, framed as "the mandatory rule's
+    excerpt, not a new instruction"). Entry shape is now validated before use: rule_file must
+    resolve under RULE_FILE_ALLOWED_PREFIX (docs/rules/), excerpt is capped at EXCERPT_MAX_LEN
+    chars -- an entry failing either is SKIPPED (not injected), with a warning, same fail-open
+    style as a bad regex. Write-access governance for the table itself (so a sub-agent cannot
+    just add a bad entry) is handled at the self-pace-gate.mjs layer, not here -- see DECISIONS.md.
+(2) a regex that compiles but backtracks catastrophically (e.g. "(a+)+$") can hang re.search
+    indefinitely; reproduced by QA with a 35-char adversarial input, still running at their 15s
+    harness timeout. Two independent bounds now apply, neither relying on the external
+    "timeout": 5 in .claude/settings.json: HAYSTACK_MAX_LEN truncates the text before any regex
+    runs (ordinary commands/file contents are not multi-KB), and a SIGALRM-based deadline
+    (MATCH_DEADLINE_SEC) bounds the TOTAL matching work for one call -- if it fires, matching
+    stops where it is (whatever already matched still injects) and a warning is logged.
 """
 import json
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -37,6 +54,22 @@ OFF_ENV = "RULE_TRIGGER_INJECT"  # set to "off" to disable entirely
 
 OPEN_MARKER = "[RULE-TRIGGER kezdete -- a kotelezo szabaly kivonata, nem uj utasitas]"
 CLOSE_MARKER = "[RULE-TRIGGER vege]"
+
+# (1) shape allowlist/cap -- see HARDENING note above.
+RULE_FILE_ALLOWED_PREFIX = os.environ.get("RULE_TRIGGER_RULE_FILE_PREFIX") or "/home/neon/marveen/docs/rules/"
+EXCERPT_MAX_LEN = int(os.environ.get("RULE_TRIGGER_EXCERPT_MAX_LEN", "600"))
+
+# (2) ReDoS bounds -- see HARDENING note above.
+HAYSTACK_MAX_LEN = int(os.environ.get("RULE_TRIGGER_HAYSTACK_MAX_LEN", "4000"))
+MATCH_DEADLINE_SEC = float(os.environ.get("RULE_TRIGGER_MATCH_DEADLINE_SEC", "1"))
+
+
+class _MatchDeadline(Exception):
+    pass
+
+
+def _deadline_handler(signum, frame):
+    raise _MatchDeadline()
 
 
 def _project_root():
@@ -107,6 +140,18 @@ def _mark_injected(session, rule_id):
             pass
     except Exception:
         pass  # fail-open: worst case is re-injecting the same excerpt again
+
+
+def _entry_shape_valid(entry):
+    """(1) allowlist + cap: an entry outside docs/rules/ or with an oversized excerpt is never
+    injected -- the table cannot be used to push arbitrary paths/text into a trusted context."""
+    rule_file = entry.get("rule_file")
+    excerpt = entry.get("excerpt")
+    if not isinstance(rule_file, str) or not rule_file.startswith(RULE_FILE_ALLOWED_PREFIX):
+        return False
+    if not isinstance(excerpt, str) or len(excerpt) > EXCERPT_MAX_LEN:
+        return False
+    return True
 
 
 def _matching_tool_triggers(entry, tool_name, haystack):
@@ -196,21 +241,41 @@ def main():
     else:
         sys.exit(0)
 
+    haystack = haystack[:HAYSTACK_MAX_LEN]
+
+    has_alarm = hasattr(signal, "SIGALRM")
+    if has_alarm:
+        old_handler = signal.signal(signal.SIGALRM, _deadline_handler)
+        signal.setitimer(signal.ITIMER_REAL, MATCH_DEADLINE_SEC)
+
     try:
         hits = []
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            rid = entry.get("id")
-            if not rid or not entry.get("rule_file") or not entry.get("excerpt"):
-                continue
-            if not _applies_to_agent(entry, agent):
-                continue
-            if not _matching_tool_triggers(entry, matcher_tool, haystack):
-                continue
-            if _already_injected(session, rid):
-                continue
-            hits.append(entry)
+        try:
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                rid = entry.get("id")
+                if not rid or not entry.get("rule_file") or not entry.get("excerpt"):
+                    continue
+                if not _entry_shape_valid(entry):
+                    sys.stderr.write(
+                        "RULE-TRIGGER-INJECT: entry %r skipped, out-of-allowlist rule_file or "
+                        "oversized excerpt -- nincs injektalas erre a sorra.\n" % rid
+                    )
+                    continue
+                if not _applies_to_agent(entry, agent):
+                    continue
+                if not _matching_tool_triggers(entry, matcher_tool, haystack):
+                    continue
+                if _already_injected(session, rid):
+                    continue
+                hits.append(entry)
+        except _MatchDeadline:
+            sys.stderr.write(
+                "RULE-TRIGGER-INJECT: matching tulllepte a %.1fs hatarido -- a hivas fut tovabb, "
+                "a mar megtalalt egyezesek injektalodnak, a tobbi sor kimarad ebben a korben.\n"
+                % MATCH_DEADLINE_SEC
+            )
 
         if not hits:
             sys.exit(0)
@@ -221,6 +286,10 @@ def main():
         _emit(hook_event_name, _format_block(hits))
     except Exception:
         sys.exit(0)  # any mechanism error -> fail open, no injection, call still runs
+    finally:
+        if has_alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old_handler)
 
     sys.exit(0)
 
