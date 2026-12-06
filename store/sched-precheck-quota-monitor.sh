@@ -28,7 +28,11 @@ fi
 
 # --- Condition 2: usage-limit banner present (non-consuming suspect scan) ---
 # Canonical phrase source, shared with src/model-fallback.ts and 5 other scripts (card 115c21e7).
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session-limit-pattern.sh"
+# $0, not ${BASH_SOURCE[0]} (card ff7e2f96): the scheduler's hashed-precheck path runs this
+# script as `bash -c <bytes> <path>` (schedule-runner.ts preCheckInvocation), where $0 is the
+# script path but BASH_SOURCE is empty -- under `set -u` that was an unbound-variable error,
+# which made the script exit non-zero on every tick, firing the LLM with no marker at all.
+. "$(cd "$(dirname "$0")" && pwd)/session-limit-pattern.sh"
 RX="$SESSION_LIMIT_RX"
 sessions=$(tmux ls -F '#{session_name}' 2>/dev/null | grep -E '^agent-|^mikrob-channels$' || true)
 for s in $sessions; do
