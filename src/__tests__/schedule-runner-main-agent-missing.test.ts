@@ -8,6 +8,7 @@ import {
 } from '../web/schedule-runner.js'
 import { schedWorkerSessionName } from '../web/agent-worker.js'
 import { MAIN_CHANNELS_SESSION } from '../web/main-agent.js'
+import { MAIN_AGENT_ID } from '../config.js'
 
 // Contract tests for the main-agent transient-respawn fix.
 //
@@ -114,14 +115,14 @@ describe('schedule-runner treats a transiently-down main session as "starting", 
 
 describe('resolveTaskTarget', () => {
   it('a targetSession override is returned verbatim, host stays local', () => {
-    expect(resolveTaskTarget({ targetSession: schedWorkerSessionName() }, 'mikrob')).toEqual({
+    expect(resolveTaskTarget({ targetSession: schedWorkerSessionName() }, MAIN_AGENT_ID)).toEqual({
       session: schedWorkerSessionName(),
       host: null,
     })
   })
 
   it('the main agent with no override resolves to the main channels session', () => {
-    expect(resolveTaskTarget({ targetSession: undefined }, 'mikrob')).toEqual({
+    expect(resolveTaskTarget({ targetSession: undefined }, MAIN_AGENT_ID)).toEqual({
       session: MAIN_CHANNELS_SESSION,
       host: null,
     })
