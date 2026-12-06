@@ -52,14 +52,16 @@ LOG="$ROOT/store/context-compact-monitor.log"
 # their context climbed (qa2 and cybersec2 hit ~91% and were context-guard restarted 2026-11-19).
 # live_target_agents (defined below, after HDR_FILE exists) computes TARGET_AGENTS from this.
 #
-# mikrob is EXCLUDED by default despite carrying the largest context (632k measured). It is the
-# orchestrator: it dispatches, gates and answers Peti, and a mid-flight compact there disturbs the
-# whole fleet rather than one worker. Opt it in deliberately via COMPACT_EXCLUDE_AGENTS (remove it
-# from the list) if wanted.
+# mikrob carries the largest context (632k measured; card f419bdae measured avg 231k/call,
+# 729 calls, ~17% of fleet cost on 2026-12-05) and is no longer excluded by default -- it is
+# gated instead, by the MIKROB QUIET-MOMENT CHECK below, not by the ordinary threshold+cooldown
+# path every other agent uses. It is the orchestrator: it dispatches, gates and answers Peti, so a
+# mid-flight compact there can lose more than it saves. Rollback (rule 11): set
+# COMPACT_EXCLUDE_AGENTS=mikrob to go back to never compacting it at all.
 #
 # COMPACT_TARGET_AGENTS, if set, still OVERRIDES the roster entirely (explicit opt-in / testing),
 # same override name as before for backward compatibility.
-COMPACT_EXCLUDE_AGENTS="${COMPACT_EXCLUDE_AGENTS:-mikrob}"
+COMPACT_EXCLUDE_AGENTS="${COMPACT_EXCLUDE_AGENTS:-}"
 # The pre-roster fallback, used ONLY if the live roster cannot be fetched (no token, dashboard
 # down, bad JSON) -- a degraded safety net, not the primary mechanism (which is the live query
 # below). Logged loudly when it is used, so a persistent outage here is not another silent 8-day
@@ -162,6 +164,56 @@ names = [a['name'] for a in agents
          and isinstance(a.get('name'), str) and allowed.fullmatch(a['name'])]
 print(' '.join(sorted(names)))
 " "$1" "$2" "$_ALLOWED_AGENT_NAME_RE" 2>/dev/null
+}
+
+# add_main_agent_target <target_agents> <exclude_list> -> target_agents with "mikrob" appended,
+# unless already excluded. CYBERSEC NO-GO 43180 F-1 (card f419bdae): mikrob (the main agent) has
+# no agents/mikrob directory, so neither GET /api/agents (listAgentSummaries, agents.ts) nor the
+# static fallback list ever names it -- flipping COMPACT_EXCLUDE_AGENTS' default away from mikrob
+# changed nothing on the live roster path, so it never reached the quiet-gate block below at all.
+# Pure/isolated, same reason as live_target_agents_from_json above: the selftest has to prove this
+# fires against a roster shaped like the REAL one (no mikrob row), not the old fixture's.
+add_main_agent_target() {
+  local targets="$1" exclude="$2"
+  case " $exclude " in
+    *" mikrob "*) echo "$targets" ;;
+    *) echo "$targets mikrob" ;;
+  esac
+}
+
+# resolve_target_agents <agents_json_or_empty> <exclude_list> -> final TARGET_AGENTS. Composes the
+# three pieces the live code path chains (live roster -> static fallback -> main-agent injection)
+# into ONE pure function, so the whole composition -- not just add_main_agent_target in isolation
+# -- is what the selftest below exercises against a REALISTIC agents_json (no mikrob row, same as
+# live_target_agents_from_json's fixture). CYBERSEC NO-GO 43180 F-1/F-3: calling the live function
+# in isolation proved nothing about whether the actual call site wires it in; this function IS the
+# call site's logic, with the curl call factored out so it stays testable without a live server.
+resolve_target_agents() {
+  local agents_json="$1" exclude="$2" roster="" base
+  [ -n "$agents_json" ] && roster="$(live_target_agents_from_json "$agents_json" "$exclude")"
+  if [ -n "$roster" ]; then base="$roster"; else base="$TARGET_AGENTS_FALLBACK"; fi
+  add_main_agent_target "$base" "$exclude"
+}
+
+# mikrob_quiet_from_json <json_or_empty> -> "quiet" | "skip:<reason>" (card f419bdae). Pure parse
+# of the GET /api/agents/mikrob/quiet response ({"agent":"mikrob","quiet":true,"reason":"quiet"}),
+# so the selftest can exercise it without a live dashboard. FAILS CLOSED: an empty string (curl
+# failure/timeout), malformed JSON, a response missing "quiet", or "quiet":false all read as
+# "skip", never as quiet -- only an exact `"quiet": true` passes.
+mikrob_quiet_from_json() {
+  python3 -c "
+import json, sys
+raw = sys.argv[1]
+try:
+    data = json.loads(raw)
+    if data.get('quiet') is True:
+        print('quiet')
+    else:
+        reason = data.get('reason')
+        print('skip:' + (reason if isinstance(reason, str) and reason else 'not-quiet'))
+except Exception:
+    print('skip:unreadable')
+" "$1" 2>/dev/null || echo "skip:unreadable"
 }
 
 COOLDOWN_MIN="${COMPACT_COOLDOWN_MIN:-45}"
@@ -379,6 +431,24 @@ if [ "${1:-}" = "--selftest" ]; then
   t cooldown         400 350 5 20 10 45   # compacted recently
   t compact          400 350 5 20 45 45   # boundary: cooldown exactly elapsed
 
+  # --- MIKROB QUIET-CHECK PARSE (card f419bdae) --------------------------------------------------
+  # Pure parse of the GET /api/agents/mikrob/quiet response. Fails closed on everything except an
+  # exact "quiet": true.
+  q() { # q <label> <expect> <json>
+    local got; got="$(mikrob_quiet_from_json "$3")"
+    if [ "$got" != "$2" ]; then echo "FAIL: $1 want=[$2] got=[$got]"; fails=$((fails+1)); fi
+  }
+  q "quiet: true passes"                    "quiet"                         '{"agent":"mikrob","quiet":true,"reason":"quiet"}'
+  q "quiet: false blocks, names the reason" "skip:pane-busy:working"        '{"agent":"mikrob","quiet":false,"reason":"pane-busy:working"}'
+  q "quiet: false, task in flight"          "skip:task-in-flight"           '{"agent":"mikrob","quiet":false,"reason":"task-in-flight"}'
+  q "quiet: false, unanswered telegram"     "skip:unanswered-telegram"      '{"agent":"mikrob","quiet":false,"reason":"unanswered-telegram"}'
+  q "quiet: false, pending inter-agent msg" "skip:pending-inter-agent-message" '{"agent":"mikrob","quiet":false,"reason":"pending-inter-agent-message"}'
+  q "empty response (curl failure) fails closed"     "skip:unreadable" ""
+  q "malformed JSON fails closed"                    "skip:unreadable" "not json"
+  q "well-formed but missing quiet fails closed"     "skip:not-quiet"  '{"agent":"mikrob"}'
+  q "quiet as a string, not boolean true, fails closed (reason still surfaced)" "skip:x" '{"quiet":"true","reason":"x"}'
+  q "quiet false with no reason field still names something" "skip:not-quiet" '{"quiet":false}'
+
   # --- cooldown-state layer (Cybered comment 8232: fail-open cooldown + non-atomic write) -------
   # The seven cases above only ever exercised should_compact's arithmetic. They stayed green while
   # the state file -- the thing that FEEDS the `since` argument -- silently degraded the cooldown to
@@ -538,22 +608,54 @@ if [ "${1:-}" = "--selftest" ]; then
   # --- LIVE ROSTER (card a2028f35: derive TARGET_AGENTS from the fleet, not a literal) -----------
   # The old hardcoded list meant adding an agent to the fleet never got it compacted until someone
   # remembered to edit this file by hand. These prove the set reacts to the roster, not to a diff.
+  # CYBERSEC NO-GO 43180 F-1: this fixture used to include a {"name":"mikrob",...} row, which GET
+  # /api/agents never actually returns (mikrob has no agents/mikrob directory) -- that made these
+  # cases pass regardless of whether mikrob reaches TARGET_AGENTS for real. Shaped like the live
+  # roster now (no main-agent row); the mikrob-specific behaviour has its own cases below.
   agents_json='[{"name":"backend","running":true},{"name":"qa2","running":true},
-    {"name":"mikrob","running":true},{"name":"fron-ted","running":false}]'
+    {"name":"cybered","running":true},{"name":"fron-ted","running":false}]'
   s "running agents, sorted, minus the exclude list" "backend qa2" \
-    "$(live_target_agents_from_json "$agents_json" mikrob)"
-  s "a non-running agent is never included" "backend qa2" \
-    "$(live_target_agents_from_json "$agents_json" mikrob)"
+    "$(live_target_agents_from_json "$agents_json" cybered)"
+  s "a non-running agent is never included, even when not excluded" "cybered qa2" \
+    "$(live_target_agents_from_json "$agents_json" backend)"
   s "an agent ADDED to the roster (running) appears without any script change" "backend fron-ted qa2" \
-    "$(live_target_agents_from_json '[{"name":"backend","running":true},{"name":"qa2","running":true},{"name":"fron-ted","running":true}]' mikrob)"
+    "$(live_target_agents_from_json '[{"name":"backend","running":true},{"name":"qa2","running":true},{"name":"fron-ted","running":true}]' cybered)"
   s "an agent REMOVED from the roster (stopped) disappears without any script change" "backend" \
-    "$(live_target_agents_from_json '[{"name":"backend","running":true},{"name":"qa2","running":false}]' mikrob)"
-  s "empty exclude list excludes nobody" "backend mikrob qa2" \
+    "$(live_target_agents_from_json '[{"name":"backend","running":true},{"name":"qa2","running":false}]' cybered)"
+  s "empty exclude list excludes nobody" "backend cybered qa2" \
     "$(live_target_agents_from_json "$agents_json" "")"
   s "multiple names in the exclude list" "qa2" \
-    "$(live_target_agents_from_json "$agents_json" "backend mikrob")"
+    "$(live_target_agents_from_json "$agents_json" "backend cybered")"
   s "no running agents -> empty, not an error" "" \
-    "$(live_target_agents_from_json '[{"name":"backend","running":false}]' mikrob)"
+    "$(live_target_agents_from_json '[{"name":"backend","running":false}]' cybered)"
+
+  # --- MAIN-AGENT INJECTION (CYBERSEC NO-GO 43180 F-1, card f419bdae) -----------------------------
+  # add_main_agent_target in isolation:
+  s "mikrob is appended when not excluded" "backend qa2 mikrob" \
+    "$(add_main_agent_target "backend qa2" "")"
+  s "mikrob is appended even when TARGET_AGENTS is empty (no other agent running)" " mikrob" \
+    "$(add_main_agent_target "" "")"
+  s "mikrob is withheld when it is itself in the exclude list" "backend qa2" \
+    "$(add_main_agent_target "backend qa2" "mikrob")"
+  s "mikrob is withheld when the exclude list has multiple names including mikrob" "backend qa2" \
+    "$(add_main_agent_target "backend qa2" "qa2 mikrob")"
+  s "excluding a DIFFERENT agent does not withhold mikrob" "backend qa2 mikrob" \
+    "$(add_main_agent_target "backend qa2" "backend2")"
+
+  # resolve_target_agents -- the ACTUAL call-site composition (live roster -> fallback -> main-agent
+  # injection), fed the same REALISTIC agents_json as the live-roster cases above (no mikrob row).
+  # This is what would have caught F-1 before the gate did: calling add_main_agent_target directly
+  # proves nothing about whether the real call site ever reaches it.
+  s "live roster path: mikrob joins a realistic roster, appended after it" "backend cybered qa2 mikrob" \
+    "$(resolve_target_agents "$agents_json" "")"
+  s "live roster path: mikrob withheld when excluded, roster unaffected" "backend cybered qa2" \
+    "$(resolve_target_agents "$agents_json" "mikrob")"
+  s "fallback path (empty agents_json): mikrob still joins the static safety-net list" \
+    "$TARGET_AGENTS_FALLBACK mikrob" \
+    "$(resolve_target_agents "" "")"
+  s "fallback path, mikrob excluded: static list unaffected, mikrob withheld" \
+    "$TARGET_AGENTS_FALLBACK" \
+    "$(resolve_target_agents "" "mikrob")"
   s "malformed JSON fails closed to empty, not a crash" "" \
     "$(live_target_agents_from_json 'not json' mikrob)"
 
@@ -586,7 +688,7 @@ if [ "${1:-}" = "--selftest" ]; then
   s "read_agent_ctx quote-doubling defense: victim table survives a raw sql-splice name" "1" \
     "$(sqlite3 "$vdb" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='victim';" 2>/dev/null)"
 
-  [ "$fails" -eq 0 ] && { echo "selftest OK (63 cases)"; exit 0; } || { echo "selftest FAILED: $fails"; exit 1; }
+  [ "$fails" -eq 0 ] && { echo "selftest OK (82 cases)"; exit 0; } || { echo "selftest FAILED: $fails"; exit 1; }
 fi
 
 [ -r "$DB" ] || { echo "context-compact-monitor.sh: cannot read $DB" >&2; exit 3; }
@@ -603,19 +705,15 @@ fi
 
 # Resolve TARGET_AGENTS now that HDR_FILE exists. COMPACT_TARGET_AGENTS, if the caller set it,
 # wins outright (explicit opt-in / testing). Otherwise query the live roster; fall back to the
-# static safety-net list (logged loudly) only if the roster itself is unavailable.
+# static safety-net list (logged loudly) only if the roster itself is unavailable; either way,
+# resolve_target_agents adds the main agent on top (see its own comment, CYBERSEC NO-GO 43180 F-1).
 if [ -z "$TARGET_AGENTS" ]; then
+  agents_json=""
+  [ -n "$HDR_FILE" ] && agents_json="$(curl -fsS -m 15 -H "@$HDR_FILE" "http://127.0.0.1:${WEB_PORT:-3420}/api/agents" 2>/dev/null)"
   roster=""
-  if [ -n "$HDR_FILE" ]; then
-    agents_json="$(curl -fsS -m 15 -H "@$HDR_FILE" "http://127.0.0.1:${WEB_PORT:-3420}/api/agents" 2>/dev/null)"
-    [ -n "$agents_json" ] && roster="$(live_target_agents_from_json "$agents_json" "$COMPACT_EXCLUDE_AGENTS")"
-  fi
-  if [ -n "$roster" ]; then
-    TARGET_AGENTS="$roster"
-  else
-    log "WARN: live roster unavailable, falling back to the static safety-net list ($TARGET_AGENTS_FALLBACK)"
-    TARGET_AGENTS="$TARGET_AGENTS_FALLBACK"
-  fi
+  [ -n "$agents_json" ] && roster="$(live_target_agents_from_json "$agents_json" "$COMPACT_EXCLUDE_AGENTS")"
+  [ -n "$roster" ] || log "WARN: live roster unavailable, falling back to the static safety-net list ($TARGET_AGENTS_FALLBACK)"
+  TARGET_AGENTS="$(resolve_target_agents "$agents_json" "$COMPACT_EXCLUDE_AGENTS")"
 fi
 
 # QUARANTINE TRIPWIRE (Cybered NO-GO, comment 11790, finding 2). The fail-closed branch below is
@@ -725,6 +823,27 @@ for agent in $TARGET_AGENTS; do
   if [ "$reason" != "compact" ]; then
     [ "$DRY" = "1" ] && say "SKIP $agent ctx=${ctx_k}k/${window_k}k (${COMPACT_PCT}% = ${THRESHOLD_K}k) age=${age_min}m since=${since_min}m -> $reason"
     continue
+  fi
+
+  # MIKROB QUIET-MOMENT GATE (card f419bdae). mikrob is over threshold like any other agent above,
+  # but it is the orchestrator, so it is compacted only at a moment that cannot lose anything: pane
+  # idle, no scheduled task in flight, no unanswered owner/Telegram message, no pending inter-agent
+  # message still waiting for it (GET /api/agents/mikrob/quiet, mikrobQuietVerdict). No token, no
+  # reachable API, a timeout, or any shape other than an exact "quiet": true all fail CLOSED here --
+  # same rule as the rest of this script: an unreadable signal skips the round, it never assumes
+  # quiet. Every other agent in TARGET_AGENTS is unaffected by this block.
+  if [ "$agent" = "mikrob" ]; then
+    if [ -z "$HDR_FILE" ]; then
+      quiet_verdict="skip:no-token"
+    else
+      quiet_resp="$(curl -fsS -m 15 "http://127.0.0.1:${WEB_PORT:-3420}/api/agents/mikrob/quiet" -H "@$HDR_FILE" 2>/dev/null)"
+      quiet_verdict="$(mikrob_quiet_from_json "$quiet_resp")"
+    fi
+    if [ "$quiet_verdict" != "quiet" ]; then
+      [ "$DRY" = "1" ] && say "SKIP mikrob ctx=${ctx_k}k/${window_k}k over threshold, but not a quiet moment ($quiet_verdict)"
+      [ "$DRY" = "1" ] || log "SKIP mikrob: over threshold, but not a quiet moment ($quiet_verdict)"
+      continue
+    fi
   fi
 
   if [ "$DRY" = "1" ]; then

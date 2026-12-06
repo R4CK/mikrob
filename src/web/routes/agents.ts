@@ -11,7 +11,9 @@ import { restartOptsFromBody } from '../restart-wake.js'
 import { isModelProfileId, MODEL_PROFILE_IDS } from '../../model-profiles.js'
 import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT, RESERVED_AGENT_IDS } from '../../config.js'
 import { createAgentMessage, listPendingChannelRequests, updateChannelRequestStatus, getDb, claimPendingForAgent, markMessageFailed, getKanbanCardStateByIdPrefix, countNewerMessagesFromSameSender,
-  getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards } from '../../db.js'
+  getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards, hasOpenTaskRun, getPendingMessages } from '../../db.js'
+import { ownerQuestionHolds } from '../open-question.js'
+import { mikrobQuietVerdict } from '../mikrob-quiet.js'
 import { nicknameFor } from '../team-nicknames.js'
 import { deriveAgentStatus, AGENT_STATUS_THRESHOLDS } from '../agent-status.js'
 import type { AgentStatusSignals, AgentStatusRow } from '../agent-status.js'
@@ -2553,24 +2555,101 @@ const COMPACT_INSTRUCTIONS =
   'Summarise freely: tool output, file contents, search results, and your own narration of what you did. ' +
   'Where a fact was measured, keep the number, not the adjective.'
 
-function compactPrompt(): string {
-  return process.env.COMPACT_PROMPT === 'bare' ? '/compact' : `/compact ${COMPACT_INSTRUCTIONS}`
+// MikroB-specific instructions (card f419bdae, part of the "B" fix). The generic
+// COMPACT_INSTRUCTIONS above was written for a worker agent, whose open questions are almost
+// always directed AT MikroB, not held by it. MikroB is the orchestrator: what it would otherwise
+// lose is which worker is waiting on what, and Peti's own open asks -- not "my own open question"
+// in the worker sense, but a pending Peti ask MikroB has not yet answered or acted on.
+const MIKROB_COMPACT_INSTRUCTIONS =
+  'Keep these VERBATIM, do not paraphrase: every instruction, constraint and prohibition from Peti; ' +
+  'every active card ID you are tracking with its requirements, acceptance criteria and current gate state; ' +
+  'any gate finding (NO-GO/FAIL) not yet resolved; decisions already made and the measurement behind each; ' +
+  'any pending question or request from Peti you have not yet answered or acted on; ' +
+  'which agent is waiting on what (blocked cards, pending approvals, dispatches awaiting a reply); ' +
+  'and any Gate-SHA or commit sha already reported. ' +
+  'Summarise freely: tool output, file contents, search results, and your own narration of what you did. ' +
+  'Where a fact was measured, keep the number, not the adjective.'
+
+function compactPrompt(name?: string): string {
+  if (process.env.COMPACT_PROMPT === 'bare') return '/compact'
+  return name === MAIN_AGENT_ID ? `/compact ${MIKROB_COMPACT_INSTRUCTIONS}` : `/compact ${COMPACT_INSTRUCTIONS}`
+}
+
+// GET /api/agents/mikrob/quiet -- the quiet-moment check for card f419bdae. Read-only, no side
+// effects; context-compact-monitor.sh calls this before compacting mikrob (and only mikrob --
+// every other agent keeps the plain threshold sweep). Every signal is gathered independently and
+// defaults to null (unknown) on any read failure, never to "assume quiet" -- mikrobQuietVerdict
+// then fails closed on a null the same way it fails closed on a genuinely busy signal.
+async function gatherMikrobQuietInputs(): Promise<Parameters<typeof mikrobQuietVerdict>[0]> {
+  let paneState: ActivityState | null = null
+  try {
+    const pane = capturePane(MAIN_CHANNELS_SESSION)
+    const running = pane !== null
+    const paneCommand = running ? paneCurrentCommand(MAIN_CHANNELS_SESSION) : null
+    paneState = activityState({ running, pane, paneCommand })
+  } catch (err) {
+    logger.warn({ err }, 'mikrob quiet-check: pane read failed')
+  }
+
+  let taskInFlight: boolean | null = null
+  try { taskInFlight = hasOpenTaskRun(MAIN_AGENT_ID) } catch (err) {
+    logger.warn({ err }, 'mikrob quiet-check: task_runs read failed')
+  }
+
+  let ownerQuestionOpen: boolean | null = null
+  try { ownerQuestionOpen = ownerQuestionHolds(MAIN_AGENT_ID) } catch (err) {
+    logger.warn({ err }, 'mikrob quiet-check: owner-question read failed')
+  }
+
+  let pendingMessage: boolean | null = null
+  try { pendingMessage = getPendingMessages(MAIN_AGENT_ID).length > 0 } catch (err) {
+    logger.warn({ err }, 'mikrob quiet-check: pending-message read failed')
+  }
+
+  return { paneState, taskInFlight, ownerQuestionOpen, pendingMessage }
 }
 
   const compactMatch = path.match(/^\/api\/agents\/([^/]+)\/compact$/)
   if (compactMatch && method === 'POST') {
     const name = decodeURIComponent(compactMatch[1])
-    if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
-    if (!isAgentRunning(name)) { json(res, { error: 'Agent is not running' }, 400); return true }
-    const session = agentSessionName(name)
+    // CYBERSEC NO-GO 43180 F-2: the main agent has no agents/<name> directory and does not run in
+    // agent-<name> -- every sibling route that lets the main agent through carries this same
+    // isMainChannelsAgent exception (reconnectMatch/healthMatch above, listAgentSummaries' caller
+    // at the top of this file). Before this fix the route 404'd for mikrob unconditionally.
+    const isMain = isMainChannelsAgent(name)
+    if (!isMain && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    const session = isMain ? MAIN_CHANNELS_SESSION : agentSessionName(name)
+    const running = isMain ? capturePane(MAIN_CHANNELS_SESSION) !== null : isAgentRunning(name)
+    if (!running) { json(res, { error: 'Agent is not running' }, 400); return true }
+    // CYBERSEC NO-GO 43180 F-6: the quiet check used to live only in the shell caller, so any
+    // other holder of the dashboard token could POST here directly and skip it, and the
+    // check-then-act window between the shell's GET /quiet and this POST was unguarded either
+    // way. Enforced here, server-side, for the main agent only -- every other agent is unaffected.
+    if (isMain) {
+      const verdict = mikrobQuietVerdict(await gatherMikrobQuietInputs())
+      if (!verdict.quiet) { json(res, { error: 'not a quiet moment', reason: verdict.reason }, 409); return true }
+    }
     const host = readAgentRemoteHost(name)
     try {
-      await sendPromptToSession(session, compactPrompt(), host)
+      await sendPromptToSession(session, compactPrompt(name), host)
       json(res, { ok: true })
     } catch (err) {
       logger.error({ err, name }, 'Compact trigger failed')
       json(res, { error: 'Compact indítása sikertelen' }, 500)
     }
+    return true
+  }
+
+  // GET /api/agents/mikrob/quiet -- card f419bdae. Read-only quiet-moment check; see
+  // gatherMikrobQuietInputs/mikrobQuietVerdict above for what is checked and why each unreadable
+  // signal fails closed. Scoped to the main agent only -- the ordinary threshold sweep is unchanged
+  // for every other agent, this gate exists ONLY because mikrob is the orchestrator.
+  const quietMatch = path.match(/^\/api\/agents\/([^/]+)\/quiet$/)
+  if (quietMatch && method === 'GET') {
+    const name = decodeURIComponent(quietMatch[1])
+    if (name !== MAIN_AGENT_ID) { json(res, { error: 'quiet-check only applies to the main agent' }, 400); return true }
+    const inputs = await gatherMikrobQuietInputs()
+    json(res, { agent: name, ...mikrobQuietVerdict(inputs) })
     return true
   }
 
@@ -2610,7 +2689,7 @@ function compactPrompt(): string {
       return
     }
     try {
-      await sendPromptToSession(session, compactPrompt(), host)
+      await sendPromptToSession(session, compactPrompt(name), host)
       logger.info({ name, pct: Math.round(pct * 100) }, 'pre-start compact sent: resumed session was already near the context ceiling')
     } catch (err) {
       logger.warn({ err, name }, 'pre-start compact send failed (continuing without one)')
