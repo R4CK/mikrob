@@ -43680,3 +43680,45 @@ megjön.
 (CYBERED GO, R-2); a fenti "heredoc body stripping ELDOBVA" bejegyzés (R-4 elfogadott-korlátozás
 precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
 (`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
+
+## 2026-12-06 -- Kártya abb5785b: dedikált sched-worker session a csendes mechanikus ütemezett
+feladatokhoz, repo-sync-deploy marad mikrob-on
+
+**A döntés:** a mikrob-worker/mikrob-worker-fast (ctxSlow/ctxFast) megosztott, sentinel-fájl-
+protokollos session-ök helyett ÚJ, dedikált `ctxSched` worker-kontextus épült (saját tmux session,
+saját home/config dir, Sonnet 5 / medium pin) -- a megosztott session-ök újrahasználása ütközött
+volna a runViaWorker egyszeri-szöveggenerálási hívásaival ugyanazon a pane-en. A session nem
+service-managed (nincs systemd/watchdog.sh/channel-monitor-kaszkád), ezért a schedule-runner saját
+self-heal hívást kapott (`ensureSchedWorkerSession()`, idempotens), majd egy bekorlátozott
+(`SCHED_WORKER_FALLBACK_AFTER_MISSES=3`) visszaesés-logika: ha a worker session tartósan lent
+marad, az adott előfordulés mikrob valódi fő (channels) session-jén megy ki, nem vár a végtelenségig.
+
+**A 11 jelölt kártyából 10 mozdul, 1 marad mikrob-on:** repo-sync-deploy KIVÉVE -- valódi production
+döntést tartalmaz (SSH a VPS-re, rollback vs. Petinek-eszkalálás egy sikertelen smoke-teszt után),
+nem mechanikus lépés, és mikrob-on tartása olcsó (csendes, amíg nincs tényleges landolás/deploy).
+MikroB döntése (üzenet 29060).
+
+**Csatorna-tulajdonlás lelet (a kártya saját grilling-kérdése, most igazoltan):** a worker session
+nem tölti be a Telegram/Slack plugint (`WORKER_DISABLED_PLUGINS`), tehát 7 jelölt feladat SKILL.md-
+jében közvetlenül beégetett "Telegram reply chat_id" utasítás a worker-re mozgatva hangtalanul
+elveszne (nincs mire hívni a tool-t). A javítás: a 6 mozduló (repo-sync-deploy nélkül) feladat
+eszkalációs lépése inter-agent üzenetre vált mikrobnak (`[SCHED-ALERT <feladat>]` prefix, már élő
+konvenció, lásd agent-skill-drift-sync, üzenet 29040) -- ez a LÉTEZŐ eszkalációs út, nem új
+mechanizmus: a message-router.ts kizárja MAIN_AGENT_ID-t a generikus agentSessionName()-cache-ből,
+tehát a mikrobnak címzett üzenet mindig a valódi channels session-be megy, függetlenül attól, melyik
+session futtatta a feladatot.
+
+**Relatív útvonal lelet:** 2 feladat (recovery-checkpoint-daily, gpu-driver-check 3. pontja) relatív
+scriptútvonalat használ, ami a mikrob fő session cwd-jét (`/home/neon/marveen`) feltételezi -- a
+worker saját home/cwd-je (`~/.mikrob-worker-sched`) más, tehát a relatív hívás a worker-en hibázna.
+Javítás: abszolút útvonalra cserélve a batch-ben.
+
+**Ki döntött:** MikroB (Peti 15294/15296 jóváhagyása alapján, kártya abb5785b leírása); a channel-
+ownership és relatív-útvonal lelet backend2 méréséből (REVIEW, komment 43230), a repo-sync-deploy
+kizárás MikroB döntése (üzenet 29060), az eszkaláció-átírás szövege backend2 draftja, MikroB
+jóváhagyásával (üzenet 29063).
+**Hivatkozás:** kártya abb5785b; branch fix/sched-worker-session-abb5785b, Gate-SHA
+3d49df43d6dc85b57a2cbf5602b2acda0beb4261; `src/web/agent-worker.ts` (ctxSched,
+schedWorkerSessionName, ensureSchedWorkerSession); `src/web/schedule-runner.ts`
+(resolveTaskTarget, SCHED_WORKER_FALLBACK_AFTER_MISSES, schedWorkerMissStreak); üzenetek
+29052/29057/29059/29060/29062/29063.
