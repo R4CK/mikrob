@@ -90,7 +90,11 @@ afterEach(() => {
       /* already gone */
     }
   }
-  rmSync(dir, { recursive: true, force: true })
+  // card 98493408: a SIGKILLed holder is not guaranteed to be dead by the time this runs (the
+  // kernel reaps it asynchronously), and a still-alive grandchild can recreate an entry inside
+  // `dir` between rmSync's readdir and its final rmdir, surfacing as ENOTEMPTY. maxRetries/
+  // retryDelay covers that window; rmSync -> fs.rmSync retries exactly on ENOTEMPTY (among others).
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 function runReader(env: Record<string, string> = {}): { stdout: string; code: number; calls: string[] } {
@@ -626,6 +630,17 @@ describe('pinning the MEDIUM-3/MEDIUM-4 safeguards (card f3343af0 delta-gate, Cy
         process.kill(pid, 'SIGKILL')
       } catch {
         /* already gone */
+      }
+      // card 98493408: SIGKILL is asynchronous -- the holder (a detached setsid grandchild, not
+      // tracked by `holders`/child.once('exit')) can still be alive when this test returns and
+      // afterEach's rmSync races it. Poll until the pid is actually gone (ESRCH) before returning.
+      for (let i = 0; i < 100; i++) {
+        try {
+          process.kill(pid, 0)
+        } catch {
+          break
+        }
+        await new Promise((r) => setTimeout(r, 20))
       }
     }
   }, 20_000)
