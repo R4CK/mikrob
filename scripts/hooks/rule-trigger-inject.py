@@ -76,10 +76,14 @@ CLOSE_MARKER = "[RULE-TRIGGER vege]"
 # (1)/(4) shape allowlist/cap -- see HARDENING notes above.
 RULE_FILE_ALLOWED_PREFIX = os.environ.get("RULE_TRIGGER_RULE_FILE_PREFIX") or "/home/neon/marveen/docs/rules/"
 EXCERPT_MAX_LEN = int(os.environ.get("RULE_TRIGGER_EXCERPT_MAX_LEN", "600"))
+RULE_FILE_MAX_LEN = int(os.environ.get("RULE_TRIGGER_RULE_FILE_MAX_LEN", "256"))
 MAX_ENTRIES = int(os.environ.get("RULE_TRIGGER_MAX_ENTRIES", "200"))
 MAX_TABLE_BYTES = int(os.environ.get("RULE_TRIGGER_MAX_TABLE_BYTES", str(256 * 1024)))
 RULE_ID_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-CONTROL_CHAR_RX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# CYBERSEC NO-GO 43194 F-6: includes tab/newline/CR (0x09/0x0a/0x0d) -- rule_file and excerpt
+# are single-line fields, and the earlier range (\x00-\x08,\x0b-\x0c,\x0e-\x1f,\x7f) carved
+# those three out, letting a rule_file carry injected extra lines or a forged multi-line frame.
+CONTROL_CHAR_RX = re.compile(r"[\x00-\x1f\x7f]")
 
 # (2) ReDoS bounds -- see HARDENING note above.
 HAYSTACK_MAX_LEN = int(os.environ.get("RULE_TRIGGER_HAYSTACK_MAX_LEN", "4000"))
@@ -195,7 +199,18 @@ def _entry_shape_valid(entry):
     excerpt = entry.get("excerpt")
     if not isinstance(rid, str) or not RULE_ID_RX.match(rid):
         return False
-    if not isinstance(rule_file, str) or not rule_file.startswith(RULE_FILE_ALLOWED_PREFIX):
+    if not isinstance(rule_file, str) or len(rule_file) > RULE_FILE_MAX_LEN:
+        return False
+    # CYBERSEC NO-GO 43194 F-6: a plain str.startswith prefix check is fooled by a ".." segment
+    # inside the path ("docs/rules/../../agents/x/CLAUDE.md" starts with the prefix as TEXT, but
+    # normpath resolves it outside docs/rules/ entirely) -- normalize first, then require the
+    # prefix match be separator-anchored (a sibling directory like "docs/rulesX/" must not pass
+    # just because it shares the "docs/rules" text).
+    normalized = os.path.normpath(rule_file)
+    prefix = RULE_FILE_ALLOWED_PREFIX.rstrip("/")
+    if normalized != prefix and not normalized.startswith(prefix + "/"):
+        return False
+    if ".." in rule_file.split("/"):
         return False
     if not isinstance(excerpt, str) or len(excerpt) > EXCERPT_MAX_LEN:
         return False
@@ -220,7 +235,11 @@ def _matching_tool_triggers(entry, tool_name, haystack):
         try:
             if re.search(pattern, haystack):
                 hits.append(trig)
-        except re.error:
+        except (re.error, RecursionError):
+            # CYBERSEC NO-GO 43194 M5: a deeply nested pattern (e.g. thousands of "(") makes
+            # Python's re engine raise RecursionError, not re.error -- re.error alone let that
+            # one entry's exception fall through to main()'s outer except (exit 1, traceback on
+            # stderr) instead of being skipped here like any other bad regex.
             continue  # a bad regex in one entry never blocks the others
     return hits
 

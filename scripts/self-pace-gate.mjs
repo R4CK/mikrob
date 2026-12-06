@@ -1154,7 +1154,7 @@ export function fileToolTargetsProtectedStoreFile(toolInput, storeDir = DEFAULT_
 }
 
 // The protected names a glob, brace or unresolved word is matched against.
-const PROTECTED_GLOB_TARGETS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'local-hooks']
+const PROTECTED_GLOB_TARGETS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'rule-triggers.json', 'local-hooks']
 const PROTECTED_FILE_SUFFIX_RX = /\.(?:json|history)$/i
 // An expansion this check does not resolve: it stands for any text (`*`).
 const UNRESOLVED_EXPANSION_RX = /\$\{[^}]*\}|\$\([^()]*\)|`[^`]*`|\$[A-Za-z_]\w*|\$[0-9@*#?$!-]/g
@@ -1167,7 +1167,7 @@ const UNRESOLVED = '\u0003'
 // against the allowlist names must only make allowlistBashSegmentAllowed suspicious -- sharing
 // one list made every suspect name deny under BOTH checks and report the wrong reason.
 const STORE_NAME_FRAGMENTS = [...PROTECTED_STORE_FILES].map((n) => n.toLowerCase())
-const ALLOWLIST_NAME_FRAGMENTS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'local-hooks']
+const ALLOWLIST_NAME_FRAGMENTS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'rule-triggers.json', 'local-hooks']
 // Long enough that the common ".json"/".history" extension alone (shared by nearly every
 // protected name, and by countless unrelated files) never triggers a match on its own --
 // measured false positive, card 5c44d8cf round 5: "f=some; f+=-other-file.json" denied at

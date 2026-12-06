@@ -43798,3 +43798,49 @@ timeout-tól függetlenül is korlátos).
 dispatch (msg_id 29005); `scripts/hooks/rule-trigger-inject.py`;
 `scripts/hooks/rule-trigger-inject.selftest.py`; `src/__tests__/project-settings-hook-anchor.test.ts`;
 `src/__tests__/hook-registration-completeness.test.ts`.
+
+## 2026-12-06 -- C2 fix round 3 (scoped): F-2r/F-6 from CYBERSEC NO-GO 43194 (card 6d68add3)
+
+**Döntés:** CYBERSEC NO-GO 43194 ugyanazon a Gate-SHA-n (caca1319c) a 43163-as kör write-
+governance fixjét HÉZAGOSNAK találta: a `rule-triggers.json` csak a `PROTECTED_BASENAMES`/
+`ALLOWLIST_MENTION_RX` réteget kapta meg, a `PROTECTED_GLOB_TARGETS`/`ALLOWLIST_NAME_FRAGMENTS`
+glob/fragment réteget nem -- így egy csupasz `*` vagy `?` glob-írás (`echo x > store/rule-tri*`,
+`sed -i ... store/rule-t?iggers.json`) élesben átment, és a védelem NEM volt pinnelve (3 mutáns
+élte túl: basename törölve, regex-alternatíva törölve, mindkettő törölve). A hook-oldali
+rule_file ellenőrzés is HÉZAGOS volt: sima `str.startswith` (egy ".."-szegmens szövegként átment
+a prefixen, de normpath után kívülre mutatott), nincs sorhossz-korlát (100KB rule_file az
+excerpt-sapkát a MÁSIK mezőn át kerülte meg), és a kontroll-karakter tiltás kifelejtette a
+tabot/newline-t/CR-t (egy newline extra sort injektált a bizalmi szövegbe). M5 (a 3000 egymásba
+ágyazott zárójeles minta `RecursionError`-t dob, nem `re.error`-t) nem crashelt (a KÜLSŐ
+`except Exception` elkapja), de a szűkebb belső catch hiányában a HÍVÁS TÖBBI, jólformált
+bejegyzésének injektálását is csendben elvesztette -- ez sérti az F-5 kör
+testvér-izolációs garanciáját, bár technikailag fail-open marad.
+
+Javítás (a Fix-Direction két blokkoló pontja, scope-olt kör, MikroB 29035): (1) `rule-
+triggers.json` felvéve a `PROTECTED_GLOB_TARGETS` és `ALLOWLIST_NAME_FRAGMENTS` listákra
+(`scripts/self-pace-gate.mjs`), paritás-teszttel az `extra-hooks.json` kontroll ellen, a két
+mért glob-alakkal (`*`, `?`) és egy fragment-only (nem teljes-literál) változó-shape-pel is. (2)
+a hook-oldali `_entry_shape_valid` most `os.path.normpath`-ot futtat ÉS explicit ".."-szegmenst
+is tilt (mindkettő, defense-in-depth -- mérve: egyik önmagában is zárja a konkrét repro-t, de
+csak együtt védenek minden kombinációt), a prefix-egyezés elválasztó-horgonyzott; `rule_file`
+hossz-sapka 256 (env-felülírható); a kontroll-karakter tiltás most `\x00-\x1f` + `\x7f` (tab/
+newline/CR is benne). `_matching_tool_triggers` most `(re.error, RecursionError)`-t fog el
+entry-szinten, hogy egy `RecursionError`-t dobó bejegyzés ne vigye el egy jólformált testvér
+injektálását a KÜLSŐ catch-all-ig jutva.
+
+**Mért:** 22 selftest eset (a korábbi 19 + 3 új: traversal/sibling-prefix, newline+hossz-sapka,
+deep-nesting+testvér-izoláció), mind PASS. Mutáció-ellenőrzött minden új réteg: a glob-lista
+törlése pirosra fordítja a glob-eseteket (normpath-réteg NEM, mert az nem glob-alapú); a
+normpath+explicit-".." páros bármelyik FÉLÉNEK önálló törlése a konkrét ".."-repro-t még zöldre
+hagyja (a másik réteg fedi), csak a szöveges-prefix-only visszaállítás (mindkettő együtt) nyitná
+ki; a kontroll-karakter tiltás szűkítése és a hossz-sapka törlése egyenként is pirosra fordítja a
+saját eseteit; a belső `RecursionError`-catch szűkítése `re.error`-ra visszafordítja a testvér-
+injektálás assertet (a call maga exit 0 marad, csak a jóformált testvér injektálása vesztődik
+el -- ez a valódi, mért különbség, nem a crash-mentesség, amit a KÜLSŐ catch-all amúgy is adna).
+
+**Ki döntött:** backend3 (fix, CYBERSEC NO-GO 43194 alapján), CYBERSEC (a lelet forrása), MikroB
+(scope-olt 3. kör jóváhagyása, msg_id 29035, mert ez a 2. egymást követő NO-GO ezen a kártyán).
+**Hivatkozás:** kártya 6d68add3; CYBERSEC NO-GO komment 43194 (Gate-SHA caca1319c); MikroB
+dispatch (msg_id 29035); `scripts/hooks/rule-trigger-inject.py`;
+`scripts/hooks/rule-trigger-inject.selftest.py`; `scripts/self-pace-gate.mjs`;
+`src/__tests__/egress-allowlist-selfedit.test.ts`.
