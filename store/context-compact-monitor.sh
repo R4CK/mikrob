@@ -166,6 +166,35 @@ print(' '.join(sorted(names)))
 " "$1" "$2" "$_ALLOWED_AGENT_NAME_RE" 2>/dev/null
 }
 
+# add_main_agent_target <target_agents> <exclude_list> -> target_agents with "mikrob" appended,
+# unless already excluded. CYBERSEC NO-GO 43180 F-1 (card f419bdae): mikrob (the main agent) has
+# no agents/mikrob directory, so neither GET /api/agents (listAgentSummaries, agents.ts) nor the
+# static fallback list ever names it -- flipping COMPACT_EXCLUDE_AGENTS' default away from mikrob
+# changed nothing on the live roster path, so it never reached the quiet-gate block below at all.
+# Pure/isolated, same reason as live_target_agents_from_json above: the selftest has to prove this
+# fires against a roster shaped like the REAL one (no mikrob row), not the old fixture's.
+add_main_agent_target() {
+  local targets="$1" exclude="$2"
+  case " $exclude " in
+    *" mikrob "*) echo "$targets" ;;
+    *) echo "$targets mikrob" ;;
+  esac
+}
+
+# resolve_target_agents <agents_json_or_empty> <exclude_list> -> final TARGET_AGENTS. Composes the
+# three pieces the live code path chains (live roster -> static fallback -> main-agent injection)
+# into ONE pure function, so the whole composition -- not just add_main_agent_target in isolation
+# -- is what the selftest below exercises against a REALISTIC agents_json (no mikrob row, same as
+# live_target_agents_from_json's fixture). CYBERSEC NO-GO 43180 F-1/F-3: calling the live function
+# in isolation proved nothing about whether the actual call site wires it in; this function IS the
+# call site's logic, with the curl call factored out so it stays testable without a live server.
+resolve_target_agents() {
+  local agents_json="$1" exclude="$2" roster="" base
+  [ -n "$agents_json" ] && roster="$(live_target_agents_from_json "$agents_json" "$exclude")"
+  if [ -n "$roster" ]; then base="$roster"; else base="$TARGET_AGENTS_FALLBACK"; fi
+  add_main_agent_target "$base" "$exclude"
+}
+
 # mikrob_quiet_from_json <json_or_empty> -> "quiet" | "skip:<reason>" (card f419bdae). Pure parse
 # of the GET /api/agents/mikrob/quiet response ({"agent":"mikrob","quiet":true,"reason":"quiet"}),
 # so the selftest can exercise it without a live dashboard. FAILS CLOSED: an empty string (curl
@@ -579,22 +608,54 @@ if [ "${1:-}" = "--selftest" ]; then
   # --- LIVE ROSTER (card a2028f35: derive TARGET_AGENTS from the fleet, not a literal) -----------
   # The old hardcoded list meant adding an agent to the fleet never got it compacted until someone
   # remembered to edit this file by hand. These prove the set reacts to the roster, not to a diff.
+  # CYBERSEC NO-GO 43180 F-1: this fixture used to include a {"name":"mikrob",...} row, which GET
+  # /api/agents never actually returns (mikrob has no agents/mikrob directory) -- that made these
+  # cases pass regardless of whether mikrob reaches TARGET_AGENTS for real. Shaped like the live
+  # roster now (no main-agent row); the mikrob-specific behaviour has its own cases below.
   agents_json='[{"name":"backend","running":true},{"name":"qa2","running":true},
-    {"name":"mikrob","running":true},{"name":"fron-ted","running":false}]'
+    {"name":"cybered","running":true},{"name":"fron-ted","running":false}]'
   s "running agents, sorted, minus the exclude list" "backend qa2" \
-    "$(live_target_agents_from_json "$agents_json" mikrob)"
-  s "a non-running agent is never included" "backend qa2" \
-    "$(live_target_agents_from_json "$agents_json" mikrob)"
+    "$(live_target_agents_from_json "$agents_json" cybered)"
+  s "a non-running agent is never included, even when not excluded" "cybered qa2" \
+    "$(live_target_agents_from_json "$agents_json" backend)"
   s "an agent ADDED to the roster (running) appears without any script change" "backend fron-ted qa2" \
-    "$(live_target_agents_from_json '[{"name":"backend","running":true},{"name":"qa2","running":true},{"name":"fron-ted","running":true}]' mikrob)"
+    "$(live_target_agents_from_json '[{"name":"backend","running":true},{"name":"qa2","running":true},{"name":"fron-ted","running":true}]' cybered)"
   s "an agent REMOVED from the roster (stopped) disappears without any script change" "backend" \
-    "$(live_target_agents_from_json '[{"name":"backend","running":true},{"name":"qa2","running":false}]' mikrob)"
-  s "empty exclude list excludes nobody" "backend mikrob qa2" \
+    "$(live_target_agents_from_json '[{"name":"backend","running":true},{"name":"qa2","running":false}]' cybered)"
+  s "empty exclude list excludes nobody" "backend cybered qa2" \
     "$(live_target_agents_from_json "$agents_json" "")"
   s "multiple names in the exclude list" "qa2" \
-    "$(live_target_agents_from_json "$agents_json" "backend mikrob")"
+    "$(live_target_agents_from_json "$agents_json" "backend cybered")"
   s "no running agents -> empty, not an error" "" \
-    "$(live_target_agents_from_json '[{"name":"backend","running":false}]' mikrob)"
+    "$(live_target_agents_from_json '[{"name":"backend","running":false}]' cybered)"
+
+  # --- MAIN-AGENT INJECTION (CYBERSEC NO-GO 43180 F-1, card f419bdae) -----------------------------
+  # add_main_agent_target in isolation:
+  s "mikrob is appended when not excluded" "backend qa2 mikrob" \
+    "$(add_main_agent_target "backend qa2" "")"
+  s "mikrob is appended even when TARGET_AGENTS is empty (no other agent running)" " mikrob" \
+    "$(add_main_agent_target "" "")"
+  s "mikrob is withheld when it is itself in the exclude list" "backend qa2" \
+    "$(add_main_agent_target "backend qa2" "mikrob")"
+  s "mikrob is withheld when the exclude list has multiple names including mikrob" "backend qa2" \
+    "$(add_main_agent_target "backend qa2" "qa2 mikrob")"
+  s "excluding a DIFFERENT agent does not withhold mikrob" "backend qa2 mikrob" \
+    "$(add_main_agent_target "backend qa2" "backend2")"
+
+  # resolve_target_agents -- the ACTUAL call-site composition (live roster -> fallback -> main-agent
+  # injection), fed the same REALISTIC agents_json as the live-roster cases above (no mikrob row).
+  # This is what would have caught F-1 before the gate did: calling add_main_agent_target directly
+  # proves nothing about whether the real call site ever reaches it.
+  s "live roster path: mikrob joins a realistic roster, appended after it" "backend cybered qa2 mikrob" \
+    "$(resolve_target_agents "$agents_json" "")"
+  s "live roster path: mikrob withheld when excluded, roster unaffected" "backend cybered qa2" \
+    "$(resolve_target_agents "$agents_json" "mikrob")"
+  s "fallback path (empty agents_json): mikrob still joins the static safety-net list" \
+    "$TARGET_AGENTS_FALLBACK mikrob" \
+    "$(resolve_target_agents "" "")"
+  s "fallback path, mikrob excluded: static list unaffected, mikrob withheld" \
+    "$TARGET_AGENTS_FALLBACK" \
+    "$(resolve_target_agents "" "mikrob")"
   s "malformed JSON fails closed to empty, not a crash" "" \
     "$(live_target_agents_from_json 'not json' mikrob)"
 
@@ -627,7 +688,7 @@ if [ "${1:-}" = "--selftest" ]; then
   s "read_agent_ctx quote-doubling defense: victim table survives a raw sql-splice name" "1" \
     "$(sqlite3 "$vdb" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='victim';" 2>/dev/null)"
 
-  [ "$fails" -eq 0 ] && { echo "selftest OK (73 cases)"; exit 0; } || { echo "selftest FAILED: $fails"; exit 1; }
+  [ "$fails" -eq 0 ] && { echo "selftest OK (82 cases)"; exit 0; } || { echo "selftest FAILED: $fails"; exit 1; }
 fi
 
 [ -r "$DB" ] || { echo "context-compact-monitor.sh: cannot read $DB" >&2; exit 3; }
@@ -644,19 +705,15 @@ fi
 
 # Resolve TARGET_AGENTS now that HDR_FILE exists. COMPACT_TARGET_AGENTS, if the caller set it,
 # wins outright (explicit opt-in / testing). Otherwise query the live roster; fall back to the
-# static safety-net list (logged loudly) only if the roster itself is unavailable.
+# static safety-net list (logged loudly) only if the roster itself is unavailable; either way,
+# resolve_target_agents adds the main agent on top (see its own comment, CYBERSEC NO-GO 43180 F-1).
 if [ -z "$TARGET_AGENTS" ]; then
+  agents_json=""
+  [ -n "$HDR_FILE" ] && agents_json="$(curl -fsS -m 15 -H "@$HDR_FILE" "http://127.0.0.1:${WEB_PORT:-3420}/api/agents" 2>/dev/null)"
   roster=""
-  if [ -n "$HDR_FILE" ]; then
-    agents_json="$(curl -fsS -m 15 -H "@$HDR_FILE" "http://127.0.0.1:${WEB_PORT:-3420}/api/agents" 2>/dev/null)"
-    [ -n "$agents_json" ] && roster="$(live_target_agents_from_json "$agents_json" "$COMPACT_EXCLUDE_AGENTS")"
-  fi
-  if [ -n "$roster" ]; then
-    TARGET_AGENTS="$roster"
-  else
-    log "WARN: live roster unavailable, falling back to the static safety-net list ($TARGET_AGENTS_FALLBACK)"
-    TARGET_AGENTS="$TARGET_AGENTS_FALLBACK"
-  fi
+  [ -n "$agents_json" ] && roster="$(live_target_agents_from_json "$agents_json" "$COMPACT_EXCLUDE_AGENTS")"
+  [ -n "$roster" ] || log "WARN: live roster unavailable, falling back to the static safety-net list ($TARGET_AGENTS_FALLBACK)"
+  TARGET_AGENTS="$(resolve_target_agents "$agents_json" "$COMPACT_EXCLUDE_AGENTS")"
 fi
 
 # QUARANTINE TRIPWIRE (Cybered NO-GO, comment 11790, finding 2). The fail-closed branch below is

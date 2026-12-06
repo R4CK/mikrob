@@ -91,6 +91,25 @@ describe('the fleet-triggered /compact says what must not be paraphrased (card f
     expect(p).not.toContain('or MikroB') // the generic text's "Peti or MikroB" phrasing
   })
 
+  // CYBERSEC NO-GO 43180 F-5: the test above only checked two of the clauses -- mutants dropping
+  // the Gate-SHA clause, the card-ID clause, the decisions clause, or the VERBATIM word itself all
+  // survived (59/59); only disabling the whole mikrob branch was caught. Every clause pinned here
+  // individually, so dropping any ONE of them turns exactly that assertion red.
+  it('mikrob text names every category it must keep VERBATIM (card f419bdae, clause-level pin)', () => {
+    const p = shippedCompactPrompt(undefined, 'mikrob')
+    for (const needle of [
+      'VERBATIM',
+      'card ID',
+      'Gate-SHA',
+      'decisions already made',
+      'which agent is waiting on what',
+      'pending question or request from Peti',
+      'NO-GO',
+    ]) {
+      expect(p).toContain(needle)
+    }
+  })
+
   it('a non-mikrob agent still gets the generic instructions, unaffected by the mikrob branch', () => {
     const p = shippedCompactPrompt(undefined, 'backend')
     expect(p).toBe(shippedCompactPrompt(undefined))

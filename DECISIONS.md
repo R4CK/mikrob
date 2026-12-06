@@ -43801,3 +43801,77 @@ vitest files QA named plus `kanban-card-landings-guard.test.ts` (10 files, 124/1
 tree -- no production code changed besides the rebase itself.
 
 **Hivatkozás:** kártya f419bdae; QA FAIL 43170; REVIEW 43174, Gate-SHA 88006ada9.
+
+## 2026-12-06 -- card f419bdae: F-1/F-2/F-4/F-5/F-6 from CYBERSEC NO-GO 43180 (the feature was inert on the live install)
+
+CYBERSEC measured the card's own purpose failing on the live install, not the quiet-moment logic
+itself: F-1 HIGH -- mikrob has no `agents/mikrob` directory, so neither `GET /api/agents`
+(`listAgentSummaries`) nor the static fallback list ever named it in `TARGET_AGENTS`; flipping
+`COMPACT_EXCLUDE_AGENTS`'s default away from mikrob changed nothing on the live path, and the
+shell selftest's own fixture fed a `{"name":"mikrob",...}` row the real API never returns, so it
+stayed green regardless. F-2 HIGH -- `POST /api/agents/<main>/compact` 404'd for the main agent
+(no `isMainChannelsAgent` exception, unlike its sibling routes), so even a fixed roster would never
+reach a working endpoint. F-4 MEDIUM -- no test referenced `hasOpenTaskRun` or the real `/quiet`
+route at all; the signal-gathering wiring was unpinned end to end. F-5 LOW -- the mikrob-specific
+instruction text's individual clauses (card-ID, Gate-SHA, decisions, VERBATIM) were unpinned;
+only disabling the whole branch was caught. F-6 LOW -- the quiet check lived only in the shell
+caller, so any other dashboard-token holder could POST the route directly and skip it.
+
+**Fix, per CYBERSEC's own Fix-Direction:**
+1. `TARGET_AGENTS` resolution refactored into a pure `resolve_target_agents()` (live roster ->
+   static fallback -> `add_main_agent_target()`), so the WHOLE composition is testable, not just
+   the injection helper in isolation. The live-roster selftest fixture no longer has a mikrob row
+   (realistic shape); 4 new cases pin `resolve_target_agents` directly against that fixture.
+2. `POST /api/agents/<name>/compact` now carries the same `isMainChannelsAgent` exception its
+   sibling routes already have (existence check skipped, session/running-state resolved through
+   `MAIN_CHANNELS_SESSION`), closing F-2.
+3. The quiet-moment verdict is now enforced SERVER-SIDE, inside the route, for the main agent only
+   (409 with the reason unless quiet) -- closing F-6 as a side effect of fixing F-2, since the gate
+   now lives next to its own tests rather than only in the shell caller.
+4. New `src/__tests__/agent-compact-mikrob-route.test.ts`: calls the SHIPPED `tryHandleAgents`
+   route handler directly (no fixture harness), with a REAL in-memory DB for the two signals
+   CYBERSEC named as having zero coverage (`hasOpenTaskRun` via `appendTaskRun`/
+   `markTaskRunCompleted`, and the pending-message signal via `createAgentMessage`) -- 8 cases:
+   not-404 (F-2), all-clear compacts, pane-busy 409, open-task-run 409 (closes + re-checks quiet),
+   a DIFFERENT agent's open task run does NOT block (agent-scoped SQL), unanswered-owner-question
+   409, pending-message 409, and a non-main agent unaffected by any main-agent-only check. Uses
+   `MAIN_AGENT_ID`/`MAIN_CHANNELS_SESSION` rather than a literal "mikrob" -- this worktree has no
+   `.env`, so `MAIN_AGENT_ID` resolves to the fallback, not the live install's "mikrob"; a
+   hardcoded literal would have silently tested the wrong branch (CYBERSEC's own gate measured
+   this exact trap on the compact-prompt test's eval harness one round earlier).
+5. `compact-prompt-content.test.ts` gets one new test, 7 clauses asserted individually (VERBATIM,
+   card ID, Gate-SHA, decisions already made, who-waits-on-what, pending-Peti-request, NO-GO).
+
+**MÉRVE (mutation), this round:**
+- `resolve_target_agents`: reverting the call site to never inject the main agent turns exactly
+  the 2 new composition-level selftest rows red (the isolated `add_main_agent_target` rows alone
+  do NOT catch this -- they only prove the helper works, not that the call site reaches it, which
+  is precisely CYBERSEC's F-1 point). Restored, `diff` clean.
+- Compact route: reverting BOTH the main-agent routing and the server-side quiet check turns 7 of
+  8 new route-test cases red (only the non-main control stays green, correctly). Reverting ONLY
+  the quiet-check branch (keeping the routing fix) turns exactly the 4 enforcement-dependent cases
+  red, confirming F-2 and F-6 are independently pinned, not one test accidentally covering both.
+- `hasOpenTaskRun`: dropping the `agent = ?` filter (checking ANY open run, not mikrob's) turns
+  exactly the "a different agent's open run does not block" control red -- the agent-scoping is
+  load-bearing, not a no-op parameter.
+- Mikrob instruction clauses: removing the VERBATIM clause, the card-ID clause, the decisions
+  clause, and the Gate-SHA token each independently turn the new clause-level test red (targeted
+  precisely at the mikrob constant's own copy, since the generic `COMPACT_INSTRUCTIONS` shares
+  near-identical wording and a naive first-match replace silently mutates the WRONG constant --
+  caught and corrected during this verification, not left as a false-positive confirmation).
+All mutants restored, `diff` confirmed clean on the shipped files.
+
+82/82 shell selftest (78 after round 2's own fix, +4 this round), `tsc --noEmit` clean, 11 files /
+133/133 vitest (mikrob-quiet, compact-prompt-content, agent-start-pre-compact,
+context-compact-monitor-no-direct-pane-write, cron-shell-pane-writers,
+task-run-alert-names-its-instrument, task-run-completion, task-run-reconcile-orphans,
+owner-question-holds, kanban-card-landings-guard, agent-compact-mikrob-route).
+
+**NOT verified (same as prior rounds):** the live "one real mikrob compaction observed, context
+back under 200k" acceptance item -- out of reach pre-land, same recommendation as before: confirm
+it directly once this ships.
+
+**Hivatkozás:** kártya f419bdae; CYBERSEC NO-GO 43180; `src/web/routes/agents.ts`
+(`isMainChannelsAgent` exception, server-side `mikrobQuietVerdict` enforcement);
+`store/context-compact-monitor.sh` (`add_main_agent_target`, `resolve_target_agents`);
+`src/__tests__/agent-compact-mikrob-route.test.ts`; `src/__tests__/compact-prompt-content.test.ts`.

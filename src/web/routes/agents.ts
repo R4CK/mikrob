@@ -2612,9 +2612,23 @@ async function gatherMikrobQuietInputs(): Promise<Parameters<typeof mikrobQuietV
   const compactMatch = path.match(/^\/api\/agents\/([^/]+)\/compact$/)
   if (compactMatch && method === 'POST') {
     const name = decodeURIComponent(compactMatch[1])
-    if (!existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
-    if (!isAgentRunning(name)) { json(res, { error: 'Agent is not running' }, 400); return true }
-    const session = agentSessionName(name)
+    // CYBERSEC NO-GO 43180 F-2: the main agent has no agents/<name> directory and does not run in
+    // agent-<name> -- every sibling route that lets the main agent through carries this same
+    // isMainChannelsAgent exception (reconnectMatch/healthMatch above, listAgentSummaries' caller
+    // at the top of this file). Before this fix the route 404'd for mikrob unconditionally.
+    const isMain = isMainChannelsAgent(name)
+    if (!isMain && !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    const session = isMain ? MAIN_CHANNELS_SESSION : agentSessionName(name)
+    const running = isMain ? capturePane(MAIN_CHANNELS_SESSION) !== null : isAgentRunning(name)
+    if (!running) { json(res, { error: 'Agent is not running' }, 400); return true }
+    // CYBERSEC NO-GO 43180 F-6: the quiet check used to live only in the shell caller, so any
+    // other holder of the dashboard token could POST here directly and skip it, and the
+    // check-then-act window between the shell's GET /quiet and this POST was unguarded either
+    // way. Enforced here, server-side, for the main agent only -- every other agent is unaffected.
+    if (isMain) {
+      const verdict = mikrobQuietVerdict(await gatherMikrobQuietInputs())
+      if (!verdict.quiet) { json(res, { error: 'not a quiet moment', reason: verdict.reason }, 409); return true }
+    }
     const host = readAgentRemoteHost(name)
     try {
       await sendPromptToSession(session, compactPrompt(name), host)
