@@ -43680,3 +43680,44 @@ megjön.
 (CYBERED GO, R-2); a fenti "heredoc body stripping ELDOBVA" bejegyzés (R-4 elfogadott-korlátozás
 precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
 (`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
+
+## 2026-12-06 -- C2: just-in-time rule injection hook from store/rule-triggers.json (card 6d68add3)
+
+**Döntés:** Peti 15299 + 15302 (2026-12-06) nyomán az agents nem minden szabályt visel mindig --
+egy szabály csak akkor érkezzen, amikor a helyzet rá rászorul. A munkát a C (ca3ef56e, prompty,
+TARTALOM: melyik szabályok, kivonatok, core CLAUDE.md) és C2 (6d68add3, backend3, MECHANIZMUS: a
+hook maga) kártyákra bontottuk, egy közös szerződéssel (comment 43144): a
+`store/rule-triggers.json` versioned trigger table.
+
+C2 mechanizmusa: `scripts/hooks/rule-trigger-inject.py`, egy PreToolUse (Bash/Write/Edit/MultiEdit)
++ UserPromptSubmit hook, ugyanazt a "harom esemeny, egy script, hook_event_name-re agazik" mintat
+koveti, mint `memory-frontmatter-bash-gate.py`. Minden hivasnal a tool_input/prompt szoveget
+illeszti a tabla regex-eire, es csak a talalt bejegyzes kivonatat + linkjet injektalja
+additionalContext-kent -- SOHA nem blokkol, SOHA nem hiv modellt. Hianyzo/hibas tabla eseten a
+hivas fut, csak egy figyelmezetes megy stderr-re (fail-open). Dedup: (session, rule id) parra
+`RULE_TRIGGER_DEDUPE_MINUTES` (alapertelmezes 15 perc) ablakon belul legfeljebb egy injektalas.
+
+Az 5 seed trigger (landing, inter-agent message payload quoting, skill-path trap, gate verdict
+format, system-directive verification) prompty-val egyeztetve (inter-agent uzenet 28983,
+hivatkozva comment 43144-re) -- a `store/rule-triggers.json` tartalma ezen a seed listan all,
+prompty teljes tablaja fogja cserelni, mielott a valodi tartalom-oldali C kartya lezarul.
+
+A `store/rule-triggers.json` NEM runtime state, hanem config (a hook olvassa, melyik szabalyok
+leteznek) -- a `.gitignore` `store/*` blanket-tilalma ala `!store/rule-triggers.json` sorral kapott
+kivetelt, ugyanugy mint `store/bash-egress-allowlist.json`.
+
+Regisztracio: a `.claude/settings.json`-ba csak a SAJAT worktree-ben kerult be (PreToolUse +
+UserPromptSubmit, mindket helyen a sajat scriptre mutatva) -- az elo, vedett settings fajlba NEM
+irtunk kozvetlenul, MikroB routolja a diffet a gate utan.
+
+**Mért:** `scripts/hooks/rule-trigger-inject.selftest.py` -- mind az 5 seed trigger talalat+
+near-miss parja PASS, dedupe-teszt PASS, hianyzo/hibas/rossz-alaku tabla mindharom esetben exit 0
++ figyelmezetes PASS, 10 hivas atlagos latencia 29.9-43.3ms (interpreter-inditast is beleertve,
+celtol < 50ms). Mutacio-teszt: a trigger-match felteteit korenyszeritve mindig hamisra, az 5 seed
+trigger assertion PIROSRA valt (elso hiba: 'landing'), igazolva hogy a teszt nem vakuum.
+
+**Ki döntött:** backend3 (mechanizmus, ez a kártya); prompty (tartalom, ca3ef56e); MikroB (routing
++ sign-off a gate után).
+**Hivatkozás:** kártya 6d68add3 (C2, ez a kör); kártya ca3ef56e (C, prompty); comment 43144 (közös
+szerződés); inter-agent üzenet 28983 (seed-egyeztetés); `scripts/hooks/rule-trigger-inject.py`;
+`scripts/hooks/rule-trigger-inject.selftest.py`; `store/rule-triggers.json`.
