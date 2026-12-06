@@ -19,13 +19,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SANDBOX="$HERE/fleet-test-sandbox.sh"
 FLEET_TEST_SH="$HERE/fleet-test.sh"
 fail=0
+total=0
+failed=0
 
 check() { # $1=description $2=0-means-pass
+  total=$((total + 1))
   if [ "$2" -eq 0 ]; then
     echo "PASS: $1"
   else
     echo "FAIL: $1"
     fail=1
+    failed=$((failed + 1))
   fi
 }
 
@@ -353,4 +357,9 @@ path_out="$(bash "$SANDBOX" "$FLEET_TEST_SH" --path 2>&1)"
 check "fleet-test.sh --path resolves through the real sandbox (no crash, non-empty path)" \
   "$([ -n "$path_out" ] && [[ "$path_out" != *"Traceback"* ]] && [[ "$path_out" != *"fleet-test-sandbox:"* ]]; echo $?)"
 
+# QA FAIL (store-selftests-all-run.test.ts): this script never printed an aggregate summary line,
+# so the generic "every store/*.selftest.sh actually runs" harness found no OK_SHAPES match and
+# failed the merge gate even though every individual check above passed. Matches the
+# "selftest: N passed, 0 failed" shape already used by offload-dispatch/live-tree-freshness.
+echo "selftest: $((total - failed)) passed, ${failed} failed"
 exit "$fail"
