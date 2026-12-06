@@ -304,6 +304,61 @@ describe('gate: the Bash-side denial also covers store/bash-egress-allowlist.jso
   })
 })
 
+// Card 6d68add3 (CYBERSEC NO-GO 43194 F-2r): store/rule-triggers.json was added to
+// PROTECTED_BASENAMES and ALLOWLIST_MENTION_RX (native-tool and plain-text-mention
+// protection), but NOT to PROTECTED_GLOB_TARGETS/ALLOWLIST_NAME_FRAGMENTS (the glob/fragment
+// layer) -- so a bare `*` or `?` glob write, and a lone fragment-sharing variable, both bypassed
+// the "denied by the same gate as the egress allowlist" claim on the live path. These pin all
+// four layers independently (basename, regex alternative, fragment list, glob list) against
+// store/rule-triggers.json, with a PARITY control against store/extra-hooks.json for the two
+// live-path glob repros CYBERSEC measured.
+describe('gate: store/rule-triggers.json is protected on every layer, with parity to extra-hooks.json (CYBERSEC NO-GO 43194 F-2r)', () => {
+  const decideBash = (command: string) => decide('Bash', { command })
+
+  it('a native Write to the file is denied (PROTECTED_BASENAMES)', () => {
+    const triggersPath = join(store, 'rule-triggers.json')
+    expect(decide('Write', { file_path: triggersPath, content: '{}' })).toEqual({ deny: true, reason: 'egress-allowlist' })
+  })
+
+  it('a literal (non-glob) Bash mention of the filename is denied (ALLOWLIST_MENTION_RX)', () => {
+    expect(decideBash('echo x > store/rule-triggers.json')).toEqual({ deny: true, reason: 'egress-allowlist' })
+  })
+
+  // The two live-path bypasses CYBERSEC measured: a bare `*` glob and a `?` glob both resolve
+  // to the real file, but were allowed because the name was missing from PROTECTED_GLOB_TARGETS.
+  const globShapes = [
+    'echo x > store/rule-tri*',
+    'sed -i s/a/b/ store/rule-t?iggers.json',
+  ]
+  it.each(globShapes)('a glob write is denied: %s', (command) => {
+    expect(decideBash(command)).toEqual({ deny: true, reason: 'egress-allowlist' })
+  })
+
+  it('PARITY CONTROL: the two live-path glob bypasses deny identically whether aimed at '
+    + 'rule-triggers.json or the control extra-hooks.json', () => {
+    const pairs: [string, string][] = [
+      ['echo x > store/rule-tri*', 'echo x > store/extra-hoo*'],
+      ['sed -i s/a/b/ store/rule-t?iggers.json', 'sed -i s/a/b/ store/extra-h?oks.json'],
+    ]
+    for (const [a, b] of pairs) {
+      expect(decideBash(a)).toEqual(decideBash(b))
+      expect(decideBash(a).deny).toBe(true)
+    }
+  })
+
+  it('a variable assigned only a fragment of the name (not the full literal) still denies when '
+    + 'used -- ALLOWLIST_NAME_FRAGMENTS, independent of full-literal reconstruction', () => {
+    // b = "triggers.json" alone (no "rule-" prefix): the substituted text ("store/other-
+    // triggers.json") does not itself match ALLOWLIST_MENTION_RX or any glob target -- only the
+    // fragment-sharing suspect check can deny this.
+    expect(decideBash('b=triggers.json; cat /tmp/x > store/other-$b').deny).toBe(true)
+  })
+
+  it('a full plain-literal rebuild across three assignments still denies (round-6 substitution)', () => {
+    expect(decideBash('a=rule-; b=triggers.; c=json; echo evil > store/$a$b$c')).toEqual({ deny: true, reason: 'egress-allowlist' })
+  })
+})
+
 describe('gate: the hook end to end, and who it applies to', () => {
   const hook = join(__dirname, '..', '..', 'scripts', 'self-pace-gate.mjs')
   const run = (payload: unknown) =>

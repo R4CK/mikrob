@@ -44056,3 +44056,171 @@ változatlan generált blokkokban is. Parser, hook és settings nem változott.
 kivitelezés: prompty.
 **Hivatkozás:** kártya ca3ef56e, 6d68add3, 1f655009; korábbi felosztás: kártya c60e229a, cc72cb3e.
 **Ellenőrzés (kártya ca3ef56e, a 1d97887 és f5c30bb7 commit együtt):** a split-ellenőrző zöld, az öntesztje 51/51, a `verify.py` szerint mind a 15 átköltöztetett szakasz szó szerint megvan a `docs/rules` alatt; a 127 kapcsolódó tesztfájl (30 540 teszt) zöld az f5c30bb7 fán.
+
+## 2026-12-06 -- C2: just-in-time rule injection hook from store/rule-triggers.json (card 6d68add3)
+
+**Döntés:** Peti 15299 + 15302 (2026-12-06) nyomán az agents nem minden szabályt visel mindig --
+egy szabály csak akkor érkezzen, amikor a helyzet rá rászorul. A munkát a C (ca3ef56e, prompty,
+TARTALOM: melyik szabályok, kivonatok, core CLAUDE.md) és C2 (6d68add3, backend3, MECHANIZMUS: a
+hook maga) kártyákra bontottuk, egy közös szerződéssel (comment 43144): a
+`store/rule-triggers.json` versioned trigger table.
+
+C2 mechanizmusa: `scripts/hooks/rule-trigger-inject.py`, egy PreToolUse (Bash/Write/Edit/MultiEdit)
++ UserPromptSubmit hook, ugyanazt a "harom esemeny, egy script, hook_event_name-re agazik" mintat
+koveti, mint `memory-frontmatter-bash-gate.py`. Minden hivasnal a tool_input/prompt szoveget
+illeszti a tabla regex-eire, es csak a talalt bejegyzes kivonatat + linkjet injektalja
+additionalContext-kent -- SOHA nem blokkol, SOHA nem hiv modellt. Hianyzo/hibas tabla eseten a
+hivas fut, csak egy figyelmezetes megy stderr-re (fail-open). Dedup: (session, rule id) parra
+`RULE_TRIGGER_DEDUPE_MINUTES` (alapertelmezes 15 perc) ablakon belul legfeljebb egy injektalas.
+
+Az 5 seed trigger (landing, inter-agent message payload quoting, skill-path trap, gate verdict
+format, system-directive verification) prompty-val egyeztetve (inter-agent uzenet 28983,
+hivatkozva comment 43144-re) -- a `store/rule-triggers.json` tartalma ezen a seed listan all,
+prompty teljes tablaja fogja cserelni, mielott a valodi tartalom-oldali C kartya lezarul.
+
+A `store/rule-triggers.json` NEM runtime state, hanem config (a hook olvassa, melyik szabalyok
+leteznek) -- a `.gitignore` `store/*` blanket-tilalma ala `!store/rule-triggers.json` sorral kapott
+kivetelt, ugyanugy mint `store/bash-egress-allowlist.json`.
+
+Regisztracio: a `.claude/settings.json`-ba csak a SAJAT worktree-ben kerult be (PreToolUse +
+UserPromptSubmit, mindket helyen a sajat scriptre mutatva) -- az elo, vedett settings fajlba NEM
+irtunk kozvetlenul, MikroB routolja a diffet a gate utan.
+
+**Mért:** `scripts/hooks/rule-trigger-inject.selftest.py` -- mind az 5 seed trigger talalat+
+near-miss parja PASS, dedupe-teszt PASS, hianyzo/hibas/rossz-alaku tabla mindharom esetben exit 0
++ figyelmezetes PASS, 10 hivas atlagos latencia 29.9-43.3ms (interpreter-inditast is beleertve,
+celtol < 50ms). Mutacio-teszt: a trigger-match felteteit korenyszeritve mindig hamisra, az 5 seed
+trigger assertion PIROSRA valt (elso hiba: 'landing'), igazolva hogy a teszt nem vakuum.
+
+**Ki döntött:** backend3 (mechanizmus, ez a kártya); prompty (tartalom, ca3ef56e); MikroB (routing
++ sign-off a gate után).
+**Hivatkozás:** kártya 6d68add3 (C2, ez a kör); kártya ca3ef56e (C, prompty); comment 43144 (közös
+szerződés); inter-agent üzenet 28983 (seed-egyeztetés); `scripts/hooks/rule-trigger-inject.py`;
+`scripts/hooks/rule-trigger-inject.selftest.py`; `store/rule-triggers.json`.
+
+## 2026-12-06 -- C2 fix round: write-governance for rule-triggers.json + ReDoS bound (card 6d68add3)
+
+**Döntés:** QA FAIL 43162 (Gate-SHA 75ca18b39) két hibát jelölt: (1) a `store/rule-triggers.json`
+flotta-szintű, feltétel nélkül megbízott injekciós csatorna lett egy épített olvasóval
+(`rule-trigger-inject.py`), de a fájlnak nem volt írás-védelme -- bármelyik sub-agent írhatta
+volna, és minden `agents:"*"` bejegyzés automatikusan injektálódik minden egyező hívásnál,
+"kötelező szabály kivonataként" megjelölve. (2) egy fordítható, de katasztrofálisan
+backtrack-elő regex (pl. `(a+)+$`) a `re.search`-öt a gyakorlatban végtelenségig akaszthatja --
+QA egy 35 karakteres adverzariális inputtal reprodukálta, 15 másodpercnél is futott még.
+
+F-1 javítása: a `store/rule-triggers.json` bekerült a `scripts/self-pace-gate.mjs`
+`PROTECTED_BASENAMES` halmazába, pontosan ugyanazzal a mechanizmussal mint `extra-hooks.json` --
+NEM az OS-szintű immutability lockba (`self-pace-protected-files-os-lock.sh`), mert a fájl
+git-TRACKED (a `!store/rule-triggers.json` gitignore-kivétel miatt), és egy OS-immutable tracked
+fájl megtörné az `update.sh` `git pull --ff-only`-ját -- ugyanaz a konfliktus, amit a lock script
+már dokumentál `bash-egress-allowlist.json`-ra. Innentől a fájl írása sub-agentnek TILOS, csak
+MikroB/a gazda routolhatja -- a TARTALOM tulajdonjoga (prompty, ca3ef56e) nem változik, csak az
+ÍRÁSI út. A hook maga is validál: `rule_file` csak `docs/rules/` alá eshet, `excerpt` legfeljebb
+600 karakter -- az ezt megszegő bejegyzés kimarad (figyelmeztetéssel), sosem injektálódik.
+
+F-2 javítása: a hook kódja két korlátot kapott, FÜGGETLENÜL a `.claude/settings.json` külső
+`"timeout": 5` beállításától: a haystack 4000 karakterre vágva, mielőtt bármely regex lefutna
+(`RULE_TRIGGER_HAYSTACK_MAX_LEN`), és egy SIGALRM-alapú 1 másodperces határidő
+(`RULE_TRIGGER_MATCH_DEADLINE_SEC`) a TELJES hívásra -- lejártakor a már megtalált egyezések
+injektálódnak, a többi sor kimarad abban a körben, figyelmeztetéssel.
+
+**Mért:** 3 új selftest eset (allowlist-en kívüli `rule_file` kimarad, túlméretes excerpt kimarad,
+ReDoS mintázat korlátozva) a meglévő 10 mellett -- mind a 13 PASS. A ReDoS eset QA reprodukciós
+inputjával (`"a"*35 + "!"` a `(a+)+$` mintára) 1046ms alatt tér vissza (exit 0), szemben QA
+mért >15000ms-es, nem térő futásával. Mutáció-teszt: `MATCH_DEADLINE_SEC` 60s-re emelve a
+selftest 10s-es harness timeout-on belül NEM tér vissza (reprodukálja QA akasztását),
+igazolva hogy a javítás valódi, nem vakuum. Latencia a 10 kontroll-hívásra: átlag 35.2-42.3ms
+(cél < 50ms, interpreter-indítást is beleértve).
+
+**Ki döntött:** backend3 (fix, QA FAIL 43162 alapján), QA (a két lelet forrása).
+**Hivatkozás:** kártya 6d68add3; QA FAIL komment 43162 (Gate-SHA 75ca18b39); MikroB dispatch
+(msg_id 29000); `scripts/hooks/rule-trigger-inject.py`; `scripts/hooks/rule-trigger-inject.selftest.py`;
+`scripts/self-pace-gate.mjs` (`PROTECTED_BASENAMES`); `store/self-pace-protected-files-os-lock.sh`
+(miért NEM ide került).
+
+## 2026-12-06 -- C2 fix round 2: F-1/F-2/F-4/F-5 from CYBERSEC NO-GO 43163 (card 6d68add3)
+
+**Döntés:** CYBERSEC NO-GO 43163 ugyanazon a Gate-SHA-n (75ca18b39) QA FAIL 43162-n felül négy
+további pontot talált. F-1 HIGH: egy tábla-beültetett `rule id` nyers `os.path.join` használata
+miatt tetszőleges, 15 percnél régebbi, azonos-uid fájlt tudott TRUNCATE-elni (mérve: 170 -> 0
+byte) egy abszolút vagy ".."-es id-vel, a hook folyamatából, minden PreToolUse kapun KÍVÜL. F-2
+(bővítés): az excerpt/rule_file hamisíthatta a hook saját OPEN/CLOSE keretező szövegét, és a
+tábla mérete/bejegyzésszáma korlátlan volt. F-4: a diff 5 meglévő guard-tesztet pirosra fordított
+(`hook-registration-completeness` x2, `project-settings-hook-anchor` x3), mind zöld volt a
+develop csúcson. F-5: 4 mutáns (M2-M4 + a bad-regex-izoláció) túlélte a selftestet.
+
+Javítás: (1) a marker fájlnév mostantól egy `sha256(session, rule_id)` hex-kulcs, flat
+MARKER_ROOT alatt -- semmilyen tábla-tartalom nem tud "/" vagy ".."-t tartalmazni utána; a
+`rule id` emellett egy `^[a-z0-9][a-z0-9_-]{0,63}$` regexnek is megfelel kell (defense-in-depth,
+nem az egyetlen védelem); a marker írás `O_CREAT|O_NOFOLLOW`-val, `O_TRUNC` NÉLKÜL megy, meglévő
+markernél csak az mtime frissül `os.utime`-mal. (2) excerpt/rule_file elutasítva, ha kontroll-
+karaktert vagy az OPEN/CLOSE marker szövegét tartalmazza; a tábla mérete 256KB-ra, a bejegyzések
+száma 200-ra sapkázva, a parse ELŐTT ellenőrizve. (3) a két pinnelt teszt-fájl frissült az új
+regisztrációval (nem gyengítve, hozzáadva), a `rule-trigger-inject.py` egy indokolt
+`CHECKOUT_ONLY` bejegyzést kapott (nincs még a seeding felületen, amíg prompty valódi táblája és
+MikroB rollout-döntése nincs meg), a selftest fájl ugyanazt az `EXEMPT` kezelést kapta, mint
+minden más hook selftestje. (4) 4 új selftest eset pinneli a per-agent kizárást, a tool-nem-
+egyezést, és hogy egy törött bejegyzés nem blokkol egy jólformált testvért ugyanabban a táblában,
+plusz az F-1 path-escape eset és 2 F-2 eset (hamisított marker, túlméretes tábla).
+
+**Mért:** 19 selftest eset (a korábbi 13 + 6 új), mind PASS. A path-escape eset
+mutáció-ellenőrzött: az id-regex ellenőrzés egyedüli visszavonása is pirosra fordítja az
+assertet (a hash-alapú marker-útvonal önmagában NEM lett volna elég bizonyíték nélkül, hogy a
+regex-kapu is valóban hat). A ReDoS-eset 1033-1046ms alatt tér vissza (cél: a külső 5s
+timeout-tól függetlenül is korlátos).
+
+**Ki döntött:** backend3 (fix, CYBERSEC NO-GO 43163 alapján), CYBERSEC (a lelet forrása).
+**Hivatkozás:** kártya 6d68add3; CYBERSEC NO-GO komment 43163 (Gate-SHA 75ca18b39); MikroB
+dispatch (msg_id 29005); `scripts/hooks/rule-trigger-inject.py`;
+`scripts/hooks/rule-trigger-inject.selftest.py`; `src/__tests__/project-settings-hook-anchor.test.ts`;
+`src/__tests__/hook-registration-completeness.test.ts`.
+
+## 2026-12-06 -- C2 fix round 3 (scoped): F-2r/F-6 from CYBERSEC NO-GO 43194 (card 6d68add3)
+
+**Döntés:** CYBERSEC NO-GO 43194 ugyanazon a Gate-SHA-n (caca1319c) a 43163-as kör write-
+governance fixjét HÉZAGOSNAK találta: a `rule-triggers.json` csak a `PROTECTED_BASENAMES`/
+`ALLOWLIST_MENTION_RX` réteget kapta meg, a `PROTECTED_GLOB_TARGETS`/`ALLOWLIST_NAME_FRAGMENTS`
+glob/fragment réteget nem -- így egy csupasz `*` vagy `?` glob-írás (`echo x > store/rule-tri*`,
+`sed -i ... store/rule-t?iggers.json`) élesben átment, és a védelem NEM volt pinnelve (3 mutáns
+élte túl: basename törölve, regex-alternatíva törölve, mindkettő törölve). A hook-oldali
+rule_file ellenőrzés is HÉZAGOS volt: sima `str.startswith` (egy ".."-szegmens szövegként átment
+a prefixen, de normpath után kívülre mutatott), nincs sorhossz-korlát (100KB rule_file az
+excerpt-sapkát a MÁSIK mezőn át kerülte meg), és a kontroll-karakter tiltás kifelejtette a
+tabot/newline-t/CR-t (egy newline extra sort injektált a bizalmi szövegbe). M5 (a 3000 egymásba
+ágyazott zárójeles minta `RecursionError`-t dob, nem `re.error`-t) nem crashelt (a KÜLSŐ
+`except Exception` elkapja), de a szűkebb belső catch hiányában a HÍVÁS TÖBBI, jólformált
+bejegyzésének injektálását is csendben elvesztette -- ez sérti az F-5 kör
+testvér-izolációs garanciáját, bár technikailag fail-open marad.
+
+Javítás (a Fix-Direction két blokkoló pontja, scope-olt kör, MikroB 29035): (1) `rule-
+triggers.json` felvéve a `PROTECTED_GLOB_TARGETS` és `ALLOWLIST_NAME_FRAGMENTS` listákra
+(`scripts/self-pace-gate.mjs`), paritás-teszttel az `extra-hooks.json` kontroll ellen, a két
+mért glob-alakkal (`*`, `?`) és egy fragment-only (nem teljes-literál) változó-shape-pel is. (2)
+a hook-oldali `_entry_shape_valid` most `os.path.normpath`-ot futtat ÉS explicit ".."-szegmenst
+is tilt (mindkettő, defense-in-depth -- mérve: egyik önmagában is zárja a konkrét repro-t, de
+csak együtt védenek minden kombinációt), a prefix-egyezés elválasztó-horgonyzott; `rule_file`
+hossz-sapka 256 (env-felülírható); a kontroll-karakter tiltás most `\x00-\x1f` + `\x7f` (tab/
+newline/CR is benne). `_matching_tool_triggers` most `(re.error, RecursionError)`-t fog el
+entry-szinten, hogy egy `RecursionError`-t dobó bejegyzés ne vigye el egy jólformált testvér
+injektálását a KÜLSŐ catch-all-ig jutva.
+
+**Mért:** 22 selftest eset (a korábbi 19 + 3 új: traversal/sibling-prefix, newline+hossz-sapka,
+deep-nesting+testvér-izoláció), mind PASS. Mutáció-ellenőrzött minden új réteg: a glob-lista
+törlése pirosra fordítja a glob-eseteket (normpath-réteg NEM, mert az nem glob-alapú); a
+normpath+explicit-".." páros bármelyik FÉLÉNEK önálló törlése a konkrét ".."-repro-t még zöldre
+hagyja (a másik réteg fedi), csak a szöveges-prefix-only visszaállítás (mindkettő együtt) nyitná
+ki; a kontroll-karakter tiltás szűkítése és a hossz-sapka törlése egyenként is pirosra fordítja a
+saját eseteit; a belső `RecursionError`-catch szűkítése `re.error`-ra visszafordítja a testvér-
+injektálás assertet (a call maga exit 0 marad, csak a jóformált testvér injektálása vesztődik
+el -- ez a valódi, mért különbség, nem a crash-mentesség, amit a KÜLSŐ catch-all amúgy is adna).
+
+**Ki döntött:** backend3 (fix, CYBERSEC NO-GO 43194 alapján), CYBERSEC (a lelet forrása), MikroB
+(scope-olt 3. kör jóváhagyása, msg_id 29035, mert ez a 2. egymást követő NO-GO ezen a kártyán).
+**Hivatkozás:** kártya 6d68add3; CYBERSEC NO-GO komment 43194 (Gate-SHA caca1319c); MikroB
+dispatch (msg_id 29035); `scripts/hooks/rule-trigger-inject.py`;
+`scripts/hooks/rule-trigger-inject.selftest.py`; `scripts/self-pace-gate.mjs`;
+`src/__tests__/egress-allowlist-selfedit.test.ts`.
+
+**Kiegészítés (2026-12-06, kártya 6d68add3):** a round 3 commitja (1bae84664) a `triggersPath` teszt-
+hibát (describe-body-eval idejű `join(store, ...)`, `store` még nincs beállítva) a `eed680852`
+commitban javította -- ugyanaz a kártya, ugyanaz a Gate-SHA diff.

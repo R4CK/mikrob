@@ -126,6 +126,8 @@ const EXEMPT: Record<string, string> = {
     'selftest for tool-log-capture.py, which is registered; the selftest itself is not a hook',
   'live-checkout-write-guard.selftest.py':
     'selftest for live-checkout-write-guard.py, which is registered; the selftest itself is not a hook',
+  'rule-trigger-inject.selftest.py':
+    'selftest for rule-trigger-inject.py (card 6d68add3), which is registered; the selftest itself is not a hook',
   // Card 4f15966e (backend, 2026-09-07): the four entries below PRE-DATE this test (all
   // present at pre-merge checkpoint b0e63a39) and are genuinely unwired on every
   // REGISTRATION_SURFACE -- this new completeness check is the first thing to notice, not
@@ -219,6 +221,12 @@ const CHECKOUT_ONLY: Record<string, string> = {
     'fleet-wide BY CONSTRUCTION, so one wiring already covers every agent: it resolves the repo root from its own file location, and watched() enumerates agents/*/CLAUDE.md and SOUL.md alongside the main pair. Seeding it per-agent would point every seeded session at the SAME store/.persona-hashes.json, and because the hook stamps the new digest BEFORE it sends, whichever session reaches it first silences the others -- the race can only LOSE an alert, so seeding would weaken the guard rather than extend it',
   'telegram-reply-guard.py':
     'the Stop-hook half of the Telegram reply enforcement (#856) decides from ledger_lib.open_question_with_age, i.e. the conversation_log the main-only ledger trio writes; seeded alone it would read an empty ledger and allow every stop, a silent no-op -- seeding it means seeding the ledger trio with it, a separate design decision',
+  'rule-trigger-inject.py':
+    'card 6d68add3 (C2, QA FAIL 43162 / CYBERSEC NO-GO 43163 fix round): just-in-time rule ' +
+    'injection, wired statically in the checkout settings for the gated review/land; not yet ' +
+    'ported to templates/settings.json.template or agent-scaffold.ts, pending prompty\'s real ' +
+    'rule-triggers.json content (ca3ef56e) and MikroB\'s fleet-wide rollout decision -- seeding ' +
+    'it today would run every sub-agent against the current 5-entry seed stub, not the final table',
   // telegram_progress.py / telegram_progress_clear.py / telegram_progress_reply_clear.py removed
   // from here (HOOKSTRIPFLEET913, upstream batch 3): the old reasoning below assumed
   // sub-agents never receive Telegram traffic directly, but channel-having sub-agents

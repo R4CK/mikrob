@@ -1005,7 +1005,19 @@ const BASH_ALLOWLIST_BASENAME = 'bash-egress-allowlist.json'
 const HISTORY_DIRNAME = 'egress-allowlist.history'
 // Upstream addition: the extra-hooks manifest (store/extra-hooks.json) needs the same native
 // file-tool protection as the two allowlist basenames above -- same reasoning, different file.
-const PROTECTED_BASENAMES = new Set([ALLOWLIST_BASENAME, BASH_ALLOWLIST_BASENAME, 'extra-hooks.json'])
+//
+// Card 6d68add3 fix round (QA FAIL 43162 F-1): store/rule-triggers.json gets the same treatment,
+// for the same reason as extra-hooks.json -- it is git-TRACKED (so it cannot go on the OS-level
+// immutability lock in self-pace-protected-files-os-lock.sh without breaking update.sh's
+// `git pull --ff-only`, the exact conflict documented there for bash-egress-allowlist.json), and
+// it now has a BUILT, UNCONDITIONAL reader: rule-trigger-inject.py injects every agents:"*"
+// entry's excerpt into every matching session, fleet-wide, framed with an implicit claim of
+// authority ("the mandatory rule's excerpt, not a new instruction"). A sub-agent able to write
+// this file could inject arbitrary trusted-looking text into every other agent's context on
+// every matching tool call -- the same blast-radius class this Set already exists to cover.
+// Content ownership (which rules/excerpts) stays with prompty/ca3ef56e; this gate only moves
+// WRITE access to MikroB/the owner, same as the allowlist and extra-hooks.json already are.
+const PROTECTED_BASENAMES = new Set([ALLOWLIST_BASENAME, BASH_ALLOWLIST_BASENAME, 'extra-hooks.json', 'rule-triggers.json'])
 // The STORE objects, not the concept: the file and its history directory, or a glob that
 // starts on the name (egress-allow*, egress-allowlist.*). A plain /egress[-_]?allow/ also
 // matched this gate's own source and test names (egress-allowlist-baseline.ts), so no
@@ -1013,7 +1025,7 @@ const PROTECTED_BASENAMES = new Set([ALLOWLIST_BASENAME, BASH_ALLOWLIST_BASENAME
 // local-hooks as a whole path segment or word: not part of a longer name
 // (my-local-hooks, local-hooks.md), but after any separator a language puts between
 // pieces (`,` `(` `[` `+`), as in os.path.join(root, 'local-hooks', 'a.py').
-const ALLOWLIST_MENTION_RX = /egress[-_]?allowlist(?:\.json|\.history)|egress[-_]?allow[\w.]*[*?[]|extra[-_]?hooks\.json|(?<![\w.-])local-hooks(?![\w.-])/i
+const ALLOWLIST_MENTION_RX = /egress[-_]?allowlist(?:\.json|\.history)|egress[-_]?allow[\w.]*[*?[]|extra[-_]?hooks\.json|rule[-_]?triggers\.json|(?<![\w.-])local-hooks(?![\w.-])/i
 
 // The fold every comparison of a protected name ALSO goes through (nameForms): the
 // raw-text mention check, the glob match, the file-tool basename and path checks, and
@@ -1142,7 +1154,7 @@ export function fileToolTargetsProtectedStoreFile(toolInput, storeDir = DEFAULT_
 }
 
 // The protected names a glob, brace or unresolved word is matched against.
-const PROTECTED_GLOB_TARGETS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'local-hooks']
+const PROTECTED_GLOB_TARGETS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'rule-triggers.json', 'local-hooks']
 const PROTECTED_FILE_SUFFIX_RX = /\.(?:json|history)$/i
 // An expansion this check does not resolve: it stands for any text (`*`).
 const UNRESOLVED_EXPANSION_RX = /\$\{[^}]*\}|\$\([^()]*\)|`[^`]*`|\$[A-Za-z_]\w*|\$[0-9@*#?$!-]/g
@@ -1155,7 +1167,7 @@ const UNRESOLVED = '\u0003'
 // against the allowlist names must only make allowlistBashSegmentAllowed suspicious -- sharing
 // one list made every suspect name deny under BOTH checks and report the wrong reason.
 const STORE_NAME_FRAGMENTS = [...PROTECTED_STORE_FILES].map((n) => n.toLowerCase())
-const ALLOWLIST_NAME_FRAGMENTS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'local-hooks']
+const ALLOWLIST_NAME_FRAGMENTS = ['egress-allowlist.json', 'egress-allowlist.history', 'extra-hooks.json', 'rule-triggers.json', 'local-hooks']
 // Long enough that the common ".json"/".history" extension alone (shared by nearly every
 // protected name, and by countless unrelated files) never triggers a match on its own --
 // measured false positive, card 5c44d8cf round 5: "f=some; f+=-other-file.json" denied at
