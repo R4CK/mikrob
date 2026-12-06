@@ -514,4 +514,116 @@ describe('cardLandingsGuardVerdict', () => {
       expect(real.anchoredGateVerdict('CYBERSEC GO-WITH-CONDITIONS\nGate-SHA: x')).toBe(null)
     })
   })
+
+  // Card 275a2dac (recurrence of the 2f9eb805 class): GATE_SHA_LINE_RX required "Gate-SHA:" to
+  // start its own line. A real builder hand-off that puts the verdict word and the Gate-SHA line
+  // on the SAME physical line ("REVIEW. Gate-SHA: <sha>", measured live on card 35ca2aae comment
+  // 41664) has no line that starts with "Gate-SHA:" at all, so the regex found nothing and
+  // latestGatedSha returned null even though a genuine, non-gate, REVIEW-shaped hand-off exists.
+  describe('card 275a2dac: REVIEW and Gate-SHA sharing one physical line', () => {
+    it('35ca2aae shape: "REVIEW. Gate-SHA: <sha>" on one line is still recognized', () => {
+      comments = [{ author: 'backend2', content: `REVIEW. Gate-SHA: ${GATED_SHA}\nSkills: x` }]
+      landings = [{ card_id: 'c1', work_sha: GATED_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+
+    it('a row naming a DIFFERENT sha than the same-line hand-off still warns (the sha was really read)', () => {
+      comments = [{ author: 'backend2', content: `REVIEW. Gate-SHA: ${GATED_SHA}\nSkills: x` }]
+      landings = [{ card_id: 'c1', work_sha: 'deadbeef00000000deadbeef00000000deadbeef', merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(1)
+    })
+
+    it('"REVIEW:" (colon, no period) sharing the line with Gate-SHA is also recognized', () => {
+      comments = [{ author: 'backend2', content: `REVIEW: Gate-SHA: ${GATED_SHA}` }]
+      landings = [{ card_id: 'c1', work_sha: GATED_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+
+    it('negative control: "Gate-SHA:" mid-sentence, not after a review marker and not line-start, is still ignored', () => {
+      // Guards against widening the regex too far (guards-that-pin-behaviour): prose that merely
+      // MENTIONS the token, with no review marker and not at a line start, must not be treated as
+      // a declaration.
+      comments = [
+        { author: 'backend2', content: `A past comment forgot its Gate-SHA: ${GATED_SHA} line entirely.` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: GATED_SHA, merge_sha: '' }]
+      process.env.LANDING_GUARD = 'enforce'
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(true)
+    })
+
+    // Cybersec NO-GO (comment 43076, F-1): the first widening anchored "review" with only a word
+    // boundary, not to the line start. Because GATE_SHA_LINE_RX is non-global, exec() takes the
+    // LEFTMOST match in the whole comment -- so a mid-line "previous review Gate-SHA: OLD" earlier
+    // in the SAME comment's text out-ranked the real declaration line that came after it.
+    const OLD_SHA_F1F2 = 'aaa1111111111111111111111111111111111aa'
+    const NEW_SHA_F1F2 = 'bbb2222222222222222222222222222222222bb'
+
+    it('F-1 fix: a mid-line "previous review Gate-SHA: OLD" earlier in a REVIEW must NOT out-rank that REVIEW\'s own real Gate-SHA line', () => {
+      comments = [
+        {
+          author: 'backend2',
+          content: `REVIEW (round 2): supersedes the previous review Gate-SHA: ${OLD_SHA_F1F2}\nGate-SHA: ${NEW_SHA_F1F2}\nSkills: x`,
+        },
+      ]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA_F1F2, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+
+    it('F-1 fix: that same mid-line mention must not bind OLD either (a row for OLD still warns)', () => {
+      comments = [
+        {
+          author: 'backend2',
+          content: `REVIEW (round 2): supersedes the previous review Gate-SHA: ${OLD_SHA_F1F2}\nGate-SHA: ${NEW_SHA_F1F2}\nSkills: x`,
+        },
+      ]
+      landings = [{ card_id: 'c1', work_sha: OLD_SHA_F1F2, merge_sha: '' }]
+      process.env.LANDING_GUARD = 'enforce'
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(true)
+    })
+
+    it('F-1 fix: a later non-REVIEW note quoting "review Gate-SHA: OLD" must not override the latest real REVIEW', () => {
+      comments = [
+        // OLD gets gate-confirmed first, same mechanism as the "gateConfirmedSha" tests above.
+        { author: 'backend2', content: `Gate-SHA: ${OLD_SHA_F1F2}\nno literal REVIEW first line` },
+        { author: 'qa', content: `QA PASS\nGate-SHA: ${OLD_SHA_F1F2}` },
+        // the real, latest hand-off supersedes OLD with NEW.
+        { author: 'backend2', content: `REVIEW. Gate-SHA: ${NEW_SHA_F1F2}\nSkills: x` },
+        // a later, unrelated, non-review, non-gate comment merely QUOTES the old sha mid-sentence.
+        { author: 'teszter', content: `note: fallback to the review Gate-SHA: ${OLD_SHA_F1F2}` },
+      ]
+      landings = [{ card_id: 'c1', work_sha: NEW_SHA_F1F2, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+
+    // Cybersec NO-GO (comment 43076, F-2): the first widening's alternatives both started with a
+    // bare "^", dropping the OLD regex's optional leading whitespace -- an indented Gate-SHA line
+    // under a REVIEW (spaces or a tab) stopped matching.
+    it('F-2 fix: an indented "  Gate-SHA:" line under a REVIEW is still recognized (spaces)', () => {
+      comments = [{ author: 'backend2', content: `REVIEW\nSkills: x\n  Gate-SHA: ${GATED_SHA}` }]
+      landings = [{ card_id: 'c1', work_sha: GATED_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+
+    it('F-2 fix: a tab-indented "\\tGate-SHA:" line under a REVIEW is still recognized', () => {
+      comments = [{ author: 'backend2', content: `REVIEW\nSkills: x\n\tGate-SHA: ${GATED_SHA}` }]
+      landings = [{ card_id: 'c1', work_sha: GATED_SHA, merge_sha: '' }]
+      const v = cardLandingsGuardVerdict('c1', 'done', false, 'backend2')
+      expect(v.blocked).toBe(false)
+      expect(addedComments).toHaveLength(0)
+    })
+  })
 })
