@@ -1531,33 +1531,7 @@ export async function runMessageRouterTick(): Promise<void> {
       // Session is ready — clear stuck tracking. A STOP that passed a not-ready pane leaves the
       // stuck clock running: the pane is still not ready, and clearing it delayed the
       // [session-stuck] alert by a window per STOP (71263d15 (C), S5).
-      if (!paneNotReady) {
-        agentStuckSince.delete(msg.to_agent)
-
-        // ---- feedback-draft-modal-wedged, read-ready, detection (card 16e5cf0a) ----
-        // The downstream send (sendPromptToSession, below) already retries the
-        // dismissal pre-flight on every delivery -- this only tracks whether that
-        // keeps failing long enough to be a restart-needed wedge, not a transient
-        // frame. Mirrors agentStuckSince's shape exactly, just gated on the modal's
-        // own detector instead of isSessionReadyForPrompt.
-        const readyPane = capturePane(session, host)
-        if (readyPane != null && detectsFeedbackDraftModal(readyPane)) {
-          const wedgedStart = feedbackModalWedgedSince.get(msg.to_agent)
-          if (!wedgedStart) {
-            feedbackModalWedgedSince.set(msg.to_agent, now)
-          } else if (now - wedgedStart > STUCK_ESCALATE_MS) {
-            const wedgedMs = now - wedgedStart
-            const pendingMsgCount = pending.filter(m => m.to_agent === msg.to_agent).length
-            logger.warn({
-              to: msg.to_agent, session, stuckDurationMs: wedgedMs, pendingMsgCount,
-            }, 'message-router: feedback-draft modal STUCK -- reads pane-ready but the modal will not clear')
-            notifyOrchestratorOfStuckSession(msg.to_agent, session, wedgedMs, pendingMsgCount, detectPaneState(readyPane))
-            feedbackModalWedgedSince.set(msg.to_agent, now)  // re-escalate after another window, not every tick
-          }
-        } else {
-          feedbackModalWedgedSince.delete(msg.to_agent)
-        }
-      }
+      if (!paneNotReady) agentStuckSince.delete(msg.to_agent)
 
       // Classify (channel-inbound / trusted-peer / untrusted) + reject an empty
       // from_agent -- SINGLE SOURCE in agent-message-wrap so the router and the
@@ -1796,6 +1770,50 @@ export async function runMessageRouterTick(): Promise<void> {
             }
           }
         }
+
+        // ---- feedback-draft-modal-wedged, read-ready, detection (card 16e5cf0a round 4) ----
+        // Checked AFTER this message's own delivery attempt (whose pre-flight
+        // dismissFeedbackDraftModalIfPresent already tried to clear the modal), not before
+        // it. QA/CYBERSEC F-2 on the first cut: checking BEFORE delivery treated "modal seen
+        // at two message arrivals more than 10 min apart" as continuous presence, even when
+        // the FIRST modal was cleared by its own delivery and a brand-new, unrelated one
+        // showed up later -- a false [session-stuck] alert for a session delivering normally.
+        // Re-capturing here means the clock only survives a tick where the dismissal
+        // demonstrably failed to clear it. Skipped for a worksource-serving agent: it has no
+        // tmux pane to probe (paneNotReady is unconditionally false for it, so it would
+        // otherwise pay a tmux capture every ready delivery for a detector that can never
+        // fire there -- F-5).
+        //
+        // Own try/catch (F-1): an auxiliary, best-effort diagnostic must never be able to
+        // fail a real delivery or spam a failed-handoff notice through the outer per-message
+        // catch (which marks the message FAILED) -- a capture failure here just means "no
+        // modal seen", exactly like capturePane's own internal contract already promises in
+        // production (it never throws), kept defensive here in case a future refactor changes
+        // that or a test's mock omits the stub.
+        if (!usesWorksource) {
+          try {
+            const afterPane = capturePane(session, host)
+            if (afterPane != null && detectsFeedbackDraftModal(afterPane)) {
+              const wedgedStart = feedbackModalWedgedSince.get(msg.to_agent)
+              if (!wedgedStart) {
+                feedbackModalWedgedSince.set(msg.to_agent, now)
+              } else if (now - wedgedStart > STUCK_ESCALATE_MS) {
+                const wedgedMs = now - wedgedStart
+                const pendingMsgCount = pending.filter(m => m.to_agent === msg.to_agent).length
+                logger.warn({
+                  to: msg.to_agent, session, stuckDurationMs: wedgedMs, pendingMsgCount,
+                }, "message-router: feedback-draft modal STUCK -- survives its own delivery's dismissal attempt")
+                notifyOrchestratorOfStuckSession(msg.to_agent, session, wedgedMs, pendingMsgCount, detectPaneState(afterPane))
+                feedbackModalWedgedSince.set(msg.to_agent, now)  // re-arm: escalate again after another window, not every tick
+              }
+            } else {
+              feedbackModalWedgedSince.delete(msg.to_agent)
+            }
+          } catch (err) {
+            logger.warn({ err, session }, 'message-router: feedback-draft-modal wedge probe failed; treating as no modal seen (delivery itself unaffected)')
+          }
+        }
+
         if (!markMessageDelivered(msg.id)) {
           logger.warn({ id: msg.id }, 'markMessageDelivered affected 0 rows (deleted concurrently?)')
         }
