@@ -44272,3 +44272,24 @@ rajta kívül).
 
 (Kártya 52a08a2c, Gate-SHA-korrekciós utókövetés: a fenti bejegyzés Gate-SHA sora a runbook+
 DECISIONS commitra mutat; ez a sor csak a kártya-ID-re való gate-hivatkozást pinneli.)
+
+**Kártya 96d10bbf + ca83e378 (L-2): repomix update-review a5b6c501..ffbbc17a, doctor
+pin-mismatch javítás.** A felülvizsgált tartomány (upstream yamadashy/repomix) kizárólag
+release-utáni dev-commitokat tartalmaz -- az npm registry "latest" 1.19.0 maradt a teljes
+tartomány alatt (2026-11-08 óta), így pin-bump nem indokolt. Ellátási-lánc kockázat: nincs új/
+törölt dependency, nincs script-változás, a core src/ diff (gitHubArchive.ts tar v8 adaptáció,
+writeOutputToDisk.ts, memoryUtils.ts) nem nyit új exec/network felületet -- a tar-bump biztonsági
+javítás, nem kockázat. Külön, a ca83e378 L-2 beolvasztva: a store/repomix.sh `doctor` eddig a
+`--version` CLI-string-et vetette össze a pinnel, ami bizonyítottan elállhat a tényleges
+installtól (kártya b19055b4). A javítás az installált csomag SAJÁT package.json-ját olvassa
+ground truth-ként, és konkrét reinstall-paranccsal figyelmeztet eltérésnél.
+
+**Nincs benne:** a ca83e378 L-1 (az élő ~/.npm-tools telepítés tényleges 1.19.0-ra bővítése) ez a
+kör NEM tartalmazza -- az `live_dependency_update` jóváhagyás (id ebc07730-e67c-42ff-abe4-
+34900c2c4788) hatálya alá esik, külön követve.
+
+**Ki döntött:** fullstack (felülvizsgálat + javítás); MikroB (dispatch, a két kártya egy leafbe
+olvasztása, msg 29171/29176).
+**Hivatkozás:** kártya 96d10bbf; kártya ca83e378; `store/repomix.sh`;
+`src/__tests__/repomix-wrapper-guard.test.ts`; `store/watched-repos.json`.
+Gate-SHA: 33847651341f02cac2de9dc01de8ddc01d577106
