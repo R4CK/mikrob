@@ -43721,3 +43721,4 @@ változatlan generált blokkokban is. Parser, hook és settings nem változott.
 **Ki döntött:** Peti (Telegram 15294, 15296, 15302), MikroB (dispatch 28976, komment 43144, 43151);
 kivitelezés: prompty.
 **Hivatkozás:** kártya ca3ef56e, 6d68add3, 1f655009; korábbi felosztás: kártya c60e229a, cc72cb3e.
+**Ellenőrzés (kártya ca3ef56e, a 1d97887 és f5c30bb7 commit együtt):** a split-ellenőrző zöld, az öntesztje 51/51, a `verify.py` szerint mind a 15 átköltöztetett szakasz szó szerint megvan a `docs/rules` alatt; a 127 kapcsolódó tesztfájl (30 540 teszt) zöld az f5c30bb7 fán.
