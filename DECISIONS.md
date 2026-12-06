@@ -43761,3 +43761,40 @@ igazolva hogy a javítás valódi, nem vakuum. Latencia a 10 kontroll-hívásra:
 (msg_id 29000); `scripts/hooks/rule-trigger-inject.py`; `scripts/hooks/rule-trigger-inject.selftest.py`;
 `scripts/self-pace-gate.mjs` (`PROTECTED_BASENAMES`); `store/self-pace-protected-files-os-lock.sh`
 (miért NEM ide került).
+
+## 2026-12-06 -- C2 fix round 2: F-1/F-2/F-4/F-5 from CYBERSEC NO-GO 43163 (card 6d68add3)
+
+**Döntés:** CYBERSEC NO-GO 43163 ugyanazon a Gate-SHA-n (75ca18b39) QA FAIL 43162-n felül négy
+további pontot talált. F-1 HIGH: egy tábla-beültetett `rule id` nyers `os.path.join` használata
+miatt tetszőleges, 15 percnél régebbi, azonos-uid fájlt tudott TRUNCATE-elni (mérve: 170 -> 0
+byte) egy abszolút vagy ".."-es id-vel, a hook folyamatából, minden PreToolUse kapun KÍVÜL. F-2
+(bővítés): az excerpt/rule_file hamisíthatta a hook saját OPEN/CLOSE keretező szövegét, és a
+tábla mérete/bejegyzésszáma korlátlan volt. F-4: a diff 5 meglévő guard-tesztet pirosra fordított
+(`hook-registration-completeness` x2, `project-settings-hook-anchor` x3), mind zöld volt a
+develop csúcson. F-5: 4 mutáns (M2-M4 + a bad-regex-izoláció) túlélte a selftestet.
+
+Javítás: (1) a marker fájlnév mostantól egy `sha256(session, rule_id)` hex-kulcs, flat
+MARKER_ROOT alatt -- semmilyen tábla-tartalom nem tud "/" vagy ".."-t tartalmazni utána; a
+`rule id` emellett egy `^[a-z0-9][a-z0-9_-]{0,63}$` regexnek is megfelel kell (defense-in-depth,
+nem az egyetlen védelem); a marker írás `O_CREAT|O_NOFOLLOW`-val, `O_TRUNC` NÉLKÜL megy, meglévő
+markernél csak az mtime frissül `os.utime`-mal. (2) excerpt/rule_file elutasítva, ha kontroll-
+karaktert vagy az OPEN/CLOSE marker szövegét tartalmazza; a tábla mérete 256KB-ra, a bejegyzések
+száma 200-ra sapkázva, a parse ELŐTT ellenőrizve. (3) a két pinnelt teszt-fájl frissült az új
+regisztrációval (nem gyengítve, hozzáadva), a `rule-trigger-inject.py` egy indokolt
+`CHECKOUT_ONLY` bejegyzést kapott (nincs még a seeding felületen, amíg prompty valódi táblája és
+MikroB rollout-döntése nincs meg), a selftest fájl ugyanazt az `EXEMPT` kezelést kapta, mint
+minden más hook selftestje. (4) 4 új selftest eset pinneli a per-agent kizárást, a tool-nem-
+egyezést, és hogy egy törött bejegyzés nem blokkol egy jólformált testvért ugyanabban a táblában,
+plusz az F-1 path-escape eset és 2 F-2 eset (hamisított marker, túlméretes tábla).
+
+**Mért:** 19 selftest eset (a korábbi 13 + 6 új), mind PASS. A path-escape eset
+mutáció-ellenőrzött: az id-regex ellenőrzés egyedüli visszavonása is pirosra fordítja az
+assertet (a hash-alapú marker-útvonal önmagában NEM lett volna elég bizonyíték nélkül, hogy a
+regex-kapu is valóban hat). A ReDoS-eset 1033-1046ms alatt tér vissza (cél: a külső 5s
+timeout-tól függetlenül is korlátos).
+
+**Ki döntött:** backend3 (fix, CYBERSEC NO-GO 43163 alapján), CYBERSEC (a lelet forrása).
+**Hivatkozás:** kártya 6d68add3; CYBERSEC NO-GO komment 43163 (Gate-SHA 75ca18b39); MikroB
+dispatch (msg_id 29005); `scripts/hooks/rule-trigger-inject.py`;
+`scripts/hooks/rule-trigger-inject.selftest.py`; `src/__tests__/project-settings-hook-anchor.test.ts`;
+`src/__tests__/hook-registration-completeness.test.ts`.
