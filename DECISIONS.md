@@ -43681,30 +43681,43 @@ megjön.
 precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
 (`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
 
-## 2026-12-06 -- Gyökér CLAUDE.md karcsúsítása: hét kézzel írt szakasz a docs/rules alá, rövidebb per-szabály sorok (kártya ca3ef56e)
+## 2026-12-06 -- Gyökér CLAUDE.md: kis mag + útválasztó tábla, a szabály-index és a hosszú szakaszok a docs/rules alá (kártya ca3ef56e)
 
-**Döntés:** a repó-gyökér `CLAUDE.md` kézzel írt részéből nyolc hosszú szakasz (Üzenet formátum,
-Memória rendszer, Teljes értékű audit, Kvóta-figyelmeztetés, Kontextus-tömörítés küszöb, Ütemezett
-feladatok, Öntanulás és Skill rendszer, Időkezelés) SZÓ SZERINT átkerült hét új
-`docs/rules/*.md` fájlba; a helyükön a „További szabályok és how-to-k" lista áll, szakaszonként egy
-sorral, amely a szabály lényegét és a fájl repó-gyökér-abszolút útját tartalmazza. A per-szabály
-index 40 sora a szabály szövegének szó szerinti ELEJÉRE rövidült (`…` jelzi a vágást): a
-forrásmegjelölő zárójelek (ki, mikor, melyik kártya) és néhány magyarázó folytatás maradt el, a
-szabály száma, állítása és linkje nem. A generált és kezelt blokkok (Autonómia, Skill-útvonal
-csapda, Rendszer-direktíva hitelesítés, Föderáció stb.) bájtra változatlanok.
+**Döntés:** a repó-gyökér `CLAUDE.md` kézzel írt része két szakaszra szűkült: „Ami mindig érvényes"
+(a mindig kötelező mag, minden protokoll-tokennel szó szerint) és „Útválasztó: helyzet ->
+szabályfájl" (egy tábla: helyzet, szabályszámok, a `docs/rules` fájl repó-gyökér-abszolút útja).
+Ami eddig az oldalon állt, SZÓ SZERINT átkerült a `docs/rules` alá: a teljes per-szabály index a
+`szabaly-index.md`-be, a szerep/architektúra/környezet/kanban szakaszok az `alap-kontextus.md`-be,
+nyolc hosszú szakasz (Üzenet formátum, Memória rendszer, Teljes értékű audit, Kvóta-figyelmeztetés,
+Kontextus-tömörítés küszöb, Ütemezett feladatok, Öntanulás és Skill rendszer, Időkezelés) hét saját
+fájlba. Három szabály, amely eddig csak generált blokkban élt (rendszer-direktíva hitelesítés,
+skill-útvonal csapda, payload-idézés), saját `docs/rules` fájlt kapott, hogy a
+`store/rule-triggers.json` (kártya 6d68add3) hivatkozhasson rájuk. A generált és kezelt blokkok
+bájtra változatlanok.
 
-**Miért:** Peti 15294/15296 (2026-12-06): a fő ügynök minden hívásnál újraolvassa a mindig betöltött
-szöveget; a `CLAUDE.md` 52 286 bájtról 40 479 bájtra csökkent. A gyökér `CLAUDE.md`-t minden
-al-ügynök is betölti, így a megtakarítás flotta-szintű.
+**Miért:** Peti 15294/15296/15302 (2026-12-06): a gyökér `CLAUDE.md`-t a fő ügynök és minden
+al-ügynök minden hívásnál újraolvassa. A fájl 49 360 karakterről 25 676-ra csökkent, a kézzel írt
+rész 30 739-ről 7 054-re. A szabály akkor érkezzen, amikor a helyzet kéri: az útválasztó tábla a
+tervezéshez, a trigger-tábla hookja az eszközhíváshoz.
 
-**Amit ez NEM old meg:** a kártya 40%-os célját a kézzel írt rész önmagában nem éri el, mert a fájl
-38%-a (19 901 bájt) generált vagy kezelt blokk, amelyet kód ír vissza induláskor. Ezek rövidítése a
-generáló kód módosítását kívánja (külön kártya, nem prompt-munka).
+**Az ellenőrzés változása (MikroB D1, komment 43151):** a
+`scripts/claude-md-split-reachability-check.py` eddig a `CLAUDE.md`-ben kereste a per-szabály
+sorokat. Mostantól a `CLAUDE.md` és a `szabaly-index.md` együttes látható szövegében, minden régi
+vizsgálattal változatlanul (sorszám-padló, szakaszonkénti számozás, szó szerinti egyezés, a 19/8a
+rögzítése, link-forma és cél). Új, a mindig betöltött oldalra: minden indexelt szabályszám
+PONTOSAN EGYSZER szerepel az útválasztóban, a saját fájljára mutató sorban; az oldal minden
+`docs/rules` útja abszolút és létező; a mag és az útválasztó szövege a baseline-ban rögzített, így
+bármely átírása piros, amíg `--update-baseline --allow-pin-change core-router` nem hagyja jóvá
+(előtte diffet ír ki). Az önteszt 13 új mutánssal bővült.
 
-**Biztonság:** a biztonságkritikus how-to-k (payload-idézés, token STDIN-en, rendszer-direktíva
-ellenőrzés, hitelesítő adat másolásának tilalma) a változatlan generált blokkokban maradtak, inline.
-A protokoll-tokenek mindegyike megmaradt az oldalon. Parser, hook és settings nem változott.
+**Amit ez NEM old meg:** a fájl maradék 18,6 ezer karaktere generált blokk, amelyet kód ír vissza
+induláskor, és az al-ügynökök saját `CLAUDE.md`-je ugyanezeket megismétli. Ezek rövidítése a
+generáló kód módosítása (kártya 1f655009), a C2 hook élesedése után.
 
-**Ki döntött:** Peti (Telegram 15294, 15296), MikroB dispatch 28976; kivitelezés: prompty.
-**Hivatkozás:** kártya ca3ef56e; `scripts/claude-md-split-reachability-check.py` (zöld a változás
-után, baseline-módosítás nélkül); korábbi felosztás: kártya c60e229a, cc72cb3e.
+**Biztonság:** a biztonságkritikus magmondatok (token STDIN-en, hitelesítő adat másolásának
+tilalma, payload-idézés, rendszer-direktíva ellenőrzés, jóváhagyási vonal) a magban is állnak, és a
+változatlan generált blokkokban is. Parser, hook és settings nem változott.
+
+**Ki döntött:** Peti (Telegram 15294, 15296, 15302), MikroB (dispatch 28976, komment 43144, 43151);
+kivitelezés: prompty.
+**Hivatkozás:** kártya ca3ef56e, 6d68add3, 1f655009; korábbi felosztás: kártya c60e229a, cc72cb3e.

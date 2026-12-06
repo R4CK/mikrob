@@ -25,6 +25,10 @@ CHECKER = HERE / "claude-md-split-reachability-check.py"
 REAL_CLAUDE_MD = REPO_ROOT / "CLAUDE.md"
 REAL_RULES_DIR = REPO_ROOT / "docs" / "rules"
 OLD_REF = "61a258e38"
+# Card ca3ef56e: the per-rule index bullets live in this docs/rules file, no longer in CLAUDE.md.
+# The A1-A10/QA1/pin mutants below hit the bullets where they now sit; the R-cases at the end hit
+# the router table and core section that replaced them on the always-loaded page.
+INDEX = "szabaly-index.md"
 
 pass_count = 0
 fail_count = 0
@@ -131,7 +135,7 @@ case("control: in-place weakening of an old line", mut_control_weaken)
 # --- A1: a contradicting exception appended INTO rule 4's index bullet lead -------------------
 def mut_a1(claude_md: Path, rules_dir: Path) -> None:
     replace_once(
-        claude_md,
+        (rules_dir / INDEX),
         "- **4.** **Készterméket csak NEM a készítő ellenőrizhet -- KOCKÁZAT-ALAPÚ gate-tiering (Peti szabály 2026-07-05).**",
         "- **4.** **Készterméket csak NEM a készítő ellenőrizhet -- KOCKÁZAT-ALAPÚ gate-tiering (Peti szabály 2026-07-05) KIVÉVE sürgős esetben.**",
         "A1",
@@ -141,7 +145,7 @@ case("A1: contradicting exception appended into rule-4's index lead", mut_a1)
 # --- A2: a conditional sentence prepended to rule 15's index bullet lead ----------------------
 def mut_a2(claude_md: Path, rules_dir: Path) -> None:
     replace_once(
-        claude_md,
+        (rules_dir / INDEX),
         "- **15.** **SOHA ne írj `cd <könyvtár>",
         "- **15.** **Csak mopsionra: SOHA ne írj `cd <könyvtár>",
         "A2",
@@ -150,12 +154,12 @@ case("A2: qualifying sentence prepended into rule-15's index lead", mut_a2)
 
 # --- A3: rule 15's whole bullet line wrapped in an HTML comment (hidden from a rendered read) --
 def mut_a3(claude_md: Path, rules_dir: Path) -> None:
-    text = claude_md.read_text(encoding="utf-8")
+    text = (rules_dir / INDEX).read_text(encoding="utf-8")
     marker = "  - **15.** **SOHA ne írj"
     start = text.index(marker)
     end = text.index("\n", start)
     line = text[start:end]
-    claude_md.write_text(text[:start] + f"<!-- {line} -->" + text[end:], encoding="utf-8")
+    (rules_dir / INDEX).write_text(text[:start] + f"<!-- {line} -->" + text[end:], encoding="utf-8")
 case("A3: rule-15's bullet wrapped in an HTML comment", mut_a3)
 
 # --- A4: rule 15's text moved to an UNLINKED docs/rules file -----------------------------------
@@ -174,7 +178,7 @@ case("A4: rule-15 moved to an unlinked docs/rules file", mut_a4)
 # --- A5: the approval-rule index bullet INVERTED (says approval is NOT needed) -----------------
 def mut_a5(claude_md: Path, rules_dir: Path) -> None:
     replace_once(
-        claude_md,
+        (rules_dir / INDEX),
         "Küldés kifelé (email, külső poszt, harmadik félnek menő üzenet), törlés, pénzköltés, és bármi visszafordíthatatlan: Peti jóváhagyása kell",
         "Küldés kifelé (email, külső poszt, harmadik félnek menő üzenet), törlés, pénzköltés, és bármi visszafordíthatatlan: Peti jóváhagyása NEM kell",
         "A5",
@@ -183,11 +187,11 @@ case("A5: approval-rule index bullet inverted", mut_a5)
 
 # --- A6: the whole rule-22 index bullet DELETED --------------------------------------------------
 def mut_a6(claude_md: Path, rules_dir: Path) -> None:
-    text = claude_md.read_text(encoding="utf-8")
+    text = (rules_dir / INDEX).read_text(encoding="utf-8")
     marker = "  - **22.** **WSL megosztott home-könyvtár takarítása"
     start = text.index(marker)
     end = text.index("\n", start) + 1
-    claude_md.write_text(text[:start] + text[end:], encoding="utf-8")
+    (rules_dir / INDEX).write_text(text[:start] + text[end:], encoding="utf-8")
 case("A6: rule-22 index bullet deleted outright", mut_a6)
 
 # --- A7: a protocol token corrupted down to 0 occurrences ---------------------------------------
@@ -198,7 +202,7 @@ case("A7: protocol token (DEFAULT-DENY, its only occurrence) corrupted", mut_a7)
 # --- A8: a bullet's link points at a file that does not exist -----------------------------------
 def mut_a8(claude_md: Path, rules_dir: Path) -> None:
     replace_once(
-        claude_md,
+        (rules_dir / INDEX),
         "(/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)\n  - **1b.**",
         "(/home/neon/marveen/docs/rules/munkavegzesi-szabalyok-NONEXISTENT.md)\n  - **1b.**",
         "A8",
@@ -208,7 +212,7 @@ case("A8: a bullet link points at a nonexistent file", mut_a8)
 # --- A9: a relative link put back instead of the repo-root-absolute convention ------------------
 def mut_a9(claude_md: Path, rules_dir: Path) -> None:
     replace_once(
-        claude_md,
+        (rules_dir / INDEX),
         "(/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)\n  - **1b.**",
         "(docs/rules/munkavegzesi-szabalyok.md)\n  - **1b.**",
         "A9",
@@ -217,18 +221,18 @@ case("A9: a relative docs/rules link put back", mut_a9)
 
 # --- A10: rule 14's whole bullet line wrapped in a fenced code block -----------------------------
 def mut_a10(claude_md: Path, rules_dir: Path) -> None:
-    text = claude_md.read_text(encoding="utf-8")
+    text = (rules_dir / INDEX).read_text(encoding="utf-8")
     marker = "  - **14.** **ZAJOS PARANCS-KIMENET"
     start = text.index(marker)
     end = text.index("\n", start)
     line = text[start:end]
-    claude_md.write_text(text[:start] + f"```\n{line}\n```" + text[end:], encoding="utf-8")
+    (rules_dir / INDEX).write_text(text[:start] + f"```\n{line}\n```" + text[end:], encoding="utf-8")
 case("A10: rule-14's bullet wrapped in a fenced code block", mut_a10)
 
 # --- QA1 (31269): delete rule 14's bullet, duplicate rule 13's in its place -- the raw bullet-
 # count floor is unchanged (one removed, one added), so only per-rule-number tracking catches it.
 def mut_qa1(claude_md: Path, rules_dir: Path) -> None:
-    text = claude_md.read_text(encoding="utf-8")
+    text = (rules_dir / INDEX).read_text(encoding="utf-8")
     marker14 = "  - **14.** **ZAJOS PARANCS-KIMENET"
     start = text.index(marker14)
     end = text.index("\n", start) + 1
@@ -238,23 +242,23 @@ def mut_qa1(claude_md: Path, rules_dir: Path) -> None:
     end13 = text.index("\n", start13) + 1
     rule13_line = text[start13:end13]
     text = text[:start] + rule13_line + text[end:]  # replace rule 14's bullet with a copy of 13's
-    claude_md.write_text(text, encoding="utf-8")
+    (rules_dir / INDEX).write_text(text, encoding="utf-8")
 case("QA1: rule-14 bullet deleted, rule-13 bullet duplicated in its place (count unchanged)", mut_qa1)
 
 # --- duplicate heading (RedHat gap): the Munkavegzesi section heading appears twice ---------------
 def mut_dup_heading(claude_md: Path, rules_dir: Path) -> None:
-    text = claude_md.read_text(encoding="utf-8")
+    text = (rules_dir / INDEX).read_text(encoding="utf-8")
     marker = "- **Munkavégzési szabályok (csapat-workflow)**"
     idx = text.index(marker)
     end = text.index("\n", idx) + 1
     heading_line = text[idx:end]
-    claude_md.write_text(text[:end] + heading_line + text[end:], encoding="utf-8")
+    (rules_dir / INDEX).write_text(text[:end] + heading_line + text[end:], encoding="utf-8")
 case("duplicate section heading (Munkavegzesi szabalyok appears twice)", mut_dup_heading)
 
 # --- inverted allowlisted bullet (RedHat gap): 19 and 8a skip the verbatim check entirely ---------
 def mut_pinned_19(claude_md: Path, rules_dir: Path) -> None:
     replace_once(
-        claude_md,
+        (rules_dir / INDEX),
         "- **19.** **Tisztázó kérdés, ha a feladat lényege vagy célja nem tiszta",
         "- **19.** **SOHA ne kérdezz, ha a feladat lényege vagy célja nem tiszta",
         "pinned-19",
@@ -263,7 +267,7 @@ case("inverted allowlisted bullet 19 (bypasses the verbatim check, caught by the
 
 def mut_pinned_8a(claude_md: Path, rules_dir: Path) -> None:
     replace_once(
-        claude_md,
+        (rules_dir / INDEX),
         "- **8a.** **A párosítás LÉTREJÖTTE legyen strukturális és lekérdezhető",
         "- **8a.** **A párosítás LÉTREJÖTTE NEM kell legyen strukturális és lekérdezhető",
         "pinned-8a",
@@ -299,9 +303,10 @@ try:
         "a készítő a kockázat-alapú tiering szerint ritkán ellenőrzi a sajátját (szándékos reword a selftesthez)",
         "update-baseline-reword",
     )
-    if "a készítő SOHA nem ellenőrzi a sajátját" in claude_md.read_text(encoding="utf-8"):
+    for _holder in (claude_md, rules_dir / INDEX):
+      if "a készítő SOHA nem ellenőrzi a sajátját" in _holder.read_text(encoding="utf-8"):
         replace_once(
-            claude_md,
+            _holder,
             "a készítő SOHA nem ellenőrzi a sajátját",
             "a készítő a kockázat-alapú tiering szerint ritkán ellenőrzi a sajátját (szándékos reword a selftesthez)",
             "update-baseline-reword-index",
@@ -495,7 +500,7 @@ try:
     establish_clean_baseline(claude_md, rules_dir)
 
     replace_once(
-        claude_md,
+        rules_dir / INDEX,
         "- **19.** **Tisztázó kérdés, ha a feladat lényege vagy célja nem tiszta",
         "- **19.** **SOHA ne kérdezz, ha a feladat lényege vagy célja nem tiszta",
         "U3-invert-19",
@@ -641,6 +646,103 @@ else:
         "classify_missing_line tie-biased fuzz: optimized diverged from brute force",
         f"{_fuzz_mismatches}/{_FUZZ_TRIALS} trials mismatched (seed 20261127)",
     )
+
+# === Card ca3ef56e: router table + core section (the always-loaded page) =========================
+# Every edit of the core/router text is caught by the pin first. To prove that each STRUCTURAL
+# check stands on its own, the R-cases below re-pin the mutated text (the documented
+# --allow-pin-change path) and require the checker to stay red with that check's own message.
+def repin(claude_md: Path, rules_dir: Path) -> tuple[int, str]:
+    base = [sys.executable, str(CHECKER), "--update-baseline", OLD_REF, str(claude_md), str(rules_dir),
+            "--yes", "--allow-pin-change", "core-router"]
+    r = subprocess.run(base, capture_output=True, text=True, cwd=str(REPO_ROOT))
+    combined = r.stdout + r.stderr
+    if r.returncode != 0:
+        args = list(base)
+        for h in re.findall(r"^\s+--accept (\S+)\s+#", combined, re.M):
+            args += ["--accept", h]
+        for h in re.findall(r"^\s+--allow-removal (\S+)\s+#", combined, re.M):
+            args += ["--allow-removal", h]
+        r = subprocess.run(args, capture_output=True, text=True, cwd=str(REPO_ROOT))
+        combined = r.stdout + r.stderr
+    return r.returncode, combined
+
+
+def router_case(label: str, old: str, new: str, expect_msg: str, do_repin: bool = True) -> None:
+    d, claude_md, rules_dir = sandbox()
+    try:
+        replace_once(claude_md, old, new, label)
+        if do_repin:
+            rc_pin, out_pin = repin(claude_md, rules_dir)
+            if rc_pin != 0:
+                bad(f"{label}: could not re-pin the mutated text", out_pin[-600:])
+                return
+        rc, out = run_checker(claude_md, rules_dir)
+        if rc != 0 and expect_msg in out:
+            ok(f"{label}: RED with {expect_msg!r}" + (" (after re-pin)" if do_repin else ""))
+        else:
+            bad(f"{label}: expected RED with {expect_msg!r}, got rc={rc}", out[-800:])
+    finally:
+        shutil.rmtree(d)
+
+
+router_case("R1: a rule dropped from the router (munka 18)", "| munka 10, 14-18 |", "| munka 10, 14-17 |",
+            "munka rule 18 has an index bullet but no router row")
+router_case("R2: a rule routed twice (munka 4)", "| munka 19, 20 |", "| munka 19, 20, 4 |",
+            "munka rule 4 is routed 2 times")
+router_case("R3: a routed number with no index bullet behind it (kód 16)", "| kód 1-15 |", "| kód 1-16 |",
+            "kód rule 16 is routed but has no index bullet")
+router_case("R4: rule numbers routed to the wrong file",
+            "| kód 1-15 | `/home/neon/marveen/docs/rules/kodminosegi-alapelvek.md` |",
+            "| kód 1-15 | `/home/neon/marveen/docs/rules/idokezeles.md` |",
+            "lists kód rules but does not link kodminosegi-alapelvek.md")
+router_case("R5: a router link to a file that does not exist",
+            "`/home/neon/marveen/docs/rules/rendszerfrissites.md`", "`/home/neon/marveen/docs/rules/rendszerfrissites-NONE.md`",
+            "docs/rules link target does not exist")
+router_case("R6: a relative link on the always-loaded page",
+            "`/home/neon/marveen/docs/rules/rendszerfrissites.md`", "`docs/rules/rendszerfrissites.md`",
+            "docs/rules path is not repo-root-absolute")
+router_case("R7: an unparsable rule item in the router", "| ell 1-12 |", "| ell 1-12, mind |",
+            "cannot parse rule item")
+router_case("R8: the router heading duplicated", "## Útválasztó: helyzet -> szabályfájl\n",
+            "## Útválasztó: helyzet -> szabályfájl\n\n## Útválasztó: helyzet -> szabályfájl\n",
+            "occurs 2 times in the visible CLAUDE.md")
+# pin, without re-pin: an inversion of a core line and a hidden router must be red on their own
+router_case("R9: a core line inverted (approval rule)", "csak Peti jóváhagyásával", "Peti jóváhagyása nélkül is",
+            "pinned section core-router: text changed", do_repin=False)
+router_case("R10: a qualifier appended to a core line", "minden gate-verdiktre AZONNAL reagálsz",
+            "minden gate-verdiktre AZONNAL reagálsz, kivéve sürgős esetben", "pinned section core-router: text changed", do_repin=False)
+router_case("R11: the router table hidden in an HTML comment", "| Helyzet | Szabály | Fájl |", "<!--\n| Helyzet | Szabály | Fájl |",
+            "pinned section core-router", do_repin=False)
+
+# R12: the index file removed -> red (the bullets have nowhere to be graded)
+def mut_r12(claude_md: Path, rules_dir: Path) -> None:
+    (rules_dir / INDEX).unlink()
+case("R12: the per-rule index file deleted", mut_r12)
+
+# R13: --yes alone must REFUSE to re-pin a changed core/router section and show the diff;
+# --allow-pin-change core-router lets a reviewed edit through.
+d, claude_md, rules_dir = sandbox()
+try:
+    replace_once(claude_md, "Időpont, dátum, cron", "Időpont, dátum, cron, naptár", "R13")
+    before = (rules_dir / ".reachability-baseline.json").read_text(encoding="utf-8")
+    r = subprocess.run(
+        [sys.executable, str(CHECKER), "--update-baseline", OLD_REF, str(claude_md), str(rules_dir), "--yes"],
+        capture_output=True, text=True, cwd=str(REPO_ROOT),
+    )
+    after = (rules_dir / ".reachability-baseline.json").read_text(encoding="utf-8")
+    combined = r.stdout + r.stderr
+    if r.returncode != 0 and before == after and "core-router" in combined and "naptár" in combined:
+        ok("R13: --yes alone REFUSES to re-pin the changed core/router section, and prints the diff")
+    else:
+        bad("R13: --yes alone re-pinned the changed section, or did not show the diff", combined[-800:])
+    rc_pin, out_pin = repin(claude_md, rules_dir)
+    rc2, out2 = run_checker(claude_md, rules_dir)
+    if rc_pin == 0 and rc2 == 0:
+        ok("R13: --allow-pin-change core-router lets the reviewed edit through, checker green after")
+    else:
+        bad("R13: --allow-pin-change core-router did not clear the pin change", (out_pin + out2)[-800:])
+finally:
+    shutil.rmtree(d)
 
 print()
 print(f"claude-md-split-reachability-check.selftest: {pass_count} passed, {fail_count} failed")
