@@ -43708,3 +43708,40 @@ digit creeping in cross-call). Mutation-checked live: reintroducing a retry-stor
 "wedged" log turns both new tests red; reverted, both green again, all 29 tests in the file
 pass. No production code changed -- this card's remaining scope was already closed by
 813eeee9 + 57044a66, this round only proves it with tests instead of asserting it.
+
+## 2026-12-06: card 16e5cf0a -- QA FAIL on the first round (item 1 claim was wrong), fixed with a parallel tracking map
+
+QA (comment at Gate-SHA fbf7898717608f7e3ab1962b760635006abd6e92) found the previous entry's
+"message-router's generic not-ready escalation already covers item 1" claim does NOT hold for
+the dominant, documented incident shape: a feedback-draft modal that leaves the idle footer
+visible makes `detectPaneState`/`isSessionReadyForPrompt` read the pane as READY, so the
+`paneNotReady` branch that owns `agentStuckSince`/`STUCK_ESCALATE_MS` is never entered for this
+shape at all -- a modal that truly cannot be dismissed produces zero signal to any caller.
+Confirmed by QA with a live repro against the project's own `detectPaneState`/
+`feedbackDraftDismissPlan`/`isSessionReadyForPrompt` and the REAL_MODAL_PANE fixture.
+
+Fix-Direction offered two options: (a) track consecutive failed-to-clear attempts separately
+from `agentStuckSince`, gated on the modal's own detector, reusing the existing
+`notifyOrchestratorOfStuckSession` alert; (b) make the readiness check itself look at the modal
+detector, with a wider blast radius (every caller of `detectPaneState`/`paneLooksIdle`). Took
+(a), the surgical option QA preferred: added `feedbackModalWedgedSince` (`src/web/message-
+router.ts`), a Map parallel to `agentStuckSince` in shape, keyed independently of
+`paneNotReady` and gated on `detectsFeedbackDraftModal`, so a wedged modal escalates through the
+SAME `[session-stuck] ... restart the agent if it is wedged` alert even on the read-ready
+shape. Cleared alongside `agentStuckSince` on session-absent and delivery-hold paths for parity.
+
+New test file `feedback-modal-wedged-ready-router.test.ts` drives `runMessageRouterTick` end to
+end with the pane always reading ready and the modal fixture present, across an hour of 5-min
+ticks: pins the alert firing past the 10-min threshold, a negative/mutation control (a clean
+idle pane, also reading ready, never alerts -- proves the gate is the modal detector, not
+"paneNotReady alone"), no alert before the threshold, and the clock resetting once the modal
+clears. Mutation-verified live: stashing just the `message-router.ts` fix turns the main
+escalation test red (0 alerts instead of >=1) while the other three stay green; restored, all
+green. `feedback-modal-positive-router.test.ts` needed one new `capturePane` mock stub (null)
+to keep passing under the new code path; no assertion in that file changed.
+**Ki döntött:** qa (FAIL + Fix-Direction, Gate-SHA fbf7898717608f7e3ab1962b760635006abd6e92);
+fullstack (fix, option (a) as directed). cybersec had already given GO on the prior round's
+sha; a fresh CYBERSEC pass is needed on the new sha before this can land.
+**Hivatkozás:** kártya 16e5cf0a; QA FAIL comment (Gate-SHA fbf7898717608f7e3ab1962b760635006abd6e92);
+`src/web/message-router.ts` (`feedbackModalWedgedSince`); `src/__tests__/feedback-modal-wedged-
+ready-router.test.ts`; `src/__tests__/feedback-modal-positive-router.test.ts` (capturePane stub).

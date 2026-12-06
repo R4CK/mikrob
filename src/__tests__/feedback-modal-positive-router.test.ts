@@ -25,6 +25,10 @@ const mockSessionExistsOnHost = vi.fn((..._a: unknown[]) => true)
 const mockIsReady = vi.fn(() => false)
 const mockClearModal = vi.fn(() => false)
 const mockSendPrompt = vi.fn()
+// The ready branch now also probes for a wedged-but-reads-ready feedback modal
+// (card 16e5cf0a); null keeps this file's existing assertions unaffected -- no
+// pane to read means the new probe is a no-op.
+const mockCapturePane = vi.fn(() => null as string | null)
 
 vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
@@ -91,6 +95,7 @@ vi.mock('../web/agent-process.js', () => ({
   clearStaleParkedInput: vi.fn(() => false),
   sendPromptToSession: (...a: unknown[]) => mockSendPrompt(...(a as [])),
   sessionExistsOnHost: (...a: unknown[]) => mockSessionExistsOnHost(...a),
+  capturePane: (...a: unknown[]) => mockCapturePane(...(a as [])),
 }))
 
 vi.mock('../web/voice-modality.js', () => ({
