@@ -43844,3 +43844,7 @@ el -- ez a valódi, mért különbség, nem a crash-mentesség, amit a KÜLSŐ c
 dispatch (msg_id 29035); `scripts/hooks/rule-trigger-inject.py`;
 `scripts/hooks/rule-trigger-inject.selftest.py`; `scripts/self-pace-gate.mjs`;
 `src/__tests__/egress-allowlist-selfedit.test.ts`.
+
+**Kiegészítés (2026-12-06, kártya 6d68add3):** a round 3 commitja (1bae84664) a `triggersPath` teszt-
+hibát (describe-body-eval idejű `join(store, ...)`, `store` még nincs beállítva) a `eed680852`
+commitban javította -- ugyanaz a kártya, ugyanaz a Gate-SHA diff.
