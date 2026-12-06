@@ -43681,6 +43681,62 @@ megjön.
 precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
 (`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
 
+## 2026-12-05: card-landings-guard false warn (recurrence of 2f9eb805 class) - fixed, F8 7-day clean clock restarted
+
+Card 275a2dac (found by fullstack during 4465c76c/F8 readiness check). Root cause: in
+`src/web/kanban-card-landings-guard.ts`, `GATE_SHA_LINE_RX` required the literal text `Gate-SHA:`
+to start its own line. A genuine builder hand-off that puts the verdict word and the Gate-SHA line
+on the SAME physical line (`REVIEW. Gate-SHA: <sha>`, measured live on card 35ca2aae comment 41664)
+has no line that starts with `Gate-SHA:` at all, so `latestGatedSha` found nothing and the guard
+posted a false "no REVIEW-shaped comment" warn even though a real, matching `card_landings` row
+existed for the gated sha. Fixed by widening `GATE_SHA_LINE_RX` to also accept `Gate-SHA:` right
+after a `review` marker earlier on the same line (never mid-sentence with no review marker, so a
+stray mention of the token still does not count) - surgical, 2 lines of production code.
+
+Classification of the three warns from the last ~24h named in the card: 35ca2aae = FALSE POSITIVE
+(fixed above). 56fdc5ba = TRUE positive - the builder's own REVIEW (measurement/replay, no code)
+never declared a `Gate-SHA:` line at all, not even the required `Gate-SHA: n/a` (rule 4e); the
+guard correctly flagged the missing declaration. d338aef3 = TRUE positive - a chain of config-only,
+third-party-repo reviews that all wrote `Gate-SHA: n/a (config-only)` but never the separate
+`Landing: n/a` exemption phrase the guard actually checks for; correctly flagged, not a bug in the
+guard.
+
+Regression test added (`src/__tests__/kanban-card-landings-guard.test.ts`, describe "card 275a2dac:
+REVIEW and Gate-SHA sharing one physical line"): reproduces the exact 35ca2aae shape (red before
+the fix, green after; reverting the regex mutant turns it red again, confirmed live), plus a
+negative control proving a stray mid-sentence mention of "Gate-SHA:" with no review marker still
+does not count.
+
+Per the card's own Kész-ha: this fix restarts the F8 (4465c76c) 7-day warn-only clean-log clock
+from this landing's timestamp.
+
+## 2026-12-05: card-landings-guard F-1/F-2 follow-up (Cybersec NO-GO, comment 43076 on card 275a2dac)
+
+Round 1's widening (above) anchored the `review` marker with only a word boundary, not to the
+start of its own line. Because `GATE_SHA_LINE_RX` is non-global, `exec()` returns the LEFTMOST
+match in the whole comment text, so an earlier mid-line mention such as "...the previous review
+Gate-SHA: OLD" could out-rank the real declaration line that came after it in the SAME comment
+(F-1, MEDIUM), and the first cut also dropped the old regex's optional leading whitespace, so an
+indented `Gate-SHA:` line under a REVIEW stopped matching (F-2, LOW).
+
+Fix (Cybersec's own Fix-Direction, applied as given): both alternatives now anchor to their own
+line start (`^[ \t]*` / `^[ \t]*review\b[.:]?[ \t]+`), so a quoted older sha only wins if it is
+ALSO written as its own line-start declaration -- mid-sentence quoting of either shape is
+rejected regardless of position in the comment.
+
+Pin rows added (`src/__tests__/kanban-card-landings-guard.test.ts`): a mid-line "previous review
+Gate-SHA: OLD" before a REVIEW's own real line binds NEW, not OLD; the same mid-line mention does
+not bind OLD either when a row names OLD; a later non-REVIEW comment quoting "review Gate-SHA:
+OLD" (with OLD previously gate-confirmed) does not override the latest real REVIEW naming NEW;
+an indented Gate-SHA line (spaces and tab) under a REVIEW is still recognized. Mutation-checked:
+reverting the anchor turns exactly these 5 new rows red, the other 47 unaffected.
+
+F-3/F-4 (test-pin gap naming the dangerous shape explicitly; DECISIONS dash cleanup) addressed in
+this same round. F-5 (pre-existing hole, a line-initial older confirmed sha in a later non-REVIEW
+non-gate comment) and F-6/F-7 (REVIEW text accuracy, full suite/tsc/lint not yet run by the gate)
+are the gate's own findings on round 1's REVIEW text, not production bugs -- this round's REVIEW
+states the actual file/test count and reports full suite + tsc + lint run by the builder.
+
 ## 2026-12-06 -- context-compact-monitor.sh: mikrob csak csendes pillanatban kompaktálva (kártya f419bdae)
 
 Peti jóváhagyás: Telegram 15294 (2026-12-06 08:12, "Mehet az A, B és C is!") MikroB mérésére

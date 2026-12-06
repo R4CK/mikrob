@@ -46,7 +46,22 @@ interface Comment {
 }
 
 const SHA_RX = /\b[0-9a-f]{7,40}\b/i
-const GATE_SHA_LINE_RX = /^\s*Gate-SHA:\s*(.+)$/im
+// Card 275a2dac (recurrence of the 2f9eb805 class, measured on 35ca2aae comment 41664): a real
+// builder hand-off can put the verdict word and the Gate-SHA line on the SAME physical line
+// ("REVIEW. Gate-SHA: <sha>") instead of rule 4c's two separate lines -- a SEPARATE violation
+// review-presence-guard/rule-4c already flag, but this guard still needs to find the sha. The
+// alternation accepts "Gate-SHA:" either at the true start of a line (optional leading
+// whitespace, so an indented line under a REVIEW still matches), or right after a "review"
+// marker that ITSELF starts that same line (optional leading whitespace, optional "./:" after
+// the word, then whitespace) -- never mid-sentence with no review marker, and never after a
+// "review" that is not at the start of its own line. Cybersec NO-GO (card 275a2dac, comment
+// 43076, F-1/F-2): the first cut anchored "review" only with \b, not to the line start, so a
+// mid-line "...previous review Gate-SHA: OLD" earlier in the SAME comment's text out-ranked the
+// real declaration line that came after it (exec takes the leftmost match on a non-global regex).
+// Anchoring both alternatives to their own line start closes that -- a quoted older sha can only
+// win if it is ALSO written as its own "review Gate-SHA:"/"Gate-SHA:" line, which is the shape
+// this guard is supposed to bind to in the first place.
+const GATE_SHA_LINE_RX = /(?:^[ \t]*|^[ \t]*review\b[.:]?[ \t]+)Gate-SHA:\s*(.+)$/im
 const REVIEW_START_RX = /^\s*review\b/i
 const LANDING_NA_RX = /landing\s*:\s*n\s*\/?\s*a\b/i
 
