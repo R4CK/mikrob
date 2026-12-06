@@ -1816,6 +1816,26 @@ function mcpMissingReason(taskName: string, agentName: string): string {
 // task missed its normal tick and is only firing now as a catch-up; it is
 // recorded as a distinct 'fired_late' run status further down instead of
 // silently folding into 'fired'.
+// Card abb5785b (Kesz-ha #3): the sched-worker session is not service-managed
+// (see the comment at its missing-session branch below), so a down streak
+// that exceeds this count stops retrying the worker in place and falls the
+// occurrence back to the main agent session instead -- the same session the
+// task would have used before this card, so delivery never permanently stops
+// just because the worker is down. Keyed by session name (in-memory, reset
+// on every process restart -- a few retried heartbeats after a restart is
+// the acceptable cost of not persisting this to disk for a counter this
+// cheap to rebuild).
+const SCHED_WORKER_FALLBACK_AFTER_MISSES = 3
+const schedWorkerMissStreak = new Map<string, number>()
+
+/** Exported for tests: observe/reset the in-memory down-streak counter. */
+export function getSchedWorkerMissStreak(session: string): number {
+  return schedWorkerMissStreak.get(session) ?? 0
+}
+export function resetSchedWorkerMissStreak(session: string): void {
+  schedWorkerMissStreak.delete(session)
+}
+
 // Where a task's prompt is delivered: tmux session + (for a remote sub-agent)
 // the host its session lives on. Split out of attemptFireTask so the retry-queue
 // janitor targets the SAME pane the fire path would have written to -- a second
@@ -1984,7 +2004,7 @@ async function attemptFireTaskUnguarded(
   lateCatchUpMs?: number,
   occurrence?: ScheduledOccurrence,
 ): Promise<FireOutcome> {
-  const { session, host } = resolveTaskTarget(task, agentName)
+  let { session, host } = resolveTaskTarget(task, agentName)
   // resolveTaskTarget() computes this internally but does not expose it (it
   // only returns {session, host}) -- recompute the same cheap check here
   // rather than widening that function's return type for this one caller.
@@ -2019,14 +2039,30 @@ async function attemptFireTaskUnguarded(
       // the boot pre-start (idempotent: a no-op if it raced back up already),
       // so it is safe to call on every tick this session is found missing.
       if (session === schedWorkerSessionName()) {
-        try {
-          ensureSchedWorkerSession()
-        } catch (err) {
-          logger.warn({ task: task.name, agent: agentName, session, err }, 'Schedule target is the sched-worker session, currently down; recreate attempt failed, will retry')
+        const streak = (schedWorkerMissStreak.get(session) ?? 0) + 1
+        schedWorkerMissStreak.set(session, streak)
+        if (streak > SCHED_WORKER_FALLBACK_AFTER_MISSES && sessionExistsOnHost(null, MAIN_CHANNELS_SESSION)) {
+          logger.warn(
+            { task: task.name, agent: agentName, session, streak, fallbackSession: MAIN_CHANNELS_SESSION },
+            'Sched-worker session has been down for too many consecutive misses -- falling this occurrence back to the main agent session',
+          )
+          session = MAIN_CHANNELS_SESSION
+          host = null
+          // Fall through to the normal delivery path below, now targeting the
+          // fallback session -- do NOT return here.
+        } else {
+          try {
+            ensureSchedWorkerSession()
+          } catch (err) {
+            logger.warn({ task: task.name, agent: agentName, session, err }, 'Schedule target is the sched-worker session, currently down; recreate attempt failed, will retry')
+          }
+          logger.info({ task: task.name, agent: agentName, session }, 'Schedule target is the main agent session, currently down; will deliver on retry')
+          return 'starting'
         }
+      } else {
+        logger.info({ task: task.name, agent: agentName, session }, 'Schedule target is the main agent session, currently down; will deliver on retry')
+        return 'starting'
       }
-      logger.info({ task: task.name, agent: agentName, session }, 'Schedule target is the main agent session, currently down; will deliver on retry')
-      return 'starting'
     }
 
     // Auto-start the agent, then deliver on a later tick. A daily batch agent
@@ -2068,6 +2104,15 @@ async function attemptFireTaskUnguarded(
     }
     logger.info({ task: task.name, agent: agentName, session }, 'Schedule target session missing, auto-started agent; will deliver on retry')
     return 'starting'
+  }
+
+  // Reached only when the resolved session already existed -- the sched-worker
+  // is healthy again (or never went down), so its down-streak resets. Must
+  // run before the fallback-session checks below so a fallback-session tick
+  // never resets the WORKER's own streak (session has already been
+  // overwritten to MAIN_CHANNELS_SESSION on that path, so this is a no-op then).
+  if (session === schedWorkerSessionName()) {
+    schedWorkerMissStreak.delete(session)
   }
 
   // #1954: the main session is being respawned in-process (or has just been),
