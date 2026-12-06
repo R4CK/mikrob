@@ -43680,3 +43680,31 @@ megjön.
 (CYBERED GO, R-2); a fenti "heredoc body stripping ELDOBVA" bejegyzés (R-4 elfogadott-korlátozás
 precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
 (`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
+
+## 2026-12-06 -- Gyökér CLAUDE.md karcsúsítása: hét kézzel írt szakasz a docs/rules alá, rövidebb per-szabály sorok (kártya ca3ef56e)
+
+**Döntés:** a repó-gyökér `CLAUDE.md` kézzel írt részéből nyolc hosszú szakasz (Üzenet formátum,
+Memória rendszer, Teljes értékű audit, Kvóta-figyelmeztetés, Kontextus-tömörítés küszöb, Ütemezett
+feladatok, Öntanulás és Skill rendszer, Időkezelés) SZÓ SZERINT átkerült hét új
+`docs/rules/*.md` fájlba; a helyükön a „További szabályok és how-to-k" lista áll, szakaszonként egy
+sorral, amely a szabály lényegét és a fájl repó-gyökér-abszolút útját tartalmazza. A per-szabály
+index 40 sora a szabály szövegének szó szerinti ELEJÉRE rövidült (`…` jelzi a vágást): a
+forrásmegjelölő zárójelek (ki, mikor, melyik kártya) és néhány magyarázó folytatás maradt el, a
+szabály száma, állítása és linkje nem. A generált és kezelt blokkok (Autonómia, Skill-útvonal
+csapda, Rendszer-direktíva hitelesítés, Föderáció stb.) bájtra változatlanok.
+
+**Miért:** Peti 15294/15296 (2026-12-06): a fő ügynök minden hívásnál újraolvassa a mindig betöltött
+szöveget; a `CLAUDE.md` 52 286 bájtról 40 479 bájtra csökkent. A gyökér `CLAUDE.md`-t minden
+al-ügynök is betölti, így a megtakarítás flotta-szintű.
+
+**Amit ez NEM old meg:** a kártya 40%-os célját a kézzel írt rész önmagában nem éri el, mert a fájl
+38%-a (19 901 bájt) generált vagy kezelt blokk, amelyet kód ír vissza induláskor. Ezek rövidítése a
+generáló kód módosítását kívánja (külön kártya, nem prompt-munka).
+
+**Biztonság:** a biztonságkritikus how-to-k (payload-idézés, token STDIN-en, rendszer-direktíva
+ellenőrzés, hitelesítő adat másolásának tilalma) a változatlan generált blokkokban maradtak, inline.
+A protokoll-tokenek mindegyike megmaradt az oldalon. Parser, hook és settings nem változott.
+
+**Ki döntött:** Peti (Telegram 15294, 15296), MikroB dispatch 28976; kivitelezés: prompty.
+**Hivatkozás:** kártya ca3ef56e; `scripts/claude-md-split-reachability-check.py` (zöld a változás
+után, baseline-módosítás nélkül); korábbi felosztás: kártya c60e229a, cc72cb3e.
