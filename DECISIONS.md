@@ -43722,3 +43722,28 @@ jóváhagyásával (üzenet 29063).
 schedWorkerSessionName, ensureSchedWorkerSession); `src/web/schedule-runner.ts`
 (resolveTaskTarget, SCHED_WORKER_FALLBACK_AFTER_MISSES, schedWorkerMissStreak); üzenetek
 29052/29057/29059/29060/29062/29063.
+
+## 2026-12-06 -- Kártya abb5785b: fix-kör CYBERSEC NO-GO 43240-re, kanban-planned-retriage is
+mikrob-on marad
+
+**A döntés:** a sched-worker fallback (fenti bejegyzés) a session/host-ot MAIN_CHANNELS_SESSION-re
+állította át, de visszaesett az ÁLTALÁNOS auto-start blokkba, amely startAgentProcess(MAIN_AGENT_ID)-
+et hívta -- az "Agent not found"-ot ad a fő ágensre (nincs agents/<id> mappája), tehát a fallback
+sosem kézbesített (CYBERSEC mérése: 8 kísérlet, 0 elküldött prompt). Javítás: egy
+`fellBackToMainSession` jelző, ami a fallback-ág után kihagyja az általános auto-start blokkot (a
+fallback célsession már igazoltan létezik). Az ensureSchedWorkerSession() hívás a trip UTÁN is
+megy minden kísérletnél (korábban csak előtte), hogy a worker visszajöhessen és a streak
+nullázódhasson.
+
+**A 11 jelölt kártyából most 9 mozdul, 2 marad mikrob-on:** a korábbi repo-sync-deploy mellett
+kanban-planned-retriage IS kimarad -- CYBERSEC F-6 lelete (NO-GO 43240): a feladat bizalmatlan
+kártyaszöveget olvas az API-n, a worker session pedig --dangerously-skip-permissions móddal fut,
+a projekt governance hook-jai (self-pace gate, cd-chain guard, secret/key guard-ok) nélkül --
+támadó által befolyásolható szöveg becsatornázása egy hook nélküli sessionbe a legmagasabb
+hatású út, amit CYBERSEC talált. A maradék 9 jelölt csak fix scriptet vagy fix API-olvasást futtat
+(CYBERSEC saját elfogadási feltétele a mozgatásukra).
+
+**Ki döntött:** MikroB (üzenet 29084), CYBERSEC NO-GO 43240 F-6 lelete alapján.
+**Hivatkozás:** kártya abb5785b; branch fix/sched-worker-session-abb5785b, Gate-SHA
+7429175d1a6e927e09c3ae75c70b2f5fbf0dcdb0; `src/web/schedule-runner.ts` (fellBackToMainSession);
+`src/__tests__/schedule-runner-sched-worker-fallback.test.ts`; üzenet 29084; CYBERSEC NO-GO 43240.
