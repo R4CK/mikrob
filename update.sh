@@ -2303,9 +2303,9 @@ _stage health
 if _health; then
   _stage write-verdict
   # Card 08f024cd: this is a VERIFIED successful update (service restarted and answering), so
-  # it re-baselines the execution-surface tripwire -- same trusted-write-path reasoning as the
-  # marveen-land.sh hook. Non-fatal by construction: a failure here must not turn a real,
-  # confirmed update success into a reported failure.
+  # it re-baselines the execution-surface tripwire -- same trusted-write-path reasoning as
+  # marveen-land.sh's gated sync_live_install rebaseline. Non-fatal by construction: a failure
+  # here must not turn a real, confirmed update success into a reported failure.
   "$INSTALL_DIR/store/execution-surface-tripwire.py" --main "$INSTALL_DIR" --rebaseline \
     --reason "update.sh:${NEW_VERSION}" >>"$INSTALL_DIR/store/update.log" 2>&1 || true
   if [ -n "$UNIT_DRIFT" ]; then

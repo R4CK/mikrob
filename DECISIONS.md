@@ -45037,25 +45037,42 @@ napi, off-box Telegram-digest horgonyoz le -- egy same-UID támadó, aki a loká
 commit ellen ellenőrzi, ez viszont a teljes execution-surface-t a SAJÁT korábbi lokális
 állapotához méri -- más kérdés, más eszköz, a döntés indoklása a script saját docstringjében is
 szerepel.
-**Hogyan:** a re-baseline KIZÁRÓLAG a két már megbízott írási úton (`marveen-land.sh` sikeres
-landolás vége, `update.sh` sikeres, egészség-ellenőrzött finalizer-ág vége) történhet
-(`--rebaseline`) -- a `--check` sosem ír, csak összehasonlít, ez adja AC2 feltétel-nélküli
-garanciáját. Symlink-bejegyzés a `vendored-skill-integrity.py`-ból átvett konvencióval
-(`"symlink:" + readlink`), `__pycache__` viszont TELJESEN kizárva (eltérő indoklással, lásd a
-script docstringjét: a hookok nem vendorolt skillek, a bytecode a rendes interpreter-használattal
-is újragenerálódik). A `--selftest` be van vezetve a `src/__tests__/store-selftests-all-run.
-test.ts` hand-kept `MODE_SELFTESTS` regiszterébe -- ez zárja az "írva, commitolva, zöldnek néz ki,
-sosem fut" hézagot. Az órás heartbeat és a napi digest promptja a `docs/scheduled-task-prompts/`
-alatt készült el, MikroB saját scheduled-task regisztrálásával él (a dispatch-ben MikroB kérte,
-hogy a kimenő Telegram-üzenet a meglévő ütemezett-feladat útján menjen, ne én küldjem).
-**Ellenőrzés:** `python3 -m py_compile` tiszta; `--selftest` → `selftest: 10 checks, 0 failed`;
-éles futás az élő installon (`/home/neon/marveen`, 5106 fájl, <1s) `--check`/`--rebaseline`/
-`--digest`-tel, utána a teszt-állapot visszatakarítva. `tsc --noEmit` tiszta. A guard-teszt
-specifikus belépése (`npx vitest run src/__tests__/store-selftests-all-run.test.ts -t
-"execution-surface-tripwire"`) 1/1 zöld, 296ms; a strukturális regisztrációs ellenőrzés
-(`-t "every registered mode-selftest"`) is 1/1 zöld. A TELJES suite-futás (203 teszt, több
-selftest legitim ~30s/db) ezen a gépen jelen terhelés mellett a 600s-os határidőn is túlfutott --
-ez nem ehhez a változáshoz kötött regresszió (a célzott futások igazolják), hanem a suite jelenlegi
+**Hogyan (MikroB korrekciója, msg 29308, az első kör után):** a re-baseline KIZÁRÓLAG két
+megbízott írási úton történhet (`--rebaseline`): a `marveen-land.sh`-beli `sync_live_install()`
+sikeres fast-forward-ja UTÁN (ez most explicit visszatérési kóddal jelzi a sikert/kihagyást,
+`live_synced` változóba gyűjtve mindkét hívási helyen -- egy dirty/diverged élő install esetén a
+hívás NEM megy ki, mert a push önmagában csak `origin/develop`-ot mozdítja, az élő fát nem; ezt
+az első kör hibásan, feltétel nélkül kötötte be), illetve a sikeres, egészség-ellenőrzött
+`update.sh` finalizer-ág vége. A `--check` sosem ír, csak összehasonlít, ez adja AC2
+feltétel-nélküli garanciáját. ÚJ (point 2): egy azonos-UID-s támadó a `--rebaseline`-t is
+meghívhatná, ezt a lánc önmagában nem látja -- minden lánc-elem most a triggert (`--reason`) ÉS
+az élő install git HEAD-jét (automatikusan rögzítve) is tárolja, MINDKETTŐ a lánc-elem hash
+részeként (`chain_link_hash` most 5 bemenetet véd, nem 3-at), így egy régi elem reason/head
+mezőjének visszamenőleges átírása is töri a saját hash-ét. A `--digest` a MEGELŐZŐ digest óta
+hozzáadott lánc-elemeket sorolja fel trigger+HEAD-del, és FLAG-eli, ha a trigger nem a két
+megbízott prefix (`update.sh:`/`marveen-land:`) egyike, vagy a rögzített HEAD nem egyezik az élő
+install aktuális `origin/develop`-jával. Symlink-bejegyzés a `vendored-skill-integrity.py`-ból
+átvett konvencióval (`"symlink:" + readlink`), `__pycache__` viszont TELJESEN kizárva (eltérő
+indoklással, lásd a script docstringjét). A `--selftest` be van vezetve a
+`src/__tests__/store-selftests-all-run.test.ts` hand-kept `MODE_SELFTESTS` regiszterébe. Az órás
+heartbeat és a napi digest promptja a `docs/scheduled-task-prompts/` alatt készült el (a digest
+promptja frissítve a többsoros, FLAG-elő kimenetre), MikroB saját scheduled-task
+regisztrálásával él. Protected fájlok, amiket ÉRINTETT (csak a kártya-worktree-ben, az élő
+installon soha): `update.sh` (a heredoc, amely a futáskor felülírja), a belőle generált, de
+verziókövetett `store/update-finalize.sh` (most szinkronban az update.sh heredocjával -- az első
+kör ezt elfelejtette szinkronba hozni), `store/marveen-land.sh`.
+**Ellenőrzés:** `python3 -m py_compile` tiszta; `--selftest` → `selftest: 14 checks, 0 failed`
+(a 10 eredeti + 4 új: reason-tamper lánc-integritás, MANUAL-TRIGGER flag, digest-kurzor
+előrehaladás, trusted-trigger nem flag-elt). Éles futás az élő installon (`/home/neon/marveen`,
+5106 fájl, <1s) `--check`/`--rebaseline`/`--digest`-tel -- a digest valóban FLAG:HEAD-MISMATCH-et
+adott, mert az élő install éppen 193 commit-tal `origin/develop` mögött van (valós, a kártyától
+független tény, nem hiba -- a mechanizmus pont ezt a fajta eltérést van hivatva kiszúrni), utána
+a teszt-állapot visszatakarítva. `tsc --noEmit` tiszta. A guard-teszt specifikus belépése
+(`npx vitest run src/__tests__/store-selftests-all-run.test.ts -t "execution-surface-tripwire"`)
+1/1 zöld; a strukturális regisztrációs ellenőrzés (`-t "every registered mode-selftest"`) is
+1/1 zöld. A TELJES suite-futás (203 teszt, több selftest legitim ~30s/db) ezen a gépen jelen
+terhelés mellett a 600s-os határidőn is túlfutott -- ez nem ehhez a változáshoz kötött
+regresszió (a célzott futások igazolják), hanem a suite jelenlegi
 teljes futási idejének és a gép aktuális terhelésének együttes hatása.
 **Ki döntött:** fullstack (terv + implementáció); MikroB (dispatch, msg 29301, kártya 08f024cd,
 rule 6b szerinti legrégebbi dispatchelhető high kártya).
