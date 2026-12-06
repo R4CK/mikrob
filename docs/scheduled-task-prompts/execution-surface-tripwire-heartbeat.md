@@ -23,6 +23,10 @@ Az utolso sor egy verdikt, ugyanaz a konvencio mint a vendored-skill-integrity-h
   torolte a store/.execution-surface-chain.jsonl-t). Jelezd Petinek, es futtasd le egyszer:
   `python3 /home/neon/marveen/store/execution-surface-tripwire.py --rebaseline --reason "manual bootstrap"`
   -- ez egy DONTES (uj bazisvonal elfogadasa), ne tedd meg a jelzes elott.
+- `ALERT:yes chain-tamper=1` (kimenet: `CHAIN INTEGRITY FAILURE: link at position <N> ...`) ->
+  2. kor uj esete (CYBERSEC NO-GO 43516 F-2 javitasa): a LANC MAGA serult/manipulalt, nem csak
+  a jelenlegi allapot ter el a bazisvonaltol. Ez SULYOSABB mint egy sima `changed=N` -- idezd a
+  TELJES CHAIN INTEGRITY sort, es jelezd Petinek KULON kiemelve.
 - NINCS `ALERT:` sor a kimenetben -> kezeld ugyanugy mint egy `ALERT:yes`-t (crashed eset).
 
 Ne fuss le a fo mikrob session helyett kulon dispatch-csal, ez sajat onallo futtatas, nincs

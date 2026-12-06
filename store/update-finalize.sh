@@ -100,8 +100,13 @@ if _health; then
   # it re-baselines the execution-surface tripwire -- same trusted-write-path reasoning as
   # marveen-land.sh's gated sync_live_install rebaseline. Non-fatal by construction: a failure
   # here must not turn a real, confirmed update success into a reported failure.
-  "$INSTALL_DIR/store/execution-surface-tripwire.py" --main "$INSTALL_DIR" --rebaseline \
-    --reason "update.sh:${NEW_VERSION}" >>"$INSTALL_DIR/store/update.log" 2>&1 || true
+  # NEW_SHORT (not NEW_VERSION -- this finalizer runs in its own scope, where NEW_VERSION is
+  # never defined, only NEW_SHORT/$7; CYBERSEC NO-GO 43516 F-6 caught this -- every update.sh:
+  # link was silently recording an empty version). `timeout` is defense-in-depth on top of the
+  # tripwire's own lstat regular-file check (F-4): the lstat fix is what actually prevents a
+  # FIFO/socket from hanging the open() call, this just bounds anything else unforeseen.
+  timeout 60 "$INSTALL_DIR/store/execution-surface-tripwire.py" --main "$INSTALL_DIR" --rebaseline \
+    --reason "update.sh:${NEW_SHORT}" >>"$INSTALL_DIR/store/update.log" 2>&1 || true
   if [ -n "$UNIT_DRIFT" ]; then
     _finish success restart 0 "A frissites lement es a dashboard valaszol, DE enabled unit(ok) nem active: ${UNIT_DRIFT}. A szolgaltatas a unitjan kivul fut, tehat a Restart=/OnFailure= felugyelet nem ervenyes ra."
   fi

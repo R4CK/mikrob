@@ -45093,3 +45093,72 @@ van -- ez a mechanizmus helyes működésének bizonyítéka, nem hiba), utána 
 **Hivatkozás:** kártya 08f024cd; inter-agent msg 29308; `store/execution-surface-tripwire.py`;
 `store/marveen-land.sh`; `store/update-finalize.sh`; `update.sh`.
 Gate-SHA: lásd a kártya 08f024cd REVIEW (round 2) kommentjét
+
+## 2026-12-06 -- Execution-surface tripwire round 3: CYBERSEC NO-GO 43516 fix round, F-1..F-6 (kártya 08f024cd)
+
+**Döntés:** CYBERSEC NO-GO 43516 (Gate-SHA 54d4a29faf59cb8ed8c6f414d0291523e51ac5db) hét lelete
+közül F-1..F-4-et kötelezően, F-5 és F-6-ot is (olcsó volt) javítottam egy körben, MikroB
+Fix-Direction szerint (kártya komment, msg 29333). F-7 (live_synced gating saját teszttel
+rögzítve) NEM ebben a körben: a marveen-land.sh saját --selftest kerete (subprocess-újrahívás +
+forráskivonat-mutáció) elég összetett ahhoz, hogy egy biztonságos integráció külön kártyát
+érjen -- ez a döntés, nem elfelejtés, és a kártya komment ezt külön is jelzi.
+
+**Hogyan:**
+- F-1 (a megbízott rebaseline nyomtalanul elnyelt egy korábbi tamperelést): `cmd_rebaseline`
+  most kiszámolja, mit nyel el (a diff a korábbi manifest vs. jelenlegi közt), és egy új `drift`
+  mezőben rögzíti a lánc-elemen -- a hash része, nem utólag törölhető. Git-követett felületen
+  (`scripts/hooks/`, `store/*.sh`) a `git diff --name-only <régi HEAD>..<új HEAD>` ÁLTAL NEM
+  magyarázott változás "unexplained" (valódi anomália); minden más (`dist/`, `.git/hooks`,
+  settings, skill-rootok) "unverified" (nem git-követett, egy diff sosem tudná magyarázni
+  semelyik irányban -- ezt KÜLÖN kategóriaként tartom, nem "unexplained"-ként, mert összemosva
+  pont azt a zaj-általi-elfedést okozná, amit az F-5 alatt kivett HEAD-MISMATCH is okozott).
+- F-2 (a WORM-lánc sosem volt tényleg visszafejtve/ellenőrizve -- a "re-walk" állítás kód
+  nélkül): új `verify_chain()` minden láncelemet a saját mezőiből (position, manifestHash,
+  prevHash, reason, head, drift) újraszámol és a prevHash-láncolást is ellenőrzi; `--check` ÉS
+  `--digest` is ezt hívja ELŐSZÖR, fail-closed (`CHAIN INTEGRITY FAILURE` + `ALERT:yes
+  chain-tamper=1`, kilépőkód 1). A selftest tesztjei most FRISS, önálló láncpárokon futnak
+  (a round 2-es verzió egy megosztott láncot rontott el egymás után, így a 2. teszt az 1.
+  korrupcióját örökölte és sosem mérte azt, amit állított) -- külön eset reason-csak,
+  head-csak és drift-csak tamperelésre (M8/M9 mutáns-ölő), plusz egy kontroll (sértetlen lánc
+  zöld marad).
+- F-3 (a lefedettség szűkebb volt, mint állítva): a manifest most tartalmazza MINDEN agent saját
+  `.claude/settings.json`/`settings.local.json`-ját (`agents/<név>/` prefix), a home
+  `~/.claude/settings*.json`-t (`home/` prefix, hogy sose ütközzön a `--main` saját kulcsával),
+  és a tool SAJÁT fájlját (`store/execution-surface-tripwire.py`) -- mindhármat a docstring már
+  korábban is állította, a kód sosem gyűjtötte be. A symlinkelt skill-root KÖNYVTÁRAK (akár a
+  `skill_roots()` által visszaadott gyökér maga, akár egy beágyazott belépés a bejárás közben)
+  most a célpontjukkal rögzülnek, nem marad láthatatlan (`os.walk` a bejárás közbeni
+  symlink-könyvtárat sosem lépte be, a gyökér-symlinket pedig átlátszóan bejárta volna a
+  CÉLJÁT, nem a symlinket maga). `scripts/*.mjs`, `store/*.py` (a saját fájlon kívül),
+  `store/*.json` tudottan KIMARAD -- ezt a docstring/README/kártya most explicit kimondja,
+  nem hallgatja el (a kártya sosem állította, hogy ezeket fedi, tehát ez valódi lefedettségi
+  rés a fenyegetéshez képest, nem a saját korábbi állítás megszegése).
+- F-4 (egy FIFO/lassú felület örökre lefagyaszthatta a landolást/update.sh-t): `hash_tree` most
+  `lstat`-tal ellenőrzi, hogy a bejegyzés reguláris fájl-e MIELŐTT megnyitná -- egy FIFO/socket/
+  device `"special:<kind>"`-ként rögzül, sosem nyílik meg. Ezen felül mindhárom
+  `--rebaseline`-hívási hely (`marveen-land.sh` land_one + batch, `update.sh` finalizer)
+  `timeout 60`-ba van csomagolva védekező rétegként.
+- F-5 (a HEAD-MISMATCH jelzés nem volt valódi megkülönböztető, és napi ~18 landolás mellett
+  majdnem minden régi, valódi lánc-elemen tüzelt volna): KIVETTEM, nem újradefiniáltam -- a
+  docstring ezt most ki is mondja, a HEAD mező megmarad forenzikus célra.
+- F-6 (`store/update-finalize.sh` az ottani scope-ban sosem létező `${NEW_VERSION}`-t
+  használta, a tényleges `$7`/`NEW_SHORT` helyett -- minden `update.sh:`-trigger lánc-elem
+  üres verziót kapott): `${NEW_SHORT}`-ra javítva az `update.sh` heredoc-ban, és
+  `store/update-finalize.sh` újra szinkronizálva (byte-azonos diff).
+
+**Ellenőrzés:** `--selftest` 24/24 zöld (10 eredeti + 14 új: 4 fresh-chain tamper-eset M8/M9-cel
+és kontrollal, digest-szintű chain-tamper, drift-elnyelés + DRIFT-UNEXPLAINED, FIFO
+signal.alarm-mal védett nem-hang teszt, symlinkelt skill-root rögzítés + retarget-detektálás,
+agent-settings + home-settings lefedettség, saját-fájl lefedettség). `py_compile` és `bash -n`
+(update.sh, marveen-land.sh, update-finalize.sh) tiszta. `tsc --noEmit` tiszta. Célzott vitest:
+`-t "execution-surface-tripwire"` 6/6 zöld, `-t "every registered mode-selftest"` 1/1 zöld
+(egy közbenső "Cannot find module chai" hiba egy ÉPPEN FUTÓ konkurens `fleet-test.sh`/npm-install
+miatt volt a megosztott fő klónban -- 20 másodperc után megismételve tisztán lefutott, nem
+kódhiba). `store/lint-ratchet.sh`: 276 lelet, változatlan (QA round-2 gate-jének mérésével
+egyező). Valós marveen-land.sh/update.sh végpontig-futás NEM történt (ugyanaz a korlát, mint
+round 1-2-ben) -- ez nyitott marad, a kártya saját landolásán mérhető.
+
+**Ki döntött:** fullstack (fix-kör); CYBERSEC (NO-GO 43516, Fix-Direction útján MikroB közvetítve, msg 29333).
+**Hivatkozás:** kártya 08f024cd; CYBERSEC NO-GO 43516; inter-agent msg 29333;
+`store/execution-surface-tripwire.py`; `store/marveen-land.sh`; `store/update-finalize.sh`; `update.sh`.
+Gate-SHA: lásd a kártya 08f024cd REVIEW (round 3) kommentjét

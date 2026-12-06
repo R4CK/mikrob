@@ -11,10 +11,28 @@ pattern from the tamper-evident-worm-chain skill:
   1. SELF-VERIFY: --check rebuilds the manifest and compares it to the last recorded link. It
      NEVER advances the baseline itself -- only --rebaseline does that (see below), so a one-byte
      edit anywhere in the watched surface is a mismatch until something explicitly re-baselines.
+     Both --check and --digest also WALK AND RECOMPUTE THE ENTIRE CHAIN (verify_chain), not just
+     compare the tail's manifestHash -- round 1 claimed "detectable by re-walk" with no code that
+     actually re-walked; CYBERSEC NO-GO 43516 F-2 caught that nothing ever verified an OLD link,
+     so a hand-edited link with its own hash left intact would read as clean forever.
   2. EXTERNAL ANCHOR: --digest prints the chain head for a DAILY message that leaves the box
      (Telegram, via the existing scheduled-task path -- this script sends nothing itself). A
      same-UID attacker who rewrites the manifest, the chain file, AND the hashes to make all
      three agree locally still cannot un-send yesterday's already-delivered digest.
+
+A TRUSTED REBASELINE MUST NOT SILENTLY ABSORB A PRIOR TAMPER (CYBERSEC NO-GO 43516 F-1). Before
+round 2's fix, a hook edit --check had already flagged simply vanished from the record the moment
+the next legitimate rebaseline ran -- the new baseline just became the new truth, with no trace of
+what it had just overwritten. --rebaseline now computes what it is about to absorb and records it
+on the new link as `drift` (part of the hashed content, so it cannot be scrubbed afterward either):
+every changed path under a GIT-TRACKED surface (scripts/hooks/**, store/*.sh) that `git diff` does
+NOT attribute to the commit range since the previous rebaseline is "unexplained" -- a real anomaly,
+since a legitimate land/update always explains its own changes via its own commit range. Everything
+else that changed (dist/, .git/hooks, settings.json, skill roots) is "unverified", not "unexplained"
+-- none of those are git-tracked (dist/ is build output; a diff can never explain them either way),
+so lumping them in with the real signal would drown it in noise exactly the way F-5's dropped
+HEAD-MISMATCH flag did (see below). --digest flags DRIFT-UNEXPLAINED whenever a link's drift field
+is non-empty on the unexplained side.
 
 WHO MAY ADVANCE THE BASELINE. --rebaseline is the only way the chain moves forward, and it is
 called from exactly two places: inside marveen-land.sh's sync_live_install(), gated on that
@@ -33,24 +51,60 @@ that (MikroB correction, msg 29308, point 2). Every link therefore also records 
 git HEAD was at that moment (captured automatically, never user-supplied). Both are part of the
 chain-link hash itself (see chain_link_hash), so retroactively editing either on an existing link
 breaks that link's own stored hash -- the same re-walk property that already covers manifestHash.
---digest lists every link added since the PREVIOUS digest with its trigger and head, and flags a
-trigger that is not one of the two trusted prefixes, or a head that does not match the live
-install's current origin/develop -- so a manual or unexpected rebaseline is visible off-box even
-though the chain itself cannot distinguish a trusted call from an attacker who found the flag.
+--digest lists every link added since the PREVIOUS digest with its trigger, head and drift, and
+flags MANUAL-TRIGGER for a reason that is not one of the two trusted prefixes.
+
+THERE IS NO HEAD-based ANOMALY FLAG (dropped, not redefined -- CYBERSEC NO-GO 43516 F-5). Round 2
+shipped a HEAD-MISMATCH flag comparing a link's recorded head against origin/develop's CURRENT
+sha. Measured against this fleet's own land rate (~18 landings/day), that comparison goes stale
+within hours of being written, so nearly every digest ends up carrying it on entirely legitimate
+old links -- training the reader to ignore the flag column entirely, same alarm-fatigue failure
+this tool otherwise tries hard to avoid. It was also never a real discriminator: head is read from
+the SAME live repo the same UID controls, so a forged `--rebaseline --reason "marveen-land:..."`
+called at a moment when that repo happens to already be at origin/develop's current sha produces a
+clean-looking, trusted-looking link that is genuinely indistinguishable from a real one by anything
+in this chain. head is still recorded on every link -- useful forensic/audit context, which commit
+a given baseline corresponds to -- it is just no longer treated as a tamper signal.
 
 SURFACES HASHED (relative to --main, default /home/neon/marveen):
   - scripts/hooks/**        (every file, __pycache__ excluded -- see below)
   - .claude/settings.json, .claude/settings.local.json (whichever exist)
   - store/extra-hooks.json  (if present)
+  - store/execution-surface-tripwire.py (this file itself -- round 1 left it unwatched; CYBERSEC
+    NO-GO 43516 F-3/P4 showed replacing it with a stub that always prints ALERT:no went undetected)
+  - ~/.claude/settings.json, ~/.claude/settings.local.json (the HOME ones, prefixed "home/" in the
+    manifest key -- round 1's docstring named these as in scope, the code never actually watched
+    them)
+  - agents/*/.claude/settings.json, agents/*/.claude/settings.local.json for EVERY agent (prefixed
+    "agents/<name>/" -- same gap: each agent's own hook registration was entirely unwatched)
   - every skill file under every skill root (global ~/.claude/skills, every
     agents/*/.claude/skills) -- ALL skills, not just the vendored subset
     vendored-skill-integrity.py already watches (that script checks vendored skills against
     their OWN upstream claim; this one checks the whole execution surface against ITS OWN prior
-    state, a different question, which is why it is a separate tool rather than an extension)
+    state, a different question, which is why it is a separate tool rather than an extension).
+    A SYMLINKED skill-root DIRECTORY (e.g. an agent's agents/<name>/.claude/skills entry pointing
+    at a shared skill) is now recorded by its target too, not silently skipped -- os.walk lists a
+    symlinked directory without ever descending into it, so round 1 made all 353 such symlinks on
+    the live install invisible; CYBERSEC NO-GO 43516 F-3/P5 proved a retarget went undetected.
   - dist/**                 (every file)
   - store/*.sh               (top level only, matching the card's own literal glob)
   - .git/hooks/*             (every non-directory entry, including *.sample -- a renamed sample
                                becoming a live hook is exactly the kind of change this must see)
+
+NOT WATCHED, BY EXPLICIT CHOICE (CYBERSEC NO-GO 43516 F-3 -- disclosed, not silently absent):
+scripts/*.mjs (the gate scripts themselves -- email-send-gate, digest-provenance-gate,
+self-pace-gate, etc.), store/*.py (every other operational Python script besides this file),
+store/*.json (deliberately -- most of that directory is this tool's OWN gitignored runtime state
+and other agents' runtime state, not operational config; folding it in would make the manifest
+partly watch itself and alarm on ordinary state writes that are not tampering). None of these were
+ever claimed as in scope by this docstring before round 2 either -- the gap CYBERSEC found is a
+real coverage gap against the card's stated THREAT, not a contradiction of this tool's own prior
+claim. Extending to them is a reasonable follow-up card, not something this round silently skipped.
+
+A non-regular watched entry (FIFO, socket, device) is recorded by KIND ("special:fifo" etc.), never
+opened -- CYBERSEC NO-GO 43516 F-4/P6 proved opening one hangs forever with no timeout anywhere on
+the call path, which would have hung a land or an update.sh run. An unreadable entry is likewise
+recorded as "unreadable:<error>" rather than raising.
 
 __pycache__ is excluded entirely (not merely orphan-checked like vendored-skill-integrity.py):
 bytecode under scripts/hooks regenerates on ordinary interpreter use, with no land/update
@@ -62,10 +116,14 @@ choice is to not watch generated bytecode here at all, and say so.
 
 STATE (gitignored under store/, never committed -- this is runtime state, not a decision record):
   - store/.execution-surface-chain.jsonl        WORM links: {position, at, manifestHash, prevHash,
-                                                  reason, head, hash}. reason is the trigger
+                                                  reason, head, drift, hash}. reason is the trigger
                                                   (--reason, who/what called --rebaseline); head is
                                                   the live install's `git rev-parse HEAD` at that
-                                                  moment, captured automatically.
+                                                  moment, captured automatically; drift is what this
+                                                  rebaseline is absorbing relative to the previous
+                                                  link, classified unexplained/unverified (see
+                                                  above), "" when nothing changed. All five fields
+                                                  plus position/prevHash are covered by `hash`.
   - store/.execution-surface-last-manifest.json the full latest manifest, for diffing on mismatch
   - store/.execution-surface-last-digest-position.json the chain position --digest last reported,
                                                   so a re-run only lists links added since then
@@ -76,6 +134,7 @@ import argparse
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -85,6 +144,24 @@ CHAIN_REL = "store/.execution-surface-chain.jsonl"
 LAST_MANIFEST_REL = "store/.execution-surface-last-manifest.json"
 DIGEST_CURSOR_REL = "store/.execution-surface-last-digest-position.json"
 TRUSTED_REASON_PREFIXES = ("update.sh:", "marveen-land:")
+# Manifest key prefixes that correspond 1:1 to a git-tracked, repo-relative path under --main --
+# the only surfaces a `git diff --name-only` between two commits can actually explain (CYBERSEC
+# NO-GO 43516 F-1). dist/, .git/hooks, settings.json and the skill roots are either build output
+# or outside normal git tracking, so a diff can never explain a change there either way -- that is
+# NOT evidence of tampering, just evidence the tool has nothing to compare against.
+GIT_TRACKED_MANIFEST_PREFIXES = ("scripts/hooks/", "store/")
+
+
+def _special_kind(mode):
+    if stat.S_ISFIFO(mode):
+        return "fifo"
+    if stat.S_ISSOCK(mode):
+        return "socket"
+    if stat.S_ISCHR(mode):
+        return "chardev"
+    if stat.S_ISBLK(mode):
+        return "blockdev"
+    return "unknown"
 
 
 def git_rev_parse(main, ref):
@@ -98,6 +175,22 @@ def git_rev_parse(main, ref):
     return out.stdout.strip() if out.returncode == 0 else None
 
 
+def git_diff_name_only(main, old_ref, new_ref):
+    """Repo-relative paths changed between two refs, or None if it cannot be computed (missing/
+    unknown ref, non-git main, timeout). None means "cannot verify", not "nothing changed" --
+    callers must treat it as such (CYBERSEC NO-GO 43516 F-1: fail toward suspicion)."""
+    if not old_ref or old_ref in ("unknown",) or not new_ref or new_ref == "unknown":
+        return None
+    try:
+        out = subprocess.run(["git", "-C", main, "diff", "--name-only", "%s..%s" % (old_ref, new_ref)],
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return set(out.stdout.splitlines())
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -107,19 +200,42 @@ def sha256_file(path):
 
 
 def hash_tree(root, exclude_dirnames=()):
-    """{relpath: sha256} for every file under root. A symlink is recorded as its TARGET string,
-    never followed -- same reasoning as vendored-skill-integrity.py: following it would let a
-    planted link make an out-of-tree file read as part of the watched surface."""
+    """{relpath: sha256} for every file under root. A symlink -- file OR directory -- is recorded
+    as its TARGET string, never followed -- same reasoning as vendored-skill-integrity.py: following
+    it would let a planted link make an out-of-tree file read as part of the watched surface. A
+    SYMLINKED DIRECTORY is recorded too, not silently skipped (CYBERSEC NO-GO 43516 F-3, probe P5):
+    os.walk lists it in dirnames and never descends into it (followlinks=False), which left 353
+    agents/*/.claude/skills symlinks on the live install completely invisible to this tool --
+    retargeting one was undetectable. A non-regular, non-symlink entry (FIFO, socket, device) is
+    recorded by KIND, never opened (CYBERSEC NO-GO 43516 F-4, probe P6): opening a FIFO with no
+    reader blocks forever, which hung --rebaseline/--check themselves, which in turn could hang the
+    land/update path that calls them."""
     out = {}
     if not os.path.isdir(root):
         return out
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in exclude_dirnames]
+        kept_dirnames = []
+        for d in dirnames:
+            full = os.path.join(dirpath, d)
+            if os.path.islink(full):
+                out[os.path.relpath(full, root)] = "symlink:" + os.readlink(full)
+                continue  # do not descend into a symlinked directory
+            kept_dirnames.append(d)
+        dirnames[:] = kept_dirnames
         for fn in filenames:
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, root)
             if os.path.islink(full):
                 out[rel] = "symlink:" + os.readlink(full)
+                continue
+            try:
+                st = os.lstat(full)
+            except OSError as exc:
+                out[rel] = "unreadable:%s" % exc
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                out[rel] = "special:" + _special_kind(st.st_mode)
                 continue
             try:
                 out[rel] = sha256_file(full)
@@ -174,9 +290,38 @@ def collect_manifest(main, home):
     for rel, h in hash_tree(os.path.join(main, "scripts", "hooks"), exclude_dirnames={"__pycache__"}).items():
         manifest["scripts/hooks/" + rel] = h
     manifest.update(hash_named_files(main, [".claude/settings.json", ".claude/settings.local.json",
-                                             "store/extra-hooks.json"]))
+                                             "store/extra-hooks.json",
+                                             # CYBERSEC NO-GO 43516 F-3 (probe P4): the tool's own
+                                             # file was unwatched -- a same-UID attacker could
+                                             # replace it with a stub that always prints ALERT:no
+                                             # and neither --check nor --digest would ever notice.
+                                             "store/execution-surface-tripwire.py"]))
+    # F-3: the docstring's own threat statement names "any agent's settings.json" and the home
+    # (~/.claude) one -- neither was actually in the manifest. Each agent registers its OWN hooks
+    # via its own settings.json, so a dropped agent settings file is exactly the kind of edit this
+    # tool exists to catch. Prefixed "home/" so it can never collide with --main's own key of the
+    # same relative path (main and home are different directories on a real install, but nothing
+    # stops a caller from passing --home == --main, and a dict key collision would silently drop
+    # one of the two entries).
+    for rel, h in hash_named_files(home, [".claude/settings.json", ".claude/settings.local.json"]).items():
+        manifest["home/" + rel] = h
+    agents_dir = os.path.join(main, "agents")
+    if os.path.isdir(agents_dir):
+        for a in sorted(os.listdir(agents_dir)):
+            for rel in (".claude/settings.json", ".claude/settings.local.json"):
+                for k, h in hash_named_files(os.path.join(agents_dir, a), [rel]).items():
+                    manifest["agents/" + a + "/" + k] = h
     for root in skill_roots(home, main):
-        key_prefix = "skill-root:" + os.path.relpath(root, home) + "/"
+        rel_root = os.path.relpath(root, home)
+        if os.path.islink(root):
+            # The skill-root ENTRY ITSELF is a symlink (e.g. an agent's whole .claude/skills
+            # pointed at a shared skill store) -- hash_tree(root) would transparently walk
+            # THROUGH it via os.walk and never notice, since os.walk only special-cases a
+            # symlink found DURING traversal, not the top path it is handed. Record it as its
+            # own symlink entry instead of descending (CYBERSEC NO-GO 43516 F-3/P5).
+            manifest["skill-root:" + rel_root] = "symlink:" + os.readlink(root)
+            continue
+        key_prefix = "skill-root:" + rel_root + "/"
         for rel, h in hash_tree(root, exclude_dirnames={"__pycache__", ".git"}).items():
             manifest[key_prefix + rel] = h
     for rel, h in hash_tree(os.path.join(main, "dist")).items():
@@ -218,21 +363,23 @@ def read_chain(path):
     return links
 
 
-def chain_link_hash(position, manifest_h, prev_hash, reason, head):
-    """reason and head are part of the hash (not just carried metadata) so that retroactively
-    editing EITHER on an existing link -- not just manifestHash -- breaks that link's own stored
-    hash, detectable the same way by a re-walk (MikroB correction, msg 29308, point 2)."""
-    payload = "%d:%d|%d:%s|%d:%s|%d:%s|%d:%s" % (
+def chain_link_hash(position, manifest_h, prev_hash, reason, head, drift):
+    """reason, head and drift are part of the hash (not just carried metadata) so that
+    retroactively editing ANY of them on an existing link -- not just manifestHash -- breaks that
+    link's own stored hash, detectable the same way by a re-walk (MikroB correction msg 29308
+    point 2; drift added per CYBERSEC NO-GO 43516 F-1)."""
+    payload = "%d:%d|%d:%s|%d:%s|%d:%s|%d:%s|%d:%s" % (
         len(str(position)), position,
         len(manifest_h), manifest_h,
         len(prev_hash), prev_hash,
         len(reason), reason,
         len(head), head,
+        len(drift), drift,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def append_chain(path, manifest_h, reason, head):
+def append_chain(path, manifest_h, reason, head, drift):
     links = read_chain(path)
     position = len(links)
     prev_hash = links[-1]["hash"] if links else GENESIS
@@ -243,7 +390,8 @@ def append_chain(path, manifest_h, reason, head):
         "prevHash": prev_hash,
         "reason": reason,
         "head": head,
-        "hash": chain_link_hash(position, manifest_h, prev_hash, reason, head),
+        "drift": drift,
+        "hash": chain_link_hash(position, manifest_h, prev_hash, reason, head, drift),
     }
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(link, sort_keys=True))
@@ -251,11 +399,75 @@ def append_chain(path, manifest_h, reason, head):
     return link
 
 
+def verify_chain(links):
+    """Walk every link from genesis, recomputing EACH link's hash from its own stored fields
+    (position, manifestHash, prevHash, reason, head, drift) and checking the prevHash linkage --
+    the
+    "detectable by re-walk" property the round-2 docstring claimed but no code ever actually
+    performed (CYBERSEC NO-GO 43516 F-2). Returns (ok, broken_position_or_None). Called by BOTH
+    --check and --digest, fail-closed: a broken chain must never read as a clean baseline or a
+    quiet digest."""
+    prev = GENESIS
+    for link in links:
+        expect = chain_link_hash(link["position"], link["manifestHash"], prev, link["reason"],
+                                  link["head"], link.get("drift", ""))
+        if link["prevHash"] != prev or link["hash"] != expect:
+            return False, link["position"]
+        prev = link["hash"]
+    return True, None
+
+
 def diff_manifests(old, new):
     missing = sorted(set(old) - set(new))
     added = sorted(set(new) - set(old))
     changed = sorted(r for r in (set(old) & set(new)) if old[r] != new[r])
     return missing, added, changed
+
+
+def _cap_list(rels, cap=10):
+    if len(rels) <= cap:
+        return ",".join(rels)
+    return ",".join(rels[:cap]) + ("+%d more" % (len(rels) - cap))
+
+
+def build_drift_summary(changed_rels, git_changed):
+    """Classify every path a rebaseline is about to silently absorb (CYBERSEC NO-GO 43516 F-1:
+    a trusted rebaseline must not erase the record of what it absorbed). git_changed is the set of
+    repo-relative paths `git diff` says moved between the previous link's head and the current
+    HEAD, or None if that comparison could not be made.
+
+    - "unexplained": a path under a GIT-TRACKED manifest prefix (scripts/hooks/, store/) that did
+      NOT show up in the git diff -- on these two surfaces a real land/update explains every
+      change via the commit range, so one that is not explained is a real anomaly, not noise.
+    - "unverified": everything else that changed (dist/, .git/hooks, settings.json, skill roots)
+      -- none of those are git-tracked (dist/ is build output, .git/hooks is local, settings/
+      skills can live outside --main entirely), so a diff can never explain them either way. This
+      is NOT a tamper signal, just an honest "could not classify" -- kept separate from
+      "unexplained" so it does not drown the real signal in noise (same alarm-fatigue lesson as
+      F-5's dropped HEAD-MISMATCH).
+
+    Returns "" when nothing changed, else a "; "-joined summary string -- this exact string is
+    what the chain link hashes, so it is itself tamper-evident."""
+    if not changed_rels:
+        return ""
+    if git_changed is None:
+        unexplained = sorted(r for r in changed_rels if r.startswith(GIT_TRACKED_MANIFEST_PREFIXES))
+        unverified = sorted(r for r in changed_rels if not r.startswith(GIT_TRACKED_MANIFEST_PREFIXES))
+    else:
+        unexplained, unverified = [], []
+        for rel in sorted(changed_rels):
+            if not rel.startswith(GIT_TRACKED_MANIFEST_PREFIXES):
+                unverified.append(rel)
+            elif rel not in git_changed:
+                unexplained.append(rel)
+            else:
+                pass  # explained by the git diff -- not drift worth recording
+    parts = []
+    if unexplained:
+        parts.append("unexplained=%d:%s" % (len(unexplained), _cap_list(unexplained)))
+    if unverified:
+        parts.append("unverified=%d:%s" % (len(unverified), _cap_list(unverified)))
+    return "; ".join(parts)
 
 
 def cmd_check(args):
@@ -268,6 +480,13 @@ def cmd_check(args):
     if not links:
         print("UNVERIFIABLE: no chain yet -- run --rebaseline once to establish the first link")
         print("ALERT:yes unverifiable=1")
+        return 1
+
+    chain_ok, broken_at = verify_chain(links)
+    if not chain_ok:
+        print("CHAIN INTEGRITY FAILURE: link at position %d does not match its own stored hash "
+              "-- the WORM chain itself has been tampered" % broken_at)
+        print("ALERT:yes chain-tamper=1")
         return 1
 
     tail = links[-1]
@@ -296,15 +515,33 @@ def cmd_rebaseline(args):
     chain_path = os.path.join(args.main, CHAIN_REL)
     last_path = os.path.join(args.main, LAST_MANIFEST_REL)
     os.makedirs(os.path.dirname(chain_path), exist_ok=True)
+    links = read_chain(chain_path)
     manifest = collect_manifest(args.main, args.home)
     mh = manifest_hash(manifest)
     head = git_rev_parse(args.main, "HEAD") or "unknown"
-    link = append_chain(chain_path, mh, args.reason or "unspecified", head)
+
+    # CYBERSEC NO-GO 43516 F-1: a trusted rebaseline used to just overwrite the baseline with
+    # whatever is on disk, silently erasing the record of what changed -- including a tamper that
+    # --check had already flagged. Now it records exactly what it is about to absorb, classified
+    # (see build_drift_summary), as part of the new link's own hashed content, so the record
+    # cannot be scrubbed after the fact either.
+    drift = ""
+    if links and links[-1]["manifestHash"] != mh:
+        old = {}
+        if os.path.isfile(last_path):
+            with open(last_path, encoding="utf-8") as fh:
+                old = json.load(fh)
+        missing, added, changed = diff_manifests(old, manifest)
+        changed_rels = set(missing) | set(added) | set(changed)
+        git_changed = git_diff_name_only(args.main, links[-1].get("head"), head)
+        drift = build_drift_summary(changed_rels, git_changed)
+
+    link = append_chain(chain_path, mh, args.reason or "unspecified", head, drift)
     with open(last_path, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, sort_keys=True)
         fh.write("\n")
-    print("REBASELINED position=%d reason=%s head=%s files=%d"
-          % (link["position"], link["reason"], link["head"], len(manifest)))
+    print("REBASELINED position=%d reason=%s head=%s drift=%s files=%d"
+          % (link["position"], link["reason"], link["head"], drift or "none", len(manifest)))
     return 0
 
 
@@ -316,6 +553,13 @@ def cmd_digest(args):
         print("no chain yet")
         return 1
 
+    chain_ok, broken_at = verify_chain(links)
+    if not chain_ok:
+        print("CHAIN INTEGRITY FAILURE: link at position %d does not match its own stored hash "
+              "-- the WORM chain itself has been tampered" % broken_at)
+        print("ALERT:yes chain-tamper=1")
+        return 1
+
     last_reported = -1
     if os.path.isfile(cursor_path):
         try:
@@ -325,25 +569,32 @@ def cmd_digest(args):
             last_reported = -1
 
     # A same-UID attacker can call --rebaseline too (MikroB correction, msg 29308, point 2): list
-    # every link since the last digest with its trigger+head, and flag the two things a genuine
-    # trusted call never produces -- an untrusted trigger prefix, or a head that disagrees with
-    # the live install's own current origin/develop.
-    current_develop = git_rev_parse(args.main, "origin/develop")
+    # every link since the last digest with its trigger+head+drift. MANUAL-TRIGGER flags a reason
+    # that is not one of the two trusted prefixes. There is deliberately NO "head does not match
+    # origin/develop" flag any more (CYBERSEC NO-GO 43516 F-5, dropped, not redefined): origin/develop
+    # moves with every later land, so a flag comparing a link's recorded head against the CURRENT
+    # origin/develop fires on every legit old link eventually -- measured 18 landings/day against
+    # this fleet, so "nearly every digest carries the flag on legit links", training the reader to
+    # ignore it. It also was not a real discriminator: head is read from the same live repo the
+    # same UID controls, so a forged --rebaseline called while that repo happens to already be at
+    # origin/develop's current sha produces a clean-looking link with a trusted-looking head and a
+    # forgeable trusted-prefix reason -- NOT distinguishable from a genuine call by anything in this
+    # chain. head is still recorded (useful forensic/audit context -- which commit a baseline
+    # corresponds to), just no longer treated as a tamper signal.
     new_links = [l for l in links if l["position"] > last_reported]
     any_anomaly = False
     for link in new_links:
         flags = []
         if not link["reason"].startswith(TRUSTED_REASON_PREFIXES):
             flags.append("MANUAL-TRIGGER")
-        if current_develop is not None and link["head"] not in ("unknown", current_develop):
-            flags.append("HEAD-MISMATCH")
+        drift = link.get("drift", "")
+        if drift.startswith("unexplained="):
+            flags.append("DRIFT-UNEXPLAINED")
         if flags:
             any_anomaly = True
-        print("new link position=%d trigger=%s head=%s at=%s%s"
-              % (link["position"], link["reason"], link["head"], link["at"],
+        print("new link position=%d trigger=%s head=%s drift=%s at=%s%s"
+              % (link["position"], link["reason"], link["head"], drift or "none", link["at"],
                  (" FLAG:" + ",".join(flags)) if flags else ""))
-    if current_develop is None:
-        print("head-check: cannot resolve origin/develop -- HEAD-MISMATCH not checked this run")
 
     tail = links[-1]
     print("execution-surface position=%d hash=%s reason=%s head=%s at=%s"
@@ -469,82 +720,204 @@ def selftest():
         check("digest reports the current chain head", True,
               rc == 0 and "execution-surface position=" in out)
 
-        # 10. CHAIN INTEGRITY: the WORM chain itself must be tamper-evident. Hand-edit an OLD
-        #     link's manifestHash in the chain file (simulating an attacker editing history, not
-        #     just appending) -- prevHash linkage means every link AFTER it now fails to match
-        #     its own recomputed hash chain. This is the chain-level self-verify, distinct from
-        #     the manifest-level check above.
         chain_path = os.path.join(main, CHAIN_REL)
-        with open(chain_path, encoding="utf-8") as fh:
-            lines = [json.loads(l) for l in fh if l.strip()]
-        lines[0]["manifestHash"] = "f" * 64  # tamper the first link's content, in place
-        with open(chain_path, "w", encoding="utf-8") as fh:
-            for l in lines:
-                fh.write(json.dumps(l, sort_keys=True) + "\n")
-        recomputed_ok = True
-        prev = GENESIS
-        for l in lines:
-            expect = chain_link_hash(l["position"], l["manifestHash"], prev, l["reason"], l["head"])
-            if expect != l["hash"]:
-                recomputed_ok = False
-                break
-            prev = l["hash"]
-        check("tampering an old link's content breaks its own stored hash (detectable by re-walk)",
-              False, recomputed_ok)
-
-        # 11. Tampering an old link's REASON (not manifestHash) is caught the same way -- reason is
-        #     part of the hash now too (MikroB correction, msg 29308, point 2), so an attacker who
-        #     rewrites who/what triggered a past rebaseline cannot do so without breaking that
-        #     link's own stored hash.
-        with open(chain_path, encoding="utf-8") as fh:
-            lines2 = [json.loads(l) for l in fh if l.strip()]
-        lines2[0]["reason"] = "forged-trigger"  # tamper reason only, leave manifestHash as-is
-        with open(chain_path, "w", encoding="utf-8") as fh:
-            for l in lines2:
-                fh.write(json.dumps(l, sort_keys=True) + "\n")
-        recomputed_ok2 = True
-        prev = GENESIS
-        for l in lines2:
-            expect = chain_link_hash(l["position"], l["manifestHash"], prev, l["reason"], l["head"])
-            if expect != l["hash"]:
-                recomputed_ok2 = False
-                break
-            prev = l["hash"]
-        check("tampering an old link's reason breaks its own stored hash too", False, recomputed_ok2)
-
-        # Start a fresh, self-consistent chain (and digest cursor) for the digest cases below --
-        # the chain file above is deliberately corrupted by the two tamper tests just run.
-        os.remove(chain_path)
         last_path = os.path.join(main, LAST_MANIFEST_REL)
-        if os.path.isfile(last_path):
-            os.remove(last_path)
         cursor_path = os.path.join(main, DIGEST_CURSOR_REL)
-        if os.path.isfile(cursor_path):
-            os.remove(cursor_path)
-        rc, _ = run_captured(cmd_rebaseline, args)
 
-        # 12. digest flags an UNTRUSTED trigger (anything not starting with the two trusted
+        def fresh_chain():
+            """Wipe chain/manifest/cursor state and establish TWO clean, untampered links --
+            CYBERSEC NO-GO 43516 F-2 critique: round 2's own tamper cases corrupted one shared
+            chain across tests, so case 11 inherited case 10's corruption and never actually
+            exercised what it claimed to. Each chain-integrity case below gets its own fresh
+            pair of links instead."""
+            for p in (chain_path, last_path, cursor_path):
+                if os.path.isfile(p):
+                    os.remove(p)
+            run_captured(cmd_rebaseline, args)
+            with open(os.path.join(main, "scripts", "hooks", "guard.py"), "a") as fh:
+                fh.write("#\n")
+            run_captured(cmd_rebaseline, args)
+
+        def tamper_link0(field, value):
+            with open(chain_path, encoding="utf-8") as fh:
+                lines = [json.loads(l) for l in fh if l.strip()]
+            lines[0][field] = value
+            with open(chain_path, "w", encoding="utf-8") as fh:
+                for l in lines:
+                    fh.write(json.dumps(l, sort_keys=True) + "\n")
+
+        # 10. CHAIN INTEGRITY via --check itself (not a duplicate inline loop -- CYBERSEC NO-GO
+        #     43516 F-2: round 2 only ever recomputed hashes in the TEST's own code, never through
+        #     verify_chain, so nothing in the shipped tool actually walked the chain). Tampering
+        #     an OLD link's manifestHash must make --check itself report CHAIN INTEGRITY FAILURE.
+        fresh_chain()
+        tamper_link0("manifestHash", "f" * 64)
+        rc, out = run_captured(cmd_check, args)
+        check("check detects a tampered OLD link's manifestHash via verify_chain", (1, True),
+              (rc, "CHAIN INTEGRITY FAILURE" in out and "ALERT:yes chain-tamper=1" in out))
+
+        # 11. Tampering an old link's REASON ONLY (manifestHash untouched) on a FRESH chain --
+        #     mutant M8 (reason dropped from the hash) must turn this red.
+        fresh_chain()
+        tamper_link0("reason", "forged-trigger")
+        rc, out = run_captured(cmd_check, args)
+        check("check detects a tampered OLD link's reason via verify_chain (kills mutant M8)",
+              (1, True), (rc, "CHAIN INTEGRITY FAILURE" in out))
+
+        # 12. Tampering an old link's HEAD ONLY on a FRESH chain -- mutant M9 (head dropped from
+        #     the hash) must turn this red.
+        fresh_chain()
+        tamper_link0("head", "f" * 40)
+        rc, out = run_captured(cmd_check, args)
+        check("check detects a tampered OLD link's head via verify_chain (kills mutant M9)",
+              (1, True), (rc, "CHAIN INTEGRITY FAILURE" in out))
+
+        # 13. Tampering an old link's DRIFT ONLY on a FRESH chain -- the new field added this
+        #     round must be covered by the hash too, not just carried as inert metadata.
+        fresh_chain()
+        tamper_link0("drift", "unexplained=99:fake/path")
+        rc, out = run_captured(cmd_check, args)
+        check("check detects a tampered OLD link's drift via verify_chain",
+              (1, True), (rc, "CHAIN INTEGRITY FAILURE" in out))
+
+        # 14. Control: an UNTAMPERED fresh chain of two links verifies clean -- proves 10-13 are
+        #     not just a blanket-fail (guards-that-pin-behaviour: a control is not optional).
+        fresh_chain()
+        rc, out = run_captured(cmd_check, args)
+        check("an untampered fresh chain verifies clean (control)", (0, True),
+              (rc, "CHAIN INTEGRITY FAILURE" not in out))
+
+        # 15. --digest has its OWN verify_chain call, not just --check -- a tampered chain must
+        #     fail closed there too, not quietly report a digest as if nothing were wrong.
+        fresh_chain()
+        tamper_link0("manifestHash", "e" * 64)
+        rc, out = run_captured(cmd_digest, args)
+        check("digest also detects a tampered chain and fails closed", (1, True),
+              (rc, "CHAIN INTEGRITY FAILURE" in out and "ALERT:yes chain-tamper=1" in out))
+
+        # Fresh, self-consistent chain for the digest-anomaly cases below.
+        fresh_chain()
+
+        # 16. digest flags an UNTRUSTED trigger (anything not starting with the two trusted
         #     prefixes) -- the args fixture's own reason is "init", which is deliberately not
-        #     trusted, so the very next rebaseline after a clean chain already exercises this.
+        #     trusted.
         rc, out = run_captured(cmd_digest, args)
         check("digest flags a manual/untrusted trigger", True,
               rc == 0 and "MANUAL-TRIGGER" in out and "ALERT:yes anomaly=1" in out)
 
-        # 13. digest's cursor advances -- calling it again with NO new rebaseline in between
+        # 17. digest's cursor advances -- calling it again with NO new rebaseline in between
         #     reports zero new links (just the unconditional chain-head line), not the same
         #     link a second time.
         rc, out = run_captured(cmd_digest, args)
         check("a second digest with nothing new lists no 'new link' lines", True,
               rc == 0 and "new link position=" not in out)
 
-        # 14. A TRUSTED trigger (update.sh: / marveen-land: prefix) is never flagged MANUAL-TRIGGER.
+        # 18. A TRUSTED trigger (update.sh: / marveen-land: prefix) is never flagged MANUAL-TRIGGER.
         trusted_args = argparse.Namespace(main=main, home=home, reason="update.sh:9.9.9")
         rc, _ = run_captured(cmd_rebaseline, trusted_args)
         rc, out = run_captured(cmd_digest, args)
         check("a trusted update.sh: trigger is not flagged MANUAL-TRIGGER", True,
               rc == 0 and "new link position=" in out and "MANUAL-TRIGGER" not in out)
 
-        print("selftest: %d checks, %d failed" % (14, len(fails)))
+        # 19. CYBERSEC NO-GO 43516 F-1: a trusted rebaseline must RECORD what it absorbs, not
+        #     erase the record of a prior tamper. Edit a git-tracked-prefix file (scripts/hooks),
+        #     then rebaseline with a TRUSTED reason -- the new link's drift must name it
+        #     "unexplained" (this fixture has no real git repo backing --main, so head is always
+        #     "unknown" and git_diff_name_only can never resolve -- that is itself the fail-closed
+        #     case: "cannot verify" must classify as unexplained, not silently as clean).
+        fresh_chain()
+        with open(os.path.join(main, "scripts", "hooks", "guard.py"), "a") as fh:
+            fh.write("# tamper absorbed by a trusted rebaseline\n")
+        rc, out = run_captured(cmd_rebaseline, trusted_args)
+        check("a trusted rebaseline records the absorbed drift instead of erasing it", True,
+              rc == 0 and "drift=unexplained=" in out and "scripts/hooks/guard.py" in out)
+        rc, out = run_captured(cmd_digest, args)
+        check("digest flags DRIFT-UNEXPLAINED for an absorbed-but-unexplained change", True,
+              rc == 0 and "DRIFT-UNEXPLAINED" in out and "ALERT:yes anomaly=1" in out)
+
+        # 20. A non-regular watched entry (FIFO) is recorded by KIND, never opened -- CYBERSEC
+        #     NO-GO 43516 F-4/P6 proved opening one hangs forever. signal.alarm bounds this case
+        #     itself: a regression must fail LOUDLY within 5s, not hang the whole selftest.
+        import signal
+
+        fifo_path = os.path.join(main, "scripts", "hooks", "a-fifo")
+
+        def _alarm_handler(signum, frame):
+            raise TimeoutError("collect_manifest hung on a FIFO -- F-4 regression")
+
+        os.mkfifo(fifo_path)
+        try:
+            old_handler = signal.signal(signal.SIGALRM, _alarm_handler)
+            signal.alarm(5)
+            try:
+                manifest = collect_manifest(main, home)
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, old_handler)
+            check("a FIFO in the watched surface is recorded by kind, not opened", True,
+                  manifest.get("scripts/hooks/a-fifo") == "special:fifo")
+        finally:
+            os.remove(fifo_path)
+
+        # 21. A SYMLINKED skill-root DIRECTORY is recorded by its target, not silently skipped --
+        #     CYBERSEC NO-GO 43516 F-3/P5: os.walk lists a symlinked dir without descending into
+        #     it, which left every such symlink on the live install (353 of them) invisible.
+        shared_skill_dir = os.path.join(tmp, "shared-skill")
+        os.makedirs(shared_skill_dir, exist_ok=True)
+        with open(os.path.join(shared_skill_dir, "SKILL.md"), "w") as fh:
+            fh.write("# shared\n")
+        agent_claude_dir = os.path.join(main, "agents", "someagent", ".claude")
+        os.makedirs(agent_claude_dir, exist_ok=True)
+        skills_link = os.path.join(agent_claude_dir, "skills")
+        os.symlink(shared_skill_dir, skills_link)
+        manifest = collect_manifest(main, home)
+        symlink_entries = [k for k, v in manifest.items() if v == "symlink:" + shared_skill_dir]
+        check("a symlinked skill-root directory is recorded by its target", True,
+              len(symlink_entries) == 1)
+        os.remove(skills_link)
+        os.symlink("/etc", skills_link)  # retarget -- must be detected as a changed manifest entry
+        manifest2 = collect_manifest(main, home)
+        check("retargeting a symlinked skill-root directory changes its manifest entry", True,
+              manifest2.get(symlink_entries[0]) == "symlink:/etc")
+        os.remove(skills_link)
+
+        # 22. agents/*/.claude/settings.json is watched -- round 1's docstring claimed "any
+        #     agent's settings.json" but the code never actually collected it (CYBERSEC F-3).
+        os.makedirs(agent_claude_dir, exist_ok=True)
+        agent_settings = os.path.join(agent_claude_dir, "settings.json")
+        with open(agent_settings, "w") as fh:
+            fh.write('{"hooks":[]}\n')
+        manifest3 = collect_manifest(main, home)
+        agent_key = "agents/someagent/.claude/settings.json"
+        check("an agent's own settings.json is in the manifest", True, agent_key in manifest3)
+        with open(agent_settings, "a") as fh:
+            fh.write("# edited\n")
+        manifest4 = collect_manifest(main, home)
+        check("editing an agent's settings.json changes its manifest hash", True,
+              manifest3[agent_key] != manifest4[agent_key])
+
+        # 23. ~/.claude/settings.json (home, not --main) is watched too, under a "home/" prefix
+        #     distinct from --main's own top-level .claude/settings.json key.
+        os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
+        home_settings = os.path.join(home, ".claude", "settings.json")
+        with open(home_settings, "w") as fh:
+            fh.write('{"x":1}\n')
+        manifest5 = collect_manifest(main, home)
+        check("the home ~/.claude/settings.json is in the manifest under home/", True,
+              "home/.claude/settings.json" in manifest5
+              and manifest5["home/.claude/settings.json"] != manifest5.get(".claude/settings.json"))
+
+        # 24. The tool's OWN file is watched when present at store/execution-surface-tripwire.py
+        #     under --main -- CYBERSEC NO-GO 43516 F-3/P4: a same-UID attacker could otherwise
+        #     replace this very script with a stub that always prints ALERT:no, undetected.
+        self_path = os.path.join(main, "store", "execution-surface-tripwire.py")
+        with open(self_path, "w") as fh:
+            fh.write("#!/usr/bin/env python3\nprint('ALERT:no')\n")
+        manifest6 = collect_manifest(main, home)
+        check("the tool's own file is in the manifest when present under --main", True,
+              "store/execution-surface-tripwire.py" in manifest6)
+
+        print("selftest: %d checks, %d failed" % (24, len(fails)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

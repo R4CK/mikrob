@@ -12,17 +12,27 @@ az maga is gyanus -- NE csak a hianyat jelezd, a lanc ELLENORZESET is kerd ki Pe
 
 Egy azonos-UID-s tamado a --rebaseline-t is meghivhatja -- a lanc ON-MAGABAN ezt nem latja
 (MikroB korrekcio, msg 29308). Ezert minden lanc-elem a TRIGGER-t (ki/mi hivta: `update.sh:...`
-vagy `marveen-land:...`) es a HEAD-et (az elo install git HEAD-je abban a pillanatban) is
-rogziti, es a digest EZEKET sorolja fel minden, a MEGELOZO digest ota hozzaadott elemre.
+vagy `marveen-land:...`), a HEAD-et (az elo install git HEAD-je abban a pillanatban) ES a
+DRIFT-et (mit nyelt el ez a rebaseline az elozo elemhez kepest, lasd lent) is rogziti, es a
+digest EZEKET sorolja fel minden, a MEGELOZO digest ota hozzaadott elemre.
+
+2. kor (CYBERSEC NO-GO 43516 javitasai): a `--digest` (es a `--check` is) MOST a TELJES lancot
+visszafejti es leellenorzi minden hivasnal, nem csak az utolso elem manifest-hash-et nezi --
+egy visszamenoleg szerkesztett regi elem a kilepokodot 1-re es a kimenetet
+`CHAIN INTEGRITY FAILURE`-re valtja, barmelyik parancsnal. A `HEAD-MISMATCH` jelzes
+KIKERULT (nem ujradefinialodott): naponta kb. 18 landolas mellett majdnem minden regi, valodi
+lanc-elemen felrevezetoen tuzott volna, es sosem volt valodi megkulonbozteto kritika. A HEAD
+tovabbra is rogzitve van minden elemen (forenzikus/audit celra), csak mar nem jelzesforras.
 
 ## TEENDO
 
 A kimenet TOBB SOR lehet:
-- `new link position=<N> trigger=<...> head=<...> at=<ido> [FLAG:MANUAL-TRIGGER,HEAD-MISMATCH]`
-  -- egy sor MINDEN, a megelozo digest ota hozzaadott lanc-elemre (lehet nulla is).
-- `head-check: cannot resolve origin/develop -- ...` -- csak ha a HEAD-osszehasonlitas nem
-  volt elvegezheto (nem jelenti azt, hogy minden rendben, csak hogy ezt a reszt nem tudta
-  ellenorizni).
+- `CHAIN INTEGRITY FAILURE: link at position <N> ...` + `ALERT:yes chain-tamper=1` -- ha ez
+  megjelenik, a LANC MAGA serult/manipulalt, ez a LEGSULYOSABB eset, azonnal Petinek, kulon
+  kiemelve, FUGGETLENUL minden mas sortol.
+- `new link position=<N> trigger=<...> head=<...> drift=<...> at=<ido> [FLAG:MANUAL-TRIGGER,DRIFT-UNEXPLAINED]`
+  -- egy sor MINDEN, a megelozo digest ota hozzaadott lanc-elemre (lehet nulla is). `drift=none`
+  ha az adott rebaseline nem nyelt el semmi valtozast.
 - az UTOLSO sor MINDIG: `execution-surface position=<N> hash=<16-hex> reason=<...> head=<...>
   at=<ido>` -- ez a lanc jelenlegi feje, akkor is kiirva, ha nincs uj elem.
 - egy `ALERT:yes anomaly=1` vagy `ALERT:no anomaly=0` sor.
@@ -31,8 +41,9 @@ Kuldj EGY Telegram uzenetet Petinek MINDIG (reply tool, chat_id 7929620734, Mark
 `Flotta:` projekt-taggel), amely idezi az utolso (`execution-surface position=...`) sort SZO
 SZERINT, PLUSZ minden `new link` sort, ha volt ilyen. Ha BARMELYIK `new link` soron `FLAG:`
 szerepel (`MANUAL-TRIGGER` = a trigger nem `update.sh:`/`marveen-land:` kezdetu, tehat nem a
-ket megbizott iras-uton jott; `HEAD-MISMATCH` = a rogzitett HEAD nem egyezik az elo install
-jelenlegi `origin/develop`-javal), EMELD KI azt a sort kulon, ne csak a tobbi kozott.
+ket megbizott iras-uton jott; `DRIFT-UNEXPLAINED` = ez a rebaseline olyan valtozast nyelt el
+egy git-kovetett feluleten -- `scripts/hooks/`, `store/*.sh` --, amit a git-tortenet NEM
+magyaraz), EMELD KI azt a sort kulon, ne csak a tobbi kozott.
 `no chain yet` vagy nemzero kilepokod -> ez magaban is riasztas: a lanc hianyzik vagy serult.
 Jelezd Petinek KULON kiemelve, ne csak a rendes digest soraban.
 

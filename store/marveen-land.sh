@@ -2379,7 +2379,12 @@ Cards: $merge_cards"
     # run AFTER rebuild_live_install so the manifest reflects the post-rebuild dist/, not a
     # stale pre-rebuild snapshot.
     if [ "$live_synced" = 1 ]; then
-      "$(dirname "$0")/execution-surface-tripwire.py" --main "$MAIN" --rebaseline \
+      # CYBERSEC NO-GO 43516 F-4 (probe P6): a FIFO/socket in the watched surface hangs the
+      # tripwire's own open() forever with no timeout here, blocking this land before the LANDED
+      # line/journal rows below are ever written. The tripwire's own lstat check (F-4, same
+      # finding) is what actually prevents the hang; this timeout is defense-in-depth for
+      # anything that check doesn't anticipate (e.g. an unexpectedly slow filesystem).
+      timeout 60 "$(dirname "$0")/execution-surface-tripwire.py" --main "$MAIN" --rebaseline \
         --reason "marveen-land:$agent:$merge_sha" 2>&1 | sed 's/^/  /' || true
     fi
     echo "$agent: LANDED $branch -> origin/$DEFAULT_BRANCH (develop tip $(git -C "$wt" rev-parse --short HEAD))"
@@ -3036,9 +3041,10 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
   "$(dirname "$0")/kg-check-landing.sh" --repo marveen --repo-dir "$wt" --base "$base_sha" \
     --sha "$combined_head" --actor "marveen-land:batch" --main-dist "$MAIN/dist" 2>&1 | sed 's/^/  /' || true
   # Card 08f024cd (MikroB correction, msg 29308): same gating as land_one's copy -- only
-  # rebaseline when sync_live_install actually fast-forwarded the live tree.
+  # rebaseline when sync_live_install actually fast-forwarded the live tree. timeout: F-4, same
+  # reasoning as land_one's copy above.
   if [ "$live_synced" = 1 ]; then
-    "$(dirname "$0")/execution-surface-tripwire.py" --main "$MAIN" --rebaseline \
+    timeout 60 "$(dirname "$0")/execution-surface-tripwire.py" --main "$MAIN" --rebaseline \
       --reason "marveen-land:batch:$combined_head" 2>&1 | sed 's/^/  /' || true
   fi
 
