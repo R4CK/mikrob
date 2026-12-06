@@ -269,9 +269,13 @@ Egy neked jött inter-agent üzenetet ezzel zárd le -- a script adja a PUT-ot, 
   mert a nyugta itt csak a feladó sorát növeli (mérve 2026-09-27: három lezárás a feladó
   várakozó sorát 1-ről 4-re vitte).
 - SOHA ne írd `--result "..."` KÖZVETLENÜL a parancssorba dupla idézőjelben: egy backtick vagy
-  `$(...)` a szövegben a TE saját héjadban fut le, mielőtt a script elindulna (CYBERSEC NO-GO
-  38468). `--result-file <path>` vagy `--result-stdin` (pipe-olva) nem fut le soha, ezt használd.
-- Egy MÁR lezárt üzenet újabb lezárása (409) a script számára NEM hiba: egy sort ír stderr-re és 0-val lép ki.
+  egy, a szövegben szereplő parancs-behelyettesítés a TE saját héjadban fut le, mielőtt a script
+  elindulna (CYBERSEC NO-GO 38468). A biztonságos forma a `--result-file <path>` (írd ki a Write
+  toollal, add át az útvonalat) -- a `--result-stdin` CSAK egyszeres idézőjeles heredocból
+  (`<<'EOF'`) biztonságos, mert egy dupla idézőjeles `echo`/`printf` ugyanúgy végrehajtja a
+  behelyettesítést a HÍVÓ héjában, mielőtt a script látná a szöveget.
+- Egy MÁR lezárt üzenet újabb lezárása (409) a script számára NEM hiba: egy sort ír stderr-re és
+  0-val lép ki, NEM kell megismételni a lezárást, és NEM kell jelenteni.
 - A `system` feladójú üzenet lezárása eleve nem küld nyugtát.
 <!-- END GENERATED: message-close -->
 
