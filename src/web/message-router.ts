@@ -41,7 +41,7 @@ import {
   capturePane,
   clearFeedbackModalAndRecheck,
 } from './agent-process.js'
-import { detectPaneState, detectQuotaWall, detectsBlockingMenu, detectsFirstRunGate, detectsHeldPeerMessage, detectsPermissionDialog, permissionPromptSummary, type FirstRunGateKind, type PaneState, type PermissionPromptSummary, type QuotaWall } from '../pane-state.js'
+import { detectPaneState, detectQuotaWall, detectsBlockingMenu, detectsFeedbackDraftModal, detectsFirstRunGate, detectsHeldPeerMessage, detectsPermissionDialog, permissionPromptSummary, type FirstRunGateKind, type PaneState, type PermissionPromptSummary, type QuotaWall } from '../pane-state.js'
 import { setLastInboundModality } from './voice-modality.js'
 import { classifyAgentMessage, isChannelInboundSender, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
 import { composeBatchInjection, batchInjectCapFor } from './batch-inject.js'
@@ -297,6 +297,18 @@ function notifyDelegationFailed(msg: AgentMessage, error: string): void {
 // message backlog grows large. State cleared when session becomes ready or absent.
 const STUCK_ESCALATE_MS = 10 * 60 * 1000  // 10 min continuously stuck -> escalate
 const agentStuckSince = new Map<string, number>()  // agent -> first tick stuck (Date.now)
+
+// Card 16e5cf0a (QA FAIL on the first round, item 1): a feedback-draft modal
+// ("Bug report drafted ... 0 to dismiss") that leaves the idle footer visible
+// makes isSessionReadyForPrompt() report the pane READY -- detectPaneState()
+// never looks at detectsFeedbackDraftModal. That means paneNotReady below is
+// false for this exact shape, so the agentStuckSince tracking never engages:
+// a modal that genuinely cannot be dismissed (dismissFeedbackDraftModalIfPresent
+// keeps failing on every delivery's pre-flight attempt) produced NO restart-
+// needed signal at all. Tracked separately here, independent of paneNotReady,
+// so a wedged modal escalates through the SAME alert even on this read-ready
+// shape instead of needing its own parser/notification path.
+const feedbackModalWedgedSince = new Map<string, number>()  // agent -> first tick the modal was seen stuck (Date.now)
 
 // A session in the middle of a long turn is NOT ready for a prompt, which is
 // exactly what a wedged session looks like from the queue side. On 2026-07-31
@@ -1113,6 +1125,7 @@ export async function runMessageRouterTick(): Promise<void> {
       // The pane this clock was timing is being replaced; carried across the
       // restart it would time the fresh session from the old one's start.
       agentStuckSince.delete(agent)
+      feedbackModalWedgedSince.delete(agent)
       if (!heldAgentsLogged.has(agent)) {
         heldAgentsLogged.add(agent)
         logger.info({ agent, phase: hold.phase, untilMs: hold.untilMs, pending: rows }, 'message-router: delivery held -- context-guard restart in progress, rows stay pending for the fresh session')
@@ -1190,6 +1203,7 @@ export async function runMessageRouterTick(): Promise<void> {
       agentWasAbsent.add(agent)
       agentBatchedThisReconnect.delete(agent) // reset batched flag on new absence
       agentStuckSince.delete(agent)           // absent = not stuck, just gone
+      feedbackModalWedgedSince.delete(agent)  // absent = no pane to hold a modal
       if (!agentAbsentSince.has(agent)) agentAbsentSince.set(agent, now)
     }
     for (const agent of presentNow) {
@@ -1756,6 +1770,50 @@ export async function runMessageRouterTick(): Promise<void> {
             }
           }
         }
+
+        // ---- feedback-draft-modal-wedged, read-ready, detection (card 16e5cf0a round 4) ----
+        // Checked AFTER this message's own delivery attempt (whose pre-flight
+        // dismissFeedbackDraftModalIfPresent already tried to clear the modal), not before
+        // it. QA/CYBERSEC F-2 on the first cut: checking BEFORE delivery treated "modal seen
+        // at two message arrivals more than 10 min apart" as continuous presence, even when
+        // the FIRST modal was cleared by its own delivery and a brand-new, unrelated one
+        // showed up later -- a false [session-stuck] alert for a session delivering normally.
+        // Re-capturing here means the clock only survives a tick where the dismissal
+        // demonstrably failed to clear it. Skipped for a worksource-serving agent: it has no
+        // tmux pane to probe (paneNotReady is unconditionally false for it, so it would
+        // otherwise pay a tmux capture every ready delivery for a detector that can never
+        // fire there -- F-5).
+        //
+        // Own try/catch (F-1): an auxiliary, best-effort diagnostic must never be able to
+        // fail a real delivery or spam a failed-handoff notice through the outer per-message
+        // catch (which marks the message FAILED) -- a capture failure here just means "no
+        // modal seen", exactly like capturePane's own internal contract already promises in
+        // production (it never throws), kept defensive here in case a future refactor changes
+        // that or a test's mock omits the stub.
+        if (!usesWorksource) {
+          try {
+            const afterPane = capturePane(session, host)
+            if (afterPane != null && detectsFeedbackDraftModal(afterPane)) {
+              const wedgedStart = feedbackModalWedgedSince.get(msg.to_agent)
+              if (!wedgedStart) {
+                feedbackModalWedgedSince.set(msg.to_agent, now)
+              } else if (now - wedgedStart > STUCK_ESCALATE_MS) {
+                const wedgedMs = now - wedgedStart
+                const pendingMsgCount = pending.filter(m => m.to_agent === msg.to_agent).length
+                logger.warn({
+                  to: msg.to_agent, session, stuckDurationMs: wedgedMs, pendingMsgCount,
+                }, "message-router: feedback-draft modal STUCK -- survives its own delivery's dismissal attempt")
+                notifyOrchestratorOfStuckSession(msg.to_agent, session, wedgedMs, pendingMsgCount, detectPaneState(afterPane))
+                feedbackModalWedgedSince.set(msg.to_agent, now)  // re-arm: escalate again after another window, not every tick
+              }
+            } else {
+              feedbackModalWedgedSince.delete(msg.to_agent)
+            }
+          } catch (err) {
+            logger.warn({ err, session }, 'message-router: feedback-draft-modal wedge probe failed; treating as no modal seen (delivery itself unaffected)')
+          }
+        }
+
         if (!markMessageDelivered(msg.id)) {
           logger.warn({ id: msg.id }, 'markMessageDelivered affected 0 rows (deleted concurrently?)')
         }

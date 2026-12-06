@@ -43901,3 +43901,116 @@ it directly once this ships.
 (`isMainChannelsAgent` exception, server-side `mikrobQuietVerdict` enforcement);
 `store/context-compact-monitor.sh` (`add_main_agent_target`, `resolve_target_agents`);
 `src/__tests__/agent-compact-mikrob-route.test.ts`; `src/__tests__/compact-prompt-content.test.ts`.
+
+## 2026-12-06: card 16e5cf0a (813eeee9 follow-up, items 2+4) closed by pinning already-landed behaviour, no new production code
+
+Card asked for two remaining items from 813eeee9: (1) a restart-needed signal to callers when
+the feedback-draft modal cannot be dismissed by any keystroke, (2) handling of "cross-call
+wedged" state between consecutive not-ready checks. Investigated before writing anything new
+(both items predate two later fixes): backend3's original dismiss-and-recheck fix already
+stopped retrying within a call on a wedged pane (`dismissFeedbackDraftModalIfPresent` logs
+and returns on persistence, no loop); Koteg 24's upstream sync (card 57044a66) replaced the
+digit-based dismissal with `feedbackDraftDismissPlan` (pane-state.ts), which never sends a
+digit at all -- the exact root cause of the original incident's cross-call pollution is gone
+structurally, not patched around.
+
+Confirmed the remaining acceptance criteria are met by EXISTING, already-tested mechanisms
+rather than new code: message-router.ts's generic, cause-agnostic not-ready escalation
+(`STUCK_ESCALATE_MS`, the `[session-stuck] ... has been not-ready for N min ... restart the
+agent if it is wedged` alert) fires for ANY sustained not-ready pane, including one stuck
+behind this modal -- this is the restart-needed signal item 1 asked for, already pinned
+elsewhere (recent-stuck-alert-contents.test.ts and friends).
+
+Added 2 regression tests (`src/__tests__/feedback-draft-dismiss-keys.test.ts`) pinning the
+part that was NOT yet covered: a pane where the dismiss keys do not clear the modal sends the
+plan's keys exactly once (no retry loop within the call), and three separate consecutive calls
+on a pane that never clears stay byte-identical across calls (no escalating side effect, no
+digit creeping in cross-call). Mutation-checked live: reintroducing a retry-storm after the
+"wedged" log turns both new tests red; reverted, both green again, all 29 tests in the file
+pass. No production code changed -- this card's remaining scope was already closed by
+813eeee9 + 57044a66, this round only proves it with tests instead of asserting it.
+
+## 2026-12-06: card 16e5cf0a -- QA FAIL on the first round (item 1 claim was wrong), fixed with a parallel tracking map
+
+QA (comment at Gate-SHA fbf7898717608f7e3ab1962b760635006abd6e92) found the previous entry's
+"message-router's generic not-ready escalation already covers item 1" claim does NOT hold for
+the dominant, documented incident shape: a feedback-draft modal that leaves the idle footer
+visible makes `detectPaneState`/`isSessionReadyForPrompt` read the pane as READY, so the
+`paneNotReady` branch that owns `agentStuckSince`/`STUCK_ESCALATE_MS` is never entered for this
+shape at all -- a modal that truly cannot be dismissed produces zero signal to any caller.
+Confirmed by QA with a live repro against the project's own `detectPaneState`/
+`feedbackDraftDismissPlan`/`isSessionReadyForPrompt` and the REAL_MODAL_PANE fixture.
+
+Fix-Direction offered two options: (a) track consecutive failed-to-clear attempts separately
+from `agentStuckSince`, gated on the modal's own detector, reusing the existing
+`notifyOrchestratorOfStuckSession` alert; (b) make the readiness check itself look at the modal
+detector, with a wider blast radius (every caller of `detectPaneState`/`paneLooksIdle`). Took
+(a), the surgical option QA preferred: added `feedbackModalWedgedSince` (`src/web/message-
+router.ts`), a Map parallel to `agentStuckSince` in shape, keyed independently of
+`paneNotReady` and gated on `detectsFeedbackDraftModal`, so a wedged modal escalates through the
+SAME `[session-stuck] ... restart the agent if it is wedged` alert even on the read-ready
+shape. Cleared alongside `agentStuckSince` on session-absent and delivery-hold paths for parity.
+
+New test file `feedback-modal-wedged-ready-router.test.ts` drives `runMessageRouterTick` end to
+end with the pane always reading ready and the modal fixture present, across an hour of 5-min
+ticks: pins the alert firing past the 10-min threshold, a negative/mutation control (a clean
+idle pane, also reading ready, never alerts -- proves the gate is the modal detector, not
+"paneNotReady alone"), no alert before the threshold, and the clock resetting once the modal
+clears. Mutation-verified live: stashing just the `message-router.ts` fix turns the main
+escalation test red (0 alerts instead of >=1) while the other three stay green; restored, all
+green. `feedback-modal-positive-router.test.ts` needed one new `capturePane` mock stub (null)
+to keep passing under the new code path; no assertion in that file changed.
+**Ki döntött:** qa (FAIL + Fix-Direction, Gate-SHA fbf7898717608f7e3ab1962b760635006abd6e92);
+fullstack (fix, option (a) as directed). cybersec had already given GO on the prior round's
+sha; a fresh CYBERSEC pass is needed on the new sha before this can land.
+**Hivatkozás:** kártya 16e5cf0a; QA FAIL comment (Gate-SHA fbf7898717608f7e3ab1962b760635006abd6e92);
+`src/web/message-router.ts` (`feedbackModalWedgedSince`); `src/__tests__/feedback-modal-wedged-
+ready-router.test.ts`; `src/__tests__/feedback-modal-positive-router.test.ts` (capturePane stub).
+
+## 2026-12-06: card 16e5cf0a round 4 -- second NO-GO/FAIL pair, both regressions fixed, gate-bounce escalated to MikroB and resolved
+
+Both CYBERSEC (NO-GO, superseding its own prior GO) and QA (FAIL) found real regressions in the
+round-3 fix, independently: F-1 (MEDIUM) -- the new `capturePane` call had no try/catch of its
+own, so any test (or future caller) whose mock lacked a `capturePane` stub would throw inside the
+per-message loop, caught by the surrounding inject-retry logic, eventually marking a real,
+otherwise-successful delivery FAILED and spamming a handoff-failure notice; measured live on
+`message-router-tick-watchdog.test.ts` (3/3 green on the prior sha, 1/3 green + 2/3 red on the
+fix, zero other change). F-2 (MEDIUM) -- the clock was checked BEFORE delivery and only cleared
+when a LATER message's pre-check saw a clean pane; a modal cleared by its own delivery followed
+by a quiet gap (no pending message re-evaluates the pane) and a brand-new, unrelated modal more
+than 10 minutes later read as continuous presence -- a false `[session-stuck]` alert for a
+session delivering normally. Gate-bounce budget (3 consecutive NO-GO/FAIL) tripped and
+auto-escalated to MikroB, who authorized one more narrow round (round 4) rather than reverting to
+the "document the limit, ship without it" fallback, judging the design itself (confirmed correct
+by both gates) converging, not looping.
+
+Fix: moved the whole feedbackModalWedgedSince check from BEFORE delivery to AFTER it (same
+per-message iteration, right after the `usesWorksource ? ... : ...` branch, before
+`markMessageDelivered`) -- the post-delivery capture reflects whatever that delivery's own
+pre-flight dismissal achieved, so the clock only survives a tick where dismissal demonstrably
+failed; cleared on a clean read. Skipped entirely for a worksource-serving agent (no tmux pane to
+probe -- also closes F-5, the extra capture CYBERSEC flagged as INFO). Wrapped in its own
+try/catch: a capture failure now just logs a warning and is treated as "no modal seen", never
+reaching the outer per-message catch that marks deliveries failed.
+
+Pinned with 4 new tests in `feedback-modal-wedged-ready-router.test.ts` (8 total now): F-1 (three
+consecutive capturePane throws, not one -- a single throw is already absorbed by the existing
+inject-retry logic regardless of this fix, so a one-shot throw would have been a vacuous pin),
+F-2 (replaying CYBERSEC's own P1 probe: cleared modal, 30-min quiet gap, fresh unrelated modal,
+zero alerts), M3 (continuously wedged for an hour must re-arm and alert exactly 4 times on this
+tick schedule, not once and not on every tick -- an exact count, since a loose upper bound let
+the no-re-arm mutant through once already during this round's own work), M5 (a session going
+absent clears the clock, no stale continuity across a restart). All four mutation-verified live:
+each one, reverted in isolation, turns exactly its own test red (and only that one) on this
+file's existing 6-8 tests; restored, 8/8 green. Full 41-file set that references
+`web/message-router` (same count CYBERSEC measured): 553/553 green, including
+`message-router-tick-watchdog.test.ts` (the file the regression broke). tsc --noEmit clean.
+**Ki döntött:** cybersec (NO-GO be983c5e5, Supersedes 43099, F-1/F-2 findings + Fix-Direction);
+qa (FAIL be983c5e5, F-1 independently measured); gate-bounce-guard (auto-escalation at 3
+consecutive NO-GO/FAIL); mikrob (round-4 authorization, scope 1-3, fallback decision reserved
+for a further failure); fullstack (fix, per Fix-Direction).
+**Hivatkozás:** kártya 16e5cf0a; CYBERSEC NO-GO comment (Gate-SHA
+be983c5e595b1d4fd1865cb568902d95f288491a, Supersedes 43099); QA FAIL comment (same sha);
+gate-bounce-guard comment; MikroB round-4 decision comment; `src/web/message-router.ts`
+(post-delivery `feedbackModalWedgedSince` block); `src/__tests__/feedback-modal-wedged-ready-
+router.test.ts` (F-1/F-2/M3/M5 pins).

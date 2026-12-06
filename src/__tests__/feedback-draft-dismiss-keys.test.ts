@@ -117,4 +117,33 @@ describe('dismissFeedbackDraftModalIfPresent', () => {
     await dismissFeedbackDraftModalIfPresent(SUB)
     expect(sent).toEqual([['C-u'], ['Down'], ['Escape']])
   })
+
+  // Card 16e5cf0a (813eeee9 follow-up, items 2+4: "cross-call wedged" handling and a
+  // restart-needed signal when the modal truly cannot be dismissed by any keystroke). The
+  // card predates this file's own fix (which never sends a digit at all) and Koteg 24's
+  // upstream sync. Re-verified here rather than assumed: a pane where the dismiss keys do
+  // NOT clear the modal (the keystroke itself is not safe/effective on this content) must
+  // (a) send the plan's keys exactly once, never loop or retry within the call, and never a
+  // digit, and (b) behave IDENTICALLY on a second, independent call -- no escalating side
+  // effect (no growing key sequence, no digit creeping in) across repeated calls from the
+  // four not-ready injectors hitting the same wedged pane one after another. That bounded,
+  // idempotent behaviour is what lets the GENERIC, cause-agnostic session-stuck escalation
+  // in message-router.ts (STUCK_ESCALATE_MS, "has been not-ready for N min ... restart the
+  // agent if it is wedged") serve as the restart-needed signal for this case too, instead of
+  // a bespoke one: nothing here makes repeated not-ready checks on a wedged pane progressively
+  // worse while that generic watchdog's clock runs.
+  it('wedged: the modal survives the dismiss keys -- sent exactly once, no retry within the call', async () => {
+    panes.queue = [withInput(''), modalPane(['❯ '])] // still shows the modal after the keys
+    await dismissFeedbackDraftModalIfPresent(SUB)
+    expect(sent).toEqual([['C-u'], ['Down']])
+  })
+
+  it('wedged: three separate consecutive calls on a pane that never clears stay identical, no escalation', async () => {
+    for (let i = 0; i < 3; i++) {
+      panes.queue = [withInput(''), modalPane(['❯ '])]
+      await dismissFeedbackDraftModalIfPresent(SUB)
+    }
+    expect(sent).toEqual([['C-u'], ['Down'], ['C-u'], ['Down'], ['C-u'], ['Down']])
+    expect(sent.flat().some((k) => /\d/.test(k))).toBe(false)
+  })
 })
