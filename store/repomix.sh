@@ -109,8 +109,31 @@ case "$CMD" in
     ;;
   doctor)
     echo "binary:  $REPOMIX_BIN"
-    echo "version: $("$REPOMIX_BIN" --version 2>&1 | head -1)"
+    echo "version: $("$REPOMIX_BIN" --version 2>&1 | head -1)  (CLI string -- card b19055b4: can be a stale embedded value, not ground truth)"
     echo "pinned:  $PINNED_VERSION"
+    # Ground truth is the installed package's OWN package.json, not the --version string above
+    # (card b19055b4 measured that string staying "1.18.0" after a real 1.19.0 install). Walk up
+    # from wherever REPOMIX_BIN actually resolves to (it is a symlink into .../repomix/bin/...)
+    # until a package.json turns up.
+    REAL_BIN="$(readlink -f "$REPOMIX_BIN" 2>/dev/null || echo "$REPOMIX_BIN")"
+    PKG_DIR="$(dirname "$REAL_BIN")"
+    INSTALLED_VERSION=""
+    for _ in 1 2 3 4 5; do
+      if [[ -f "$PKG_DIR/package.json" ]]; then
+        INSTALLED_VERSION="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('version',''))" "$PKG_DIR/package.json" 2>/dev/null || true)"
+        [[ -n "$INSTALLED_VERSION" ]] && break
+      fi
+      [[ "$PKG_DIR" == "/" ]] && break
+      PKG_DIR="$(dirname "$PKG_DIR")"
+    done
+    if [[ -z "$INSTALLED_VERSION" ]]; then
+      echo "WARNING: could not find a package.json near $REAL_BIN -- cannot verify pin match"
+    elif [[ "$INSTALLED_VERSION" != "$PINNED_VERSION" ]]; then
+      PREFIX_GUESS="$(dirname "$(dirname "$REPOMIX_BIN")")"
+      echo "WARNING: installed ($INSTALLED_VERSION) != pinned ($PINNED_VERSION) -- re-install: npm install -g --prefix $PREFIX_GUESS --ignore-scripts repomix@$PINNED_VERSION"
+    else
+      echo "installed: $INSTALLED_VERSION (matches pin, from $PKG_DIR/package.json)"
+    fi
     echo "out-dir: $OUT_DIR_DEFAULT (gitignored)"
     command -v repomix >/dev/null 2>&1 \
       && echo "WARNING: a raw 'repomix' is on PATH ($(command -v repomix)) -- wrapper is bypassable, remove it" \
