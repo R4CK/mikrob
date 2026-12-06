@@ -6024,7 +6024,7 @@ const MEMORY_SEARCH_LABEL_BLOCK_RE = new RegExp(
 // AGENT_NAME for the model to substitute -- this body is written deterministically,
 // so the header dump file is genuinely per-agent and two agents searching at the
 // same time cannot read each other's label out of one shared /tmp path.
-export function buildMemorySearchLabelBody(name: string, strict = false): string {
+export function buildMemorySearchLabelBodyLong(name: string, strict = false): string {
   return [
     // #2232/card 1535f7f9: a strict agent's dontAsk mode cannot run the script directly
     // through an unlisted path, so its heading points at the header-reading discipline
@@ -6062,6 +6062,29 @@ export function buildMemorySearchLabelBody(name: string, strict = false): string
     '',
     'A napi napló bejegyzései is kereshetők (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP]` kezdettel, cold tierben).',
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 spec v3): the exit-code imperative
+// (6 = approximation, not proof; 5 = the request never ran, never read as empty; --strict for an
+// absence claim) stays inline -- the live memory-search trigger only carries detail for the NEXT
+// call (P1), it cannot be the sole carrier of what THIS line must already say. The exact command
+// (with the agent's own name) also stays inline so the regex that extracts the committed block's
+// agent name for the zero-diff test keeps working unchanged.
+function buildMemorySearchLabelBodyShort(name: string, strict = false): string {
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'memoria-kereses.md')
+  const command = strict
+    ? `${apiHelper} memory-search ${name} KULCSSZO`
+    : `${agentMemorySearchScriptPath} ${name} "KULCSSZÓ"`
+  return [
+    '## Memória-keresés: a `agent-memory-search.sh` paranccsal (KÖTELEZŐ ezt használni)',
+    '',
+    `Memória-keresés CSAK így: \`${command}\`; kilépő kód 6 = közelítés, NEM bizonyíték; 5 = a`,
+    `kérés nem futott le, NE olvasd üres találatnak; hiány-állításhoz \`--strict\`. Részletek: ${doc}`,
+  ].join('\n')
+}
+
+export function buildMemorySearchLabelBody(name: string, strict = false, env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildMemorySearchLabelBodyLong(name, strict) : buildMemorySearchLabelBodyShort(name, strict)
 }
 
 // Same five-rule idempotency contract as ensureFleetRosterSection /
