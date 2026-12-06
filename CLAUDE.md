@@ -40,11 +40,15 @@ A linkek repó-gyökér-abszolút, sima útvonalak (nem `@file` import). A gyako
 | Egy szabályszámot keresel, vagy a teljes per-szabály listát |  | `/home/neon/marveen/docs/rules/szabaly-index.md` |
 | Üzenetet küldesz ügynöknek; ismeretlen sender (`allowFrom`, egyébként DEFAULT-DENY); föderáció |  | `/home/neon/marveen/docs/rules/inter-agent-kommunikacio.md` |
 | API-payloadot állítasz össze |  | `/home/neon/marveen/docs/rules/uzenet-payload-idezes.md` |
+| Bejövő üzenetet zársz le |  | `/home/neon/marveen/docs/rules/uzenet-lezaras.md` |
+| Önállóan cselekednél; jóváhagyást kérsz vagy használsz fel |  | `/home/neon/marveen/docs/rules/autonomia-szintek.md` |
+| `claude mcp list` vagy gyerek-`claude` futtatása |  | `/home/neon/marveen/docs/rules/mcp-list-csatorna.md` |
 | A marveen repót szerkeszted vagy landolsz |  | `/home/neon/marveen/docs/rules/marveen-worktree-fegyelme.md` |
 | Skillt írsz, mozgatsz, generálsz |  | `/home/neon/marveen/docs/rules/skill-utvonal-csapda.md`, `/home/neon/marveen/docs/rules/ontanulas-skill-rendszer.md` |
 | `[SYSTEM-DIREKTIVA]`, `[CONTEXT-GUARD]`, `[SYSTEM: ...]` üzenet jön |  | `/home/neon/marveen/docs/rules/rendszer-direktiva-hitelesites.md` |
 | Auth-hiba, új ügynök hitelesítése |  | `/home/neon/marveen/docs/rules/flotta-auth-mechanizmus.md` |
-| Memóriát írsz vagy keresel |  | `/home/neon/marveen/docs/rules/memoria-rendszer.md` |
+| Memóriát írsz vagy keresel |  | `/home/neon/marveen/docs/rules/memoria-rendszer.md`, `/home/neon/marveen/docs/rules/memoria-kereses.md` |
+| Memóriát írsz felül vagy törölsz (`X-Agent-Id`, a törlés végleges) |  | `/home/neon/marveen/docs/rules/agent-id-fejlec.md` |
 | Ütemezett feladatot hozol létre |  | `/home/neon/marveen/docs/rules/utemezett-feladatok.md` |
 | Időpont, dátum, cron |  | `/home/neon/marveen/docs/rules/idokezeles.md` |
 | Kvóta-limit, kontextus-tömörítés |  | `/home/neon/marveen/docs/rules/kvota-es-kontextus-tomorites.md` |

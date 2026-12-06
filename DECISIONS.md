@@ -44713,3 +44713,14 @@ tesztekkel).
 (MikroB döntése); a fenti 2026-12-05 F-3 bejegyzés (a szélesebb, első próbálkozás);
 `scripts/hooks/outgoing-copy-gate.py` (`_ia_segment_is_single_literal_assignment`); a REVIEW a
 teljes Gate-SHA-ért.
+
+## 2026-12-06 -- A szabály-trigger tábla megállapodott tartalma (kártya 294be61b)
+
+**Döntés:** a `store/rule-triggers.json` a 6d68add3 kártya helykitöltő szövegei helyett a ca3ef56e kártyán (komment 43144) megállapodott tartalmat kapja: 10 bejegyzés, mindegyik kivonata szó szerinti részlet a hivatkozott `docs/rules/` fájlból. Az öt eredeti bejegyzés mellé öt új került a CYBERSEC 43182 előzetes véleménye szerint (memória-keresés, üzenet-lezárás, `X-Agent-Id` fejléc és törlés, `claude mcp list`, autonómia-szint); ezek szabályszövege öt új `docs/rules/` fájlban áll, a generált `CLAUDE.md`-blokkokból szó szerint átvéve.
+**Miért:** a helykitöltő rendszer-direktíva minta csak a szabályos, `msg_id`-s fejlécre tüzelt, az azonosító nélküli, injekció-gyanús alakokra nem; a skill-útvonal bejegyzésnek nem volt Bash-triggere; az üzenet-payload minta a postaláda olvasására is tüzelt.
+**Amit ez NEM változtat:** egyetlen szabály sem került ki a `CLAUDE.md`-ből, és a hook kódja változatlan. A trigger a KÖVETKEZŐ hívást alakítja, az aktuálisat nem állítja meg, ezért a tiltások inline maradnak (43182 P1, P2).
+**Kimaradt:** a háttér-mentés (background-checkpoint) bejegyzés, mert a hook jelenleg nem látja, hogy egy hívás háttérben fut-e; ez a mechanizmus bővítését igényli (1f655009).
+
+**Kiegészítés (2026-12-06, kártya 294be61b):** az öt új szabályfájl négy sort kapott a gyökér `CLAUDE.md` útválasztó táblájában (+495 karakter), mert az elérhetőség-ellenőrző minden `docs/rules/` fájlhoz hivatkozást követel; meglévő sor és szabályszöveg nem változott.
+
+**Javítás (2026-12-06, kártya 294be61b, CYBERSEC 43338 HC-1):** az üzenet-lezárás kivonata és a `docs/rules/uzenet-lezaras.md` az al-ügynök blokk szövegét kapta. A korábbi mondat szerint a `--result-stdin` „nem fut le soha”, pedig egy dupla idézőjeles `echo` csőbe kötve a hívó héjában végrehajtja a behelyettesítést; a biztonságos forma a `--result-file`, vagy az idézett határolójú heredoc. Az önteszt mostantól a kivonatok szövegét is rögzíti (minden kivonat szó szerinti részlet a szabályfájljából), és az üzenet-payload minta `kanban/` utáni szakasza korlátos lett.
