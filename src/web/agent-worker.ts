@@ -679,17 +679,23 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
   // joins the shared WORKER_MODEL_OVERRIDE/DEFAULT_AGENT_MODEL chain below --
   // that chain is mikrob's own Opus default plus its single global override,
   // neither of which this dedicated, narrowly-scoped session should follow.
-  const decision: WorkerModelDecision = ctx.fixedModel
-    ? { model: ctx.fixedModel, source: 'fixed-pin', unlaunchable: null }
-    : resolveWorkerModel({
-        override: WORKER_MODEL_OVERRIDE,
-        customProviderModel: null,
-        configuredDefault: DEFAULT_AGENT_MODEL,
-        defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
-        launchableDefault: () => launchableInstallDefaultSync('worker'),
-        launchableFallback: () => launchableDistributionDefaultSync('worker'),
-        installedCli: () => measureClaudeCliVersionSync().version,
-      })
+  // The fixed-pin case is handled in its own early branch, kept out of the
+  // literal shape below, so the WORKERMODEL1773 binding (resolveWorkerModel
+  // called with the live CLI measurement) stays provable by source inspection
+  // for every session that does NOT carry a fixedModel.
+  const decision: WorkerModelDecision = (() => {
+    if (ctx.fixedModel) return { model: ctx.fixedModel, source: 'fixed-pin' as const, unlaunchable: null }
+    const decision = resolveWorkerModel({
+      override: WORKER_MODEL_OVERRIDE,
+      customProviderModel: null,
+      configuredDefault: DEFAULT_AGENT_MODEL,
+      defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
+      launchableDefault: () => launchableInstallDefaultSync('worker'),
+      launchableFallback: () => launchableDistributionDefaultSync('worker'),
+      installedCli: () => measureClaudeCliVersionSync().version,
+    })
+    return decision
+  })()
   const workerModel = decision.model
   if (decision.unlaunchable) {
     logger.warn(
