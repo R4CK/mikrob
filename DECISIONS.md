@@ -43749,3 +43749,44 @@ marad (Design A) -- ezt a réginek egyik tesztje sem fedte, csak a mutáció-swe
 
 **Hivatkozás:** kártya fd074adc; QA FAIL 43070; CYBERSEC GO-conditional 43071; CYBERED NO-GO 43073;
 `store/fleet-test-sandbox.sh`; `store/fleet-test-sandbox.selftest.sh`; `store/fleet-test.sh`.
+
+## 2026-12-06 -- fleet-test.sh bwrap-homokozó: 3. javítási kör, CYBERED NO-GO 43098 (N-3, N-4) után, sha e32b1b5ea (kártya fd074adc)
+
+A QA PASS 43107 (saját lelet, slot-tartomány, lezárva) után CYBERED delta-gate-je a 2. kör shá-ján
+(e32b1b5ea) egy ÚJ, a 2. kör saját javítása miatt megnyíló lyukat mért (N-3, HIGH), plusz egy N-4
+MEDIUM-ot az F-1 mintájából. MikroB visszatette a kártyát `in_progress`-be (komment 43108), ezt a
+kört ez zárja.
+
+**CYBERED NO-GO 43098, N-3 (HIGH, szökés két futással):** a 2. kör N-1 javítása a teszt-fa admin-
+könyvtárát a `$TEST_TREE/.git` fájl "gitdir: ..." sorából oldotta fel -- de ez a fájl MAGA a
+$TEST_TREE-n belül él, amit a wrapper írhatóan köt be, tehát egy homokozott futás átírhatja, és a
+KÖVETKEZŐ (homokozón kívüli) futás vakon megbízott benne. CYBERED mérése: a sort egy IDEGEN
+worktree admin-könyvtárára, $ROOT-ra, $ROOT/store-ra vagy $ROOT/.git-re állítva, a MÁSODIK futás
+mind az öt célt írhatóan kötötte be (rc=0 minden írásra), és a sandboxon kívül egy sima `git
+status` az idegen worktree-ben FUTTATTA a becsempészett programot (config.worktree/fsmonitor).
+**Javítva:** a wrapper TÖBBÉ NEM olvassa a $TEST_TREE/.git tartalmát. Helyette végigmegy
+`$ROOT/.git/worktrees/*/gitdir` bejegyzésein -- ez a git saját, FORDÍTOTT mutatója, a $ROOT alatt
+él, amit a wrapper SOHA nem köt be írhatóan semelyik MÁSIK worktree-re -- és azt a bejegyzést
+választja, amelyiknek a mutatója a $TEST_TREE/.git FÁJL saját útvonalára oldódik fel (nem a
+TARTALMÁRA). Egy homokozott futás a SAJÁT bejegyzésének fordított mutatóját is elronthatja, de ez
+csak az illesztést töri meg (fail-closed), IDEGEN admin-könyvtárra sosem irányíthatja át, mert
+minden más bejegyzés a teljes futás alatt csak olvasható marad. Ha nincs illesztés: exit 3,
+MIELŐTT a bwrap egyáltalán elindulna -- nincs `mkdir -p` egy fel nem oldott útvonalra sem.
+
+**CYBERED NO-GO 43098, N-4 (MEDIUM):** a `FLEET_TEST_LOCK_LOG` felülírás ugyanaz a hiba-osztály,
+amit az F-1 javítás hat másik változóra fogott, de kimaradt. **Javítva:** bekerült a
+`reject_if_overlaps_root` lista hetedik tagjaként, és a szelftesztbe is (F-1/N-4 ciklus, 7
+variáns).
+
+**Mutáció-ellenőrzés:** mindkét fix saját mutánsán PIROSRA fordul. Az N-3 mutáns (visszaállítva a
+2. kör gitdir-sor-olvasós kódjára) a szelftesztben pontosan azt a négy escape-et reprodukálja,
+amit CYBERED mért (mind a négy cél rc=0-val írható), a két ÚJ N-3 ellenőrzés PIROS; a `$TEST_TREE`
+nélkül, NEM a fixture test tree-jével hívott F-1/N-4 ciklus az N-4 mutánson is PIROSRA vált (más
+üzenettel bukik, mert a felülírás-ellenőrzés kimaradása után az admin-dir feloldás hibázik elsőként
+-- a teszt mind az exit kódot, MIND a konkrét "refusing to bind it writable" szöveget megköveteli,
+ezért a más okból kapott exit 3 nem hamis-zöld). Mindkét mutáns után a fájl visszaállítva és
+`diff`-fel ellenőrizve, hogy tiszta. 20/20 szelfteszt-ellenőrzés PASS a végleges fájlon, hermetikus
+(saját fixture, nem érinti /home/neon/marveen vagy /home/neon/marveen-test).
+
+**Hivatkozás:** kártya fd074adc; CYBERED NO-GO 43098; QA PASS 43107; MikroB 43108;
+`store/fleet-test-sandbox.sh`; `store/fleet-test-sandbox.selftest.sh`.

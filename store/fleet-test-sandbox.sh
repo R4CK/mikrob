@@ -41,8 +41,22 @@
 # extensions.worktreeConfig=true (true on the live clone) a planted config.worktree setting runs
 # on the HOST the next time anyone runs git in that worktree -- a sandbox escape, not just
 # corruption. Fixed: resolve (and if missing, create) ONLY the test tree's own admin directory
-# OUTSIDE the sandbox, from the "gitdir: <path>" pointer in $TEST_TREE/.git, and bind only that
-# one directory read-write. No other worktree's admin directory is ever bound.
+# OUTSIDE the sandbox, and bind only that one directory read-write. No other worktree's admin
+# directory is ever bound.
+#
+# RE-NARROWED, NOT TRUSTED (CYBERED NO-GO 43098 N-3, fix round 3 on top of e32b1b5e): the fix above
+# resolved the admin dir by READING the "gitdir: <path>" line INSIDE $TEST_TREE/.git -- but
+# $TEST_TREE is bound read-write by this very wrapper (Design A), so a sandboxed run can rewrite
+# that line, and the NEXT invocation (outside the sandbox) blindly trusted whatever path it named,
+# writable. CYBERED measured this as a renewed sandbox escape in two runs: plant the pointer at a
+# FOREIGN worktree's admin dir, $ROOT, $ROOT/store or $ROOT/.git/hooks, and the second run binds
+# that path read-write, host git config/hooks and all. Fixed: never read the pointer inside the
+# test tree. Scan $ROOT/.git/worktrees/*/gitdir instead -- the REVERSE pointer git itself writes
+# under $ROOT, never bound writable for any worktree other than the one this wrapper resolves --
+# and bind whichever entry's reverse pointer resolves to $TEST_TREE/.git itself. A sandboxed run
+# can still corrupt its OWN entry's reverse pointer, but that only breaks the match (fail-closed,
+# exit 3 before bwrap ever runs, no mkdir -p on an unresolved path either); it can never redirect
+# the match onto a foreign admin dir, since every other entry stays read-only throughout.
 #
 # ENVIRONMENT: deliberately NOT stripped (no `env -i`/`--clearenv`). This sandbox's threat model
 # is filesystem confinement of our OWN trusted script, not secret-hygiene for a third-party
@@ -62,6 +76,9 @@
 # resolved path equals $ROOT, lies inside $ROOT, or is $ROOT/an ancestor of $ROOT. Only applies to
 # EXPLICIT overrides -- the defaults this wrapper constructs itself are known-safe, narrow
 # subpaths and are not run through this check.
+#
+# EXTENDED (CYBERED NO-GO 43098 N-4, fix round 3): FLEET_TEST_LOCK_LOG is the same class of
+# override -- bound writable, caller-chosen -- that F-1 above missed. Added to the same check.
 #
 # OPT-IN FOR NOW (FLEET_TEST_SANDBOX=1 to enable, unset/0 = unsandboxed, unchanged today's
 # behavior): fleet-test.sh is "the ONE way the fleet runs tests or gates a land" (its own header)
@@ -192,6 +209,10 @@ reject_if_overlaps_root() {
 [ -n "$_FTTR_OVERRIDDEN" ] && reject_if_overlaps_root "FLEET_TEST_TMPDIR_ROOT" "$FLEET_TEST_TMPDIR_ROOT"
 [ -n "$_FTLD_OVERRIDDEN" ] && reject_if_overlaps_root "FLEET_TEST_LOG_DIR" "$FLEET_TEST_LOG_DIR"
 [ -n "$_FTCR_OVERRIDDEN" ] && reject_if_overlaps_root "FLEET_TEST_CACHE_ROOT" "$FLEET_TEST_CACHE_ROOT"
+# N-4 fix (CYBERED NO-GO 43098): same class as the four above -- LOCK_LOG is read from
+# FLEET_TEST_LOCK_LOG (not reassigned into it, so no self-referential-default issue to guard
+# against here; see the _FTTR_OVERRIDDEN comment above).
+[ -n "${FLEET_TEST_LOCK_LOG:-}" ] && reject_if_overlaps_root "FLEET_TEST_LOCK_LOG" "$LOCK_LOG"
 if [ -n "${MIKROB_SUITE_LOCK_PREFIX:-}" ] || [ -n "${CLEANCORE_SUITE_LOCK_PREFIX:-}" ]; then
   reject_if_overlaps_root "MIKROB_SUITE_LOCK_PREFIX/CLEANCORE_SUITE_LOCK_PREFIX" "$CPU_LOCK_PREFIX"
 fi
@@ -221,20 +242,42 @@ if [ ! -e "$TEST_TREE/.git" ]; then
   "$GIT_BIN" -C "$ROOT" worktree add --detach "$TEST_TREE" "$("$GIT_BIN" -C "$ROOT" rev-parse HEAD)" \
     >/dev/null 2>&1 || true
 fi
+# N-3 fix (CYBERED NO-GO 43098): do NOT read the "gitdir: <path>" line INSIDE $TEST_TREE/.git --
+# that file lives under $TEST_TREE, which this wrapper binds read-write, so a sandboxed run can
+# rewrite it to name any path, and a later invocation (outside the sandbox, right here) would
+# then resolve and bind whatever it named. Instead scan git's OWN host-side reverse pointers
+# ($ROOT/.git/worktrees/*/gitdir, written by git itself on worktree creation, never bound
+# writable here for any worktree other than the one this loop ends up matching) and take the
+# entry whose reverse pointer resolves to $TEST_TREE/.git itself. A sandboxed run can still
+# corrupt its OWN entry's reverse pointer, which only breaks the match below (fail-closed); it can
+# never make the match land on a FOREIGN admin dir, since every other entry stays read-only for
+# the whole run.
 TEST_TREE_ADMIN_DIR=""
-if [ -f "$TEST_TREE/.git" ]; then
-  _gitdir_line="$(cat "$TEST_TREE/.git" 2>/dev/null || true)"
-  case "$_gitdir_line" in
-    "gitdir: "*) TEST_TREE_ADMIN_DIR="${_gitdir_line#gitdir: }" ;;
-  esac
+TEST_TREE_GITFILE_REAL="$("$REALPATH_BIN" -e -- "$TEST_TREE/.git" 2>/dev/null || true)"
+if [ -n "$TEST_TREE_GITFILE_REAL" ]; then
+  for _wt_dir in "$ROOT"/.git/worktrees/*/; do
+    [ -d "$_wt_dir" ] || continue
+    _gitdir_file="${_wt_dir}gitdir"
+    [ -f "$_gitdir_file" ] || continue
+    _gitdir_target="$(cat "$_gitdir_file" 2>/dev/null || true)"
+    _gitdir_target_real="$("$REALPATH_BIN" -e -- "$_gitdir_target" 2>/dev/null || true)"
+    if [ -n "$_gitdir_target_real" ] && [ "$_gitdir_target_real" = "$TEST_TREE_GITFILE_REAL" ]; then
+      _candidate="$("$REALPATH_BIN" -e -- "$_wt_dir" 2>/dev/null || true)"
+      case "$_candidate" in
+        "$ROOT"/.git/worktrees/*) TEST_TREE_ADMIN_DIR="$_candidate" ;;
+      esac
+      break
+    fi
+  done
 fi
-# Fail CLOSED, not wide, if the admin dir could not be resolved (e.g. bootstrap failed for a real
-# reason -- unreachable ref, disk full): do NOT fall back to binding the whole worktrees
-# directory. fleet-test.sh's own creation step will then hit the SAME read-only $ROOT bind inside
-# the sandbox and die loudly ("could not create the worktree"), which is the correct fail-closed
-# outcome -- not a silent reintroduction of N-1.
-if [ -n "$TEST_TREE_ADMIN_DIR" ]; then
-  "$MKDIR_BIN" -p "$TEST_TREE_ADMIN_DIR" 2>/dev/null || true
+# Fail CLOSED, not wide and not trusting-by-default (card fd074adc N-1 and N-3), if the admin dir
+# could not be resolved this way -- bootstrap failure, a never-matching pointer, or the N-3 attack
+# itself. Exit before bwrap ever runs: no bind beats a silent fallback to the whole worktrees
+# directory (N-1) or trusting an unverified in-tree pointer (N-3). No mkdir -p on an unresolved
+# path either.
+if [ -z "$TEST_TREE_ADMIN_DIR" ]; then
+  echo "fleet-test-sandbox: could not resolve \$TEST_TREE's git-worktree admin directory from \$ROOT/.git/worktrees metadata -- refusing to start (fail-closed, card fd074adc N-3)" >&2
+  exit 3
 fi
 
 BIND_ARGS=(
@@ -247,9 +290,8 @@ BIND_ARGS=(
 # The live clone, read-only, THEN the specific writable carve-outs this script itself needs
 # layered back on top (bwrap applies bind args in order; a later bind on the same path wins).
 BIND_ARGS+=(--ro-bind "$ROOT" "$ROOT")
-if [ -n "$TEST_TREE_ADMIN_DIR" ]; then
-  BIND_ARGS+=(--bind "$TEST_TREE_ADMIN_DIR" "$TEST_TREE_ADMIN_DIR")
-fi
+# TEST_TREE_ADMIN_DIR is guaranteed non-empty here (the script already exited 3 above otherwise).
+BIND_ARGS+=(--bind "$TEST_TREE_ADMIN_DIR" "$TEST_TREE_ADMIN_DIR")
 BIND_ARGS+=(--bind "$SLOT_TICKET_DIR" "$SLOT_TICKET_DIR")
 # CPU_LOCK_PREFIX-N.lock files, N=1..CPU_SLOTS (fleet-test.sh's own loop, `for ((i = 1; i <=
 # CPU_SLOTS; i++))`, acquire_cpu_slot) -- bind store/ itself would also expose the dashboard token

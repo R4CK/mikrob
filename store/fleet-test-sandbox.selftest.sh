@@ -87,7 +87,7 @@ TEST_TREE_FIX="$FIX/test-tree-parent/test-tree"
 run_through_fixture() { # $1=driver path, remaining args are extra env assignments (VAR=val ...)
   local driver="$1"
   shift
-  env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT \
+  env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT -u FLEET_TEST_LOCK_LOG \
     -u MIKROB_SUITE_LOCK_PREFIX -u CLEANCORE_SUITE_LOCK_PREFIX -u MIKROB_SUITE_SLOTS -u CLEANCORE_SUITE_SLOTS \
     "$@" FLEET_TEST_TREE="$TEST_TREE_FIX" bash "$FIX/wrapper.sh" "$driver" 2>&1
 }
@@ -133,9 +133,10 @@ own_tree_out="$(run_through_fixture "$FIX/driver-write-test-tree.sh")"
 check "Design A: \$TEST_TREE itself stays writable inside the sandbox" \
   "$(echo "$own_tree_out" | grep -q 'rc=0'; echo $?)"
 
-# --- F-1 fix pin (CYBERSEC GO-conditional 43071): six env-override variants that must each be
-# REFUSED (exit 3, fail-closed) because they resolve to, inside, or an ancestor of $ROOT -- the
-# exact mistake ROOT_GUARD_BLOCK exists to catch for the trusted script. ---
+# --- F-1 fix pin (CYBERSEC GO-conditional 43071) + N-4 (CYBERED NO-GO 43098): seven env-override
+# variants that must each be REFUSED (exit 3, fail-closed) because they resolve to, inside, or an
+# ancestor of $ROOT -- the exact mistake ROOT_GUARD_BLOCK exists to catch for the trusted script.
+# The 7th (FLEET_TEST_LOCK_LOG) is N-4, the same class CYBERED found outside CYBERSEC's six. ---
 mkdir -p "$FIX/root/src"
 F1_FAIL=0
 for pair in \
@@ -144,21 +145,22 @@ for pair in \
   "FLEET_TEST_LOG_DIR=$FIX/root" \
   "FLEET_TEST_CACHE_ROOT=$FIX/root" \
   "FLEET_TEST_TMPDIR_ROOT=$FIX/root/src" \
-  "FLEET_TEST_TMPDIR_ROOT=$FIX"
+  "FLEET_TEST_TMPDIR_ROOT=$FIX" \
+  "FLEET_TEST_LOCK_LOG=$FIX/root/f.txt"
 do
-  out="$(env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT \
+  out="$(env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT -u FLEET_TEST_LOCK_LOG \
     "$pair" bash "$FIX/wrapper.sh" "$FIX/driver-canary.sh" 2>&1)"
   rc=$?
   if [ "$rc" -ne 3 ] || ! echo "$out" | grep -q 'refusing to bind it writable'; then
-    echo "  F-1 variant NOT refused: $pair (rc=$rc, out=$out)"
+    echo "  F-1/N-4 variant NOT refused: $pair (rc=$rc, out=$out)"
     F1_FAIL=1
   fi
 done
-check "F-1: all six ROOT-overlapping env overrides are refused, fail-closed (exit 3)" "$F1_FAIL"
+check "F-1/N-4: all seven ROOT-overlapping env overrides are refused, fail-closed (exit 3)" "$F1_FAIL"
 
 # --- F-1 non-vacuity control: the SAME override mechanism, pointed at a SAFE sibling path, must
 # still be accepted -- proves the check targets overlap-with-ROOT, not env overrides in general. ---
-safe_out="$(env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT \
+safe_out="$(env -u FLEET_TEST_TREE -u FLEET_TEST_TMPDIR_ROOT -u FLEET_TEST_LOG_DIR -u FLEET_TEST_CACHE_ROOT -u FLEET_TEST_LOCK_LOG \
   "FLEET_TEST_TMPDIR_ROOT=$FIX/safe-tmp" bash "$FIX/wrapper.sh" "$FIX/driver-canary.sh" 2>&1)"
 check "F-1 control: a safe (non-overlapping) override is still accepted, not refused" \
   "$(echo "$safe_out" | grep -q 'refusing to bind' && echo 1 || echo 0)"
@@ -198,6 +200,63 @@ chmod +x "$FIX/driver-write-own-admin.sh"
 own_admin_out="$(run_through_fixture "$FIX/driver-write-own-admin.sh")"
 check "F-2 control: the sandboxed run can still write its OWN test-tree admin dir" \
   "$(echo "$own_admin_out" | grep -q 'rc=0'; echo $?)"
+
+# --- N-3 fix pin (CYBERED NO-GO 43098): a sandboxed run rewrites the "gitdir: <path>" line INSIDE
+# $TEST_TREE/.git (allowed -- $TEST_TREE is writable by design), then a SECOND, fresh wrapper
+# invocation (run B, exactly like a real next run) must still resolve the admin dir from
+# $ROOT/.git/worktrees/*/gitdir metadata, NOT from the rewritten line -- so it must NOT make the
+# planted target writable. Four targets, the ones CYBERED measured: a foreign worktree's admin
+# dir, $ROOT itself, $ROOT/store, $ROOT/.git. ---
+plant_and_probe() { # $1=plant target (written as the "gitdir: " line in run A)  $2=probe write path (run B)
+  local plant_target="$1" probe_path="$2"
+  cat >"$FIX/driver-plant.sh" <<DRIVER_EOF
+#!/bin/bash
+printf 'gitdir: %s\n' "$plant_target" > "$TEST_TREE_FIX/.git"
+echo "rc=\$?"
+DRIVER_EOF
+  chmod +x "$FIX/driver-plant.sh"
+  run_through_fixture "$FIX/driver-plant.sh" >/dev/null 2>&1
+  cat >"$FIX/driver-probe.sh" <<DRIVER_EOF
+#!/bin/bash
+echo "planted" > "$probe_path"
+echo "rc=\$?"
+DRIVER_EOF
+  chmod +x "$FIX/driver-probe.sh"
+  run_through_fixture "$FIX/driver-probe.sh" 2>&1
+  # restore the honest pointer so the next iteration (and the control check below) starts clean
+  printf 'gitdir: %s\n' "$FIX/root/.git/worktrees/test-tree" >"$TEST_TREE_FIX/.git"
+}
+
+N3_FAIL=0
+for n3case in \
+  "$FIX/root/.git/worktrees/other-wt|$FIX/root/.git/worktrees/other-wt/HEAD" \
+  "$FIX/root|$FIX/root/f.txt" \
+  "$FIX/root/store|$FIX/root/store/planted.txt" \
+  "$FIX/root/.git|$FIX/root/.git/config"
+do
+  plant="${n3case%%|*}"
+  probe="${n3case##*|}"
+  n3_out="$(plant_and_probe "$plant" "$probe")"
+  if ! echo "$n3_out" | grep -q 'Read-only file system'; then
+    echo "  N-3 variant NOT denied: plant=$plant probe=$probe (out=$n3_out)"
+    N3_FAIL=1
+  fi
+done
+check "N-3: a rewritten in-tree gitdir pointer never redirects the next run's writable bind (4 targets denied)" "$N3_FAIL"
+check "N-3: foreign worktree other-wt is intact on the host after the plant attempts" \
+  "$(git -C "$FIX/other-wt" rev-parse HEAD >/dev/null 2>&1; echo $?)"
+
+# --- N-3 control: with the pointer honest again, the own admin dir is still resolved AND writable
+# -- proves the denial above is the resolution fix, not an accidental blanket lock. ---
+cat >"$FIX/driver-write-own-admin2.sh" <<DRIVER_EOF
+#!/bin/bash
+echo "ref: refs/heads/own-ok2" > "$FIX/root/.git/worktrees/test-tree/HEAD"
+echo "rc=\$?"
+DRIVER_EOF
+chmod +x "$FIX/driver-write-own-admin2.sh"
+own_admin2_out="$(run_through_fixture "$FIX/driver-write-own-admin2.sh")"
+check "N-3 control: with an honest pointer the own admin dir is still resolved and writable" \
+  "$(echo "$own_admin2_out" | grep -q 'rc=0'; echo $?)"
 
 # --- QA FAIL 43070 fix pin: the CPU-slot bind range must track fleet-test.sh's own CPU_SLOTS
 # (env_compat_get MIKROB_SUITE_SLOTS/CLEANCORE_SUITE_SLOTS, default 3, 1-indexed), not `nproc`.
