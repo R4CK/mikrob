@@ -43680,3 +43680,31 @@ megjön.
 (CYBERED GO, R-2); a fenti "heredoc body stripping ELDOBVA" bejegyzés (R-4 elfogadott-korlátozás
 precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
 (`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
+
+## 2026-12-06: card 16e5cf0a (813eeee9 follow-up, items 2+4) closed by pinning already-landed behaviour, no new production code
+
+Card asked for two remaining items from 813eeee9: (1) a restart-needed signal to callers when
+the feedback-draft modal cannot be dismissed by any keystroke, (2) handling of "cross-call
+wedged" state between consecutive not-ready checks. Investigated before writing anything new
+(both items predate two later fixes): backend3's original dismiss-and-recheck fix already
+stopped retrying within a call on a wedged pane (`dismissFeedbackDraftModalIfPresent` logs
+and returns on persistence, no loop); Koteg 24's upstream sync (card 57044a66) replaced the
+digit-based dismissal with `feedbackDraftDismissPlan` (pane-state.ts), which never sends a
+digit at all -- the exact root cause of the original incident's cross-call pollution is gone
+structurally, not patched around.
+
+Confirmed the remaining acceptance criteria are met by EXISTING, already-tested mechanisms
+rather than new code: message-router.ts's generic, cause-agnostic not-ready escalation
+(`STUCK_ESCALATE_MS`, the `[session-stuck] ... has been not-ready for N min ... restart the
+agent if it is wedged` alert) fires for ANY sustained not-ready pane, including one stuck
+behind this modal -- this is the restart-needed signal item 1 asked for, already pinned
+elsewhere (recent-stuck-alert-contents.test.ts and friends).
+
+Added 2 regression tests (`src/__tests__/feedback-draft-dismiss-keys.test.ts`) pinning the
+part that was NOT yet covered: a pane where the dismiss keys do not clear the modal sends the
+plan's keys exactly once (no retry loop within the call), and three separate consecutive calls
+on a pane that never clears stay byte-identical across calls (no escalating side effect, no
+digit creeping in cross-call). Mutation-checked live: reintroducing a retry-storm after the
+"wedged" log turns both new tests red; reverted, both green again, all 29 tests in the file
+pass. No production code changed -- this card's remaining scope was already closed by
+813eeee9 + 57044a66, this round only proves it with tests instead of asserting it.
