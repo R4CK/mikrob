@@ -314,9 +314,9 @@ describe('gate: the Bash-side denial also covers store/bash-egress-allowlist.jso
 // live-path glob repros CYBERSEC measured.
 describe('gate: store/rule-triggers.json is protected on every layer, with parity to extra-hooks.json (CYBERSEC NO-GO 43194 F-2r)', () => {
   const decideBash = (command: string) => decide('Bash', { command })
-  const triggersPath = join(store, 'rule-triggers.json')
 
   it('a native Write to the file is denied (PROTECTED_BASENAMES)', () => {
+    const triggersPath = join(store, 'rule-triggers.json')
     expect(decide('Write', { file_path: triggersPath, content: '{}' })).toEqual({ deny: true, reason: 'egress-allowlist' })
   })
 
