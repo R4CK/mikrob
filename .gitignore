@@ -80,6 +80,10 @@ Ingatlan/token*
 # The Bash egress guard's allowlist is CONFIG the fleet is governed by, not runtime state:
 # plan-grilling on card 854182c7 required it to live in a versioned file rather than in the
 # hook's code, so a host grant is reviewable and revertible like any other change.
+# store/rule-triggers.json (card 6d68add3, C2) is CONFIG the rule-trigger-inject.py hook reads --
+# which rules exist, their excerpts and trigger regexes -- not runtime state, so it is versioned
+# like bash-egress-allowlist.json above, not left for every checkout to regenerate on its own.
+!store/rule-triggers.json
 !store/bash-egress-allowlist.json
 # Per-agent MCP keep-list (card c69a8da2) is CONFIG, not runtime state: it is the hand-maintained
 # record of which agent measurably needs which global MCP server beyond the universal
