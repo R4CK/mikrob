@@ -53,6 +53,18 @@ esac
 # this comment used to claim was stale; 900s is roughly 1.5 runs deep, not "many". It exists so a
 # stuck holder fails loudly instead of hanging.
 LOCK_WAIT_SECONDS="${FLEET_TEST_LOCK_WAIT:-900}"
+# LAND PRIORITY MUST OUTLAST ONE FULL RUN, NOT JUST OUTRANK IT (card 671a1101). Three lands failed
+# today (d9fdc25c 08:36, c4abf913 09:34, f532db2a 10:34) with rc=4: fleet_test_is_head already put
+# the land ticket at the front of the queue, but the uniform 900s above still timed it out, because
+# 900s is now SHORTER than even one healthy holder's run. A full suite measured 17-28 min
+# (1020-1680s) on 2026-12-05, with vitest alone at 1040s (08:03) -- the 616s this file's own
+# LOCK_WAIT_SECONDS comment cites is itself stale against that. Being head of the queue only helps
+# once the CURRENT holder releases; a verified land ticket just needs to be patient enough to
+# outlive the one run it is waiting behind. 2400s (40 min) covers the measured 1680s upper bound
+# with ~12 min margin. Overridable like LOCK_WAIT_SECONDS above, for the same reason: this only
+# bounds how long THIS run waits, never the ordering relative to other waiters (that is
+# fleet_test_is_head's job, not a timeout's).
+LOCK_WAIT_SECONDS_LAND="${FLEET_TEST_LOCK_WAIT_LAND:-2400}"
 # The serialisation anchor, resolved here so `--lock-path` can print it before anything is locked.
 # Deliberately NOT derived from $TEST_TREE -- see the block above the flock call for why. Beside the
 # install, never inside a tree: `git clean -fdq` runs in the test tree on every invocation. This is
@@ -90,7 +102,7 @@ fleet_test_log_lock_event() { # $1=event(run|timeout) $2=wait_s $3=run_s(or -) $
     start_ts="$(date -u -d "@$((end_epoch - $3))" +%Y-%m-%dT%H:%M:%SZ)"
   fi
   printf 'end_ts=%s start_ts=%s pid=%s event=%s rank=%s priority=%s scope=%s ref=%s wait_s=%s run_s=%s status=%s\n' \
-    "$end_ts" "$start_ts" "$$" "$1" "${PRIORITY_RANK:--}" "${FLEET_TEST_PRIORITY:--}" \
+    "$end_ts" "$start_ts" "$$" "$1" "${PRIORITY_RANK:--}" "${FLEET_TEST_PRIORITY_AT_LOCK:-${FLEET_TEST_PRIORITY:--}}" \
     "$scope" "${REF:--}" "$2" "${3:--}" "${4:--}" \
     >>"$LOCK_LOG" 2>/dev/null || true
 }
@@ -426,6 +438,11 @@ if [ "$FLEET_TEST_PRIORITY" = land ] && ! fleet_test_verify_land_priority "$FLEE
   FLEET_TEST_PRIORITY=normal
 fi
 PRIORITY_RANK="$(fleet_test_resolve_priority_rank "$FLEET_TEST_PRIORITY")"
+# Applied only AFTER verification above, never from the self-reported value alone (card 671a1101):
+# a longer wait is harmless to grant to a genuine land run, but granting it on the bare env var
+# would be the exact same self-reported-priority hole e99c3dc1 closed for ordering, just reopened
+# for the timeout instead.
+[ "$FLEET_TEST_PRIORITY" = land ] && LOCK_WAIT_SECONDS="$LOCK_WAIT_SECONDS_LAND"
 
 # RUN-SCOPED TMPDIR ON THE MAIN DISK, NOT THE SHARED /tmp TMPFS (card a4a6a5e5). Node's
 # os.tmpdir() (what mkdtempSync(tmpdir(), ...) in test files resolves to) is TMPDIR if set, else
@@ -1043,6 +1060,7 @@ fi
 # reaching this point. Its independence from $TEST_TREE is the whole point of the change above.
 # N3 fix: a ticket is taken unconditionally, before ever trying `flock -n` -- same reasoning as
 # the slot stage above (round 2).
+# >>> TREE_LOCK_WAIT_BLOCK_START (card 671a1101 selftest extracts between these two markers)
 exec 9>"$LOCK_FILE" || die 3 "cannot open the lock file $LOCK_FILE"
 TREE_TICKET="$(fleet_test_take_ticket "$TREE_TICKET_DIR")" || die 3 "could not create a fleet-test queue ticket under ${TREE_TICKET_DIR}"
 TREE_TICKET_START="$(date +%s)"; tree_announced=0
@@ -1067,8 +1085,29 @@ while ! { fleet_test_is_head "$TREE_TICKET_DIR" "$TREE_TICKET" && flock -n 9; };
   sleep 1
 done
 rm -f "$TREE_TICKET" 2>/dev/null
+# <<< TREE_LOCK_WAIT_BLOCK_END
 TREE_LOCK_WAIT_S=$(( $(date +%s) - TREE_TICKET_START ))
 TREE_LOCK_ACQUIRED_AT="$(date +%s)"
+
+# >>> PRIORITY_DOWNGRADE_BLOCK_START (card 671a1101 follow-up selftest extracts between these two markers)
+# Card 671a1101 follow-up (MikroB review, msg_id:28906): land priority must bound ONLY this
+# process's OWN CPU-slot/tree-lock wait above -- past this point it must not leak into the vitest
+# run or anything it spawns. FLEET_TEST_PRIORITY is an exported env var (set once by
+# marveen-land.sh's land_one, inherited by every descendant), so leaving it "land" here is
+# inherited by every vitest worker and by any nested fleet-test.sh test harness those workers
+# launch (fleet-test-shares-cleancore-cpu-pool.test.ts spawns one to behaviorally verify queueing).
+# fleet_test_verify_land_priority() then GENUINELY verifies that nested call as a real land
+# descendant -- it really is one -- which forces IT to wait up to LOCK_WAIT_SECONDS_LAND for the
+# SAME lock THIS process already holds: a self-deadlock the nested call can never win. Same scrub
+# pattern as the FLEET_TEST_AGENT/KANBAN_COMMENT_* leak card 7a0aa34d fixed; FLEET_TEST_PRIORITY
+# was the one variable that fix missed, harmless until LOCK_WAIT_SECONDS_LAND (card 671a1101's own
+# earlier fix) turned a quick wait into a 40-minute one. FLEET_TEST_PRIORITY_AT_LOCK preserves the
+# real value for the lock-event log line below (fleet_test_log_lock_event), which would otherwise
+# report "-" for every land run from here on.
+FLEET_TEST_PRIORITY_AT_LOCK="$FLEET_TEST_PRIORITY"
+FLEET_TEST_PRIORITY=normal
+export FLEET_TEST_PRIORITY
+# <<< PRIORITY_DOWNGRADE_BLOCK_END
 
 # >>> ORPHAN_CLEANUP_BLOCK_START (card fc1bb414, behavior test extracts between these two markers)
 # ORPHANED WORKER CLEANUP (card fc1bb414): neither this script's own EXIT trap (line 123/729,

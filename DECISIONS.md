@@ -44272,3 +44272,75 @@ rajta kívül).
 
 (Kártya 52a08a2c, Gate-SHA-korrekciós utókövetés: a fenti bejegyzés Gate-SHA sora a runbook+
 DECISIONS commitra mutat; ez a sor csak a kártya-ID-re való gate-hivatkozást pinneli.)
+
+## 2026-12-05 -- land-priority fleet-test lock wait was shorter than one full suite run (card 671a1101)
+
+**A probléma:** három land futás bukott rc=4-gyel egy nap alatt (d9fdc25c 08:36, c4abf913 09:34,
+f532db2a 10:34): a `store/fleet-test.sh` TREE-lock várakozása egységesen 900s volt, FÜGGETLENÜL a
+hívó prioritásától. A `fleet_test_is_head` ticket-sor már a bejelentkezés óta a land-ticketet
+rangsorolja minden más várakozó elé (card b7d8ecc4), de ez csak azt dönti el, KI megy először, nem
+azt, hogy a JELENLEGI tulajdonos mikor szabadítja fel a zárat. Egy teljes suite-futás mérve
+17-28 perc (1020-1680s, a vitest-rész önmagában 1040s 08:03-kor) -- a 900s-es 2026-11-13-i mérés
+(616s, card b7d8ecc4) mára elavult, és MÁR RÖVIDEBB, mint egyetlen egészséges futás. Tehát minden
+land, ami épp egy futó agent-suite közepén érkezett, garantáltan időtúllépést kapott, HIÁBA volt a
+sor fején.
+
+**A döntés:** külön, hosszabb várakozási konstans a VERIFIKÁLT land-prioritásra
+(`LOCK_WAIT_SECONDS_LAND`, alapértelmezés 2400s, env `FLEET_TEST_LOCK_WAIT_LAND`-del
+felülírható), amit a kód csak `fleet_test_verify_land_priority` sikeres ellenőrzése UTÁN alkalmaz
+-- sosem a puszta, önbevallott `FLEET_TEST_PRIORITY=land` env alapján (ugyanaz a védelmi minta,
+mint a card e99c3dc1 zárta be a sorrendre). A 2400s (40 perc) a mért 1680s-es felső korlátot
+~12 perc margóval fedi. Nem preempció: a jelenlegi tulajdonos futását nem szakítjuk meg -- a
+land egyszerűen elég türelmes lesz ahhoz, hogy kibírja AZT az egy futást, amire a sor fején várva
+vár.
+
+**Ellenőrzés:** `store/fleet-test-land-lock-wait.selftest.sh` (új) a VALÓDI TREE-lock várakozó
+ciklust emeli ki a forrásból (`TREE_LOCK_WAIT_BLOCK_START/END` jelölők, ugyanaz a sed-extrakciós
+minta, mint a `fleet-test-priority-lane.selftest.sh`), skálázott (másodperces) időkkel igazolja: a
+régi stílusú (rövid) várakozás időtúllépést kap egy olyan tulajdonossal szemben, ami kibírja azt,
+az új stílusú (hosszabb, land) várakozás viszont UGYANAZZAL a tulajdonossal szemben nem.
+
+**Ki döntött:** MikroB (kártya 671a1101, dispatch msg_id 28755, komment 42946); backend2 (a
+javítás + selftest).
+**Hivatkozás:** kártya 671a1101; `store/fleet-test.sh` (`LOCK_WAIT_SECONDS_LAND`,
+`TREE_LOCK_WAIT_BLOCK_START/END`); `store/fleet-test-land-lock-wait.selftest.sh`; Gate-SHA
+5f912fa89ad15c1f7dba86913d6848c1142fa798.
+
+## 2026-12-05 -- the land-priority lock-wait fix itself created a self-deadlock via FLEET_TEST_PRIORITY leak (card 671a1101 follow-up)
+
+**A probléma:** az előző bejegyzés `LOCK_WAIT_SECONDS_LAND` fixe (5f912fa89) elő idézett egy ÚJ,
+strukturális önbe-zárást. `FLEET_TEST_PRIORITY=land` egy exportált env-változó, amit a
+marveen-land.sh egyszer állít be, de minden leszármazott process megkapja -- beleértve a land saját
+fleet-test.sh futásának vitest workerjeit, és AZOKON belül egy `fleet-test-shares-cleancore-cpu-pool.test.ts`
+nevű teszt saját, beágyazott `fleet-test.sh --ref HEAD` hívását is, amit a teszt a sor-várakozás
+viselkedésének igazolására indít. Ez a beágyazott hívás örökli a `FLEET_TEST_PRIORITY=land`-et, a
+`fleet_test_verify_land_priority()` pedig GENUINE-ül igazolja is (valóban egy valódi land
+leszármazottja), tehát 5f912fa89 óta a beágyazott hívás is a `LOCK_WAIT_SECONDS_LAND` (2400s)
+várakozást kapja -- UGYANAZON a tree-lockon, amit a saját őse már tart. Önbe-zárás: a beágyazott
+hívás sosem nyerhet, mert az őse csak akkor szabadítja fel a zárat, ha a (most beragadt) vitest-futás
+véget ér. MikroB élőben mérte (671a1101 retry, pid 214716, 25+ perc sleep-loop,
+`/proc/214716/environ` mutatta a `FLEET_TEST_PRIORITY=land` + `FLEET_TEST_LOCK_WAIT=1` páros
+együttes jelenlétét).
+
+**A döntés:** a javítás a FORRÁSNÁL, nem csak a tünetnél -- a land-prioritás KIZÁRÓLAG a hívó saját
+CPU-slot/tree-lock várakozását fedje, sosem terjedjen túl rajta. A `store/fleet-test.sh`
+`TREE_LOCK_WAIT_BLOCK_END` UTÁN, a vitest-futás ELŐTT egy új `PRIORITY_DOWNGRADE_BLOCK`
+leminősíti a `FLEET_TEST_PRIORITY`-t `normal`-ra (ugyanaz a scrub-minta, mint a
+`FLEET_TEST_AGENT`/`KANBAN_COMMENT_*` szivárgást záró card 7a0aa34d) -- a valódi értéket
+`FLEET_TEST_PRIORITY_AT_LOCK` őrzi meg a lock-event naplósornak. Másodvonalként a
+`fleet-test-shares-cleancore-cpu-pool.test.ts` saját `scrubbedBaseEnv()`-je is leminősíti a
+beágyazott hívásaihoz -- két független védelmi réteg.
+
+**Ellenőrzés:** `store/fleet-test-land-lock-wait.selftest.sh` új Test C-je a VALÓDI
+`PRIORITY_DOWNGRADE_BLOCK` kódot emeli ki (sed-extrakció, ugyanaz a minta), és igazolja: egy
+exportált `FLEET_TEST_PRIORITY=land` után, a blokk lefutása UTÁN indított gyerek-process már
+`normal`-t lát, nem `land`-et. Mutáció-ellenőrzött: a fix eltávolítva a teszt PONTOSAN ezért a
+okért bukik (want: normal, got: land), visszaállítva zöld. A test-fájl saját regressziós tesztje
+(`fleet-test-shares-cleancore-cpu-pool.test.ts`) ugyanígy mutáció-ellenőrzött, teljes fájl 18/18
+zöld.
+
+**Ki döntött:** MikroB (kártya 671a1101, inter-agent üzenet 28875 + 28906, a tünetszintű fixet
+visszautasítva, a forrásnál kérve a javítást); backend2 (a javítás + selftest + teszt-fájl scrub).
+**Hivatkozás:** kártya 671a1101; `store/fleet-test.sh` (`PRIORITY_DOWNGRADE_BLOCK_START/END`);
+`store/fleet-test-land-lock-wait.selftest.sh` (Test C);
+`src/__tests__/fleet-test-shares-cleancore-cpu-pool.test.ts` (`scrubbedBaseEnv`).
