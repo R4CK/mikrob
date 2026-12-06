@@ -1,5 +1,6 @@
 {
   "accepted_missing_lines": [
+    "-H \"X-Agent-Id: mikrob\" \\",
     "\"http://localhost:3420/api/memories?agent=mikrob&q=KULCSSZO\"",
     "## Memória-keresés: a FEJLÉCET is olvasd el (KÖTELEZŐ)",
     "## Üzenet lezárása: bejövő riportnál `notify:false`",

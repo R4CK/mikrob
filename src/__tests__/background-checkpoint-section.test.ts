@@ -149,10 +149,13 @@ describe('background-checkpoint section: idempotent insert and update', () => {
     expect(() => read('agent-missing')).toThrow()
   })
 
-  it('the main agent is written at the project root CLAUDE.md', () => {
+  // Card 1f655009: no longer written for MAIN_AGENT_ID -- the short form's PROJECT_ROOT-derived
+  // doc link breaks content-match idempotency across a mocked PROJECT_ROOT (same reasoning as
+  // WhiteHat NO-GO B1 / card 8a3a1e84); root's copy is committed statically instead.
+  it('the main agent is a no-op (root CLAUDE.md is committed statically instead)', () => {
     writeFileSync(join(tmpRoot, 'CLAUDE.md'), '# Main\n', 'utf-8')
     ensureBackgroundCheckpointSection('agent-a')
-    expect(readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')).toContain(BEGIN)
+    expect(readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')).toBe('# Main\n')
   })
 })
 

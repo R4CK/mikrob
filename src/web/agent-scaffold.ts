@@ -4849,10 +4849,16 @@ export function buildBackgroundCheckpointBody(env: NodeJS.ProcessEnv = process.e
 // in the agent's CLAUDE.md; same contract as ensureMessageCloseSection, called
 // from the same two surfaces (web.ts for the main agent, agent-process.ts for
 // the rest), so an agent carries it from its next start on.
+// Card 1f655009: the short form embeds a PROJECT_ROOT-derived doc link, so this can no longer
+// self-heal the main agent's root CLAUDE.md via content-match idempotency the way the pre-shrink,
+// deployment-independent text could (a differently-mocked PROJECT_ROOT in a test would otherwise
+// make this writer try to "fix" the committed file to a foreign path) -- same reasoning WhiteHat
+// NO-GO B1/card 8a3a1e84 already established for ensureMessageCloseSection and the other
+// PROJECT_ROOT-embedding writers. Root's copy is committed statically instead; this no-ops for
+// the main agent on purpose.
 export function ensureBackgroundCheckpointSection(name: string): void {
-  const claudeMdPath = name === MAIN_AGENT_ID
-    ? join(PROJECT_ROOT, 'CLAUDE.md')
-    : join(agentDir(name), 'CLAUDE.md')
+  if (name === MAIN_AGENT_ID) return
+  const claudeMdPath = join(agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return
 
   const block = `${BGCHECKPOINT_BEGIN}\n${buildBackgroundCheckpointBody()}\n${BGCHECKPOINT_END}`
@@ -5617,7 +5623,7 @@ const AGENT_ID_HEADER_BLOCK_RE = new RegExp(
 // versions with the row on purpose (#1357), so that promise was false, and a
 // customer deleted 84 rows trusting it. agent-id-header-delete-truth.test.ts
 // ties this text to that behaviour.
-export function buildAgentIdHeaderBody(name: string, strict = false): string {
+export function buildAgentIdHeaderBodyLong(name: string, strict = false): string {
   return [
     '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
     '',
@@ -5656,6 +5662,34 @@ export function buildAgentIdHeaderBody(name: string, strict = false): string {
       'előtte olvasd ki és mentsd el a sort (`GET /api/memories/<id>`).',
     ]),
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 B5): the imperative itself (the header
+// is self-asserted, not auth; a DELETE is final and takes the versions with it) stays inline,
+// backed by the live agent-id-header trigger in store/rule-triggers.json (294be61b). No curl
+// recipe survives in this form, so the argv-leak concern buildAgentIdHeaderBodyLong is pinned
+// against does not apply to it -- there is nothing here for a token to leak from.
+function buildAgentIdHeaderBodyShort(strict = false): string {
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'agent-id-fejlec.md')
+  return strict
+    ? [
+        '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
+        '',
+        'Memória-írásnál (`memory-update`) a segéd magától elküldi a saját neved (önbevallott',
+        'azonosítás, nem hitelesítés). A DELETE VÉGLEGES, a verzióit is törli; a segédnek nincs',
+        `törlő igéje, azt a fő ágenstől kérd. Részletek: ${doc}`,
+      ].join('\n')
+    : [
+        '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
+        '',
+        'Memória PUT/DELETE-nél küldd el a saját `X-Agent-Id` fejlécedet (önbevallott azonosítás,',
+        'nem hitelesítés). A DELETE VÉGLEGES, a verzióit is törli: előtte olvasd ki és mentsd el a',
+        `sort (\`GET /api/memories/<id>\`). Részletek: ${doc}`,
+      ].join('\n')
+}
+
+export function buildAgentIdHeaderBody(name: string, strict = false, env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildAgentIdHeaderBodyLong(name, strict) : buildAgentIdHeaderBodyShort(strict)
 }
 
 // Same five-rule idempotency contract as ensureFleetAuthSection -- EXCEPT for the main agent:
