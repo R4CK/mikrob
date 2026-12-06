@@ -44224,3 +44224,10 @@ dispatch (msg_id 29035); `scripts/hooks/rule-trigger-inject.py`;
 **Kiegészítés (2026-12-06, kártya 6d68add3):** a round 3 commitja (1bae84664) a `triggersPath` teszt-
 hibát (describe-body-eval idejű `join(store, ...)`, `store` még nincs beállítva) a `eed680852`
 commitban javította -- ugyanaz a kártya, ugyanaz a Gate-SHA diff.
+
+## 2026-12-06 -- A szabály-trigger tábla megállapodott tartalma (kártya 294be61b)
+
+**Döntés:** a `store/rule-triggers.json` a 6d68add3 kártya helykitöltő szövegei helyett a ca3ef56e kártyán (komment 43144) megállapodott tartalmat kapja: 10 bejegyzés, mindegyik kivonata szó szerinti részlet a hivatkozott `docs/rules/` fájlból. Az öt eredeti bejegyzés mellé öt új került a CYBERSEC 43182 előzetes véleménye szerint (memória-keresés, üzenet-lezárás, `X-Agent-Id` fejléc és törlés, `claude mcp list`, autonómia-szint); ezek szabályszövege öt új `docs/rules/` fájlban áll, a generált `CLAUDE.md`-blokkokból szó szerint átvéve.
+**Miért:** a helykitöltő rendszer-direktíva minta csak a szabályos, `msg_id`-s fejlécre tüzelt, az azonosító nélküli, injekció-gyanús alakokra nem; a skill-útvonal bejegyzésnek nem volt Bash-triggere; az üzenet-payload minta a postaláda olvasására is tüzelt.
+**Amit ez NEM változtat:** egyetlen szabály sem került ki a `CLAUDE.md`-ből, és a hook kódja változatlan. A trigger a KÖVETKEZŐ hívást alakítja, az aktuálisat nem állítja meg, ezért a tiltások inline maradnak (43182 P1, P2).
+**Kimaradt:** a háttér-mentés (background-checkpoint) bejegyzés, mert a hook jelenleg nem látja, hogy egy hívás háttérben fut-e; ez a mechanizmus bővítését igényli (1f655009).
