@@ -142,12 +142,25 @@ describe('the shared downward-check cases run from BOTH landers, not just one', 
   // end up testing different things about the same code. If one lander stops sourcing the lib, its
   // count drops back to its own cases and this notices -- the count floors above would not, on
   // their own, prove the SHARED block ran in each.
-  it('both counts include the shared block', { timeout: 30_000 }, () => {
+  it('both counts include the shared block', { timeout: 300_000 }, () => {
     // Card 3731c807, RedHat 16619 N2: runs BOTH landers' full --selftest in sequence, and under
     // concurrent-suite load that measured 5988ms once -- over vitest's 5000ms default -- while
     // logically still green (the --selftest runs themselves exited 0 well under 60s). A timing
     // flake on a correctness assertion is strictly worse than a slow test: it looks like a real
     // regression under exactly the CPU-contention conditions rule 17 already documents.
+    //
+    // Card b50fc883: 30_000 itself started timing out (1171s concurrent fleet-test run,
+    // landing-downward-check.test.ts the only failure, 1 failed / 57309 passed) -- the case
+    // count for each lander's --selftest has grown since 30s was set (card 3731c807), and this
+    // test runs BOTH in sequence. The sibling --selftest-land-batch test below (line 111) budgets
+    // 180_000 for ONE such run; measured here, alone but under REAL incidental concurrent load
+    // (two other agents' own fleet-test.sh/marveen-land.sh runs were active on the same box at
+    // measurement time -- confirmed via `ps aux`), this test itself already took 170.26s, leaving
+    // under 10s of margin against a 180_000 budget for a TWO-lander run -- not safe. Raised to
+    // 300_000 instead, giving real headroom over the measured 170s rather than matching the
+    // one-lander sibling's number by assumption. The `selftest()` helper above sets no execSync
+    // timeout of its own (unbounded subprocess), so this outer vitest timeout was always the only
+    // limit in play -- there is no smaller inner timeout to also raise.
     const cc = caseCount(selftest('cleancore-land.sh').out)
     const mv = caseCount(selftest('marveen-land.sh').out)
     // 49 since card 22835648 round 4 (Cybered NO-GO 28967) added 4 more selftest cases (the

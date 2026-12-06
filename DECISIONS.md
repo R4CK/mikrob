@@ -43680,3 +43680,29 @@ megjön.
 (CYBERED GO, R-2); a fenti "heredoc body stripping ELDOBVA" bejegyzés (R-4 elfogadott-korlátozás
 precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
 (`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
+
+## 2026-12-06: card b50fc883 -- landing-downward-check.test.ts "both counts include the shared block" 30s timeout raised to 300_000
+
+MikroB urgent card: that test's 30_000ms timeout started timing out on real landings (fullstack
+275a2dac dry-run, 1171s concurrent fleet-test run, 1 failed / 57309 passed; backend 52a08a2c
+dry-run hit the same wall the same morning, comment 43104) -- not a one-off flake, the SAME single
+test blocking two separate agents' landings. The test runs BOTH landers' full `--selftest` in
+sequence; the case count for each has grown since the 30s budget was set (card 3731c807), and the
+sibling `--selftest-land-batch` test (line 111 of the same file) already budgets 180_000 for ONE
+such run.
+
+Measured directly rather than assumed: this test ALONE (not inside a full suite run) took
+170.26s under real incidental concurrent load (two other agents' own `fleet-test.sh`/
+`marveen-land.sh` processes were active on the same box at measurement time, confirmed via
+`ps aux`) -- under 10s of margin against a 180_000 budget for a run that does TWO landers, not
+one. Raised to 300_000 instead of matching the sibling's number by assumption. No assertion or
+case-count floor touched; `git diff` touches only this one timeout value. The `selftest()` helper
+in the same file sets no `execSync` timeout of its own (the subprocess call is unbounded), so the
+outer vitest timeout was always the only limit in play -- there was no smaller inner timeout to
+also raise, contrary to what the card's own context section flagged as a possibility.
+
+**Ki döntött:** mikrob (urgent card b50fc883, scoped: timeout-only, no lander/selftest change,
+QA-only gate); fullstack (measurement + fix).
+**Hivatkozás:** kártya b50fc883; msg 28968 (fullstack's 275a2dac refusal report) + msg 28969
+(mikrob's follow-up citing backend's 52a08a2c comment 43104); card 3731c807 (original 30s budget);
+`src/__tests__/landing-downward-check.test.ts` (the raised timeout, line ~145).
