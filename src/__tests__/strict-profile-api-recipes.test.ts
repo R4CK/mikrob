@@ -223,7 +223,11 @@ describe('a non-strict agent keeps the curl recipes', () => {
       // a curl example of its own any more, so the generic "-H @-" sanity check below (written
       // while they still did) no longer applies to them; see those scripts' own selftests for
       // the behavioural pin instead.
-      if (/^(memory-search-label|message-close)/.test(part)) continue
+      // card 1f655009: agent-id-header's non-strict Short form (buildAgentIdHeaderBodyShort)
+      // dropped the curl example too -- it names the imperative (self-asserted header, DELETE
+      // is final) without a recipe at all, so there is no argv-leak surface left to pin here
+      // either. Same exemption, same reasoning.
+      if (/^(memory-search-label|message-close|agent-id-header)/.test(part)) continue
       expect(part, part.slice(0, 60)).not.toMatch(/curl[^\n]*-H ["']Authorization: Bearer \$\(/)
       expect(part, part.slice(0, 60)).toMatch(/-H @-/)
     }

@@ -5689,7 +5689,7 @@ export function buildAgentIdHeaderBodyLong(name: string, strict = false): string
 // backed by the live agent-id-header trigger in store/rule-triggers.json (294be61b). No curl
 // recipe survives in this form, so the argv-leak concern buildAgentIdHeaderBodyLong is pinned
 // against does not apply to it -- there is nothing here for a token to leak from.
-function buildAgentIdHeaderBodyShort(strict = false): string {
+function buildAgentIdHeaderBodyShort(name: string, strict = false): string {
   const doc = join(PROJECT_ROOT, 'docs', 'rules', 'agent-id-fejlec.md')
   return strict
     ? [
@@ -5698,6 +5698,10 @@ function buildAgentIdHeaderBodyShort(strict = false): string {
         'Memória-írásnál (`memory-update`) a segéd magától elküldi a saját neved (önbevallott',
         'azonosítás, nem hitelesítés). A DELETE VÉGLEGES, a verzióit is törli; a segédnek nincs',
         `törlő igéje, azt a fő ágenstől kérd. Részletek: ${doc}`,
+        '',
+        '```bash',
+        `${apiHelper} memory-update <id> ${name} ${strictPayloadPath(name)}`,
+        '```',
       ].join('\n')
     : [
         '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
@@ -5709,7 +5713,7 @@ function buildAgentIdHeaderBodyShort(strict = false): string {
 }
 
 export function buildAgentIdHeaderBody(name: string, strict = false, env: NodeJS.ProcessEnv = process.env): string {
-  return legacyGeneratedBlocksEnabled(env) ? buildAgentIdHeaderBodyLong(name, strict) : buildAgentIdHeaderBodyShort(strict)
+  return legacyGeneratedBlocksEnabled(env) ? buildAgentIdHeaderBodyLong(name, strict) : buildAgentIdHeaderBodyShort(name, strict)
 }
 
 // Same five-rule idempotency contract as ensureFleetAuthSection -- EXCEPT for the main agent:
@@ -6096,10 +6100,23 @@ function buildMemorySearchLabelBodyShort(name: string, strict = false): string {
     ? `${apiHelper} memory-search ${name} KULCSSZO`
     : `${agentMemorySearchScriptPath} ${name} "KULCSSZÓ"`
   return [
-    '## Memória-keresés: a `agent-memory-search.sh` paranccsal (KÖTELEZŐ ezt használni)',
+    strict
+      ? '## Memória-keresés: a FEJLÉCET is olvasd el (KÖTELEZŐ)'
+      : '## Memória-keresés: a `agent-memory-search.sh` paranccsal (KÖTELEZŐ ezt használni)',
     '',
-    `Memória-keresés CSAK így: \`${command}\`; kilépő kód 6 = közelítés, NEM bizonyíték; 5 = a`,
-    `kérés nem futott le, NE olvasd üres találatnak; hiány-állításhoz \`--strict\`. Részletek: ${doc}`,
+    ...(strict
+      ? [
+          '```bash',
+          command,
+          '```',
+          '',
+          `Kilépő kód 6 = közelítés, NEM bizonyíték; 5 = a kérés nem futott le, NE olvasd üres`,
+          `találatnak; hiány-állításhoz \`--strict\`. Részletek: ${doc}`,
+        ]
+      : [
+          `Memória-keresés CSAK így: \`${command}\`; kilépő kód 6 = közelítés, NEM bizonyíték; 5 = a`,
+          `kérés nem futott le, NE olvasd üres találatnak; hiány-állításhoz \`--strict\`. Részletek: ${doc}`,
+        ]),
   ].join('\n')
 }
 

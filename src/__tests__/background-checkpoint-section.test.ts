@@ -41,7 +41,7 @@ vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
 }))
 
-const { ensureBackgroundCheckpointSection, buildBackgroundCheckpointBody, buildBackgroundCheckpointBodyLong, buildMessageCloseBody, legacyGeneratedBlocksEnabled, LEGACY_GENERATED_BLOCKS_ENV } = await import('../web/agent-scaffold.js')
+const { ensureBackgroundCheckpointSection, buildBackgroundCheckpointBody, buildBackgroundCheckpointBodyLong, buildMessageCloseBody, LEGACY_GENERATED_BLOCKS_ENV } = await import('../web/agent-scaffold.js')
 
 const BEGIN = '<!-- BEGIN GENERATED: background-checkpoint (auto-generated, do not edit by hand) -->'
 const END = '<!-- END GENERATED: background-checkpoint -->'
