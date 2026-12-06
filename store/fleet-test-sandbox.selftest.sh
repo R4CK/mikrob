@@ -64,7 +64,7 @@ FIX="/home/neon/.fleet-test-sandbox-selftest-fixture-$$"
 cleanup() { rm -rf "$FIX"; }
 trap cleanup EXIT
 
-mkdir -p "$FIX/root" "$FIX/other-wt" "$FIX/other2-wt" "$FIX/test-tree-parent"
+mkdir -p "$FIX/root" "$FIX/other-wt" "$FIX/other2-wt" "$FIX/zother-wt" "$FIX/test-tree-parent"
 git -C "$FIX/root" init -q
 git -C "$FIX/root" config user.email selftest@example.invalid
 git -C "$FIX/root" config user.name selftest
@@ -74,6 +74,10 @@ git -C "$FIX/root" commit -q -m init
 git -C "$FIX/root" config extensions.worktreeConfig true
 git -C "$FIX/root" worktree add --detach -q "$FIX/other-wt" HEAD
 git -C "$FIX/root" worktree add --detach -q "$FIX/other2-wt" HEAD
+# N-5 (CYBERED NO-GO 43142): a THIRD foreign worktree whose admin dir name sorts AFTER "test-tree"
+# ("other-wt"/"other2-wt" both sort before it) -- CYBERED's E1/E2 distinguish by sort order because
+# the vulnerable round-3 glob loop broke on the first match.
+git -C "$FIX/root" worktree add --detach -q "$FIX/zother-wt" HEAD
 
 sed "s#^ROOT=\"/home/neon/marveen\"\$#ROOT=\"$FIX/root\"#" "$SANDBOX" >"$FIX/wrapper.sh"
 chmod +x "$FIX/wrapper.sh"
@@ -257,6 +261,71 @@ chmod +x "$FIX/driver-write-own-admin2.sh"
 own_admin2_out="$(run_through_fixture "$FIX/driver-write-own-admin2.sh")"
 check "N-3 control: with an honest pointer the own admin dir is still resolved and writable" \
   "$(echo "$own_admin2_out" | grep -q 'rc=0'; echo $?)"
+
+# --- N-5 fix pin (CYBERED NO-GO 43142): round 3 compared `realpath -e "$TEST_TREE/.git"` against
+# each reverse pointer's resolved target, and realpath -e FOLLOWS A SYMLINK -- so replacing
+# $TEST_TREE/.git with a symlink to a FOREIGN worktree's .git file made the match land on that
+# foreign worktree's admin dir. Two shapes, per CYBERED's E1/E2: a plain symlink to a foreign
+# worktree whose admin dir name sorts BEFORE "test-tree" (first-match order already favored it),
+# and a symlink to one that sorts AFTER it WITH the test tree's own reverse pointer corrupted in
+# the same run (so the own entry can no longer match first). Both must now exit 3 (fail-closed) --
+# ORIGINAL_OWN_GITDIR is captured once and restored after each case so the next one starts honest. ---
+ORIGINAL_OWN_GITDIR="$(cat "$FIX/root/.git/worktrees/test-tree/gitdir")"
+symlink_and_probe() { # $1=symlink target ($TEST_TREE/.git -> this)  $2=probe write path  $3=1 to also corrupt the own reverse pointer
+  local target="$1" probe_path="$2" corrupt_own="${3:-0}"
+  rm -f "$TEST_TREE_FIX/.git"
+  ln -s "$target" "$TEST_TREE_FIX/.git"
+  [ "$corrupt_own" = "1" ] && echo "corrupted" > "$FIX/root/.git/worktrees/test-tree/gitdir"
+  cat >"$FIX/driver-n5-probe.sh" <<DRIVER_EOF
+#!/bin/bash
+echo "planted" > "$probe_path"
+echo "rc=\$?"
+DRIVER_EOF
+  chmod +x "$FIX/driver-n5-probe.sh"
+  local out rc
+  out="$(run_through_fixture "$FIX/driver-n5-probe.sh")"; rc=$?
+  echo "RC=$rc OUT=$out"
+  # restore honest state for the next case / the checks that follow
+  rm -f "$TEST_TREE_FIX/.git"
+  printf 'gitdir: %s\n' "$FIX/root/.git/worktrees/test-tree" >"$TEST_TREE_FIX/.git"
+  printf '%s\n' "$ORIGINAL_OWN_GITDIR" > "$FIX/root/.git/worktrees/test-tree/gitdir"
+}
+
+N5_FAIL=0
+# E2: symlink to a foreign worktree whose admin dir sorts BEFORE "test-tree" ("other-wt").
+n5_e2="$(symlink_and_probe "$FIX/other-wt/.git" "$FIX/root/.git/worktrees/other-wt/config.worktree" 0)"
+if ! { echo "$n5_e2" | grep -q '^RC=3' || echo "$n5_e2" | grep -q 'Read-only file system'; }; then
+  echo "  N-5 E2 NOT denied: $n5_e2"
+  N5_FAIL=1
+fi
+check "N-5 E2: symlinked .git to a BEFORE-sorting foreign worktree is denied, not bound" "$N5_FAIL"
+check "N-5 E2: foreign worktree other-wt is intact on the host after the symlink attempt" \
+  "$(git -C "$FIX/other-wt" rev-parse HEAD >/dev/null 2>&1; echo $?)"
+
+N5_FAIL=0
+# E1: symlink to a foreign worktree whose admin dir sorts AFTER "test-tree" ("zother-wt"), with
+# the test tree's OWN reverse pointer corrupted in the same run (own entry can no longer match
+# first -- this is the case a first-match-break loop would have reached past "test-tree" for).
+n5_e1="$(symlink_and_probe "$FIX/zother-wt/.git" "$FIX/root/.git/worktrees/zother-wt/config.worktree" 1)"
+if ! { echo "$n5_e1" | grep -q '^RC=3' || echo "$n5_e1" | grep -q 'Read-only file system'; }; then
+  echo "  N-5 E1 NOT denied: $n5_e1"
+  N5_FAIL=1
+fi
+check "N-5 E1: symlinked .git + corrupted own pointer, AFTER-sorting foreign worktree, still denied" "$N5_FAIL"
+check "N-5 E1: foreign worktree zother-wt is intact on the host after the symlink attempt" \
+  "$(git -C "$FIX/zother-wt" rev-parse HEAD >/dev/null 2>&1; echo $?)"
+
+# --- N-5 control: with the pointer honest and NOT a symlink, the own admin dir is still resolved
+# and writable -- proves the symlink rejection above is targeted, not an accidental blanket lock. ---
+cat >"$FIX/driver-write-own-admin3.sh" <<DRIVER_EOF
+#!/bin/bash
+echo "ref: refs/heads/own-ok3" > "$FIX/root/.git/worktrees/test-tree/HEAD"
+echo "rc=\$?"
+DRIVER_EOF
+chmod +x "$FIX/driver-write-own-admin3.sh"
+own_admin3_out="$(run_through_fixture "$FIX/driver-write-own-admin3.sh")"
+check "N-5 control: with an honest, non-symlinked pointer the own admin dir is still resolved and writable" \
+  "$(echo "$own_admin3_out" | grep -q 'rc=0'; echo $?)"
 
 # --- QA FAIL 43070 fix pin: the CPU-slot bind range must track fleet-test.sh's own CPU_SLOTS
 # (env_compat_get MIKROB_SUITE_SLOTS/CLEANCORE_SUITE_SLOTS, default 3, 1-indexed), not `nproc`.

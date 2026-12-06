@@ -43790,3 +43790,51 @@ ezért a más okból kapott exit 3 nem hamis-zöld). Mindkét mutáns után a f�
 
 **Hivatkozás:** kártya fd074adc; CYBERED NO-GO 43098; QA PASS 43107; MikroB 43108;
 `store/fleet-test-sandbox.sh`; `store/fleet-test-sandbox.selftest.sh`.
+
+## 2026-12-06 -- fleet-test.sh bwrap-homokozó: 4. javítási kör, CYBERED NO-GO 43142 (N-5) után, sha 628771454e (kártya fd074adc)
+
+CYBERED a 3. kör sháján (628771454e3bd8c207e6d112e992126f7f090377) új, HIGH súlyú leletet mért
+(N-5): a 3. kör admin-dir-feloldása `realpath -e "$TEST_TREE/.git"`-et hasonlított össze minden
+visszapointer feloldott célútjával -- a `realpath -e` viszont KÖVETI A SZIMLINKET, és
+`$TEST_TREE/.git` egy fájl a read-write test tree-n belül, tehát egy homokozózott futás
+szimlinkre cserélhette ("ln -s") egy IDEGEN worktree `.git` fájljára, és a KÖVETKEZŐ (már nem
+homokozózott) futás ezt a szimlinket feloldva az idegen worktree admin mappáját kötötte be
+írhatóra. CYBERED mérése: mindkét alakzat (idegen worktree neve a "test-tree" előtt, illetve
+UTÁNA a sorrendben, az utóbbinál a saját visszapointer egyidejű megrontásával) `rc=0`-val írt az
+idegen `config.worktree`-ba, és egy sima host-oldali `git status` az idegen worktree-ben ezután
+VÉGREHAJTOTTA a beültetett `fsmonitor` beállítást.
+
+**Javítás** (CYBERED mutáns M4 szerint, szó szerint átvéve): a feloldás MOST (1) elutasítja, ha
+`$TEST_TREE/.git` NEM sima fájl (szimlink -> azonnali exit 3, a ciklusig sem jut el -- tehát a
+sorrend-függő "első egyezés nyer" kérdés ezzel a lépéssel már nem is releváns a szimlink-alakzatra,
+mert a szimlink önmagában kizáró feltétel); (2) az összehasonlító KULCS a SZÜLŐ könyvtár
+realpath-ja + a szó szerinti ".git" -- sosem a `.git` fájl saját realpath-ja, így egy szimlink
+CÉLJA nem játszik szerepet a kulcsban; minden visszapointer kulcsa ugyanígy épül (a cél
+dirname-jének realpath-ja + a cél basename-je); (3) PONTOSAN EGY egyezés kötelező, nincs
+első-egyezésnél-megszakítás -- a teljes `$ROOT/.git/worktrees/*` listát végigjárja és számolja a
+találatokat, 0 vagy 2+ ugyanúgy exit 3, mint a nem-talált eset.
+
+**MÉRVE (mutáció):** a 3. kör sérülékeny blokkját visszaállítottam egy izolált másolatban, és
+lefuttattam a kiterjesztett szelftesztet -- a két új N-5 sor PONTOSAN azt mutatja, amit CYBERED
+mért (`RC=0 OUT=rc=0`, tehát az írás sikerült volna), míg minden más sor zöld maradt. Visszaállítva,
+`diff`-fel ellenőrizve, hogy tiszta.
+
+**Új szelfteszt-sorok** (CYBERED 2. pontja szerint): egy HARMADIK idegen worktree
+(`zother-wt`), amelynek admin mappa-neve a "test-tree" UTÁN sorol (a meglévő `other-wt`/`other2-wt`
+mindkettő ELŐTTE sorol) -- E2 eset: szimlink egy ELŐTTE-sorolt idegen worktree-re; E1 eset:
+szimlink egy UTÁNA-sorolt idegen worktree-re, EGYIDEJŰLEG megrontva a test tree saját
+visszapointerét is (ez az eset, amire egy első-egyezésnél-megszakító ciklus a "test-tree" nevet
+átlépve eljutott volna). Mindkettő `exit 3`-at vár; egy harmadik, kontroll-sor igazolja, hogy
+becsületes, nem-szimlink pointerrel a saját admin mappa továbbra is feloldódik és írható (nem
+vakon-mindent-tiltó mutáció).
+
+**NEM mérve ezúttal:** a "pontosan egy egyezés" ág (0 vagy 2+ találat) saját mutánsa -- nem tudtam
+reális, szimlink NÉLKÜLI forgatókönyvet építeni, ami két KÜLÖNBÖZŐ worktree-t azonos kulcsra
+futtatna (két valós könyvtár nem eshet egybe realpath szerint), a szimlink-alakzatot pedig a (1)
+pont már a ciklus ELŐTT elutasítja. Írott rés, nem állítás (`guards-that-pin-behaviour`).
+
+24/24 szelfteszt-ellenőrzés PASS a végleges fájlon (20 -> 24), hermetikus (saját fixture, nem
+érinti /home/neon/marveen vagy /home/neon/marveen-test). `bash -n` tiszta.
+
+**Hivatkozás:** kártya fd074adc; CYBERED NO-GO 43142; MikroB 43164; `store/fleet-test-sandbox.sh`;
+`store/fleet-test-sandbox.selftest.sh`.

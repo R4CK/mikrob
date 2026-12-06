@@ -248,35 +248,57 @@ fi
 # then resolve and bind whatever it named. Instead scan git's OWN host-side reverse pointers
 # ($ROOT/.git/worktrees/*/gitdir, written by git itself on worktree creation, never bound
 # writable here for any worktree other than the one this loop ends up matching) and take the
-# entry whose reverse pointer resolves to $TEST_TREE/.git itself. A sandboxed run can still
-# corrupt its OWN entry's reverse pointer, which only breaks the match below (fail-closed); it can
-# never make the match land on a FOREIGN admin dir, since every other entry stays read-only for
-# the whole run.
+# entry whose reverse pointer resolves to $TEST_TREE/.git itself.
+#
+# N-5 fix (CYBERED NO-GO 43142, supersedes the single-match version of this block): round 3's
+# comparison used `realpath -e "$TEST_TREE/.git"`, and realpath -e FOLLOWS A SYMLINK -- so a
+# sandboxed run could replace $TEST_TREE/.git (also inside the read-write test tree) with a
+# symlink to a FOREIGN worktree's .git file, and the next invocation would resolve the symlink
+# and match the foreign reverse pointer, binding the foreign admin dir read-write (CYBERED's E1/E2,
+# mutant M4). Fixed: require $TEST_TREE/.git to be a plain file, never a symlink -- a plant can at
+# most break the match (fail-closed), never redirect it. The comparison KEY is the realpath of the
+# PARENT directory plus the literal ".git" (never realpath on the .git file itself, so a symlink's
+# target plays no part in the key), and each reverse pointer's key is built the same way (realpath
+# of dirname(target) plus basename(target)), compared as plain strings. EXACTLY ONE match is
+# required, with NO first-match break: the live clone has hundreds of worktree admin dirs, and a
+# loop that stops at the first hit is itself attacker-steerable by sort order (a sandboxed run can
+# still corrupt its OWN entry's reverse pointer, which would otherwise free up the first-match slot
+# for a foreign entry sorting after it -- scanning every entry and requiring exactly one closes
+# that regardless of order).
 TEST_TREE_ADMIN_DIR=""
-TEST_TREE_GITFILE_REAL="$("$REALPATH_BIN" -e -- "$TEST_TREE/.git" 2>/dev/null || true)"
-if [ -n "$TEST_TREE_GITFILE_REAL" ]; then
-  for _wt_dir in "$ROOT"/.git/worktrees/*/; do
-    [ -d "$_wt_dir" ] || continue
-    _gitdir_file="${_wt_dir}gitdir"
-    [ -f "$_gitdir_file" ] || continue
-    _gitdir_target="$(cat "$_gitdir_file" 2>/dev/null || true)"
-    _gitdir_target_real="$("$REALPATH_BIN" -e -- "$_gitdir_target" 2>/dev/null || true)"
-    if [ -n "$_gitdir_target_real" ] && [ "$_gitdir_target_real" = "$TEST_TREE_GITFILE_REAL" ]; then
-      _candidate="$("$REALPATH_BIN" -e -- "$_wt_dir" 2>/dev/null || true)"
-      case "$_candidate" in
-        "$ROOT"/.git/worktrees/*) TEST_TREE_ADMIN_DIR="$_candidate" ;;
-      esac
-      break
-    fi
-  done
+if [ -f "$TEST_TREE/.git" ] && [ ! -L "$TEST_TREE/.git" ]; then
+  _test_tree_real="$("$REALPATH_BIN" -e -- "$TEST_TREE" 2>/dev/null || true)"
+  if [ -n "$_test_tree_real" ]; then
+    _test_tree_git_key="$_test_tree_real/.git"
+    _match_count=0
+    _match_candidate=""
+    for _wt_dir in "$ROOT"/.git/worktrees/*/; do
+      [ -d "$_wt_dir" ] || continue
+      _gitdir_file="${_wt_dir}gitdir"
+      [ -f "$_gitdir_file" ] || continue
+      _gitdir_target="$(cat "$_gitdir_file" 2>/dev/null || true)"
+      [ -n "$_gitdir_target" ] || continue
+      _gitdir_target_dir_real="$("$REALPATH_BIN" -e -- "$(dirname -- "$_gitdir_target")" 2>/dev/null || true)"
+      [ -n "$_gitdir_target_dir_real" ] || continue
+      _gitdir_target_key="$_gitdir_target_dir_real/$(basename -- "$_gitdir_target")"
+      if [ "$_gitdir_target_key" = "$_test_tree_git_key" ]; then
+        _match_count=$((_match_count + 1))
+        _candidate="$("$REALPATH_BIN" -e -- "$_wt_dir" 2>/dev/null || true)"
+        case "$_candidate" in
+          "$ROOT"/.git/worktrees/*) _match_candidate="$_candidate" ;;
+        esac
+      fi
+    done
+    [ "$_match_count" -eq 1 ] && TEST_TREE_ADMIN_DIR="$_match_candidate"
+  fi
 fi
-# Fail CLOSED, not wide and not trusting-by-default (card fd074adc N-1 and N-3), if the admin dir
-# could not be resolved this way -- bootstrap failure, a never-matching pointer, or the N-3 attack
-# itself. Exit before bwrap ever runs: no bind beats a silent fallback to the whole worktrees
-# directory (N-1) or trusting an unverified in-tree pointer (N-3). No mkdir -p on an unresolved
-# path either.
+# Fail CLOSED, not wide and not trusting-by-default (card fd074adc N-1, N-3, N-5), if the admin
+# dir could not be resolved this way -- bootstrap failure, a symlinked .git, a never-matching or
+# ambiguous (0 or 2+) pointer, or the N-3/N-5 attacks themselves. Exit before bwrap ever runs: no
+# bind beats a silent fallback to the whole worktrees directory (N-1) or trusting an unverified
+# in-tree pointer or symlink (N-3/N-5). No mkdir -p on an unresolved path either.
 if [ -z "$TEST_TREE_ADMIN_DIR" ]; then
-  echo "fleet-test-sandbox: could not resolve \$TEST_TREE's git-worktree admin directory from \$ROOT/.git/worktrees metadata -- refusing to start (fail-closed, card fd074adc N-3)" >&2
+  echo "fleet-test-sandbox: could not resolve \$TEST_TREE's git-worktree admin directory from \$ROOT/.git/worktrees metadata -- refusing to start (fail-closed, card fd074adc N-3/N-5)" >&2
   exit 3
 fi
 
