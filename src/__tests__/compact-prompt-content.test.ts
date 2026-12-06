@@ -26,16 +26,22 @@ const stripped = raw
   .join('\n')
 
 /** The SHIPPED compactPrompt(), lifted out of the source rather than retyped, so this exercises the
- *  real function body. Retyping it would test a copy and stay green while the shipped one rotted. */
-function shippedCompactPrompt(env: string | undefined): string {
-  const constMatch = stripped.match(/const COMPACT_INSTRUCTIONS =([\s\S]*?)\n\nfunction compactPrompt/)
+ *  real function body. Retyping it would test a copy and stay green while the shipped one rotted.
+ *  `name` is passed through exactly as the real route does -- card f419bdae gave compactPrompt a
+ *  mikrob-specific branch, so the harness needs MAIN_AGENT_ID and MIKROB_COMPACT_INSTRUCTIONS too. */
+function shippedCompactPrompt(env: string | undefined, name?: string): string {
+  const constMatch = stripped.match(/const COMPACT_INSTRUCTIONS =([\s\S]*?)\n+const MIKROB_COMPACT_INSTRUCTIONS/)
   if (!constMatch) throw new Error('COMPACT_INSTRUCTIONS not found in agents.ts')
-  const fnMatch = stripped.match(/function compactPrompt\(\): string \{[\s\S]*?\n\}/)
+  const mikrobConstMatch = stripped.match(/const MIKROB_COMPACT_INSTRUCTIONS =([\s\S]*?)\n\nfunction compactPrompt/)
+  if (!mikrobConstMatch) throw new Error('MIKROB_COMPACT_INSTRUCTIONS not found in agents.ts')
+  const fnMatch = stripped.match(/function compactPrompt\(name\?: string\): string \{[\s\S]*?\n\}/)
   if (!fnMatch) throw new Error('compactPrompt() not found in agents.ts')
   const js = `const process = { env: ${JSON.stringify({ COMPACT_PROMPT: env })} };
+const MAIN_AGENT_ID = 'mikrob';
 const COMPACT_INSTRUCTIONS =${constMatch[1]}
-${fnMatch[0].replace('): string', ')')}
-return compactPrompt()`
+const MIKROB_COMPACT_INSTRUCTIONS =${mikrobConstMatch[1]}
+${fnMatch[0].replace('(name?: string): string', '(name)')}
+return compactPrompt(${JSON.stringify(name)})`
   return new Function(js)() as string
 }
 
@@ -73,7 +79,20 @@ describe('the fleet-triggered /compact says what must not be paraphrased (card f
   it('CONTROL: the route sends the BUILT prompt, not a bare literal', () => {
     // Without this the constant could be perfect and unused. Measured on comment-stripped source so
     // the explanatory quotation of the old literal cannot satisfy it.
-    expect(stripped).toContain('await sendPromptToSession(session, compactPrompt(), host)')
+    expect(stripped).toContain('await sendPromptToSession(session, compactPrompt(name), host)')
     expect(stripped).not.toContain("sendPromptToSession(session, '/compact', host)")
+  })
+
+  it('mikrob gets its own instructions, not the generic worker text (card f419bdae)', () => {
+    const p = shippedCompactPrompt(undefined, 'mikrob')
+    expect(p.startsWith('/compact ')).toBe(true)
+    expect(p).toContain('pending question or request from Peti')
+    expect(p).toContain('which agent is waiting on what')
+    expect(p).not.toContain('or MikroB') // the generic text's "Peti or MikroB" phrasing
+  })
+
+  it('a non-mikrob agent still gets the generic instructions, unaffected by the mikrob branch', () => {
+    const p = shippedCompactPrompt(undefined, 'backend')
+    expect(p).toBe(shippedCompactPrompt(undefined))
   })
 })

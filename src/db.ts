@@ -8800,6 +8800,12 @@ export function reconcileOpenTaskRuns(now = Date.now()): number {
   return info.changes
 }
 
+/** Is there a scheduled-task run for this agent that has not been closed yet (card f419bdae)? */
+export function hasOpenTaskRun(agent: string): boolean {
+  const row = db.prepare('SELECT 1 FROM task_runs WHERE agent = ? AND completed_at IS NULL LIMIT 1').get(agent)
+  return row !== undefined
+}
+
 /**
  * Median wall-clock duration of the recent COMPLETED runs of a task, in ms.
  * Returns null until there is enough history to be meaningful.

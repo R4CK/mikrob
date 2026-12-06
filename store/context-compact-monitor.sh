@@ -52,14 +52,16 @@ LOG="$ROOT/store/context-compact-monitor.log"
 # their context climbed (qa2 and cybersec2 hit ~91% and were context-guard restarted 2026-11-19).
 # live_target_agents (defined below, after HDR_FILE exists) computes TARGET_AGENTS from this.
 #
-# mikrob is EXCLUDED by default despite carrying the largest context (632k measured). It is the
-# orchestrator: it dispatches, gates and answers Peti, and a mid-flight compact there disturbs the
-# whole fleet rather than one worker. Opt it in deliberately via COMPACT_EXCLUDE_AGENTS (remove it
-# from the list) if wanted.
+# mikrob carries the largest context (632k measured; card f419bdae measured avg 231k/call,
+# 729 calls, ~17% of fleet cost on 2026-12-05) and is no longer excluded by default -- it is
+# gated instead, by the MIKROB QUIET-MOMENT CHECK below, not by the ordinary threshold+cooldown
+# path every other agent uses. It is the orchestrator: it dispatches, gates and answers Peti, so a
+# mid-flight compact there can lose more than it saves. Rollback (rule 11): set
+# COMPACT_EXCLUDE_AGENTS=mikrob to go back to never compacting it at all.
 #
 # COMPACT_TARGET_AGENTS, if set, still OVERRIDES the roster entirely (explicit opt-in / testing),
 # same override name as before for backward compatibility.
-COMPACT_EXCLUDE_AGENTS="${COMPACT_EXCLUDE_AGENTS:-mikrob}"
+COMPACT_EXCLUDE_AGENTS="${COMPACT_EXCLUDE_AGENTS:-}"
 # The pre-roster fallback, used ONLY if the live roster cannot be fetched (no token, dashboard
 # down, bad JSON) -- a degraded safety net, not the primary mechanism (which is the live query
 # below). Logged loudly when it is used, so a persistent outage here is not another silent 8-day
@@ -162,6 +164,27 @@ names = [a['name'] for a in agents
          and isinstance(a.get('name'), str) and allowed.fullmatch(a['name'])]
 print(' '.join(sorted(names)))
 " "$1" "$2" "$_ALLOWED_AGENT_NAME_RE" 2>/dev/null
+}
+
+# mikrob_quiet_from_json <json_or_empty> -> "quiet" | "skip:<reason>" (card f419bdae). Pure parse
+# of the GET /api/agents/mikrob/quiet response ({"agent":"mikrob","quiet":true,"reason":"quiet"}),
+# so the selftest can exercise it without a live dashboard. FAILS CLOSED: an empty string (curl
+# failure/timeout), malformed JSON, a response missing "quiet", or "quiet":false all read as
+# "skip", never as quiet -- only an exact `"quiet": true` passes.
+mikrob_quiet_from_json() {
+  python3 -c "
+import json, sys
+raw = sys.argv[1]
+try:
+    data = json.loads(raw)
+    if data.get('quiet') is True:
+        print('quiet')
+    else:
+        reason = data.get('reason')
+        print('skip:' + (reason if isinstance(reason, str) and reason else 'not-quiet'))
+except Exception:
+    print('skip:unreadable')
+" "$1" 2>/dev/null || echo "skip:unreadable"
 }
 
 COOLDOWN_MIN="${COMPACT_COOLDOWN_MIN:-45}"
@@ -379,6 +402,24 @@ if [ "${1:-}" = "--selftest" ]; then
   t cooldown         400 350 5 20 10 45   # compacted recently
   t compact          400 350 5 20 45 45   # boundary: cooldown exactly elapsed
 
+  # --- MIKROB QUIET-CHECK PARSE (card f419bdae) --------------------------------------------------
+  # Pure parse of the GET /api/agents/mikrob/quiet response. Fails closed on everything except an
+  # exact "quiet": true.
+  q() { # q <label> <expect> <json>
+    local got; got="$(mikrob_quiet_from_json "$3")"
+    if [ "$got" != "$2" ]; then echo "FAIL: $1 want=[$2] got=[$got]"; fails=$((fails+1)); fi
+  }
+  q "quiet: true passes"                    "quiet"                         '{"agent":"mikrob","quiet":true,"reason":"quiet"}'
+  q "quiet: false blocks, names the reason" "skip:pane-busy:working"        '{"agent":"mikrob","quiet":false,"reason":"pane-busy:working"}'
+  q "quiet: false, task in flight"          "skip:task-in-flight"           '{"agent":"mikrob","quiet":false,"reason":"task-in-flight"}'
+  q "quiet: false, unanswered telegram"     "skip:unanswered-telegram"      '{"agent":"mikrob","quiet":false,"reason":"unanswered-telegram"}'
+  q "quiet: false, pending inter-agent msg" "skip:pending-inter-agent-message" '{"agent":"mikrob","quiet":false,"reason":"pending-inter-agent-message"}'
+  q "empty response (curl failure) fails closed"     "skip:unreadable" ""
+  q "malformed JSON fails closed"                    "skip:unreadable" "not json"
+  q "well-formed but missing quiet fails closed"     "skip:not-quiet"  '{"agent":"mikrob"}'
+  q "quiet as a string, not boolean true, fails closed (reason still surfaced)" "skip:x" '{"quiet":"true","reason":"x"}'
+  q "quiet false with no reason field still names something" "skip:not-quiet" '{"quiet":false}'
+
   # --- cooldown-state layer (Cybered comment 8232: fail-open cooldown + non-atomic write) -------
   # The seven cases above only ever exercised should_compact's arithmetic. They stayed green while
   # the state file -- the thing that FEEDS the `since` argument -- silently degraded the cooldown to
@@ -586,7 +627,7 @@ if [ "${1:-}" = "--selftest" ]; then
   s "read_agent_ctx quote-doubling defense: victim table survives a raw sql-splice name" "1" \
     "$(sqlite3 "$vdb" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='victim';" 2>/dev/null)"
 
-  [ "$fails" -eq 0 ] && { echo "selftest OK (63 cases)"; exit 0; } || { echo "selftest FAILED: $fails"; exit 1; }
+  [ "$fails" -eq 0 ] && { echo "selftest OK (73 cases)"; exit 0; } || { echo "selftest FAILED: $fails"; exit 1; }
 fi
 
 [ -r "$DB" ] || { echo "context-compact-monitor.sh: cannot read $DB" >&2; exit 3; }
@@ -725,6 +766,27 @@ for agent in $TARGET_AGENTS; do
   if [ "$reason" != "compact" ]; then
     [ "$DRY" = "1" ] && say "SKIP $agent ctx=${ctx_k}k/${window_k}k (${COMPACT_PCT}% = ${THRESHOLD_K}k) age=${age_min}m since=${since_min}m -> $reason"
     continue
+  fi
+
+  # MIKROB QUIET-MOMENT GATE (card f419bdae). mikrob is over threshold like any other agent above,
+  # but it is the orchestrator, so it is compacted only at a moment that cannot lose anything: pane
+  # idle, no scheduled task in flight, no unanswered owner/Telegram message, no pending inter-agent
+  # message still waiting for it (GET /api/agents/mikrob/quiet, mikrobQuietVerdict). No token, no
+  # reachable API, a timeout, or any shape other than an exact "quiet": true all fail CLOSED here --
+  # same rule as the rest of this script: an unreadable signal skips the round, it never assumes
+  # quiet. Every other agent in TARGET_AGENTS is unaffected by this block.
+  if [ "$agent" = "mikrob" ]; then
+    if [ -z "$HDR_FILE" ]; then
+      quiet_verdict="skip:no-token"
+    else
+      quiet_resp="$(curl -fsS -m 15 "http://127.0.0.1:${WEB_PORT:-3420}/api/agents/mikrob/quiet" -H "@$HDR_FILE" 2>/dev/null)"
+      quiet_verdict="$(mikrob_quiet_from_json "$quiet_resp")"
+    fi
+    if [ "$quiet_verdict" != "quiet" ]; then
+      [ "$DRY" = "1" ] && say "SKIP mikrob ctx=${ctx_k}k/${window_k}k over threshold, but not a quiet moment ($quiet_verdict)"
+      [ "$DRY" = "1" ] || log "SKIP mikrob: over threshold, but not a quiet moment ($quiet_verdict)"
+      continue
+    fi
   fi
 
   if [ "$DRY" = "1" ]; then

@@ -43680,3 +43680,54 @@ megjön.
 (CYBERED GO, R-2); a fenti "heredoc body stripping ELDOBVA" bejegyzés (R-4 elfogadott-korlátozás
 precedens); komment 43013 (design-note); `scripts/self-pace-gate.mjs`
 (`substitutionInCommandPosition`, `CMD_WRAPPERS`, `DYN_CODE_READERS`, `f.stdinDangerousWrapper`).
+
+## 2026-12-06 -- context-compact-monitor.sh: mikrob csak csendes pillanatban kompaktálva (kártya f419bdae)
+
+Peti jóváhagyás: Telegram 15294 (2026-12-06 08:12, "Mehet az A, B és C is!") MikroB mérésére
+(15289): 2026-12-05-i mérés mikrobra -- 729 hívás, 168M cache_read, ~44 USD becsült (a flotta
+17%-a), átlagosan 231k token kontextus-visszaolvasás hívásonként, modell Opus 5.5. A
+`store/context-compact-monitor.sh` eddig alapértelmezetten kizárta mikrobot
+(`COMPACT_EXCLUDE_AGENTS` default `'mikrob'`) -- az orchestrátor szerep miatt egy menet közbeni
+`/compact` az egész flottát megzavarhatja, ha épp dispatch/gate/Telegram-válasz közepén éri.
+
+**Megoldás:** mikrob többé nem kizárt alapból (a default `COMPACT_EXCLUDE_AGENTS` most üres), de
+a küszöb+cooldown döntés UTÁN, a tényleges `/compact`-hívás ELŐTT egy külön, csak mikrobra
+vonatkozó csendesség-ellenőrzés fut: `GET /api/agents/mikrob/quiet`. Négy jel, SORBAN
+ellenőrizve (az első blokkoló jelet jelenti vissza): pane idle-e (`activityState`, a
+`/api/agents/activity` már meglévő pane-detektora), nincs futó scheduled-task
+(`task_runs.completed_at IS NULL` az agensre -- új `hasOpenTaskRun()` a db.ts-ben), nincs
+megválaszolatlan tulajdonosi/Telegram-kérdés (`ownerQuestionHolds`, a `/clear`-kapu már meglévő
+jele), nincs függő ügynökközi üzenet mikrobnak (`getPendingMessages('mikrob')`, már meglévő
+függvény újrafelhasználva).
+
+**FAIL-CLOSED minden jelre** (kártya explicit követelménye): mindegyik jel `boolean | null`, a
+`null` (olvasási hiba -- pane capture, DB, API) UGYANÚGY blokkol, mint egy valódi "foglalt"
+érték, sosem lesz "feltehetően csendes"-re alapértelmezve. A döntés tiszta függvény
+(`mikrobQuietVerdict`, `src/web/mikrob-quiet.ts`), minden ágára (4 blokkoló + 4 ismeretlen +
+1 csendes) külön pinnelt teszt a `src/__tests__/mikrob-quiet.test.ts`-ben -- mind a 8 mutáns
+(minden feltétel megfordítva egyenként) pirosra fordítja a megfelelő esetet, visszaállítva
+`diff` tiszta. A bash-oldali válasz-feldolgozás (`mikrob_quiet_from_json`,
+`context-compact-monitor.sh`) ugyanígy fail-closed és saját `--selftest` esetekkel pinnelt
+(10 eset, beleértve az üres/hibás válaszra és a `quiet` mező hiányára/rossz típusára valókat);
+a `--selftest` összesen 73 esetre nőtt (63 -> 73).
+
+**NEM fedi a `--selftest`:** a tényleges bekötés a `for agent in $TARGET_AGENTS` ciklusban
+(hogy a `mikrob_quiet_from_json` eredménye valóban megállítja-e a `/compact`-hívást) élő
+tmux/DB/API kell hozzá, amit a selftest szándékosan elkerül (ugyanúgy, mint a szkript többi
+élő ágát) -- mért rés, nem állítás: egy "mindig csendes" bekötési mutáns NEM buktatja el a
+selftestet (mérve, visszaállítva).
+
+**Mikrob-specifikus `/compact` szöveg** (kártya külön követelménye): `MIKROB_COMPACT_INSTRUCTIONS`
+(`routes/agents.ts`) a generikus `COMPACT_INSTRUCTIONS` mellé -- ugyanazt az elvet tartja meg
+(semmi parafrazálás a kártyákon/döntéseken/Gate-SHA-kon), de mikrob szerepéhez igazítva: Peti
+még megválaszolatlan kérései/kérdései, és melyik ügynök mire vár (blokkolt kártya, függő
+jóváhagyás, válaszra váró dispatch) -- nem "saját nyitott kérdés" worker-értelemben, mert
+mikrobnak nincs ilyen, hanem a NEKI küldött, még nem kezelt Peti-kérés. A meglévő
+`compact-prompt-content.test.ts` harness-ét kiterjesztettem a két konstans + az új
+`compactPrompt(name?)` aláírás kezelésére, két új teszttel (mikrob-ág tartalma, nem-mikrob ág
+változatlan).
+
+**Hivatkozás:** kártya f419bdae; Peti 15294/15296; `store/context-compact-monitor.sh`;
+`src/web/mikrob-quiet.ts`; `src/db.ts` (`hasOpenTaskRun`); `src/web/routes/agents.ts`
+(`GET /api/agents/mikrob/quiet`, `compactPrompt`); `src/__tests__/mikrob-quiet.test.ts`;
+`src/__tests__/compact-prompt-content.test.ts`.
