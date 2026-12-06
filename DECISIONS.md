@@ -43838,3 +43838,18 @@ pont már a ciklus ELŐTT elutasítja. Írott rés, nem állítás (`guards-that
 
 **Hivatkozás:** kártya fd074adc; CYBERED NO-GO 43142; MikroB 43164; `store/fleet-test-sandbox.sh`;
 `store/fleet-test-sandbox.selftest.sh`.
+
+## 2026-12-06 -- fd074adc: fleet-test-sandbox.selftest.sh missing aggregate PASS summary (land REFUSED, exit 4)
+
+**Döntés:** `marveen-land.sh` REFUSED the merge of fd074adc (exit 4): the trusted `$MAIN`
+fleet-test found `store/fleet-test-sandbox.selftest.sh` exited 0 but printed no OK_SHAPES-recognised
+summary line (`store-selftests-all-run.test.ts`). All 25 individual checks inside the script passed;
+the script's final line was a bare `exit "$fail"`, with no aggregate summary. Fix: added `total`/`failed`
+counters to the script's `check()` helper and a final `echo "selftest: N passed, 0 failed"` line,
+matching the existing offload-dispatch/live-tree-freshness OK_SHAPES convention -- no new shape needed.
+Verified via the trusted `fleet-test.sh --ref <sha>`: targeted test passes, and the full
+`store-selftests-all-run.test.ts` file (201/201) shows no regression from the 2-line change.
+
+**Ki döntött:** backend (root-cause read of the script + the OK_SHAPES test, minimal fix).
+**Hivatkozás:** kártya fd074adc; FINDING comment 43300; REVIEW comment 43307;
+`store/fleet-test-sandbox.selftest.sh`.
