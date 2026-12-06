@@ -43721,3 +43721,43 @@ trigger assertion PIROSRA valt (elso hiba: 'landing'), igazolva hogy a teszt nem
 **Hivatkozás:** kártya 6d68add3 (C2, ez a kör); kártya ca3ef56e (C, prompty); comment 43144 (közös
 szerződés); inter-agent üzenet 28983 (seed-egyeztetés); `scripts/hooks/rule-trigger-inject.py`;
 `scripts/hooks/rule-trigger-inject.selftest.py`; `store/rule-triggers.json`.
+
+## 2026-12-06 -- C2 fix round: write-governance for rule-triggers.json + ReDoS bound (card 6d68add3)
+
+**Döntés:** QA FAIL 43162 (Gate-SHA 75ca18b39) két hibát jelölt: (1) a `store/rule-triggers.json`
+flotta-szintű, feltétel nélkül megbízott injekciós csatorna lett egy épített olvasóval
+(`rule-trigger-inject.py`), de a fájlnak nem volt írás-védelme -- bármelyik sub-agent írhatta
+volna, és minden `agents:"*"` bejegyzés automatikusan injektálódik minden egyező hívásnál,
+"kötelező szabály kivonataként" megjelölve. (2) egy fordítható, de katasztrofálisan
+backtrack-elő regex (pl. `(a+)+$`) a `re.search`-öt a gyakorlatban végtelenségig akaszthatja --
+QA egy 35 karakteres adverzariális inputtal reprodukálta, 15 másodpercnél is futott még.
+
+F-1 javítása: a `store/rule-triggers.json` bekerült a `scripts/self-pace-gate.mjs`
+`PROTECTED_BASENAMES` halmazába, pontosan ugyanazzal a mechanizmussal mint `extra-hooks.json` --
+NEM az OS-szintű immutability lockba (`self-pace-protected-files-os-lock.sh`), mert a fájl
+git-TRACKED (a `!store/rule-triggers.json` gitignore-kivétel miatt), és egy OS-immutable tracked
+fájl megtörné az `update.sh` `git pull --ff-only`-ját -- ugyanaz a konfliktus, amit a lock script
+már dokumentál `bash-egress-allowlist.json`-ra. Innentől a fájl írása sub-agentnek TILOS, csak
+MikroB/a gazda routolhatja -- a TARTALOM tulajdonjoga (prompty, ca3ef56e) nem változik, csak az
+ÍRÁSI út. A hook maga is validál: `rule_file` csak `docs/rules/` alá eshet, `excerpt` legfeljebb
+600 karakter -- az ezt megszegő bejegyzés kimarad (figyelmeztetéssel), sosem injektálódik.
+
+F-2 javítása: a hook kódja két korlátot kapott, FÜGGETLENÜL a `.claude/settings.json` külső
+`"timeout": 5` beállításától: a haystack 4000 karakterre vágva, mielőtt bármely regex lefutna
+(`RULE_TRIGGER_HAYSTACK_MAX_LEN`), és egy SIGALRM-alapú 1 másodperces határidő
+(`RULE_TRIGGER_MATCH_DEADLINE_SEC`) a TELJES hívásra -- lejártakor a már megtalált egyezések
+injektálódnak, a többi sor kimarad abban a körben, figyelmeztetéssel.
+
+**Mért:** 3 új selftest eset (allowlist-en kívüli `rule_file` kimarad, túlméretes excerpt kimarad,
+ReDoS mintázat korlátozva) a meglévő 10 mellett -- mind a 13 PASS. A ReDoS eset QA reprodukciós
+inputjával (`"a"*35 + "!"` a `(a+)+$` mintára) 1046ms alatt tér vissza (exit 0), szemben QA
+mért >15000ms-es, nem térő futásával. Mutáció-teszt: `MATCH_DEADLINE_SEC` 60s-re emelve a
+selftest 10s-es harness timeout-on belül NEM tér vissza (reprodukálja QA akasztását),
+igazolva hogy a javítás valódi, nem vakuum. Latencia a 10 kontroll-hívásra: átlag 35.2-42.3ms
+(cél < 50ms, interpreter-indítást is beleértve).
+
+**Ki döntött:** backend3 (fix, QA FAIL 43162 alapján), QA (a két lelet forrása).
+**Hivatkozás:** kártya 6d68add3; QA FAIL komment 43162 (Gate-SHA 75ca18b39); MikroB dispatch
+(msg_id 29000); `scripts/hooks/rule-trigger-inject.py`; `scripts/hooks/rule-trigger-inject.selftest.py`;
+`scripts/self-pace-gate.mjs` (`PROTECTED_BASENAMES`); `store/self-pace-protected-files-os-lock.sh`
+(miért NEM ide került).
