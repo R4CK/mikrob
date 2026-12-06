@@ -7,13 +7,14 @@
 // runtime fault. Actually packing a repo would need a fixture tree and the pinned binary; grepping
 // the script catches the omission directly and runs everywhere.
 import { describe, it, expect } from 'vitest'
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, symlinkSync, rmSync, chmodSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REPO_ROOT } from './helpers/repo-location.js'
 
-const WRAPPER = readFileSync(join(REPO_ROOT, 'store/repomix.sh'), 'utf8')
+const WRAPPER_PATH = join(REPO_ROOT, 'store/repomix.sh')
+const WRAPPER = readFileSync(WRAPPER_PATH, 'utf8')
 
 /** The mute-scan command AS THE SCRIPT WRITES IT, lifted out of the source rather than retyped.
  *  Retyping it would test this file's copy of the command and stay green while the script's own
@@ -129,5 +130,80 @@ describe('store/repomix.sh -- Cybersec conditions stay enforced (card b41c3dd3)'
     expect(WRAPPER).toContain('.npm-tools/bin/repomix')
     // A bare `repomix` call would resolve via PATH and skip every guard above.
     expect(WRAPPER).not.toMatch(/^\s*repomix\s/m)
+  })
+
+  // ── doctor must FLAG an installed/pinned mismatch, not merely print both (card ca83e378 L-2) ──
+  //
+  // Behavioural, not source-level: ca83e378's actual bug was that doctor printed the --version
+  // CLI string and the pin side by side and left a human to notice they disagreed -- and that CLI
+  // string can itself be stale (card b19055b4: it kept reading "1.18.0" after a real 1.19.0
+  // install). A fixture with its own package.json proves doctor reads the thing that is actually
+  // ground truth, not just that the word "WARNING" exists somewhere in the script.
+  describe('doctor: installed-vs-pinned mismatch', () => {
+    /** Builds a fake ~/.npm-tools-shaped tree: bin/repomix -> lib/node_modules/repomix/bin/repomix.cjs,
+     *  with that package's package.json declaring `version`. Mirrors the real layout exactly, including
+     *  the CLI --version string being independently stale (card b19055b4's actual finding). */
+    function fixture(version: string, cliVersionString = version): { root: string; bin: string } {
+      const root = mkdtempSync(join(tmpdir(), 'repomix-doctor-'))
+      const pkgDir = join(root, 'lib', 'node_modules', 'repomix')
+      const binDir = join(pkgDir, 'bin')
+      mkdirSync(binDir, { recursive: true })
+      writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'repomix', version }))
+      const real = join(binDir, 'repomix.cjs')
+      writeFileSync(real, `#!/usr/bin/env bash\necho "${cliVersionString}"\n`)
+      chmodSync(real, 0o755)
+      mkdirSync(join(root, 'bin'), { recursive: true })
+      const bin = join(root, 'bin', 'repomix')
+      symlinkSync(real, bin)
+      return { root, bin }
+    }
+
+    function runDoctor(bin: string): { status: number; out: string } {
+      try {
+        const out = execFileSync('bash', [WRAPPER_PATH, 'doctor'], {
+          encoding: 'utf-8',
+          env: { ...process.env, REPOMIX_BIN: bin },
+          stdio: 'pipe',
+        })
+        return { status: 0, out }
+      } catch (e) {
+        const err = e as { status?: number; stdout?: string }
+        return { status: err.status ?? -1, out: String(err.stdout ?? '') }
+      }
+    }
+
+    it('warns when the installed package.json version differs from PINNED_VERSION', () => {
+      const { root, bin } = fixture('1.18.0')
+      try {
+        const { out } = runDoctor(bin)
+        expect(out).toMatch(/WARNING: installed \(1\.18\.0\) != pinned \(1\.19\.0\)/)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('control: does NOT warn when installed matches pinned (not blanket-failing)', () => {
+      const { root, bin } = fixture('1.19.0')
+      try {
+        const { out } = runDoctor(bin)
+        expect(out).not.toContain('WARNING: installed')
+        expect(out).toContain('installed: 1.19.0 (matches pin')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('reads package.json ground truth even when the CLI --version string disagrees (card b19055b4 shape)', () => {
+      // The real incident: package.json said 1.19.0, the CLI string still printed 1.18.0. Doctor
+      // must not warn here -- the install IS correct, only the embedded string is stale.
+      const { root, bin } = fixture('1.19.0', '1.18.0')
+      try {
+        const { out } = runDoctor(bin)
+        expect(out).not.toContain('WARNING: installed')
+        expect(out).toContain('installed: 1.19.0 (matches pin')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
   })
 })
