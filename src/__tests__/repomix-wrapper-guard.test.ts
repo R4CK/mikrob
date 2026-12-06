@@ -205,5 +205,123 @@ describe('store/repomix.sh -- Cybersec conditions stay enforced (card b41c3dd3)'
         rmSync(root, { recursive: true, force: true })
       }
     })
+
+    it('F-3: flags a resolved package.json whose name is not "repomix"', () => {
+      const { root, bin } = fixture('1.19.0')
+      // Overwrite the fixture's own package.json with a different name, same version -- this is
+      // the exact shape the version-only check (pre-F-3) could not tell apart from a real install.
+      writeFileSync(
+        join(root, 'lib', 'node_modules', 'repomix', 'package.json'),
+        JSON.stringify({ name: 'not-repomix', version: '1.19.0' })
+      )
+      try {
+        const { out } = runDoctor(bin)
+        expect(out).toMatch(/WARNING: resolved package name is 'not-repomix', expected 'repomix'/)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('F-4: the cannot-verify branch still carries a re-install hint with --ignore-scripts', () => {
+      // Before F-4 this branch said only "cannot verify pin match" -- the one case where the pin
+      // is MOST in doubt had no re-install guidance at all, let alone the --ignore-scripts rule.
+      const { out } = runDoctor('/bin/true') // executable, but no package.json within 5 levels up
+      expect(out).toMatch(/WARNING: could not find a package\.json.*cannot verify pin match/)
+      expect(out).toContain('--ignore-scripts')
+      expect(out).toContain('-g')
+    })
+  })
+
+  // ── `pack` must refuse an unverified binary, not just warn like `doctor` (card 4b69cf3a F-1) ──
+  describe('pack: refuses to run with an unpinned/unverifiable repomix', () => {
+    function packFixture(version: string, name = 'repomix'): { root: string; bin: string } {
+      const root = mkdtempSync(join(tmpdir(), 'repomix-pack-pin-'))
+      const pkgDir = join(root, 'lib', 'node_modules', 'repomix')
+      const binDir = join(pkgDir, 'bin')
+      mkdirSync(binDir, { recursive: true })
+      writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name, version }))
+      const real = join(binDir, 'repomix.cjs')
+      writeFileSync(real, `#!/usr/bin/env bash\necho "${version}"\n`)
+      chmodSync(real, 0o755)
+      mkdirSync(join(root, 'bin'), { recursive: true })
+      const bin = join(root, 'bin', 'repomix')
+      symlinkSync(real, bin)
+      return { root, bin }
+    }
+
+    function runPack(bin: string, repoDir: string): { status: number; out: string } {
+      try {
+        const out = execFileSync('bash', [WRAPPER_PATH, 'pack', repoDir], {
+          encoding: 'utf-8',
+          env: { ...process.env, REPOMIX_BIN: bin },
+          stdio: 'pipe',
+        })
+        return { status: 0, out }
+      } catch (e) {
+        const err = e as { status?: number; stderr?: string }
+        return { status: err.status ?? -1, out: String(err.stderr ?? '') }
+      }
+    }
+
+    it('F-1: refuses when the installed version does not match the pin', () => {
+      const { root, bin } = packFixture('1.18.0')
+      const repoDir = mkdtempSync(join(tmpdir(), 'repomix-pack-repo-'))
+      try {
+        writeFileSync(join(repoDir, 'f.txt'), 'nothing sensitive\n')
+        const { status, out } = runPack(bin, repoDir)
+        expect(status).toBe(8)
+        expect(out).toMatch(/REFUSED: installed repomix \(1\.18\.0\) != pinned \(1\.19\.0\)/)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+        rmSync(repoDir, { recursive: true, force: true })
+      }
+    })
+
+    it('F-3: refuses when the resolved package name is not "repomix", even if the version matches', () => {
+      const { root, bin } = packFixture('1.19.0', 'not-repomix')
+      const repoDir = mkdtempSync(join(tmpdir(), 'repomix-pack-repo-'))
+      try {
+        writeFileSync(join(repoDir, 'f.txt'), 'nothing sensitive\n')
+        const { status, out } = runPack(bin, repoDir)
+        expect(status).toBe(8)
+        expect(out).toMatch(/REFUSED: resolved package .* is named 'not-repomix', not 'repomix'/)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+        rmSync(repoDir, { recursive: true, force: true })
+      }
+    })
+
+    it('F-1/F-4: refuses when the pin cannot be verified at all, and still names --ignore-scripts', () => {
+      const repoDir = mkdtempSync(join(tmpdir(), 'repomix-pack-repo-'))
+      try {
+        writeFileSync(join(repoDir, 'f.txt'), 'nothing sensitive\n')
+        const { status, out } = runPack('/bin/true', repoDir)
+        expect(status).toBe(8)
+        expect(out).toMatch(/REFUSED: could not find repomix's package\.json.*cannot verify pin match/)
+        expect(out).toContain('--ignore-scripts')
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  it('F-2: the "not found" hint is -g/--prefix/--ignore-scripts shaped, same as the other re-install hints', () => {
+    // Behavioural, not source-level: the die message now resolves $REINSTALL_HINT (the SAME
+    // variable every other hint in this script uses), so the real alignment check is what the
+    // script actually prints for a missing binary, not a source slice of its own variable name.
+    let out = ''
+    try {
+      execFileSync('bash', [WRAPPER_PATH, 'doctor'], {
+        encoding: 'utf-8',
+        env: { ...process.env, REPOMIX_BIN: '/no/such/repomix/binary' },
+        stdio: 'pipe',
+      })
+    } catch (e) {
+      out = String((e as { stderr?: string }).stderr ?? '')
+    }
+    expect(out).toContain('repomix not found at')
+    expect(out).toContain('-g')
+    expect(out).toContain('--prefix')
+    expect(out).toContain('--ignore-scripts')
   })
 })
