@@ -44745,3 +44745,37 @@ olvasztása, msg 29171/29176).
 **Hivatkozás:** kártya 96d10bbf; kártya ca83e378; `store/repomix.sh`;
 `src/__tests__/repomix-wrapper-guard.test.ts`; `store/watched-repos.json`.
 Gate-SHA: 33847651341f02cac2de9dc01de8ddc01d577106
+
+## 2026-12-06 -- repomix wrapper: pin-check kiterjesztve `pack`-re, hint-egységesítés, csomagnév-ellenőrzés (kártya 4b69cf3a)
+
+**Döntés:** a CYBERSEC 43371 F-1..F-4 LOW-követő pontjai lezárva. F-1: a `pack` eddig futott
+pin-eltérés esetén is (csak a `doctor` figyelmeztetett) -- most `pack` is REFUSE-ol (exit 8), nem
+csak figyelmeztet, ugyanazzal az indokkal, mint a secretlint-disable-ellenőrzés: egy
+figyelmeztetés egy tömeges-exportáló eszközön zajként olvasódik. F-2: a "not found" die-üzenet a
+`REINSTALL_HINT` közös változót olvassa, mint minden más reinstall-hint (`-g --prefix <dir>
+--ignore-scripts`), nem egy külön, nem-globális `npm install` sort. F-3: `doctor` és `pack`
+egyaránt ellenőrzi a feloldott package.json `name` mezőjét is, nem csak a verziót -- ez zárja azt
+az esetet, amikor egy azonos alakú, de más nevű package.json átment volna egy csak-verzió
+ellenőrzésen. F-4: a teljesen-nem-ellenőrizhető ág (doctor ÉS pack) is megkapja a
+`--ignore-scripts` reinstall-hintet, nem áll meg a "cannot verify pin match" szövegnél hint
+nélkül -- pont ott volt a leggyengébb útmutatás, ahol a pin a legbizonytalanabb.
+
+**Hogyan:** a `resolve_repomix_package()` egy közös, name+version-t is visszaadó
+package.json-feloldó függvénybe vonta össze a korábban duplikált, csak-verziós
+`doctor`-logikát, így `pack` és `doctor` ugyanazt a feloldott értéket olvassa, nem két
+egymástól függetlenül elcsúszó másolatot.
+
+**Ellenőrzés:** `tsc --noEmit` tiszta. `src/__tests__/repomix-wrapper-guard.test.ts`: 18/18 zöld
+(14 meglévő + 4 új: F-1 verzió-eltérés refúzió, F-3 néveltérés refúzió, F-1/F-4
+nem-ellenőrizhető refúzió, F-2 hint-egységesítés). Mutáció-tesztelve: a `pack` pin-ellenőrző
+blokkjának eltávolítása a 3 új `pack`-teszt pirosra fordítja (megerősítve, utána visszaállítva).
+
+**Megjegyzés:** ezen a gépen a telepített repomix 1.18.0, a pin 1.19.0 -- a `pack` mostantól
+helyesen REFUSE-ol, amíg ez nincs frissítve; ez az F-1 szándékolt viselkedése, nem hiba, és a
+verzió-eltérés maga előzetes/kívül esik ezen a kártyán.
+
+**Ki döntött:** fullstack (felülvizsgálat + javítás); MikroB (dispatch, msg 29242, queue
+96d10bbf után).
+**Hivatkozás:** kártya 4b69cf3a; CYBERSEC 43371 (F-1..F-4); `store/repomix.sh`;
+`src/__tests__/repomix-wrapper-guard.test.ts`.
+Gate-SHA: lásd a kártya 4b69cf3a REVIEW kommentjét
