@@ -423,6 +423,30 @@ fleet_test_pid_holds_lock_inode() { # $1 = pid, $2 = target inode
   return 1
 }
 
+# Card 0589b2d6: a lock-timeout die message used to tell the reader to run `fuser -v` by hand --
+# this runs it FOR them and folds the holder's own argv (pid + agent/card/ref, whatever the
+# holder's command line names) into the refusal itself, so marveen-land.sh's caller and anyone
+# reading the land notice sees who to go look at without a separate manual step. Best-effort: if
+# fuser is missing or the holder's /proc entry is already gone by the time this runs, says so
+# instead of failing the die path over a diagnostic.
+fleet_test_describe_lock_holder() { # $1 = lock file path
+  local lock_file="$1" fuser_out pid cmdline lines=""
+  command -v fuser >/dev/null 2>&1 || { echo "(fuser not available to identify the holder)"; return 0; }
+  fuser_out="$(fuser -v "$lock_file" 2>&1)"
+  for pid in $(printf '%s\n' "$fuser_out" | grep -oE '[0-9]+' | sort -u); do
+    [ -r "/proc/$pid/cmdline" ] || continue
+    cmdline="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
+    [ -n "$cmdline" ] || continue
+    lines="${lines}pid=$pid cmd=${cmdline}
+"
+  done
+  if [ -n "$lines" ]; then
+    printf '%s' "$lines"
+  else
+    echo "(holder pid(s) from fuser already gone or unreadable: $fuser_out)"
+  fi
+}
+
 # Walks the ancestor PID chain (bounded) looking for the one that actually holds the develop
 # lock AND is marveen-land.sh itself (not merely something that happens to have the file open).
 fleet_test_verify_land_priority() { # $1 = lock file path
@@ -1090,9 +1114,11 @@ while ! { fleet_test_is_head "$TREE_TICKET_DIR" "$TREE_TICKET" && flock -n 9; };
     # apart from "a run is actually stuck" on stderr text alone, not just the exit code. Checked
     # AFTER removing my own ticket, so this never names itself.
     if fleet_test_any_land_ticket_pending "$TREE_TICKET_DIR"; then
-      die 3 "timed out after ${LOCK_WAIT_SECONDS}s waiting for the fleet suite lock ($LOCK_FILE), queued behind a LAND ticket. Another run is stuck: find it with 'fuser -v $LOCK_FILE' and deal with THAT run. A private FLEET_TEST_TREE is no longer a way around the queue (card 2f0c7d24)."
+      die 3 "LOCK-TIMEOUT: timed out after ${LOCK_WAIT_SECONDS}s waiting for the fleet suite lock ($LOCK_FILE), queued behind a LAND ticket. Another run is stuck: find it with 'fuser -v $LOCK_FILE' and deal with THAT run. A private FLEET_TEST_TREE is no longer a way around the queue (card 2f0c7d24). Holder:
+$(fleet_test_describe_lock_holder "$LOCK_FILE")"
     fi
-    die 3 "timed out after ${LOCK_WAIT_SECONDS}s waiting for the fleet suite lock ($LOCK_FILE). Another run is stuck: find it with 'fuser -v $LOCK_FILE' and deal with THAT run. A private FLEET_TEST_TREE is no longer a way around the queue (card 2f0c7d24)."
+    die 3 "LOCK-TIMEOUT: timed out after ${LOCK_WAIT_SECONDS}s waiting for the fleet suite lock ($LOCK_FILE). Another run is stuck: find it with 'fuser -v $LOCK_FILE' and deal with THAT run. A private FLEET_TEST_TREE is no longer a way around the queue (card 2f0c7d24). Holder:
+$(fleet_test_describe_lock_holder "$LOCK_FILE")"
   fi
   sleep 1
 done

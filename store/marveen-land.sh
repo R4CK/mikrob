@@ -109,6 +109,20 @@ MAIN="${MARVEEN_MAIN:-/home/neon/marveen}"
 # card 9918f78d: all disposable land/gate worktrees go here, never scattered under /home/neon/.
 # Override with MARVEEN_SCRATCH_DIR env var (tests use a subdir of their own tmpdir).
 MARVEEN_SCRATCH_DIR="${MARVEEN_SCRATCH_DIR:-/home/neon/marveen-scratch-worktrees}"
+# Card 0589b2d6: fleet-test.sh's own fleet-suite-lock wait (LOCK_WAIT_SECONDS, default 900s) is
+# shorter than a typical full run -- measured over 7 days (store/marveen-fleet-test-lock.log,
+# 168 full-scope runs): p50=1049s, p90=1174s, p95=1283s, max=4994s. A land already carries queue
+# priority (FLEET_TEST_PRIORITY=land, set in land_one/land_batch below) so once it is head of the
+# ticket queue the only remaining wait is for whichever run already held the lock to finish -- but
+# the 900s cap still fires mid-wait, REFUSING a land that a few more minutes would have let
+# through (13 genuine land-priority timeouts at exactly the 900s cap in the same 7-day window).
+# 1800s clears the measured p95 with margin while staying far below the 7200s develop-lock giveup
+# (LAND_LOCK_WAIT_MAX_S below), so a truly stuck holder (not just a long-but-normal run) still
+# fails loudly. Exported only for land's own fleet-test.sh calls (land_set_fleet_test_lock_wait),
+# not the default LOCK_WAIT_SECONDS every other caller (gates, scoped CI runs) uses -- those are
+# meant to fail fast. Defined here, before --selftest's dispatch guard below, so a selftest can
+# read it directly instead of only through a full land_one run.
+LAND_FLEET_LOCK_WAIT_S="${MARVEEN_LAND_FLEET_LOCK_WAIT_S:-1800}"
 say() { echo "  $*"; }
 die() { echo "REFUSED: $2" >&2; exit "$1"; }
 
@@ -305,6 +319,20 @@ run_fg_killable() { # $1 = working dir, $2 = command string (already eval-safe)
   rc=$?
   run_fg_killable_pid=""
   return "$rc"
+}
+# Card 0589b2d6: fleet-test.sh exits 3 for any precondition refusal it never ran a test for
+# (missing flock, no CPU slot, fleet-suite-lock timeout) -- distinct from vitest's own nonzero
+# exit (normally 1) on an actual red test. Labelling rc=3 separately in the land notice lets a
+# reader (or an automated re-dispatch) tell "nothing was tested, go unstick the lock" apart from
+# "a real test failed", instead of both reading as the same generic "fleet-test failed".
+fleet_test_refusal_label() { # $1 = run_fg_killable's captured rc
+  [ "$1" -eq 3 ] && echo " (LOCK-TIMEOUT or other fleet-test precondition refusal, exit 3 -- not a red test; see the fleet-test die message above, which names the lock holder for a lock-timeout)" || true
+}
+# Pulled out so a selftest can call it directly (same reasoning as release_land_lock_fd's own
+# placement comment) instead of running land_one's whole merge+fleet-test+push body just to
+# check which value ends up exported.
+land_set_fleet_test_lock_wait() {
+  export FLEET_TEST_LOCK_WAIT="${FLEET_TEST_LOCK_WAIT:-$LAND_FLEET_LOCK_WAIT_S}"
 }
 g() { git -C "$MAIN" "$@"; }
 
@@ -1410,6 +1438,31 @@ STUBEOF
     "clean"
   rm -rf "$_SELFTEST_JOURNAL_TMPDIR"
 
+  # Card 0589b2d6: pin the resolved value land_set_fleet_test_lock_wait actually exports, not the
+  # source text (guards-that-pin-behaviour) -- run in a subshell so the export never escapes into
+  # the rest of this selftest run.
+  n=$((n+1))
+  _0589_default="$(unset FLEET_TEST_LOCK_WAIT; land_set_fleet_test_lock_wait; echo "$FLEET_TEST_LOCK_WAIT")"
+  [ "$_0589_default" = "$LAND_FLEET_LOCK_WAIT_S" ] \
+    || { echo "  FAIL land_set_fleet_test_lock_wait (no pre-set FLEET_TEST_LOCK_WAIT): got [$_0589_default] want [$LAND_FLEET_LOCK_WAIT_S]"; fail=1; }
+
+  n=$((n+1))
+  _0589_override="$(export FLEET_TEST_LOCK_WAIT=42; land_set_fleet_test_lock_wait; echo "$FLEET_TEST_LOCK_WAIT")"
+  [ "$_0589_override" = "42" ] \
+    || { echo "  FAIL land_set_fleet_test_lock_wait (caller pre-set FLEET_TEST_LOCK_WAIT=42): got [$_0589_override] want [42]"; fail=1; }
+
+  n=$((n+1))
+  _0589_label3="$(fleet_test_refusal_label 3)"
+  case "$_0589_label3" in
+    *LOCK-TIMEOUT*) : ;;
+    *) echo "  FAIL fleet_test_refusal_label(3) does not mention LOCK-TIMEOUT: got [$_0589_label3]"; fail=1 ;;
+  esac
+
+  n=$((n+1))
+  _0589_label1="$(fleet_test_refusal_label 1)"
+  [ -z "$_0589_label1" ] \
+    || { echo "  FAIL fleet_test_refusal_label(1) (a real red test, not a precondition refusal) should be empty: got [$_0589_label1]"; fail=1; }
+
   echo "selftest: $n case(s), $([ $fail -eq 0 ] && echo PASS || echo FAIL)"
   exit $fail
 fi
@@ -1760,6 +1813,10 @@ land_one() {
   # fleet-test.sh's FLEET_TEST_PRIORITY/fleet_test_is_head for why. Exported once here, inherited
   # by every run_fg_killable subshell/eval in this function.
   export FLEET_TEST_PRIORITY=land
+  # Card 0589b2d6: see LAND_FLEET_LOCK_WAIT_S above for why a land needs a longer fleet-suite-lock
+  # wait than fleet-test.sh's own 900s default. `:=` so a pre-set FLEET_TEST_LOCK_WAIT (selftest,
+  # manual override) is never clobbered.
+  export FLEET_TEST_LOCK_WAIT="${FLEET_TEST_LOCK_WAIT:-$LAND_FLEET_LOCK_WAIT_S}"
   # CYBERSEC NO-GO 42195 F-1 (HIGH): the land path must NEVER consume the author-iteration result
   # cache (card d9fdc25c) -- a merge sha is a predictable function of tree/parents/message/
   # identity/timestamp, so another agent (or a stale/accidental entry) could pre-plant a green
@@ -2258,16 +2315,18 @@ Cards: $merge_cards"
   if [ -n "$TEST_CMD" ]; then
     # Env override wins outright (selftest stub) -- exactly the old, single-judge behaviour.
     # shellcheck disable=SC2086 -- TEST_CMD is an intentional word-split command prefix
-    if ! run_fg_killable "$wt" "$TEST_CMD $merge_sha"; then
-      echo "$agent: REFUSED -- fleet-test failed on the merge result. Nothing pushed; $branch is untouched."
+    run_fg_killable "$wt" "$TEST_CMD $merge_sha"; local _ft_rc=$?
+    if [ "$_ft_rc" -ne 0 ]; then
+      echo "$agent: REFUSED -- fleet-test failed on the merge result.$(fleet_test_refusal_label "$_ft_rc") Nothing pushed; $branch is untouched."
       return 4
     fi
     say "$agent: fleet-test green on the merge result"
   elif [ -z "$touched_fleet_test" ]; then
     # THE SAFE DEFAULT, UNCHANGED FROM BEFORE THIS CARD PAIR: the branch has no reason to be its
     # own judge, so the judge stays the ALREADY-REVIEWED live copy at $MAIN.
-    if ! run_fg_killable "$wt" "$MAIN/store/fleet-test.sh --ref $merge_sha"; then
-      echo "$agent: REFUSED -- fleet-test failed on the merge result (judged by \$MAIN's already-reviewed copy). Nothing pushed; $branch is untouched."
+    run_fg_killable "$wt" "$MAIN/store/fleet-test.sh --ref $merge_sha"; local _ft_rc=$?
+    if [ "$_ft_rc" -ne 0 ]; then
+      echo "$agent: REFUSED -- fleet-test failed on the merge result (judged by \$MAIN's already-reviewed copy).$(fleet_test_refusal_label "$_ft_rc") Nothing pushed; $branch is untouched."
       return 4
     fi
     say "$agent: fleet-test green on the merge result (judged by \$MAIN's already-reviewed copy -- $branch does not touch store/fleet-test.sh)"
@@ -2278,13 +2337,15 @@ Cards: $merge_cards"
     # works. Twice the cost, paid only on the rare landing that touches this one file, in exchange
     # for closing the "the fox guards the henhouse" hole Cybersec measured (comment 3431).
     say "$agent: $branch touches store/fleet-test.sh -- requiring BOTH the trusted \$MAIN copy AND the branch's own copy to pass (Cybersec NO-GO, cards 88a0a5e1/03cff5c1)"
-    if ! run_fg_killable "$wt" "$MAIN/store/fleet-test.sh --ref $merge_sha"; then
-      echo "$agent: REFUSED -- fleet-test (the trusted \$MAIN copy) failed on the merge result. Nothing pushed; $branch is untouched."
+    run_fg_killable "$wt" "$MAIN/store/fleet-test.sh --ref $merge_sha"; local _ft_rc=$?
+    if [ "$_ft_rc" -ne 0 ]; then
+      echo "$agent: REFUSED -- fleet-test (the trusted \$MAIN copy) failed on the merge result.$(fleet_test_refusal_label "$_ft_rc") Nothing pushed; $branch is untouched."
       return 4
     fi
     say "$agent: fleet-test (the trusted \$MAIN copy) green"
-    if ! run_fg_killable "$wt" "$wt/store/fleet-test.sh --ref $merge_sha"; then
-      echo "$agent: REFUSED -- fleet-test (the branch's OWN fleet-test.sh) failed on the merge result. Nothing pushed; $branch is untouched."
+    run_fg_killable "$wt" "$wt/store/fleet-test.sh --ref $merge_sha"; local _ft_rc=$?
+    if [ "$_ft_rc" -ne 0 ]; then
+      echo "$agent: REFUSED -- fleet-test (the branch's OWN fleet-test.sh) failed on the merge result.$(fleet_test_refusal_label "$_ft_rc") Nothing pushed; $branch is untouched."
       return 4
     fi
     say "$agent: fleet-test (the branch's own copy) also green -- its own fleet-test.sh change verifies itself"
@@ -2647,6 +2708,8 @@ land_batch() {
   local batch_tag="batch-$$"
   export FLEET_TEST_AGENT="$batch_tag"
   export FLEET_TEST_PRIORITY=land
+  # Card 0589b2d6: same reasoning as land_one's export above.
+  export FLEET_TEST_LOCK_WAIT="${FLEET_TEST_LOCK_WAIT:-$LAND_FLEET_LOCK_WAIT_S}"
   # CYBERSEC NO-GO 42195 F-1: same reasoning as land_one's export above -- the batch/hourly sweep
   # must never consume the author-iteration result cache either.
   export FLEET_TEST_NO_CACHE=1
