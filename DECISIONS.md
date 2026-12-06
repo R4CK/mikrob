@@ -44233,3 +44233,5 @@ commitban javította -- ugyanaz a kártya, ugyanaz a Gate-SHA diff.
 **Kimaradt:** a háttér-mentés (background-checkpoint) bejegyzés, mert a hook jelenleg nem látja, hogy egy hívás háttérben fut-e; ez a mechanizmus bővítését igényli (1f655009).
 
 **Kiegészítés (2026-12-06, kártya 294be61b):** az öt új szabályfájl négy sort kapott a gyökér `CLAUDE.md` útválasztó táblájában (+495 karakter), mert az elérhetőség-ellenőrző minden `docs/rules/` fájlhoz hivatkozást követel; meglévő sor és szabályszöveg nem változott.
+
+**Javítás (2026-12-06, kártya 294be61b, CYBERSEC 43338 HC-1):** az üzenet-lezárás kivonata és a `docs/rules/uzenet-lezaras.md` az al-ügynök blokk szövegét kapta. A korábbi mondat szerint a `--result-stdin` „nem fut le soha”, pedig egy dupla idézőjeles `echo` csőbe kötve a hívó héjában végrehajtja a behelyettesítést; a biztonságos forma a `--result-file`, vagy az idézett határolójú heredoc. Az önteszt mostantól a kivonatok szövegét is rögzíti (minden kivonat szó szerinti részlet a szabályfájljából), és az üzenet-payload minta `kanban/` utáni szakasza korlátos lett.

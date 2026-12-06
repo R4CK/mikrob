@@ -20,7 +20,7 @@
       "triggers": [
         {
           "tool": "Bash",
-          "pattern": "/api/(messages|approvals|kanban/[^\\s\"\\']+/comments)\\b[\\s\\S]{0,400}?\\s(-d|--data(-raw|-binary)?)[\\s=]|\\s(-d|--data(-raw|-binary)?)[\\s=][\\s\\S]{0,400}?/api/(messages|approvals|kanban/[^\\s\"\\']+/comments)\\b"
+          "pattern": "/api/(messages|approvals|kanban/[^\\s\"\\'/]{1,64}/comments)\\b[\\s\\S]{0,400}?\\s(-d|--data(-raw|-binary)?)[\\s=]|\\s(-d|--data(-raw|-binary)?)[\\s=][\\s\\S]{0,400}?/api/(messages|approvals|kanban/[^\\s\"\\'/]{1,64}/comments)\\b"
         },
         {
           "tool": "Bash",
@@ -88,7 +88,7 @@
     {
       "id": "message-close",
       "rule_file": "/home/neon/marveen/docs/rules/uzenet-lezaras.md",
-      "excerpt": "SOHA ne írd `--result \"...\"` KÖZVETLENÜL a parancssorba dupla idézőjelben: egy backtick vagy `$(...)` a szövegben a TE saját héjadban fut le, mielőtt a script elindulna (CYBERSEC NO-GO 38468). `--result-file <path>` vagy `--result-stdin` (pipe-olva) nem fut le soha, ezt használd. [...] BEJÖVŐ RIPORT vagy ÉRTESÍTÉS (a feladó nem vár választ): flag nélkül -- alapértelmezés `--notify false`",
+      "excerpt": "SOHA ne írd `--result \"...\"` KÖZVETLENÜL a parancssorba dupla idézőjelben: egy backtick vagy egy, a szövegben szereplő parancs-behelyettesítés a TE saját héjadban fut le, mielőtt a script elindulna (CYBERSEC NO-GO 38468). A biztonságos forma a `--result-file <path>` (írd ki a Write toollal, add át az útvonalat) -- a `--result-stdin` CSAK egyszeres idézőjeles heredocból (`<<'EOF'`) biztonságos, mert egy dupla idézőjeles `echo`/`printf` ugyanúgy végrehajtja a behelyettesítést a HÍVÓ héjában, mielőtt a script látná a szöveget.",
       "triggers": [
         {
           "tool": "Bash",

@@ -126,6 +126,7 @@ CONTENT_CASES = [
      [_bash("curl -s -X POST %s/api/messages --data-binary @m.json" % H),
       _bash("curl -s --data-binary @a.json -X POST %s/api/approvals" % H),
       _bash("curl -s -X POST %s/api/kanban/294be61b/comments -d @c.json" % H),
+      _bash("curl -s -X POST %s/api/kanban/$CARD/comments -d @c.json" % H),
       _bash("bash scripts/marveen-api.sh message prompty mikrob uzenet.txt")],
      [_bash("curl -s '%s/api/messages?agent=prompty&status=pending'" % H),
       _bash("curl -s %s/api/kanban/294be61b/comments" % H),
@@ -206,6 +207,8 @@ def test_real_table_worst_case_haystack_within_deadline():
         ("/api/messages " * 300)[:4000],
         (" -d x" * 800)[:4000],
         ("/api/kanban/294be61b/comments " * 140)[:4000],
+        ("/api/kanban/x/comments" * 200)[:4000],   # CYBERSEC 43338 S-2: was the quadratic family
+        ("/api/kanban/" + "a" * 4000)[:4000],
         ("-X PUT " * 600)[:4000],
         ("/api/memories/ " * 270)[:4000],
         ("cp " + "a/" * 1990)[:4000],
@@ -217,6 +220,27 @@ def test_real_table_worst_case_haystack_within_deadline():
         worst = max(worst, ms)
     assert worst < 1000, f"worst-case haystack took {worst:.0f}ms (deadline 1000ms)"
     print(f"OK  real table, {len(hays)} worst-case 4000-char haystacks: max {worst:.1f}ms (deadline 1000ms)")
+
+
+def test_excerpts_are_verbatim_cuts_of_their_rule_file():
+    """294be61b HC-1 (CYBERSEC 43338 S-1): the excerpt TEXT is pinned, not only the patterns. Every
+    ' [...] '-joined part must be a whitespace-normalised substring of the entry's own rule file, and
+    the message-close excerpt must carry the heredoc-only caveat for --result-stdin (a double-quoted
+    echo piped into it DOES expand in the caller's shell) and must not call the piped form safe."""
+    flat = lambda t: " ".join(t.split())
+    entries = json.loads(TABLE.read_text(encoding="utf-8"))["entries"]
+    for e in entries:
+        rule = flat((ROOT / "docs" / "rules" / Path(e["rule_file"]).name).read_text(encoding="utf-8"))
+        for part in e["excerpt"].split(" [...] "):
+            assert part in rule, f"{e['id']}: excerpt part is not a verbatim cut of {e['rule_file']}: {part[:80]!r}"
+    mc = next(e for e in entries if e["id"] == "message-close")["excerpt"]
+    for needle in ("`--result-file <path>`", "CSAK egyszeres idézőjeles heredocból (`<<'EOF'`)",
+                   "dupla idézőjeles `echo`/`printf`", "HÍVÓ héjában"):
+        assert needle in mc, f"message-close excerpt lost the caveat {needle!r}"
+    assert "nem fut le soha" not in mc and "pipe-olva" not in mc, "message-close excerpt calls the piped form safe"
+    rule = flat((ROOT / "docs" / "rules" / "uzenet-lezaras.md").read_text(encoding="utf-8"))
+    assert "nem fut le soha" not in rule, "uzenet-lezaras.md still carries the overstated --result-stdin sentence"
+    print(f"OK  {len(entries)} excerpts are verbatim cuts of their rule file; message-close carries the heredoc-only caveat")
 
 
 def test_dedupe_within_window():
@@ -493,6 +517,7 @@ def main():
     test_seed_triggers_and_near_misses()
     test_content_hits_and_near_misses()
     test_real_table_worst_case_haystack_within_deadline()
+    test_excerpts_are_verbatim_cuts_of_their_rule_file()
     test_dedupe_within_window()
     test_missing_table_fails_open()
     test_malformed_table_fails_open()
