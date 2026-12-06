@@ -90,6 +90,14 @@
         "gate": false,
         "purpose": "UserPromptSubmit hook: write a minimal task-state stub when a prompt arrives and no live record exists for the agent.",
         "fingerprint": "8d74b120dafe448b59230966d13bf78dd88630140cc663c3eac0262095634dbc"
+      },
+      {
+        "index": 11,
+        "id": "user-prompt-submit/rule-trigger-inject",
+        "hook": "rule-trigger-inject",
+        "gate": false,
+        "purpose": "PreToolUse + UserPromptSubmit hook: just-in-time rule injection (card 6d68add3, C2, pair of ca3ef56e).",
+        "fingerprint": "82c4b7527671d9e7f552c7d46fe570f9d788f7d88260d9be1d78023e0b2492d4"
       }
     ],
     "PostToolUse": [
@@ -536,6 +544,14 @@
         "gate": true,
         "purpose": "PreToolUse gate: agent writes to the dashboard's SECURITY surface (APPROVALDBGATE1030), for EVERY agent, the main agent included.",
         "fingerprint": "ccb220ffc34e4c03f9b8267c0aee515a0a618a9ebd8e4650feb9e8c5c31be04e"
+      },
+      {
+        "index": 45,
+        "id": "pre-tool-use/rule-trigger-inject",
+        "hook": "rule-trigger-inject",
+        "gate": false,
+        "purpose": "PreToolUse + UserPromptSubmit hook: just-in-time rule injection (card 6d68add3, C2, pair of ca3ef56e).",
+        "fingerprint": "37fb43193c1191f206443b04c1b9c55f607469578af5068fe2c9007837ddc6cf"
       }
     ],
     "Stop": [
