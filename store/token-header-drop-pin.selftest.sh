@@ -188,11 +188,15 @@ fleet_test_notify_finish agent1 0 \"$WORK/src.log\"
 " "Authorization: Bearer FTFAKE1"
 
 # --- Round 2 + round 3 call sites (this card's own fix rounds) -----------------------------------
+# Line number below: card e30b6a0a (10a189bed) collapsed this from a 2-line stdin-pipe statement
+# (lines 266-267 before) to a single process-substitution line (now 264) and shortened the comment
+# above it -- the old hardcoded 266,267 range silently started grabbing the unrelated `ok "..."` /
+# `else` lines instead, which never call curl at all.
 check_site "scripts/doctor.sh Dashboard API block" "
 mkdir -p \"$WORK/doc/store\"; printf '%s' 'DOCFAKE1' > \"$WORK/doc/store/.dashboard-token\"
 cd \"$WORK/doc\"
 WEB_PORT=9
-$(sed -n '266,267p' "$REPO_ROOT/scripts/doctor.sh")
+$(sed -n '264p' "$REPO_ROOT/scripts/doctor.sh")
 " "Authorization: Bearer DOCFAKE1"
 
 # Line numbers below: upstream PR #2339 (#1642, commit f6de70218) inserted a
