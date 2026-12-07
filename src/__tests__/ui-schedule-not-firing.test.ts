@@ -7,10 +7,14 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
-const start = APP.indexOf('const SCHEDULE_REGISTRY_REASONS')
-const end = APP.indexOf('\nfunction renderScheduleList(', start)
-const SNIPPET = APP.slice(start, end)
+// KEEP FORK: upstream ships one monolithic web/app.js; this fork splits schedule-row rendering
+// into app-schedules.js and the Overview tile into app-overview.js. Same contract, different file.
+const SCHEDULES_JS = readFileSync(new URL('../../web/app-schedules.js', import.meta.url), 'utf-8')
+const OVERVIEW_JS = readFileSync(new URL('../../web/app-overview.js', import.meta.url), 'utf-8')
+const APP = OVERVIEW_JS
+const start = SCHEDULES_JS.indexOf('const SCHEDULE_REGISTRY_REASONS')
+const end = SCHEDULES_JS.indexOf('\nfunction renderScheduleList(', start)
+const SNIPPET = SCHEDULES_JS.slice(start, end)
 
 function dict(lang: 'hu' | 'en'): Record<string, string> {
   const win: { _i18n?: Record<string, Record<string, string>> } = {}

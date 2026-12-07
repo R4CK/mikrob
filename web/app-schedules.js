@@ -371,10 +371,22 @@ function cronCadence(cron) {
 }
 const CADENCE_ICON = { 0: '⚡', 1: '☀️', 2: '📅', 3: '🗓️', 5: '•' }
 
+// #2429: the scheduler-registry check (src/web/routes/schedules.ts) marks a task 'ok' when the
+// runner would actually fire it, else the reason it would not; registry is undefined on an older
+// server/response shape, which must behave exactly as before (active/paused).
+const SCHEDULE_REGISTRY_REASONS = ['unregistered', 'hash-mismatch', 'no-hash', 'registry-error']
+
 function makeScheduleRow(task) {
     const row = document.createElement('div')
     row.className = 'schedule-row'
     const agent = scheduleAgents.find(a => a.name === task.agent) || { name: task.agent || mainAgentId(), avatar: '/api/marveen/avatar', label: task.agent || mainAgentId() }
+
+    const notFiring = task.registry !== undefined && task.registry !== 'ok'
+    const reasonText = notFiring ? (SCHEDULE_REGISTRY_REASONS.includes(task.registry) ? t('tasks.registry.' + task.registry) : task.registry) : ''
+    const notFiringTip = notFiring ? t('tasks.status.not_firing_tip', { reason: reasonText, name: task.dirName || task.name }) : ''
+    const statusBadge = notFiring
+      ? `<span class="badge badge-not-firing" title="${escapeHtml(notFiringTip)}">${t('tasks.status.not_firing')}</span>`
+      : `<span class="badge ${task.enabled ? 'badge-active' : 'badge-paused'}">${task.enabled ? t('tasks.status.active') : t('tasks.status.paused')}</span>`
 
     row.innerHTML = `
       <div class="schedule-agent-avatar">
@@ -384,7 +396,7 @@ function makeScheduleRow(task) {
         <div class="schedule-title">
           ${escapeHtml(task.description || task.name)}
           ${task.type === 'heartbeat' ? '<span class="badge badge-heartbeat">💓 heartbeat</span>' : ''}
-          <span class="badge ${task.enabled ? 'badge-active' : 'badge-paused'}">${task.enabled ? t('tasks.status.active') : t('tasks.status.paused')}</span>
+          ${statusBadge}
         </div>
         <div class="schedule-meta">
           <span class="schedule-cron">${escapeHtml(task.schedule)}</span>
