@@ -44931,3 +44931,21 @@ Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét (4. kör)
 **Ki döntött:** mikrob (eredeti dispatch msg_id:29221, CYBERSEC PRE-REVIEW 43182 pre-review-je, a számkorrekció msg_id:29265); backend3 (a szűkítés + a 4 blokk visszavonásának/meghagyásának indoklása, a spec v3 tévesnek bizonyult sorainak felfedése, komment 43440).
 
 **Hivatkozás:** kártya 1f655009; komment 43182 (CYBERSEC PRE-REVIEW), 43440 (spec v3 korrekció), 43442/43459 (REVIEW-k), 43457/43458 (QA PASS / CYBERSEC GO feltételes HC-1); `/home/neon/marveen/agents/prompty/work/ca3ef56e/v2/generator-spec-1f655009.v3.md`; `src/web/agent-scaffold.ts` (`buildAutonomyBody`, `buildBackgroundCheckpointBody`, stb.).
+
+## 2026-12-07 -- model-pricing-weekly-check: claude-fable-5-2 missing + fable/mythos 5.1 cache-read multiplier wrong (kártya 72c4aea1)
+
+**Döntés:** a `model-pricing-weekly-check` ütemezett feladat (kártya 270e3ef4) két valódi eltérést talált a `src/costops/model-pricing.ts` és a `web/app-token-usage.js` árazási tábláiban a hivatalos árlistához (platform.claude.com/docs/en/about-claude/pricing, lekérve 2026-12-07) képest:
+1. `claude-fable-5-2`-nek 669 valódi sora van a `store/claudeclaw.db` `token_usage` táblában, de SEMMILYEN ár-sor nem létezett rá (TS: `estimateCostUsd` null-t adott; JS: a `tuPriceForModel` prefix-matchere `default`-ra esett, 3/15 -- durván rossz egy 8/40-es modellre).
+2. `claude-fable-5-1` cache-olvasási szorzója MINDKÉT táblában rossz volt: a sztenderd 0.1x-et használta (JS: cr=1.00), de a hivatalos oldal lábjegyzete szerint a Fable/Mythos 5.1 ÉS 5.2 egy speciális 0.025x szorzót használ -- a sima Fable 5/Mythos 5 helyesen marad a sztenderd 0.1x-en.
+
+**Hogyan:** mindkét táblába felvéve: `claude-fable-5-2` (in 8.0/out 40.0, cr-szorzó 0.025), `claude-mythos-5-2` és `claude-mythos-5-1` (még nincs a `token_usage`-ban, de a hivatalos oldal felsorolja, és az `opus-4-5`/`haiku-3-5` 2026-08-17-i mintáját követve előre felvéve, hogy egy jövőbeli hívás ne essen vissza null/`default`-ra). `claude-fable-5-1` cr-szorzója javítva 0.1x -> 0.025x-re.
+
+A `web/app-token-usage.js`-ben a `claude-fable-5-2` kulcs felvétele egy ÉLES regressziót is felfedett a `tuPriceForModel()` naiv `startsWith`-alapú leghosszabb-prefix illesztésében: egy dátum-bélyeges sima `claude-fable-5-<8 számjegy>` azonosító ettől a ponttól téves egyezést adott a hosszabb `claude-fable-5-2` kulccsal, mert minden 20xx-es dátum-utótag `2`-vel kezdődik (`'claude-fable-5-20261101'.startsWith('claude-fable-5-2')` igaz). Javítás: a `tuPriceForModel` most a TS oldal `stripDateSuffix`-ával megegyező módon előbb leválasztja a záró `-YYYYMMDD` dátum-utótagot, csak azután illeszt prefixre.
+
+**Ellenőrzés:** célzott `npx vitest run src/__tests__/costops-model-pricing.test.ts src/__tests__/token-usage-pricing-fallthrough.test.ts` -> 33/33 PASS; `npx tsc --noEmit` tiszta. MUTÁCIÓ (a dátum-leválasztó javítás visszavonása egy ideiglenes, soha nem commitolt másolaton): az új CONTROL teszt pirosra váltott (`cr` 1.00 helyett 0.2-t adott) -- megerősítve, hogy a javítás load-bearing, nem kozmetikus.
+
+**Nincs benne:** a `claude-mythos-5-1`/`claude-mythos-5-2` sorok még nem bizonyítottak élő `token_usage` adattal (előkészítő felvétel); a `tuPriceForModel` egyéb, korábbi prefix-ütközései (opus-4-5/4-8, haiku-3-5) változatlanok, ezt a kört nem érintették.
+
+**Ki döntött:** backend (javítás, az ütemezett feladat saját futása).
+**Hivatkozás:** kártya 270e3ef4 (szülő, heti ellenőrzés), kártya 72c4aea1 (ez a javítás); hivatalos forrás: https://platform.claude.com/docs/en/about-claude/pricing (lekérve 2026-12-07).
+Gate-SHA: lásd a kártya 72c4aea1 REVIEW kommentjét (ez a DECISIONS.md-commit a fix-commit, 8c835b2ee, UTÁN jön, saját sha-val)
