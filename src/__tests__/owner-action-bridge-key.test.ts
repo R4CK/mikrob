@@ -101,10 +101,10 @@ describe('the predicate (the five-case matrix, Samu 65617, and Dani 65623 (c))',
     expect(mayActAsOwner(auth, req)).toBe(false)
   })
 
-  it('B5: a sub-agent token with a valid cookie is refused; the shared token with it stays the owner', () => {
+  it('B5: a sub-agent token with a valid cookie is refused; the shared token with it stays refused too (KEEP FORK, card 49960046: a bearer token never counts as the owner, cookie or not)', () => {
     const req = reqWith({ cookie: cookieHeader() })
     expect(mayActAsOwner({ kind: 'token', agent: 'zara', tokenAgent: 'zara' }, req)).toBe(false)
-    expect(mayActAsOwner({ kind: 'token' }, req)).toBe(true)
+    expect(mayActAsOwner({ kind: 'token' }, req)).toBe(false)
     expect(mayActAsOwner({ kind: 'token' }, reqWith({}))).toBe(false)
   })
 
