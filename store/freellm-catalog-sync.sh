@@ -6,11 +6,16 @@
 set -euo pipefail
 
 FREELLM_URL="${FREELLM_URL:-http://127.0.0.1:3001}"
-AUTH_TOKEN_FILE="${AUTH_TOKEN_FILE:-/home/neon/.config/freellmapi/auth-token}"
+# This sync's OWN admin-session credential -- fully separate from the unified /v1 API key file
+# freellm-call.sh reads (card 385a5f24, measured 2026-12-07: reauth() used to write its new
+# session token INTO that shared file, clobbering the unified key every time the weekly run hit
+# an expired session -- every freellm-call.sh call then 401'd until someone manually restored
+# the unified key). This file is this script's own, never read by freellm-call.sh.
+ADMIN_SESSION_FILE="${ADMIN_SESSION_FILE:-/home/neon/.config/freellmapi/admin-session}"
 ADMIN_CRED_FILE="${ADMIN_CRED_FILE:-/home/neon/.config/freellmapi/admin}"
 MARVEEN_TOKEN_FILE="${MARVEEN_TOKEN_FILE:-/home/neon/marveen/store/.dashboard-token}"
 CURL_MAX_TIME="${CURL_MAX_TIME:-30}"
-readonly FREELLM_URL AUTH_TOKEN_FILE ADMIN_CRED_FILE MARVEEN_TOKEN_FILE CURL_MAX_TIME
+readonly FREELLM_URL ADMIN_SESSION_FILE ADMIN_CRED_FILE MARVEEN_TOKEN_FILE CURL_MAX_TIME
 
 # Non-negative, max 9 digits (405869d9 R1, CYBERED NO-GO 25502 / WhiteHat2
 # 25318): the old ^-?[0-9]+$ let "08" through, which then crashed bash
@@ -66,7 +71,8 @@ fail() {
 # Re-login once on an expired/invalid session, using the admin credential file.
 # Email and password flow only via stdin into jq/curl, never as argv or env of a
 # child process (same constraint as the Bearer-header piping below). The new
-# token lands 0600 via mktemp+mv (see comment at that call below).
+# token lands 0600 via mktemp+mv into ADMIN_SESSION_FILE -- this script's OWN
+# credential file, never the unified /v1 key file (card 385a5f24).
 reauth() {
   [ -f "$ADMIN_CRED_FILE" ] || { echo "[ERROR] admin credential file not found: $ADMIN_CRED_FILE" >&2; return 1; }
   local admin_perms
@@ -95,14 +101,14 @@ reauth() {
   # (mkstemp, independent of umask), and mv replaces the destination with
   # that new inode, mode and all. A failure at any step is no longer silent.
   local tmp_token_file
-  tmp_token_file=$(mktemp "${AUTH_TOKEN_FILE}.XXXXXX") || { echo "[ERROR] could not create temp file for new token" >&2; return 1; }
+  tmp_token_file=$(mktemp "${ADMIN_SESSION_FILE}.XXXXXX") || { echo "[ERROR] could not create temp file for new session" >&2; return 1; }
   if ! printf '%s' "$new_token" > "$tmp_token_file"; then
-    echo "[ERROR] failed to write new token to temp file" >&2
+    echo "[ERROR] failed to write new session to temp file" >&2
     rm -f "$tmp_token_file"
     return 1
   fi
-  if ! mv -f "$tmp_token_file" "$AUTH_TOKEN_FILE"; then
-    echo "[ERROR] failed to move new token into place" >&2
+  if ! mv -f "$tmp_token_file" "$ADMIN_SESSION_FILE"; then
+    echo "[ERROR] failed to move new session into place" >&2
     rm -f "$tmp_token_file"
     return 1
   fi
@@ -120,14 +126,15 @@ call_sync() {
     -H "Content-Type: application/json" -w '\n%{http_code}'
 }
 
-# Ensure auth token file exists and has proper permissions (0600)
-[ -f "$AUTH_TOKEN_FILE" ] || { echo "[ERROR] auth token file not found: $AUTH_TOKEN_FILE" >&2; exit 1; }
-
-perms=$(stat -c '%a' "$AUTH_TOKEN_FILE" 2>/dev/null || echo "000")
-[ "$perms" = "600" ] || echo "[WARNING] auth token permissions are $perms, expected 0600" >&2
-
-TOKEN=$(tr -d '\n' < "$AUTH_TOKEN_FILE")
-[ -n "$TOKEN" ] || { echo "[ERROR] auth token is empty" >&2; exit 1; }
+# Load a pre-existing admin session if there is one (0600 expected, but missing/empty is fine --
+# a fresh install or any gap just means the first call below gets a 401 and reauth() seeds this
+# file for next time; see ADMIN_SESSION_FILE comment above for why this is NOT AUTH_TOKEN_FILE).
+TOKEN=""
+if [ -f "$ADMIN_SESSION_FILE" ]; then
+  perms=$(stat -c '%a' "$ADMIN_SESSION_FILE" 2>/dev/null || echo "000")
+  [ "$perms" = "600" ] || echo "[WARNING] admin session permissions are $perms, expected 0600" >&2
+  TOKEN=$(tr -d '\n' < "$ADMIN_SESSION_FILE")
+fi
 
 raw=$(call_sync) || fail "sync request failed (network/timeout)"
 http_code="${raw##*$'\n'}"

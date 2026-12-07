@@ -45044,3 +45044,16 @@ A `web/app-token-usage.js`-ben a `claude-fable-5-2` kulcs felvétele egy ÉLES r
 **Ki döntött:** backend (javítás, az ütemezett feladat saját futása).
 **Hivatkozás:** kártya 270e3ef4 (szülő, heti ellenőrzés), kártya 72c4aea1 (ez a javítás); hivatalos forrás: https://platform.claude.com/docs/en/about-claude/pricing (lekérve 2026-12-07).
 Gate-SHA: lásd a kártya 72c4aea1 REVIEW kommentjét (ez a DECISIONS.md-commit a fix-commit, 8c835b2ee, UTÁN jön, saját sha-val)
+
+## 2026-12-07 -- freellm-catalog-sync.sh: admin-session reauth was clobbering the shared /v1 unified key (kártya 385a5f24)
+
+**Döntés:** `store/freellm-catalog-sync.sh` (az `freellmapi-catalog-weekly` ütemezett feladat) az admin-session lejáratakor végzett re-login után a kapott SESSION tokent eddig az `/home/neon/.config/freellmapi/auth-token` fájlba írta -- ugyanabba a fájlba, amit a `freellm-call.sh` az egységes `/v1` API-kulcsként olvas. Minden heti futás, ami lejárt sessiont talált, felülírta az egységes kulcsot, és minden `freellm-call.sh` hívás 401-et adott, amíg valaki manuálisan nem állította vissza (mérve 2026-12-07, pontosan ez történt 08:15-kor, blokkolva a 7b200ed4 kártya 4. kérését).
+
+**Hogyan:** új `ADMIN_SESSION_FILE` (alapérték `/home/neon/.config/freellmapi/admin-session`, 0600, mktemp+mv -- ugyanaz a minta, csak más cél) -- a sync ettől fogva KIZÁRÓLAG ezt olvassa/írja, az `AUTH_TOKEN_FILE`-t egyáltalán nem érinti (nem olvassa, nem írja). Egy hiányzó/üres admin-session fájl normális, kezelt állapot (az első hívás 401-et kap, a `reauth()` belép és felveszi a fájlt), nem kemény hiba. A `freellm-call.sh` változatlan.
+
+**Ellenőrzés:** `bash store/freellm-catalog-sync.selftest.sh` -> 13/13 PASS (2 új asszerció: az egységes-kulcs fixture fájl TARTALMA és MÓDOSÍTÁSI IDEJE is változatlan egy reauth-ciklus után). MUTÁCIÓ (az eredeti hiba visszaállítva egy ideiglenes, soha nem commitolt másolaton -- a `reauth()` ismét az `AUTH_TOKEN_FILE`-ba írt): mind a 4 új/módosított asszerció pirosra váltott, pontosan a mért incidens alakjával. Élő, csak-olvasó ellenőrzés (nincs írás): `store/freellm-call.sh --validate-key` -> rc=0, az éles egységes kulcs jelenleg sértetlen.
+
+**Nincs benne:** a `freellmapi-catalog-weekly` ütemezett feladat PINNELT script-sha-jának frissítése a re-gate után (a kártya saját "Követelmények" sora kéri) -- ez ütemezés/dispatch terület, ami egy sub-agensnek ezen a hoston a self-pace governance-kapu által kifejezetten TILTOTT; MikroB dolga a REVIEW szerint.
+
+**Ki döntött:** backend (javítás, a kártya saját spec-je alapján).
+**Hivatkozás:** kártya 385a5f24; Gate-SHA: lásd a kártya REVIEW kommentjét.
