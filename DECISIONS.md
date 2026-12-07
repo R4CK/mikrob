@@ -44797,5 +44797,5 @@ bekötni a dispatch-ba (heartbeat C 4b) -- ez tényként mérve, nem feltételez
 **Ki döntött:** backend2 (mérés + review mind az 5 kártyán); Gate: QA + CYBERSEC (7b200ed4 kártya
 saját sora, a verdikt-token-hamisítás miatt is).
 **Hivatkozás:** kártya 7b200ed4 (REVIEW komment); `store/freellm-handoff.sh`;
-`store/freellm-handoff.selftest.sh`.
-Gate-SHA: d8947896ac501fb174f4097d07a8d447b2432c43
+`store/freellm-handoff.selftest.sh`; a req2+req3 kód sha-ja d8947896ac501fb174f4097d07a8d447b2432c43.
+Gate-SHA: lásd a kártya 7b200ed4 REVIEW kommentjét
