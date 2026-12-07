@@ -123,11 +123,16 @@ const EXPECTED: Record<string, string[]> = {
     'live-checkout-write-guard.py @ Bash|Write|Edit|MultiEdit|NotebookEdit',
     // APPROVALDBGATE1030 (upstream #2364 batch, card a9417631): security tables, the database
     // file, the install's gate wiring -- adopted this round, wired into the repo-root
-    // .claude/settings.json (verified: line 96, same matcher).
-    'db-write-gate.mjs @ Bash|Write|Edit|MultiEdit|NotebookEdit',
+    // .claude/settings.json (verified: line 99). The mcp__.* alternative widens coverage to
+    // MCP tool calls too, not only the 5 built-ins.
+    'db-write-gate.mjs @ ^(?:Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$',
     // Card 6d68add3 -- same registration as the UserPromptSubmit entry above, matching tool
     // calls instead of prompts. Never a deny decision, see rule-trigger-inject.py's own header.
     'rule-trigger-inject.py @ Bash|Write|Edit|MultiEdit',
+    // Refuses a Bash command whose own text the shell would re-scan (a backtick
+    // in double quotes, $( ) in an inline interpreter payload, ...). Fail-open on
+    // any internal error, so it cannot wedge a session.
+    'shell-rescan-guard.py @ Bash',
   ],
   Stop: [
     'marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py',

@@ -46,7 +46,11 @@ export function inboundIsAudio(kind: string | null | undefined, fileId: string |
 }
 
 // Build a ready-to-run TTS directive block injected after the STT transcript.
-// Returns null if the dashboard token cannot be read.
+// Returns null if the dashboard token file is missing, unreadable or empty.
+//
+// VOICETOKENLEAK1101: the directive is prompt text, so it lands in the agent's
+// pane and in its transcript. It must carry only a REFERENCE to the token file,
+// read by the shell when the command runs, never the token value itself.
 export function buildTtsDirective(opts: {
   chatId: string
   stateDir: string

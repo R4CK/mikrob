@@ -23,11 +23,19 @@ PORT="${MARVEEN_WEB_PORT:-${WEB_PORT:-$(sed -n 's/^WEB_PORT=//p' "$ROOT/.env" 2>
 PORT="${PORT:-3420}"
 [[ -r "$TOKEN_FILE" ]] || { echo "FAIL: no dashboard token at ${TOKEN_FILE}" >&2; exit 3; }
 
+TOKEN="$(cat "$TOKEN_FILE")"
+# An exported TOKEN inherited from the caller keeps its export attribute through the assignment (Dani 65583): drop it.
+export -n TOKEN
+[[ -n "$TOKEN" ]] || { echo "FAIL: the dashboard token at ${TOKEN_FILE} is empty" >&2; exit 3; }
+
 # The HTTP status is checked, not assumed: a 404 body would otherwise print as an empty message.
 OUT="$(mktemp)"; HDR_FILE="$(mktemp)"; chmod 600 "$HDR_FILE"
 trap 'rm -f "$OUT" "$HDR_FILE"' EXIT
 # SECURITY (card 8418b098): the token never touches argv/ps -- /proc/<pid>/cmdline is world-readable,
 # so a bare -H "Authorization: Bearer $(...)" would leak it to any local user on this host.
+# Re-measured against upstream's VOICETOKENLEAK1101 round 3 (process substitution, no disk write):
+# kept this fork's established header-file convention (src/fork-upstream/acknowledged-conflicts.ts,
+# scripts/agent-msg-get.sh entry) for consistency with every other recipe in this codebase.
 printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" > "$HDR_FILE"
 CODE="$(curl -s -o "$OUT" -w '%{http_code}' \
   -H @"$HDR_FILE" \

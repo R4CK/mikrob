@@ -1856,6 +1856,15 @@ def spaced_en_dashes(prose: str) -> int:
 #   3. the MAIN clone's store/ file -- what a worktree now gets, instead of a dead path.
 #   4. this checkout's path anyway -- so a genuinely absent file is still named sanely in
 #      the error message.
+#
+# Upstream's ENVRELAXGATE1104 (removing the OUTGOING_COPY_GATE_RULES escape hatch, hardcoding
+# a single-step path) is NOT adopted here: `_LOCAL_RULES` set this way is immediately
+# overwritten by the `resolve_rules_path(...)` call below (same dead-code-duplicate-copy class
+# already documented in this entry's Round 18 note), so taking it would have been a no-op at
+# best -- and at worst, if resolve_rules_path's call were ever removed, would silently drop the
+# worktree-fallback card 934dc104 built. If ENVRELAXGATE1104's env-var-hardening concern is
+# wanted, it needs its own card against resolve_rules_path's actual env var read, not a rider on
+# this merge.
 _RULES_BASENAME = "outgoing-copy-gate-rules.json"
 
 

@@ -61,13 +61,13 @@ describe('patch-telegram-plugin.py', () => {
   it('2nd run is a no-op: returns `already`, byte-identical, silent', () => {
     const state = join(cache, 'state.json')
     run(['--state', state])
-    expect(readState(state).files).toEqual([{ version: '0.0.7', path: server, status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', kbd: 'patched', invis: 'patched' } }])
+    expect(readState(state).files).toEqual([{ version: '0.0.7', path: server, status: 'patched', patches: { d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched' } }])
     const once = readFileSync(server, 'utf-8')
     const r = run(['--state', state])
     expect(r.status).toBe(0)
     expect(r.stderr).toBe('')
     expect(readFileSync(server, 'utf-8')).toBe(once)
-    expect(readState(state).files).toEqual([{ version: '0.0.7', path: server, status: 'already', patches: { d4: 'already', fwd: 'already', evid: 'already', kbd: 'already', invis: 'already' } }])
+    expect(readState(state).files).toEqual([{ version: '0.0.7', path: server, status: 'already', patches: { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', silent: 'already', kbd: 'already', invis: 'already' } }])
   })
 
   it('a changed anchor (plugin update): loud line, THAT patch left out, the other still applied, exit 0', () => {
@@ -82,7 +82,7 @@ describe('patch-telegram-plugin.py', () => {
     expect(text).toContain("bot.command('help', async ctx => {")
     expect(text).toContain('elsokor922-fwd')
     expect(syntaxErrors(text)).toEqual([])
-    expect(readState(state).files[0].patches).toEqual({ d4: 'anchor-missing:status handler', fwd: 'patched', evid: 'patched', kbd: 'patched', invis: 'patched' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'anchor-missing:status handler', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched' })
   })
 
   // #1530 review: owner write commands need evidence the owner's chat sent
@@ -231,19 +231,24 @@ type Sent = { chat: string; text: string; opts: Record<string, unknown> }
 // Runs the PATCHED tool-call handler of the fixture (the verbatim 0.0.7 block) with a fake bot: what the reply tool
 // really passes to sendMessage. Only the reply case runs; the names the other cases use are never evaluated.
 // `allowFrom` is what loadAccess() says: the chat ids (= user ids) the buttons may go to.
-function replyHandler(patched: string, allowFrom: string[] = ['42']): { call: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>; sent: Sent[] } {
+type KbdState = { answered: Set<string>; open: Map<string, Set<number>> }
+const kbdState = (): KbdState => ({ answered: new Set(), open: new Map() })
+
+function replyHandler(patched: string, allowFrom: string[] = ['42'], state: KbdState = kbdState()): { call: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>; sent: Sent[] } {
   const start = patched.indexOf('mcp.setRequestHandler(CallToolRequestSchema')
   expect(start).toBeGreaterThan(0)
   const js = ts.transpileModule(patched.slice(start), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   const sent: Sent[] = []
   let handler: ((req: unknown) => Promise<never>) | undefined
   const mcp = { setRequestHandler: (_schema: unknown, fn: (req: unknown) => Promise<never>) => { handler = fn } }
-  const bot = { api: { sendMessage: async (chat: string, text: string, opts: Record<string, unknown>) => { sent.push({ chat, text, opts }); return { message_id: sent.length } } } }
+  // A message sent into a topic comes back as a topic message (what Telegram answers), so the kbd line sees its thread.
+  const bot = { api: { sendMessage: async (chat: string, text: string, opts: Record<string, unknown>) => { sent.push({ chat, text, opts }); return { message_id: sent.length, ...(opts.message_thread_id != null ? { is_topic_message: true, message_thread_id: opts.message_thread_id } : {}) } } } }
   const names = ['mcp', 'CallToolRequestSchema', 'assertAllowedChat', 'assertSendable', 'statSync', 'MAX_ATTACHMENT_BYTES',
-    'loadAccess', 'MAX_CHUNK_LIMIT', 'chunk', 'bot', 'extname', 'InputFile', 'PHOTO_EXTS', 'PERMISSION_REPLY_RE']
+    'loadAccess', 'MAX_CHUNK_LIMIT', 'chunk', 'bot', 'extname', 'InputFile', 'PHOTO_EXTS', 'PERMISSION_REPLY_RE',
+    'marveenKbdAnswered', 'marveenKbdOpen']
   new Function(...names, js)(mcp, {}, () => {}, () => {}, () => ({ size: 0 }), 50 * 1024 * 1024,
     () => ({ allowFrom }), 4096, (text: string) => text.split('|'), bot, () => '', class {}, new Set(),
-    /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i)
+    /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i, state.answered, state.open)
   expect(handler).toBeDefined()
   return { call: args => handler!({ params: { name: 'reply', arguments: args } }), sent }
 }
@@ -253,7 +258,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(run().status).toBe(0)
     const text = readFileSync(server, 'utf-8')
     const lines = kbdLines(text)
-    expect(lines).toHaveLength(23)
+    expect(lines).toHaveLength(34)
     for (const l of lines) expect(l.endsWith(' ' + KBD_MARKER)).toBe(true)
     const reply = text.indexOf("name: 'reply'")
     const react = text.indexOf("name: 'react'")
@@ -271,7 +276,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     run()
     const lines = readFileSync(server, 'utf-8').split('\n')
     const re = lines.findIndex(l => l.startsWith('const PERMISSION_REPLY_RE = '))
-    expect(lines[re + 1]).toBe(`const marveenKbdAnswered = new Set<string>() ${KBD_MARKER}`)
+    expect(lines[re + 1]).toBe(`const marveenKbdAnswered = new Set<string>(), marveenKbdOpen = new Map<string, Set<number>>() ${KBD_MARKER}`)
     const perm = lines.findIndex(l => l.startsWith('  const m = /^perm:'))
     expect(lines[perm + 1]).toBe(`  if (data.startsWith('kbd:')) { ${KBD_MARKER}`)
     const close = lines.findIndex((l, i) => i > perm && l === `  } ${KBD_MARKER}`)
@@ -387,7 +392,8 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(r.status).toBe(0)
     expect(r.stderr).toMatch(/LOUD: reply send options not found exactly once.*the kbd patch left out, the reply tool has no buttons/)
     expect(readFileSync(server, 'utf-8')).not.toContain(KBD)
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', kbd: 'anchor-missing:reply send options', invis: 'patched' })
+    // silent anchors on the same send-options line, so it is left out with kbd
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'anchor-missing:reply send options', kbd: 'anchor-missing:reply send options', invis: 'patched' })
   })
 
   it('each of the three new anchors, when moved, leaves every kbd line out on a fresh file', () => {
@@ -412,7 +418,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     writeFileSync(server, patchedWithoutKbd(readFileSync(FIXTURE, 'utf-8')))
     const r = run()
     expect(r.stderr).toMatch(/patched .*\(kbd\)/)
-    expect(kbdLines(readFileSync(server, 'utf-8'))).toHaveLength(23)
+    expect(kbdLines(readFileSync(server, 'utf-8'))).toHaveLength(34)
   })
 
   it('a file with the FIRST kbd version (reply keyboard) is rebuilt in place: byte-identical to a fresh patching, no old line left', () => {
@@ -481,7 +487,7 @@ describe('kbd: inline answer buttons (c67f5f34)', () => {
     expect(readState(state).files[0].patches.kbd).toBe('already')
     const off = readFileSync(server, 'utf-8')
     expect(off).not.toContain('MARVEEN-PATCH(tgtopics)')
-    expect(kbdLines(off)).toHaveLength(23)
+    expect(kbdLines(off)).toHaveLength(34)
     const offAgain = run(['--topics', 'off', '--state', state])
     expect(offAgain.stderr).toBe('')
     run(['--topics', 'on', '--state', state])
@@ -556,6 +562,7 @@ interface TapSpec {
   noMessage?: boolean // no callbackQuery.message at all
   edit?: 'ok' | 'fail' // what editMessageReplyMarkup does
   answerFails?: boolean // answerCallbackQuery rejects (network)
+  extra?: Record<string, unknown> // more fields on the message (e.g. is_topic_message, message_thread_id)
 }
 
 const kb = (...labels: string[]): Btn[][] => labels.map((text, i) => [{ text, callback_data: 'kbd:' + i }])
@@ -568,7 +575,7 @@ function transpile(code: string): string {
   return ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 }
 
-function callbackHarness(patched: string, o: { allowFrom?: string[]; handleInbound?: InboundFn } = {}) {
+function callbackHarness(patched: string, o: { allowFrom?: string[]; handleInbound?: InboundFn; state?: KbdState } = {}) {
   const setLine = patched.split('\n').find(l => l.startsWith('const marveenKbdAnswered = '))
   expect(setLine).toBeDefined()
   expect(syntaxErrors(setLine!)).toEqual([])
@@ -577,7 +584,8 @@ function callbackHarness(patched: string, o: { allowFrom?: string[]; handleInbou
   expect(start).toBeGreaterThan(0)
   expect(end).toBeGreaterThan(start)
   expect(patched.indexOf(setLine!)).toBeLessThan(start) // module level, ahead of the handler
-  const js = transpile(setLine + '\n' + patched.slice(start, end))
+  // With a shared state (o.state) the module-level line is not evaluated: the containers come in as parameters.
+  const js = transpile((o.state ? '' : setLine + '\n') + patched.slice(start, end))
   const events: string[] = []
   const delivered: Array<{ ctx: FakeCtx; text: string; img: unknown }> = []
   const gateCalls: unknown[][] = []
@@ -595,12 +603,14 @@ function callbackHarness(patched: string, o: { allowFrom?: string[]; handleInbou
   const mcp = { notification: (n: unknown) => { permNotifications.push(n); return Promise.resolve() } }
   class InlineKeyboard { text() { return this } }
   const set = new Function('bot', 'loadAccess', 'handleInbound', 'pendingPermissions', 'mcp', 'InlineKeyboard', 'gate', 'saveAccess',
-    'marveenApprovalCallback', 'STATE_DIR', 'readFileSync', 'fetch', 'MARVEEN_APV_ENV_AT_LOAD', 'PERMISSION_REPLY_RE', js + '\nreturn marveenKbdAnswered')(
+    'marveenApprovalCallback', 'STATE_DIR', 'readFileSync', 'fetch', 'MARVEEN_APV_ENV_AT_LOAD', 'PERMISSION_REPLY_RE',
+    ...(o.state ? ['marveenKbdAnswered', 'marveenKbdOpen'] : []), js + '\nreturn marveenKbdAnswered')(
     bot, () => ({ allowFrom: o.allowFrom ?? ['42'] }), handleInbound, pendingPermissions, mcp, InlineKeyboard,
     (...a: unknown[]) => { gateCalls.push(a); return { action: 'pair', code: 'abc123' } },
     (...a: unknown[]) => { saveCalls.push(a) },
     async (_ctx: FakeCtx, data: string) => { approvals.push(data) }, '/scratch-state', () => '',
-    () => { throw new Error('no network in a test') }, {}, /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i) as Set<string>
+    () => { throw new Error('no network in a test') }, {}, /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i,
+    ...(o.state ? [o.state.answered, o.state.open] : [])) as Set<string>
   expect(handler).toBeDefined()
   expect(set).toBeInstanceOf(Set)
 
@@ -612,6 +622,7 @@ function callbackHarness(patched: string, o: { allowFrom?: string[]; handleInbou
     const message = t.noMessage ? undefined : {
       message_id: t.messageId ?? 901,
       chat,
+      ...(t.extra ?? {}),
       ...(t.inaccessible ? { date: 0 } : { text: 'Kérdés', reply_markup: { inline_keyboard: t.markup ?? kb('Alfa', 'Béta', 'Gamma') } }),
     }
     const ctx: FakeCtx = {
@@ -648,19 +659,25 @@ type Notification = { method: string; params: { content: string; meta: Record<st
 type EvidenceRec = { chat_id: string; message_id: string | null; text: string; at: number }
 
 // The PATCHED handleInbound of the fixture with a gate that delivers (what gate() says for a paired owner in a private chat).
-function inboundHarness(patched: string, stateDir: string) {
+function inboundHarness(patched: string, stateDir: string, state: KbdState = kbdState()) {
   const start = patched.indexOf('async function handleInbound(')
   const end = patched.indexOf('// --- Server instructions')
   expect(start).toBeGreaterThan(0)
   expect(end).toBeGreaterThan(start)
   const notifications: Notification[] = []
   const mcp = { notification: (n: Notification) => { notifications.push(n); return Promise.resolve() } }
-  const bot = { api: { sendChatAction: async () => {}, setMessageReaction: async () => {} } }
+  const markupEdits: Array<{ chat: string; id: number; markup: unknown }> = []
+  let markupFails = false
+  const bot = { api: {
+    sendChatAction: async () => {}, setMessageReaction: async () => {},
+    editMessageReplyMarkup: async (chat: string, id: number, markup: unknown) => { markupEdits.push({ chat, id, markup }); if (markupFails) throw new Error('400 message can\'t be edited') },
+  } }
   const handleInbound = new Function('gate', 'PERMISSION_REPLY_RE', 'mcp', 'bot', 'STATE_DIR', 'join', 'writeFileSync', 'statSync', 'renameSync',
-    transpile(patched.slice(start, end)) + '\nreturn handleInbound')(
-    () => ({ action: 'deliver', access: {} }), /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i, mcp, bot, stateDir, join, writeFileSync, statSync, renameSync) as InboundFn
+    'marveenKbdAnswered', 'marveenKbdOpen', transpile(patched.slice(start, end)) + '\nreturn handleInbound')(
+    () => ({ action: 'deliver', access: {} }), /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i, mcp, bot, stateDir, join, writeFileSync, statSync, renameSync,
+    state.answered, state.open) as InboundFn
   const evidence = (): EvidenceRec[] => readEvidenceLines(stateDir).filter(l => l !== '').map(l => JSON.parse(l) as EvidenceRec)
-  return { handleInbound, notifications, evidence }
+  return { handleInbound, notifications, evidence, markupEdits, failEdits: () => { markupFails = true } }
 }
 
 describe('kbd: the callback branch and the delivery of a tap (c67f5f34, card 2676132e N2)', () => {
@@ -990,6 +1007,222 @@ describe('kbd: the callback branch and the delivery of a tap (c67f5f34, card 267
     expect(inbound.notifications[0].params.meta.forwarded).toBe('1')
     expect(inbound.notifications[0].params.meta.user).toBe('42')
   })
+
+  it('quote1101: a reply carries the quoted message id and a single-line excerpt, the selection when there is one', async () => {
+    const inbound = inboundHarness(patched, stateDir)
+    const long = 'Első sor\n\n  második   sor ' + 'x'.repeat(400)
+    await inbound.handleInbound({
+      from: { id: 42 }, chat: { id: 42, type: 'private' },
+      message: { message_id: 7, date: 1_700_000_000, reply_to_message: { message_id: 3, text: long } },
+    }, 'erre', undefined)
+    const whole = inbound.notifications[0].params.meta
+    expect(whole.reply_to_message_id).toBe('3')
+    expect(whole.reply_to_text.startsWith('Első sor második sor x')).toBe(true)
+    expect(whole.reply_to_text).toHaveLength(300)
+    expect(whole).not.toHaveProperty('reply_to_selected')
+    await inbound.handleInbound({
+      from: { id: 42 }, chat: { id: 42, type: 'private' },
+      message: { message_id: 8, date: 1_700_000_000, reply_to_message: { message_id: 3, text: long }, quote: { text: 'második   sor' } },
+    }, 'erre', undefined)
+    expect(inbound.notifications[1].params.meta).toMatchObject({ reply_to_message_id: '3', reply_to_text: 'második sor', reply_to_selected: '1' })
+    await inbound.handleInbound({
+      from: { id: 42 }, chat: { id: 42, type: 'private' },
+      message: { message_id: 9, date: 1_700_000_000, reply_to_message: { message_id: 4, caption: 'kép felirat' } },
+    }, 'ez', undefined)
+    expect(inbound.notifications[2].params.meta).toMatchObject({ reply_to_message_id: '4', reply_to_text: 'kép felirat' })
+  })
+
+  // #2416 review: the three edge cases.
+  it('quote1101: the 300 counts code points, an empty selection falls back, no text means no reply_to_text', async () => {
+    const inbound = inboundHarness(patched, stateDir)
+    const emoji = 'a'.repeat(299) + '\u{1F600}' + 'b'
+    await inbound.handleInbound({
+      from: { id: 42 }, chat: { id: 42, type: 'private' },
+      message: { message_id: 10, date: 1_700_000_000, reply_to_message: { message_id: 5, text: emoji } },
+    }, 'erre', undefined)
+    const cut = inbound.notifications[0].params.meta.reply_to_text
+    expect(Array.from(cut)).toHaveLength(300)
+    expect(cut.endsWith('\u{1F600}')).toBe(true)
+    expect(cut).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/) // no lone surrogate
+    await inbound.handleInbound({
+      from: { id: 42 }, chat: { id: 42, type: 'private' },
+      message: { message_id: 11, date: 1_700_000_000, reply_to_message: { message_id: 6, text: 'az eredeti' }, quote: { text: '' } },
+    }, 'erre', undefined)
+    const empty = inbound.notifications[1].params.meta
+    expect(empty.reply_to_text).toBe('az eredeti')
+    expect(empty).not.toHaveProperty('reply_to_selected')
+    await inbound.handleInbound({
+      from: { id: 42 }, chat: { id: 42, type: 'private' },
+      message: { message_id: 12, date: 1_700_000_000, reply_to_message: { message_id: 7, sticker: { file_id: 'x' } } },
+    }, 'ez', undefined)
+    const sticker = inbound.notifications[2].params.meta
+    expect(sticker.reply_to_message_id).toBe('7')
+    expect(sticker).not.toHaveProperty('reply_to_text')
+    expect(sticker).not.toHaveProperty('reply_to_selected')
+  })
+})
+
+// ISSUE2398KBD (marveen#2398): a question answered by TYPING kept its live buttons. The reply remembers the question
+// per chat; the next typed text from that chat takes the buttons off (editMessageReplyMarkup, empty keyboard) and
+// marks the question answered first, so a late tap delivers nothing.
+describe('kbd: a question answered by typing loses its buttons (ISSUE2398KBD)', () => {
+  let patched = ''
+  let stateDir = ''
+  beforeEach(() => {
+    expect(run(['--topics', 'off']).status).toBe(0)
+    patched = readFileSync(server, 'utf-8')
+    stateDir = mkdtempSync(join(tmpdir(), 'tg-kbd-typed-'))
+  })
+  afterEach(() => rmSync(stateDir, { recursive: true, force: true }))
+
+  const typed = (text: string, o: { chat?: number; messageId?: number; noText?: boolean; thread?: number } = {}): FakeCtx => ({
+    from: { id: o.chat ?? 42, username: 'owner' },
+    chat: { id: o.chat ?? 42, type: 'private' },
+    message: {
+      message_id: o.messageId ?? 50, date: 1_700_000_000, ...(o.noText ? { photo: [] } : { text }),
+      ...(o.thread != null ? { is_topic_message: true, message_thread_id: o.thread } : {}),
+    },
+  })
+
+  it('the reply remembers the question (the LAST chunk, the one with the keyboard); no buttons or an empty list remembers nothing', async () => {
+    const st = kbdState()
+    const h = replyHandler(patched, ['42'], st)
+    await h.call({ chat_id: '42', text: 'Első|Kérdés?', buttons: ['A', 'B'] })
+    expect([...st.open.get('42') ?? []]).toEqual([2])
+    await h.call({ chat_id: '42', text: 'Sima válasz' })
+    await h.call({ chat_id: '42', text: 'Köszönöm.', buttons: [] })
+    expect([...st.open.get('42') ?? []]).toEqual([2])
+    expect(h.sent[3].opts.reply_markup).toEqual({ remove_keyboard: true }) // the explicit empty list: unchanged
+  })
+
+  it('a typed answer takes the buttons off every open question of that chat, marks them answered, and is still delivered', async () => {
+    const st = kbdState()
+    const h = replyHandler(patched, ['42'], st)
+    await h.call({ chat_id: '42', text: 'Első kérdés?', buttons: ['A', 'B'] })
+    await h.call({ chat_id: '42', text: 'Második kérdés?', buttons: ['C', 'D'] })
+    const inbound = inboundHarness(patched, stateDir, st)
+    await inbound.handleInbound(typed('A, és D'), 'A, és D', undefined)
+    expect(inbound.markupEdits).toEqual([
+      { chat: '42', id: 1, markup: { reply_markup: { inline_keyboard: [] } } },
+      { chat: '42', id: 2, markup: { reply_markup: { inline_keyboard: [] } } },
+    ])
+    expect([...st.answered].sort()).toEqual(['42:1', '42:2'])
+    expect(st.open.has('42')).toBe(false)
+    expect(inbound.notifications.map(n => n.params.content)).toEqual(['A, és D'])
+    await inbound.handleInbound(typed('még valami', { messageId: 51 }), 'még valami', undefined)
+    expect(inbound.markupEdits).toHaveLength(2) // nothing left open
+  })
+
+  it('a late tap on a question answered by typing delivers nothing: the "already answered" toast only', async () => {
+    const st = kbdState()
+    await replyHandler(patched, ['42'], st).call({ chat_id: '42', text: 'Kérdés?', buttons: ['Alfa', 'Béta', 'Gamma'] })
+    const inbound = inboundHarness(patched, stateDir, st)
+    await inbound.handleInbound(typed('Béta'), 'Béta', undefined)
+    const h = callbackHarness(patched, { state: st })
+    const r = await h.press({ data: 'kbd:1', messageId: 1 }) // the update still carries the old keyboard
+    expect(r.answers).toEqual([{ text: ALREADY }])
+    expect(r.edits).toHaveLength(0)
+    expect(h.delivered).toHaveLength(0)
+    expect(inbound.notifications).toHaveLength(1)
+  })
+
+  it('a tap takes its own question off the open list: a later typed message edits nothing', async () => {
+    const st = kbdState()
+    await replyHandler(patched, ['42'], st).call({ chat_id: '42', text: 'Kérdés?', buttons: ['Alfa', 'Béta', 'Gamma'] })
+    const h = callbackHarness(patched, { state: st })
+    const r = await h.press({ data: 'kbd:0', messageId: 1 })
+    expect(r.answers).toEqual([{ text: '✓ Alfa' }])
+    expect(st.open.get('42')?.size ?? 0).toBe(0)
+    const inbound = inboundHarness(patched, stateDir, st)
+    await inbound.handleInbound(typed('köszi'), 'köszi', undefined)
+    expect(inbound.markupEdits).toEqual([])
+  })
+
+  it('a photo, a voice note or a permission reply leaves the buttons alone; so does a typed message in another chat', async () => {
+    const st = kbdState()
+    await replyHandler(patched, ['42', '77'], st).call({ chat_id: '42', text: 'Kérdés?', buttons: ['A', 'B'] })
+    const inbound = inboundHarness(patched, stateDir, st)
+    await inbound.handleInbound(typed('', { noText: true }), 'képaláírás', undefined)
+    await inbound.handleInbound(typed('yes abcde'), 'yes abcde', undefined)
+    await inbound.handleInbound(typed('más chat', { chat: 77 }), 'más chat', undefined)
+    expect(inbound.markupEdits).toEqual([])
+    expect([...st.open.get('42') ?? []]).toEqual([1])
+    expect(st.answered.size).toBe(0)
+  })
+
+  it('an edit Telegram refuses (a message too old to edit) still delivers the text, and the tap stays refused', async () => {
+    const st = kbdState()
+    await replyHandler(patched, ['42'], st).call({ chat_id: '42', text: 'Kérdés?', buttons: ['Alfa', 'Béta'] })
+    const inbound = inboundHarness(patched, stateDir, st)
+    inbound.failEdits()
+    const unhandled: unknown[] = []
+    const onUnhandled = (e: unknown) => { unhandled.push(e) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      await inbound.handleInbound(typed('Alfa'), 'Alfa', undefined)
+      await new Promise(r => setTimeout(r, 20))
+    } finally { process.off('unhandledRejection', onUnhandled) }
+    expect(unhandled).toEqual([]) // the refused edit is swallowed, never an unhandled rejection in the plugin
+    expect(inbound.markupEdits).toHaveLength(1)
+    expect(inbound.notifications.map(n => n.params.content)).toEqual(['Alfa'])
+    expect(st.answered.has('42:1')).toBe(true)
+    const h = callbackHarness(patched, { state: st })
+    expect((await h.press({ data: 'kbd:0', messageId: 1 })).answers).toEqual([{ text: ALREADY }])
+    expect(h.delivered).toHaveLength(0)
+  })
+
+  it('topics: a question in topic 7 is closed only by a text typed into topic 7, not by topic 9 or the chat outside topics (Dani 64318)', async () => {
+    expect(run(['--topics', 'on']).status).toBe(0)
+    const topics = readFileSync(server, 'utf-8')
+    const st = kbdState()
+    const h = replyHandler(topics, ['42'], st)
+    await h.call({ chat_id: '42', text: 'Kérdés a 7-es topikban?', buttons: ['A', 'B'], message_thread_id: '7' })
+    await h.call({ chat_id: '42', text: 'Kérdés topik nélkül?', buttons: ['C', 'D'] })
+    expect(h.sent[0].opts.message_thread_id).toBe(7)
+    expect([...st.open.keys()].sort()).toEqual(['42', '42#7'])
+    const inbound = inboundHarness(topics, stateDir, st)
+    await inbound.handleInbound(typed('más téma', { thread: 9 }), 'más téma', undefined)
+    expect(inbound.markupEdits).toEqual([])
+    await inbound.handleInbound(typed('C', { messageId: 51 }), 'C', undefined)
+    expect(inbound.markupEdits.map(e => e.id)).toEqual([2])
+    expect([...st.open.keys()]).toEqual(['42#7'])
+    await inbound.handleInbound(typed('A', { messageId: 52, thread: 7 }), 'A', undefined)
+    expect(inbound.markupEdits.map(e => e.id)).toEqual([2, 1])
+    expect(st.open.size).toBe(0)
+    expect([...st.answered].sort()).toEqual(['42:1', '42:2'])
+  })
+
+  it('a message_thread_id WITHOUT is_topic_message (a reply outside topics) is no topic: it closes the question of the chat', async () => {
+    const st = kbdState()
+    await replyHandler(patched, ['42'], st).call({ chat_id: '42', text: 'Kérdés?', buttons: ['A', 'B'] })
+    const inbound = inboundHarness(patched, stateDir, st)
+    const ctx = typed('A')
+    ;(ctx.message as Record<string, unknown>).message_thread_id = 1
+    await inbound.handleInbound(ctx, 'A', undefined)
+    expect(inbound.markupEdits.map(e => e.id)).toEqual([1])
+  })
+
+  it('topics: a tap takes its question off the list of ITS topic', async () => {
+    expect(run(['--topics', 'on']).status).toBe(0)
+    const topics = readFileSync(server, 'utf-8')
+    const st = kbdState()
+    await replyHandler(topics, ['42'], st).call({ chat_id: '42', text: 'Kérdés?', buttons: ['Alfa', 'Béta'], message_thread_id: '7' })
+    const cb = callbackHarness(topics, { state: st })
+    const press = await cb.press({ data: 'kbd:0', messageId: 1, extra: { is_topic_message: true, message_thread_id: 7 } })
+    expect(press.answers).toEqual([{ text: '✓ Alfa' }])
+    expect(st.open.get('42#7')?.size ?? 0).toBe(0)
+  })
+
+  it('the open list and the answered Set stay bounded (emptied past 1000)', async () => {
+    const st = kbdState()
+    for (let c = 0; c < 1000; c++) st.open.set(String(1000 + c), new Set([1]))
+    await replyHandler(patched, ['42'], st).call({ chat_id: '42', text: 'Kérdés?', buttons: ['A'] })
+    expect([...st.open.keys()]).toEqual(['42'])
+    for (let k = 0; k < 1000; k++) st.answered.add('9:' + k)
+    const inbound = inboundHarness(patched, stateDir, st)
+    await inbound.handleInbound(typed('A'), 'A', undefined)
+    expect([...st.answered]).toEqual(['42:1'])
+  })
 })
 
 // invis1024: a forwarded or pasted text can carry characters a person cannot see but the model reads
@@ -1189,7 +1422,7 @@ describe('invis: invisible characters (invis1024)', () => {
     expect(text).toContain('MARVEEN-PATCH(cmd920-evid)')
     expect(text).toContain('MARVEEN-PATCH(c67f5f34-kbd)')
     expect(syntaxErrors(text)).toEqual([])
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', kbd: 'patched', invis: 'anchor-missing:channel content' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'anchor-missing:channel content' })
     const once = readFileSync(server, 'utf-8')
     expect(run(['--state', state]).status).toBe(0)
     expect(readFileSync(server, 'utf-8')).toBe(once)
@@ -1198,7 +1431,7 @@ describe('invis: invisible characters (invis1024)', () => {
   it('the --state JSON names the invis patch like the others', () => {
     const state = join(cache, 'state.json')
     run(['--state', state])
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', kbd: 'patched', invis: 'patched' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', invis: 'patched' })
   })
 
   it('system-status measures the invis patch on its own, with this marker', () => {
@@ -1206,10 +1439,10 @@ describe('invis: invisible characters (invis1024)', () => {
     try {
       const d = join(dir, 'cache', 'claude-plugins-official', 'telegram', '0.0.7')
       mkdirSync(d, { recursive: true })
-      writeFileSync(join(d, 'server.ts'), ['elsokor922-d4', 'elsokor922-fwd', 'cmd920-evid', 'c67f5f34-kbd'].map(m => `// MARVEEN-PATCH(${m}): x`).join('\n'))
+      writeFileSync(join(d, 'server.ts'), ['elsokor922-d4', 'elsokor922-fwd', 'cmd920-evid', 'quote1101', 'tgsilent', 'c67f5f34-kbd'].map(m => `// MARVEEN-PATCH(${m}): x`).join('\n'))
       const state = join(dir, 'state.json')
       writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
-        { version: '0.0.7', status: 'patched', patches: { d4: 'already', fwd: 'already', evid: 'already', kbd: 'already', invis: 'anchor-missing:channel content' } },
+        { version: '0.0.7', status: 'patched', patches: { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', kbd: 'already', invis: 'anchor-missing:channel content' } },
       ] }))
       expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (láthatatlan karakterek): 0.0.7 (anchor-missing:channel content) · a bejövő szövegben maradnak a láthatatlan karakterek, a modell látja őket')
     } finally { rmSync(dir, { recursive: true, force: true }) }

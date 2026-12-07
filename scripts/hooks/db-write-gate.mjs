@@ -69,9 +69,35 @@ import {
   splitSegments,
   underKey,
 } from '../self-pace-gate.mjs'
+import { claudeInvocations } from './child-claude-channel-guard.mjs'
+import { mcpFileTargets } from './mcp-file-targets.mjs'
 
 // The install this gate guards: scripts/hooks/ -> scripts/ -> root.
 export const INSTALL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+// What a background worker loads at its start, under its home (WORKERCFGDIR1104, Dani 68629/68889): its config dir
+// (settings.json, .claude.json, worker-mcp.json, .credentials.json, ...), and, since the home is its cwd and a trusted
+// project (.claude.json projects[home].hasTrustDialogAccepted), the project-scope files there too: .claude/ (settings,
+// settings.local), .mcp.json (the dashboard writes it only when missing, so a planted server would stay), CLAUDE.md and
+// CLAUDE.local.md. scratch/, where the worker writes its answers, stays free, and so does the rest of the home.
+// The two CLAUDE*.md names are the first protected names without a leading dot that a caller reaches from its own cwd
+// (the worker's cwd IS its home): the words are split on quotes and parentheses (fail closed), so the `*` of a quoted
+// `count(*)` is a bare relative glob there, and without `noBareGlob` the worker's own `sqlite3 -readonly db "SELECT
+// count(*) ..."` was denied (worker-gates.test.ts). The skip is bound to QUOTING (Dani, #2514 follow-up review): the
+// shell never expands a glob inside quotes, so a quoted `*` is a literal whatever the command, while an UNQUOTED bare
+// `*` expands to every existing non-dot name whatever the command (read vs write is a weaker proxy: sqlite3 writes too).
+// A word of glob characters only skips these two entries when ALL of this holds: the segment's text, with its quoted
+// spans removed, has no bare-glob word left (a backslash-escaped `\*` counts as unquoted, an unterminated quote fails
+// closed); the whole command names no program that runs text as shell code again (reShellsText: a quoted `tee *`
+// handed to `bash -c`, `eval`, an interpreter, `xargs`, `find -exec` or sqlite3's `.shell` is globbed after all, Dani's
+// review of 7ae2931af); and the word is read from the caller's OWN project dir (another sub-agent's cd into the home
+// gets no skip at all). An absolute or ~ glob, a partial one (`C*`), the name itself and an unquoted `tee *` / `> *` /
+// `sed -i ... *` all still match. Stated limit: a program name put together at run time is beyond a text brake.
+const WORKER_HOME_TARGETS = [{ sub: '.claude-config', dir: true }, { sub: '.claude', dir: true }, { sub: '.mcp.json' },
+  { sub: 'CLAUDE.md', noBareGlob: true }, { sub: 'CLAUDE.local.md', noBareGlob: true }]
+function workerHomeTargets(homeRel) {
+  return WORKER_HOME_TARGETS.map((t) => ({ home: `${homeRel}/${t.sub}`, ...(t.dir ? { dir: true } : {}), ...(t.noBareGlob ? { noBareGlob: true } : {}) }))
+}
 
 // The install's own gate wiring and autonomy levels (Dani 56081 point 5, Samu 56090).
 export const PROTECTED_INSTALL_PATHS = [
@@ -84,6 +110,15 @@ export const PROTECTED_INSTALL_PATHS = [
   // The sub-agents' sender-role gates (GROMZOGATECONF1030 (c), Samu 59516): only the dashboard writes them, so no
   // agent can widen its own gate for its next restart.
   { rel: 'store/agent-sender-role-gates.json' },
+  // The dashboard's settings overrides (APPROVALSLACK1030, Samu 66026 / 65935): NOTIFY_SLACK_TARGET there names where
+  // the owner's approval requests go, SLACK_OWNER_USER_ID whose Slack reaction approves. The sub-agents were already kept out (self-pace-gate, #2153); this covers the main agent.
+  // The dashboard writes it through its API, which this gate does not see.
+  { rel: 'store/config-overrides.json' },
+  // The owner Slack target last announced (Dani 66036): the drift check compares against it.
+  { rel: 'store/.owner-slack-target' },
+  // The network-target origins recorded at the last boot (NETTARGETENV1104, Dani 68849): the drift check compares
+  // against it, so a pre-written or deleted record would hide a target change.
+  { rel: 'store/.net-target-hosts.json' },
   // The main checkout's git wiring (Samu 56299 2, Dani 56284): its remote, its remote-tracking refs and its hooks. A
   // worktree shares them, so a ref or a URL changed from a worktree is changed for the install's pull as well.
   { rel: '.git/config' },
@@ -93,18 +128,238 @@ export const PROTECTED_INSTALL_PATHS = [
   // The user's git config, read by every git on the machine (Samu 56310 2): an url.*.insteadOf there redirects origin.
   { home: '.gitconfig' },
   { home: 'git/config', xdg: true },
+  // Every agent's own Claude settings (ENVRELAXGATE1104, Samu 67797): a sub-agent's gate hooks live in its
+  // agents/<name>/.claude/settings.json, so one edit there takes a gate out (or adds disableAllHooks / an env block). Only
+  // the dashboard writes them (on every spawn); no agent, the main agent included. `*` is ONE path segment (the agent's
+  // name). A pattern has NO ancestor here: agents/<name> is where every sub-agent works, and a directory changer naming
+  // its .claude directory is caught by claudeDirCopyIn below.
+  { rel: 'agents/*/.claude/settings.json', pattern: true },
+  { rel: 'agents/*/.claude/settings.local.json', pattern: true },
+  // ...and the user-level settings of its isolated CLAUDE_CONFIG_DIR (Samu 67832): a disableAllHooks there switches off
+  // every hook of that agent. Claude Code's own writes (/effort, /model) are not tool calls, so this gate never sees them.
+  { rel: 'agents/*/.claude-config/settings.json', pattern: true },
 ]
+// ENVRELAXGATE1104 (Dani's inventory 67751 and plan v2, Samu 67732/67752/67763): files whose ONE write turns a gate off or
+// gives an agent a right, for a SUB-AGENT only. The main agent writes the install .env legitimately (self-rename), so
+// these are not in the common list above; the same real-path engine measures them, so a worktree's own copy (another
+// root) stays free, and a read (`sed -n`, `grep`, `cat`, the seed skills' `PORT="$(sed -n ... .env)"`) passes.
+//   .env                                -- SUDO_AGENTS (agentMaySudo reads it on every spawn: sudo at the next respawn),
+//                                          MAIN_AGENT_ID (who the governance gates exempt), and the hooks' relaxing switches
+//   store/provenance-gate-rules.json    -- "enabled": false switches the provenance gate off (missing today: creating it)
+//   store/outgoing-copy-gate-rules.json -- no_name_rule: true drops the name check silently; deleting it fails open
+//   store/credential-gate.json          -- mode: warn turns the credential gate into a warning (missing today)
+//   store/egress-measure-hosts.json     -- a host there lets curl -q GET/HEAD through (bash-egress-parser.mjs)
+//   store/.fleet-memgate-observe        -- its presence puts the fleet memory gate into observe-only (fleet-memory-gate.sh)
+export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
+  { rel: '.env' },
+  { rel: 'store/provenance-gate-rules.json' },
+  { rel: 'store/outgoing-copy-gate-rules.json' },
+  { rel: 'store/credential-gate.json' },
+  { rel: 'store/egress-measure-hosts.json' },
+  { rel: 'store/.fleet-memgate-observe' },
+  // The user's shared Claude settings (Dani 67840/67841): every agents/*/.claude-config/settings.local.json is a
+  // SYMLINK to ~/.claude/settings.local.json, a real file the main agent loads too, so a sub-agent writing it (through
+  // its symlink or straight) changes every session's settings. The main agent writes them legitimately: sub-agent only.
+  // The real path is compared, so the symlink route lands here. ~/.claude/projects (memory files) is not touched.
+  { home: '.claude/settings.json' },
+  { home: '.claude/settings.local.json' },
+  // The MAIN agent's isolated config dir (MAIN_AGENT_ISOLATED_CONFIG, Samu 68206/68210): its settings.json (env,
+  // permissions, enabledPlugins, extraKnownMarketplaces, hooks) and a settings.local.json created there are loaded at
+  // the main agent's next start, and so are its plugin registries (plugins/*.json) and its state. Every REAL file in it
+  // is the main agent's; a sub-agent writes none of them. Its symlinked entries (projects, skills, agents, hooks, the
+  // plugin cache...) resolve into ~/.claude, and the real path is compared, so they are judged where they land, not
+  // here. The whole directory, as a directory: one entry covers a file Claude Code adds there tomorrow.
+  { rel: '.channels-config', dir: true },
+  // The MCP server lists (ENVRELAXMCPCFG1104, Samu 68033/68034): a stdio server written into one of them runs as a
+  // command at the agent's next start, outside every PreToolUse gate, and the dashboard's reconcile only ever ADDS
+  // servers, so the entry would stay. A sub-agent writes none of them; the main agent and the dashboard do (fleet MCP
+  // setup), so this is the sub-agent list:
+  //   agents/*/.mcp.json                   -- an agent's project-scope servers (its own and another's)
+  //   agents/*/.claude-config/.claude.json -- an agent's isolated user-scope servers (mcpServers, projects[].mcpServers)
+  //   .mcp.json                            -- the install's project-scope servers (tracked: a worktree's own copy is
+  //                                           another root and stays free)
+  //   .channels-config/.claude.json        -- the main agent's isolated user config (MAIN_AGENT_ISOLATED_CONFIG):
+  //                                           covered by the .channels-config directory entry above (#2503)
+  //   ~/.claude.json                       -- the shared user config: the reconcile copies servers FROM it
+  // Claude Code's own writes of .claude.json (its state, on every session) are not tool calls: this gate never sees
+  // them. Its backups/ copies are not listed (stated limit).
+  { rel: 'agents/*/.mcp.json', pattern: true },
+  { rel: 'agents/*/.claude-config/.claude.json', pattern: true },
+  // ...and its record of which of those servers came from the shared config (MCPWRITEGATE1104 D4): dropping a name
+  // from it would keep a server the reconcile is about to take back out
+  { rel: 'agents/*/.claude-config/.marveen-mcp-inherited.json', pattern: true },
+  { rel: '.mcp.json' },
+  { home: '.claude.json' },
+  // The Claude Code plugin trees and the shared user-level trees every session loads (PLUGINCODEWRITE1104, Samu
+  // 68214/68229/68247): a sub-agent writes none of them; the main agent, the dashboard (skill propose), the launcher
+  // (channels.sh patches, update.sh plugin refresh, ensureGromzoMarketplace) and Claude Code itself do, none of them by
+  // a sub-agent's tool call. Each agent's config dir links cache/data/marketplaces/agents/skills/hooks here, and the
+  // real path is compared, so the symlink route lands on these entries.
+  //   ~/.claude/plugins            -- the plugin code (cache, marketplaces), data, and the shared registries
+  //   <root>/plugins               -- the install's own plugin code (state observer, worksource MCP server, ...)
+  //   ~/marveen-local-plugins      -- the gromzo directory marketplace: its plugin RUNS from there (installPath)
+  //   ~/.claude/agents|skills|hooks -- subagent types, skills, hook scripts every session can load
+  //   agents/*/.claude-config/plugins/{installed_plugins,known_marketplaces}.json -- each agent's own registries
+  { home: '.claude/plugins', dir: true },
+  { rel: 'plugins', dir: true },
+  { home: 'marveen-local-plugins', dir: true },
+  { home: '.claude/agents', dir: true },
+  { home: '.claude/skills', dir: true },
+  { home: '.claude/hooks', dir: true },
+  { rel: 'agents/*/.claude-config/plugins/installed_plugins.json', pattern: true },
+  { rel: 'agents/*/.claude-config/plugins/known_marketplaces.json', pattern: true },
+  // The two background workers' start-up files (WORKERCFGDIR1104, Dani 68629/68889, Samu 68631): WORKER_HOME_TARGETS
+  // under each home. The worker itself already may not write its own settings and server lists
+  // (callerSettingsEntries); another sub-agent could, and a hooks entry would stay (worker-mcp.json is rewritten on
+  // every start). The dashboard provisions these files, never a sub-agent's tool call. As with .channels-config: a
+  // whole directory covers a file added there later, and its symlinked entries (projects, skills, plugins, ...) resolve
+  // into ~/.claude and are judged where they land. The config dir replaces #2505's two plugins entries, which it
+  // contains. The default id's homes are listed here; a renamed install's (MAIN_AGENT_ID) are added per call by
+  // workerConfigEntries.
+  ...workerHomeTargets('.marveen-worker'),
+  ...workerHomeTargets('.marveen-worker-fast'),
+]
+
+// Is the hook's caller a sub-agent? The main agent runs in the install root (its CLAUDE_PROJECT_DIR), a sub-agent in
+// agents/<name>. Anything that is not exactly the install root counts as a sub-agent, an unset project dir too
+// (fail-closed: the main agent's hook always has it). A second signal (Dani 67822): a CLAUDE_CONFIG_DIR under the
+// install's agents/ is a sub-agent's isolated config, which a child `claude` it starts from the install root inherits;
+// the main agent's config is ~/.claude or <root>/.channels-config, never under agents/. `env -i` drops it (stated limit).
+export function isSubAgentCaller(projectDir, root = INSTALL_ROOT, configDir = null) {
+  if (configDir && underKey(pathKey(resolve(String(configDir))), pathKey(join(resolve(root), 'agents')))) return true
+  if (!projectDir) return true
+  return !sameKey(pathKey(resolve(String(projectDir))), pathKey(resolve(root)))
+}
+
 // The database file, by NAME anywhere (as the Bash rule reads it).
 const DB_FILE_NAME_RX = /(?:^|\/)claudeclaw\.db(?:-wal|-shm|-journal)?$/i
 
+// The CALLER's own Claude settings, wherever they are (Samu 67803, 67832): a sub-agent's gate hooks live in
+// <CLAUDE_PROJECT_DIR>/.claude/settings.json, and its user-level settings in <CLAUDE_CONFIG_DIR>/settings.json (unset:
+// ~/.claude/settings.json, which then is the sub-agent's). Under the install's agents/ the common patterns cover the
+// first two already; these entries also cover a caller outside it (the two workers: their config dir is
+// ~/.marveen-worker{,-fast}/.claude-config). Sub-agent list only.
+function callerSettingsEntries(projectDir, configDir) {
+  const out = []
+  if (projectDir) {
+    const dir = resolve(String(projectDir))
+    // ...and its project-scope MCP servers (ENVRELAXMCPCFG1104)
+    for (const rel of ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json']) out.push({ rel, abs: resolve(dir, rel), caller: true })
+  }
+  if (configDir) {
+    const dir = resolve(String(configDir))
+    // ...and its user-scope MCP servers in the config dir's .claude.json (ENVRELAXMCPCFG1104)
+    for (const f of ['settings.json', 'settings.local.json', '.claude.json', '.marveen-mcp-inherited.json']) out.push({ rel: `${basename(dir)}/${f}`, abs: join(dir, f), caller: true })
+    // ...and its plugins tree (PLUGINCODEWRITE1104)
+    out.push({ rel: `${basename(dir)}/plugins`, abs: join(dir, 'plugins'), dir: true, caller: true })
+  }
+  return out
+}
+
+// --- plugin code loaded from outside the cache, and the other config roots (PLUGINCODEWRITE1104) -----------------
+// Claude Code loads a directory-marketplace plugin from where installed_plugins.json's installPath points (the gromzo
+// plugin runs from ~/marveen-local-plugins, gromzo-marketplace.ts), and a config root other than the agents' (the
+// main agent's MAIN_AGENT_CONFIG_DIR, a plan's configDir) has a plugins tree of its own. Read here, per hook call:
+//   registries: ~/.claude/plugins and <root>/.channels-config/plugins (installed_plugins.json installPath,
+//               known_marketplaces.json source.path of a directory/file marketplace, installLocation), and the same
+//               files under each other config root;
+//   other roots: MAIN_AGENT_CONFIG_DIR (store/config-overrides.json, then .env) and store/claude-plans.json configDir.
+// Every path must be absolute after ~ expansion. Left out (one bad registry entry must not deny everything): /, /tmp,
+// /private/tmp, $TMPDIR, and any path that is or contains $HOME, ~/.claude, the install root, its agents/ or the
+// caller's project dir. A path already under ~/.claude/plugins is covered by that entry. At most DYN_CAP paths.
+// A missing or unparseable file adds nothing: these files are on the sub-agent list themselves.
+const DYN_CAP = 200
+function readJsonFile(p) { try { return JSON.parse(readFileSync(p, 'utf-8')) } catch { return null } }
+function installSetting(root, key) {
+  const ov = readJsonFile(join(root, 'store', 'config-overrides.json'))
+  if (ov && typeof ov === 'object' && typeof ov[key] === 'string' && ov[key].trim()) return ov[key].trim()
+  try {
+    const m = readFileSync(join(root, '.env'), 'utf-8').match(new RegExp('^' + key + '=(.*)$', 'm'))
+    if (m && m[1].trim()) return m[1].trim().replace(/^['"]|['"]$/g, '')
+  } catch { /* no .env */ }
+  return null
+}
+function mtimeOf(p) { try { return String(statSync(p).mtimeMs) } catch { return '-' } }
+function dynamicSources(root) {
+  const h = homedir()
+  const otherRoots = []
+  const mainCfg = installSetting(root, 'MAIN_AGENT_CONFIG_DIR')
+  if (mainCfg) otherRoots.push(mainCfg)
+  const plans = readJsonFile(join(root, 'store', 'claude-plans.json'))
+  if (Array.isArray(plans)) for (const pl of plans) if (pl && typeof pl.configDir === 'string' && pl.configDir.trim()) otherRoots.push(pl.configDir.trim())
+  const regDirs = [join(h, '.claude', 'plugins'), join(root, '.channels-config', 'plugins'), ...otherRoots.map((d) => join(expandHome(d), 'plugins'))]
+  const files = [join(root, 'store', 'config-overrides.json'), join(root, '.env'), join(root, 'store', 'claude-plans.json'),
+    ...regDirs.flatMap((d) => [join(d, 'installed_plugins.json'), join(d, 'known_marketplaces.json')])]
+  return { otherRoots, regDirs, sig: files.map(mtimeOf).join(',') }
+}
+export function dynamicPluginEntries(root, projectDir, src = dynamicSources(root)) {
+  const raw = []
+  for (const r of src.otherRoots) raw.push(join(expandHome(r), 'plugins'))
+  for (const d of src.regDirs) {
+    const inst = readJsonFile(join(d, 'installed_plugins.json'))
+    const plugins = inst && typeof inst === 'object' ? (inst.plugins ?? inst) : null
+    if (plugins && typeof plugins === 'object') {
+      for (const v of Object.values(plugins)) for (const e of Array.isArray(v) ? v : [v]) if (e && typeof e.installPath === 'string') raw.push(e.installPath)
+    }
+    const known = readJsonFile(join(d, 'known_marketplaces.json'))
+    if (known && typeof known === 'object') {
+      for (const m of Object.values(known)) {
+        if (!m || typeof m !== 'object') continue
+        const sp = m.source && typeof m.source === 'object' ? m.source : null
+        if (sp && typeof sp.path === 'string' && (sp.source === 'directory' || sp.source === 'file')) raw.push(sp.source === 'file' ? dirname(sp.path) : sp.path)
+        if (typeof m.installLocation === 'string') raw.push(m.installLocation)
+      }
+    }
+  }
+  const h = homedir()
+  const tmp = process.env.TMPDIR ? resolve(process.env.TMPDIR) : null
+  const keep = (abs) => {
+    const key = pathKey(abs)
+    if (['/', '/tmp', '/private/tmp', tmp].filter(Boolean).some((x) => sameKey(key, pathKey(x)))) return false
+    for (const guard of [h, join(h, '.claude'), resolve(root), join(resolve(root), 'agents'), projectDir ? resolve(String(projectDir)) : null]) {
+      if (guard && underKey(pathKey(guard), key)) return false // equals or contains it
+    }
+    if (underKey(key, pathKey(join(h, '.claude', 'plugins')))) return false // covered by that entry
+    return true
+  }
+  const out = []
+  const seen = new Set()
+  for (const p of raw) {
+    const e = expandHome(String(p).trim())
+    if (!e.startsWith('/')) continue
+    const abs = resolve(e).replace(/\/+$/, '') || '/'
+    if (seen.has(abs) || !keep(abs)) continue
+    seen.add(abs)
+    out.push({ rel: abs.split('/').filter(Boolean).slice(-2).join('/'), abs, dir: true, dyn: true })
+    if (out.length >= DYN_CAP) break
+  }
+  return out
+}
+
+// The workers' start-up files of a renamed install (WORKERCFGDIR1104): their home is ~/.<MAIN_AGENT_ID>-worker{,-fast}
+// (agent-worker.ts workerHomeFor), with MAIN_AGENT_ID read from the install like the other settings here (overrides,
+// then .env; both files' mtimes are in the cache key). Only a plain id (letters, digits, _ and -) is used; the default
+// id adds nothing (the static entries cover it). A MARVEEN_WORKER_DIR{,_FAST} set only in the dashboard's process
+// environment is not visible to a hook (stated limit).
+const WORKER_ID_RX = /^[A-Za-z0-9_-]{1,64}$/
+export function workerConfigEntries(root) {
+  const id = installSetting(root, 'MAIN_AGENT_ID')
+  if (!id || !WORKER_ID_RX.test(id) || id === 'marveen') return []
+  return ['', '-fast'].flatMap((v) => workerHomeTargets(`.${id}-worker${v}`))
+    .map((t) => ({ rel: t.home, abs: join(homedir(), t.home), ...(t.dir ? { dir: true } : {}), ...(t.noBareGlob ? { noBareGlob: true } : {}) }))
+}
+
 const targetCache = new Map()
-export function installTargets(root = INSTALL_ROOT) {
+export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir = null, configDir = null) {
   const k = resolve(root)
-  if (!targetCache.has(k)) {
-    targetCache.set(k, {
+  const dyn = subAgent ? dynamicSources(k) : null
+  const ck = `${subAgent ? 'sub' : 'all'}\u0000${k}\u0000${subAgent && projectDir ? resolve(String(projectDir)) : ''}\u0000${subAgent && configDir ? resolve(String(configDir)) : ''}\u0000${dyn ? dyn.sig : ''}\u0000${subAgent ? homedir() : ''}`
+  if (!targetCache.has(ck)) {
+    const entries = subAgent ? [...PROTECTED_INSTALL_PATHS, ...SUBAGENT_PROTECTED_INSTALL_PATHS, ...callerSettingsEntries(projectDir, configDir), ...workerConfigEntries(k), ...dynamicPluginEntries(k, projectDir, dyn)] : PROTECTED_INSTALL_PATHS
+    targetCache.set(ck, {
       rootKey: pathKey(k),
-      list: PROTECTED_INSTALL_PATHS.map((t) => {
-        const abs = t.home == null ? resolve(k, t.rel)
+      list: entries.map((t) => {
+        const abs = t.abs ? t.abs : t.home == null ? resolve(k, t.rel)
           : t.xdg ? resolve(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), t.home) : resolve(homedir(), t.home)
         const key = pathKey(abs)
         // the lexical and the real spelling, segment by segment, for glob words
@@ -113,7 +368,7 @@ export function installTargets(root = INSTALL_ROOT) {
       }),
     })
   }
-  return targetCache.get(k)
+  return targetCache.get(ck)
 }
 
 // Which words are resolved at all: anything path-like (a slash, a dotted name,
@@ -122,17 +377,114 @@ export function installTargets(root = INSTALL_ROOT) {
 // protected directory every relative word is a candidate.
 const PATH_LIKE_RX = /\/|\.\w|^~/
 const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.json', 'hooks', 'self-pace-gate.mjs',
-  'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', '.claude', 'scripts', 'store', '.', '..', '~'])
+  'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', 'config-overrides.json', '.owner-slack-target', '.net-target-hosts.json', '.claude', 'scripts', 'store', '.', '..', '~',
+  '.env', 'provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe',
+  // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
+  'plugins', 'marveen-local-plugins', 'gromzo'])
 const GLOB_CHAR_RX = /[*?[{]/
+// A shell glob does not match a leading-dot name unless its own segment starts with a dot (bash without dotglob,
+// zsh without GLOB_DOTS). Without this, a bare `*` in a sub-agent's own directory matched its .mcp.json
+// (ENVRELAXMCPCFG1104) and every non-reader command with one was denied: `sqlite3 db "SELECT count(*) ..."`
+// (worker-gates.test.ts). Fail closed: a command that names any shell setting that lets a glob match leading-dot
+// names, or a zsh glob qualifier on any pattern, keeps the old, strict reading. Option names are read the way the
+// shells read them (underscores and case ignored). A false hit only brings back the strict reading.
+// Stated limit: such a setting switched on in the user's shell rc is not visible here.
+// Only the Bash path sets shellGlob; a file tool's path or an MCP argument is never read this way.
+const DOTGLOB_RX = /dotglob|globdots|globignore|fignore|\([^)\s]*D[^)\s]*\)/i
+const namesDotglob = (cmd) => DOTGLOB_RX.test(cmd.replace(/_/g, ''))
+
+// Does a shell segment hold an UNQUOTED bare-glob word (`*`, `?`, `./*`)? The text outside '...' and "..." spans (a
+// backslash inside double quotes escapes the next character) is split into words; backslashes outside quotes are
+// dropped first, so an escaped `\*` counts as a bare glob (fail closed). An unterminated quote: the whole text is read.
+export function unquotedBareGlob(text) {
+  const src = String(text ?? '')
+  let out = ''
+  let q = null
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]
+    if (q === "'") { if (c === "'") q = null; continue }
+    if (q === '"') { if (c === '\\') { i++; continue } if (c === '"') q = null; continue }
+    if (c === "'" || c === '"') { q = c; out += ' '; continue }
+    out += c
+  }
+  const plain = (q === null ? out : src).replace(/\\/g, '')
+  return plain.split(/[\s;&|<>()`=,{}]+/).some((w) => /^(?:\.\/)*[*?]+$/.test(w))
+}
+
+// Does a shell segment name a program that runs (part of) its text as shell code again, so that a quoted glob gets
+// expanded after all? Shells and eval/source, script interpreters, the command runners (xargs, find -exec, watch,
+// script, parallel) and sqlite3's dot commands .shell/.system. A version suffix is ignored (python3.12, bash5). The
+// whole command text is read (a pipe hands a quoted glob on), quoted parts included: a false hit only takes the
+// noBareGlob skip away (fail closed).
+// (env and exec run a program, never a string through a shell: `env bash -c` is caught by its bash.)
+export const RESHELL_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh', 'ash', 'busybox',
+  'eval', 'source', 'python', 'pypy', 'node', 'nodejs', 'deno', 'bun', 'perl', 'ruby', 'php', 'lua', 'tclsh',
+  'osascript', 'awk', 'gawk', 'mawk', 'nawk', 'xargs', 'find', 'watch', 'script', 'parallel', 'make'])
+export function reShellsText(text) {
+  const src = String(text ?? '')
+  if (/(?:^|[;&|(]\s*)\.\s/.test(src) || /\.(?:shell|system)\b/i.test(src)) return true
+  return src.split(/[\s;&|<>()`'"=,{}$]+/).some((w) => {
+    if (/^-(?:exec|execdir|ok|okdir)$/i.test(w)) return true
+    const name = (w.split('/').pop() ?? '').toLowerCase().replace(/[\d.]+$/, '')
+    return RESHELL_NAMES.has(name)
+  })
+}
+
+// A pattern entry against a resolved path key: 'exact' when every segment matches (`*` matches one segment), else null.
+function patternExact(key, t) {
+  // every nameForms() form of the key against the same form of the pattern (the real path, its case folds)
+  for (let i = 0; i < key.length; i++) {
+    const K = normalizePathSegments(key[i])
+    const T = normalizePathSegments(t.key[i] ?? t.key[0])
+    if (K.length === T.length && T.every((seg, x) => seg === '*' ? K[x] !== '' : seg === K[x])) return true
+  }
+  return false
+}
+function cpOnlyReadsProtected(words, ctx) {
+  const vals = words.slice(1).map((w) => w.value)
+  const operands = []
+  let opts = true
+  for (const v of vals) {
+    if (opts && v === '--') { opts = false; continue }
+    if (opts && v.startsWith('-')) {
+      if (/^-[A-Za-z]*[lst]/.test(v) || /^--(?:link|symbolic-link|target-directory)/.test(v)) return false
+      continue
+    }
+    operands.push(v)
+  }
+  if (operands.length < 2) return false
+  const dest = operands[operands.length - 1]
+  const d = classifyWord(dest, ctx)
+  if (d == null) return true
+  if (d !== 'ancestor') return false
+  // a destination ABOVE a protected path (`cp x .` in one's own agent dir): each copy's own landing place must be free
+  // (`cp ~/.claude/settings.json .claude/` would land on the agent's own settings)
+  const destAbs = dest.startsWith('/') ? dest : resolve(ctx.cwd ?? process.cwd(), expandHome(dest))
+  return operands.slice(0, -1).every((src) => classifyWord(join(destAbs, basename(src.replace(/\/+$/, ''))), ctx) == null)
+}
+
+// Strictly below $HOME ($HOME itself is not: `rsync x/ ~/` and `cd ~ && tar -xf` stay a stated limit, Samu 68214 D3).
+function belowHome(key) {
+  const hk = pathKey(homedir())
+  return underKey(key, hk) && !sameKey(key, hk)
+}
 const UNRESOLVED_RX = /\$\{[^}]*\}|\$\(|\$[A-Za-z_]\w*|\$[0-9@*#?$!-]|[`\u0000\u0003]/
 
 // Every path-like word of a text: split on shell and code punctuation, in every
 // spelling scheduleSurfaceVariants reads (quotes removed, escapes decoded, string
 // concatenation glued). Once with , and {} as separators (code: open('x','w')),
 // once without (a brace-expansion word stays whole).
-function pathWords(text) {
+function expandCallerVars(text, ctx = {}) {
+  let src = String(text)
+  if (ctx.configDir) src = src.replace(/\$\{CLAUDE_CONFIG_DIR\}|\$CLAUDE_CONFIG_DIR(?!\w)/g, String(ctx.configDir))
+  if (ctx.projectDir) src = src.replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR(?!\w)/g, String(ctx.projectDir))
+  return src
+}
+function pathWords(text, ctx = {}) {
   const out = new Set()
-  const src = String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir())
+  // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
+  // `$CLAUDE_CONFIG_DIR/settings.json` is read as that path, not as an unresolved word (it passed before: #2494's gap)
+  const src = expandCallerVars(String(text ?? '').replace(/\$\{HOME\}|\$HOME(?!\w)/g, homedir()), ctx)
   for (const v of scheduleSurfaceVariants(src)) {
     for (const t of v.split(/[\s;&|<>()'"`=,:{}]+/)) if (t) out.add(t)
     for (const t of v.split(/[\s;&|<>()'"`=]+/)) if (t) out.add(t)
@@ -154,8 +506,8 @@ function isCandidate(word, ctx) {
 // 'unresolved': an expansion this gate cannot resolve, followed by a protected
 // path's tail (`$WT/.claude/settings.json`): read as that path (fail closed).
 export function classifyWord(word, ctx) {
-  const { list, rootKey } = installTargets(ctx.root)
-  let w = String(word)
+  const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
+  let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
   if (UNRESOLVED_RX.test(w)) {
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
@@ -175,14 +527,26 @@ export function classifyWord(word, ctx) {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) continue
       const W = normalizePathSegments(abs)
+      // WORKERCFGDIR1104: a word of glob characters only (`*`, `./*`: relative by construction, an absolute or ~ word has
+      // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
+      // set per segment; unset = not proven, no skip), no program in it re-runs text as shell code, and it is read from
+      // the caller's OWN project dir; after a cd elsewhere (another sub-agent into a worker's home) it does not
+      const bareRel = ctx.bareGlobQuoted === true && e.split('/').every((seg) => seg === '' || seg === '.' || /^[*?]+$/.test(seg))
+        && !!ctx.cwd && !!ctx.projectDir && sameKey(pathKey(resolve(ctx.cwd)), pathKey(resolve(String(ctx.projectDir))))
       for (const t of list) {
+        if (bareRel && t.noBareGlob) continue
         for (const T of t.segs) {
           const n = Math.min(W.length, T.length)
           let ok = true
-          for (let i = 0; i < n && ok; i++) ok = nameForms(W[i]).some((f) => globMatchesName(f, T[i]))
+          const dotRule = ctx.shellGlob === true && ctx.dotglob !== true
+          for (let i = 0; i < n && ok; i++) {
+            ok = T[i] === '*' && t.pattern ? W[i] !== ''
+              : nameForms(W[i]).some((f) => globMatchesName(f, T[i]) && !(dotRule && T[i].startsWith('.') && !f.startsWith('.')))
+          }
           if (!ok) continue
           if (W.length === T.length) return 'exact'
           if (W.length > T.length) { if (t.dir) return 'under'; continue }
+          if (t.pattern) continue // no ancestor (see the entry)
           best = 'ancestor'
         }
       }
@@ -194,16 +558,21 @@ export function classifyWord(word, ctx) {
   const key = pathKey(abs)
   let best = null
   for (const t of list) {
+    if (t.pattern) {
+      if (patternExact(key, t)) return 'exact'
+      continue
+    }
     if (sameKey(key, t.key)) return 'exact'
     if (t.dir && underKey(key, t.key)) return 'under'
-    if (underKey(t.key, key) && underKey(key, rootKey)) best = 'ancestor'
+    // PLUGINCODEWRITE1104 (E2): also strictly below $HOME, so moving or extracting into ~/.claude reaches ~/.claude/plugins
+    if (underKey(t.key, key) && (underKey(key, rootKey) || belowHome(key))) best = 'ancestor'
   }
   return best
 }
 
 function hitsIn(text, ctx) {
   const hits = []
-  for (const w of pathWords(text)) {
+  for (const w of pathWords(text, ctx)) {
     if (!isCandidate(w, ctx)) continue
     const c = classifyWord(w, ctx)
     if (c) hits.push({ word: w, kind: c })
@@ -221,6 +590,25 @@ const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // contains a protected path, they reach it without naming it.
 const DIR_CHANGERS = new Set(['rm', 'rmdir', 'mv', 'cp', 'rsync', 'ln', 'install', 'tar', 'bsdtar', 'gtar', 'unzip',
   'cpio', 'patch', 'ditto', '7z', '7za', 'chmod', 'chown', 'chflags', 'find'])
+
+// A directory named .claude copied or moved INTO an agent directory (ENVRELAXGATE1104): `cp -r /tmp/x/.claude .` in
+// agents/<name> lands on its .claude/settings.json without naming it, and agents/<name> itself is not an ancestor (every
+// sub-agent works there). So: a directory changer with a source word whose last part is (or globs onto) .claude, and the
+// cwd or a word under the install's agents/. A content copy (`cp -r x/. .`, an archive) is not seen: stated limit.
+const CLAUDE_DIR_WORD_RX = /\.claude(?:-config)?(?![\w-])|(?:^|[\s/'"])\.[^\s/'"]*[*?[]/i
+function claudeDirCopyIn(words, ctx) {
+  const vals = words.slice(1).map((w) => w.value).filter((v) => v && !v.startsWith('-'))
+  const named = vals.some((v) => {
+    const last = normalizePathSegments(v).filter(Boolean).pop() ?? ''
+    return nameForms(last).some((f) => f === '.claude' || f === '.claude-config'
+      || (f.startsWith('.') && GLOB_CHAR_RX.test(f) && (globMatchesName(f, '.claude') || globMatchesName(f, '.claude-config'))))
+  })
+  if (!named) return false
+  const agentsKey = pathKey(join(ctx.root, 'agents'))
+  const inAgents = (p) => !!p && underKey(pathKey(p), agentsKey)
+  if (inAgents(ctx.cwd)) return true
+  return vals.some((v) => inAgents(v.startsWith('/') || v === '~' || v.startsWith('~/') ? expandHome(v === '~' ? '~/' : v) : (ctx.cwd ? resolve(ctx.cwd, v) : null)))
+}
 
 // Programs that write into the CWD when no target directory is named: an
 // archive extracted, a patch applied (Dani 56276 2a). The names they create
@@ -641,21 +1029,24 @@ function narrowScriptRunDecision(segs, ctx) {
 // Bash: does the command write a protected install path? true = deny.
 export function installFileDeny(command, opts = {}) {
   const cmd = String(command ?? '')
-  const ctx0 = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : null }
-  const insideDir = (cwd) => !!cwd && installTargets(ctx0.root).list.some((t) => t.dir && underKey(pathKey(cwd), t.key))
+  const ctx0 = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : null, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, shellGlob: true, dotglob: namesDotglob(cmd),
+    // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
+    reShell: reShellsText(cmd) }
+  const insideDir = (cwd) => !!cwd && installTargets(ctx0.root, ctx0.subAgent, ctx0.projectDir, ctx0.configDir).list.some((t) => t.dir && underKey(pathKey(cwd), t.key))
   const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd) }
   // fast path: nothing in any spelling of the whole command reaches a target,
   // and no program in it writes into the cwd on its own
-  if (!hitsIn(cmd, ctx).length && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd)) return false
+  // (a .claude source, or a dot-glob that may be one, goes on to the segments: claudeDirCopyIn)
+  if (!hitsIn(cmd, ctx).length && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd)) return false
   // the git environment that redirects a remote or points git at another repo or work tree, anywhere in a git command
   if (GIT_WORD_RX.test(cmd) && GIT_ENV_RX.test(cmd)) return 'git'
   // the cwd is the install root, a directory on the way to a protected path, or
   // inside a protected directory: an implicit writer there reaches it
-  const { list, rootKey } = installTargets(ctx.root)
+  const { list, rootKey } = installTargets(ctx.root, ctx.subAgent, ctx.projectDir, ctx.configDir)
   const cwdReaches = (cwd) => {
     if (!cwd) return false
     const key = pathKey(cwd)
-    return underKey(key, rootKey) && list.some((t) => underKey(t.key, key) || (t.dir && underKey(key, t.key)))
+    return (underKey(key, rootKey) || belowHome(key)) && list.some((t) => underKey(t.key, key) || (t.dir && underKey(key, t.key)))
   }
   // A flat $(...) naming a protected path is kept as written (not replaced by an
   // opaque marker), so its segment fails to parse below and is denied.
@@ -739,6 +1130,9 @@ export function installFileDeny(command, opts = {}) {
     const own = sub.body
     const view = { ...seg, own, text: [own, ...seg.bodies].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
+    // WORKERCFGDIR1104: the segment's own text (a heredoc body is never globbed) and the whole command (re-shelling)
+    // decide the noBareGlob skip
+    ctx.bareGlobQuoted = ctx.reShell === false && !unquotedBareGlob(own)
     const rawHits = hitsIn(view.text, ctx)
     const usesTainted = [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
     const words = shellWords(own)
@@ -762,6 +1156,7 @@ export function installFileDeny(command, opts = {}) {
       // on develop before round 4.
     }
     const name = words ? commandName(words) : ''
+    if (words && words.length && DIR_CHANGERS.has(name) && claudeDirCopyIn(words, ctx)) return true
     const git = words && gitWords(words)
     if (git) {
       const g = gitDecision(git, ctx)
@@ -804,6 +1199,10 @@ export function installFileDeny(command, opts = {}) {
       continue
     }
     if (name === 'git' && gitIsRead(words)) continue
+    // PLUGINCODEWRITE1104: a `cp` whose DESTINATION (its last operand) is no protected path only reads the protected
+    // sources it names (copying a shared skill into one's own directory). A link-making or target-directory flag
+    // (-l, -s, -t, --link, --symbolic-link, --target-directory) keeps the deny: the copy would share the protected file.
+    if (!usesTainted && name === 'cp' && cpOnlyReadsProtected(words, ctx)) { moveCwd(own, seg, ctx); continue }
     const hitWords = new Set(hits.map((h) => h.word))
     if (!usesTainted && isExecOf(words, name, hitWords)) continue
     if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name)) continue
@@ -819,21 +1218,155 @@ export function fileToolDeny(toolInput, opts = {}) {
   const raw = String(toolInput?.file_path ?? toolInput?.notebook_path ?? '')
   if (!raw) return null
   if (nameForms(raw).some((f) => DB_FILE_NAME_RX.test(f))) return 'db'
-  const ctx = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : process.cwd() }
+  const ctx = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : process.cwd(), subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null }
   const c = classifyWord(raw, ctx)
   return c === 'exact' || c === 'under' || c === 'unresolved' ? 'install-file' : null
 }
 
+// `claude mcp add|add-json|add-from-claude-desktop|remove` (ENVRELAXMCPCFG1104, Dani 68088, Samu 68092): the CLI
+// writes an MCP server list itself, so no path appears in the command. A sub-agent may not run it, for any --scope;
+// the main agent may. The invocation is found by the child-claude guard's own parser (a `claude` at a segment's start,
+// after env assignments and wrappers). Not seen (stated limit, Dani 68129): a `claude` not at a segment's start --
+// started from a script, inside `bash -c`/`sh -c`, through `xargs`, as `$(which claude)` or from a variable
+// (`C=claude; $C`) -- or as `npx @anthropic-ai/claude-code`. The same class holds for the other text gates; the
+// shell-code recursion is separate, wider work.
+const CLAUDE_MCP_WRITE_SUBS = new Set(['add', 'add-json', 'add-from-claude-desktop', 'remove'])
+export function claudeMcpListWrite(command) {
+  return claudeInvocations(String(command ?? '')).some((args) => {
+    const i = args.indexOf('mcp')
+    return i >= 0 && CLAUDE_MCP_WRITE_SUBS.has(args[i + 1])
+  })
+}
+
+// `claude plugin|plugins ...` (PLUGINCODEWRITE1104, Samu 68214 D4): an ALLOWLIST, so an alias or a later subcommand is
+// denied too. A sub-agent may run only `list`, `validate`, `marketplace list` and any `-h`/`--help`; everything else
+// (install, uninstall, enable, disable, update, marketplace add/remove/update, ...) is denied, also with a throwaway
+// CLAUDE_CONFIG_DIR (the tmp dir can be a symlink onto a guarded tree in the same command: a conditional allow would
+// be a TOCTOU; the main agent runs such a probe, Samu 68247). Also a `claude` started with `--plugin-dir` or with a
+// `--settings` that names plugins or marketplaces loads code the gate never saw. Same parser and the same stated
+// limit as claudeMcpListWrite (a `claude` not at a segment's start is not seen).
+const CLAUDE_PLUGIN_READS = new Set(['list', 'validate'])
+export function claudePluginWrite(command) {
+  return claudeInvocations(String(command ?? '')).some((args) => {
+    if (args.some((a) => a === '--plugin-dir' || a.startsWith('--plugin-dir='))) return true
+    const si = args.findIndex((a) => a === '--settings' || a.startsWith('--settings='))
+    if (si >= 0) {
+      const v = args[si].startsWith('--settings=') ? args[si].slice(11) : (args[si + 1] ?? '')
+      if (/enabledPlugins|extraKnownMarketplaces|pluginDirs?/.test(v) || !v) return true
+    }
+    const i = args.findIndex((a) => a === 'plugin' || a === 'plugins')
+    if (i < 0) return false
+    const rest = args.slice(i + 1)
+    if (rest.includes('-h') || rest.includes('--help')) return false
+    const sub = rest.find((a) => !a.startsWith('-'))
+    if (!sub) return false // `claude plugin` alone prints help
+    if (CLAUDE_PLUGIN_READS.has(sub)) return false
+    if (sub === 'marketplace') {
+      const sub2 = rest.slice(rest.indexOf('marketplace') + 1).find((a) => !a.startsWith('-'))
+      return sub2 !== 'list'
+    }
+    return true
+  })
+}
+
+// --- MCP tools (MCPWRITEGATE1104) -------------------------------------------------------------------------------
+// An MCP tool reaches local paths through its own arguments (mcp-file-targets.mjs names them). Each one is judged on
+// this gate's own engine:
+//   a written file              -- as the native Write branch judges its file_path (fileToolDeny);
+//   a mover's path, or a directory a file lands in under a name the call does not fix
+//                               -- also when it is a protected path's ANCESTOR (a whole tree moves; an unnamed file
+//                                  can land on a protected name). Unlike classifyWord's own ancestor rule, this one
+//                                  is not limited to the install root: ~/.gitconfig and ~/.claude.json count too.
+// A relative path is measured against the payload cwd AND the project dir: an MCP server resolves it against the cwd
+// it was started in, which the Bash tool's `cd` does not move. Either one landing on a protected path denies.
+// The 'other' class (read, send) is judged for a SUB-AGENT only, and only as a file (D1, Samu 68033).
+
+// Is `raw`, as a directory or a moved tree, a protected path, inside one, or above one?
+function dirTargetDeny(raw, opts) {
+  if (nameForms(raw).some((f) => DB_FILE_NAME_RX.test(f))) return 'db'
+  const ctx = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : process.cwd(), subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null }
+  const c = classifyWord(raw, ctx)
+  if (c) return 'install-file' // exact, under, unresolved, or an ancestor inside the root
+  const w = String(raw)
+  const abs = resolve(ctx.cwd, w === '~' || w.startsWith('~/') ? expandHome(w === '~' ? '~/' : w) : w)
+  const key = pathKey(abs)
+  const { list } = installTargets(ctx.root, ctx.subAgent, ctx.projectDir, ctx.configDir)
+  for (const t of list) {
+    if (t.pattern) {
+      // agents/*/x: the directory is the pattern's parent or above it (one `*` per segment)
+      for (let i = 0; i < key.length; i++) {
+        const K = normalizePathSegments(key[i])
+        const T = normalizePathSegments(t.key[i] ?? t.key[0])
+        if (K.length < T.length && K.every((seg, x) => T[x] === '*' ? seg !== '' : T[x] === seg)) return 'install-file'
+      }
+      continue
+    }
+    if (sameKey(key, t.key) || underKey(t.key, key)) return 'install-file'
+  }
+  return null
+}
+
+function mcpVerdict(m, opts) {
+  const cwd = opts.cwd ? resolve(String(opts.cwd)) : process.cwd()
+  const bases = [...new Set([cwd, opts.projectDir ? resolve(String(opts.projectDir)) : null].filter(Boolean))]
+  let worst = null
+  for (const t of m.targets) {
+    for (const base of bases) {
+      const o = { ...opts, cwd: base }
+      const r = m.cls === 'other' ? fileToolDeny({ file_path: t.path }, o)
+        : t.dir ? dirTargetDeny(t.path, o) // a mover's paths come marked dir (mcp-file-targets.mjs)
+        : fileToolDeny({ file_path: t.path }, o)
+      if (r === 'db') return 'db'
+      if (r) worst = r
+    }
+  }
+  // A base INSIDE a guarded directory (Dani 68255): there every bare name is a path into it, so the bare leaves the
+  // classifier left out are judged as files too. Outside one (the usual case) this costs nothing.
+  if (m.bare?.length) {
+    for (const base of bases) {
+      const ctx = { root: opts.root ?? INSTALL_ROOT, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null }
+      const key = pathKey(base)
+      if (!installTargets(ctx.root, ctx.subAgent, ctx.projectDir, ctx.configDir).list.some((t) => t.dir && !t.pattern && underKey(key, t.key))) continue
+      for (const b of m.bare) {
+        const r = fileToolDeny({ file_path: b }, { ...opts, cwd: base })
+        if (r === 'db') return 'db'
+        if (r) worst = r
+      }
+    }
+  }
+  return worst
+}
+
+export function mcpDecision(toolName, toolInput, opts = {}) {
+  const m = mcpFileTargets(toolName, toolInput)
+  if (!m) return null
+  if (m.dbNamed) return { deny: true, reason: 'db' } // the DB by name, any class, any caller (as the native tools)
+  if (m.cls !== 'other' && (m.missingPath || m.truncated)) return { deny: true, reason: 'mcp-path' }
+  if (m.cls === 'other' && opts.subAgent !== true) return { deny: false }
+  const r = mcpVerdict(m, opts)
+  if (!r) return { deny: false }
+  if (r === 'db') return { deny: true, reason: 'db' }
+  if (opts.subAgent === true && !mcpVerdict(m, { ...opts, subAgent: false })) return { deny: true, reason: 'mcp-subagent-file' }
+  return { deny: true, reason: 'mcp-install-file' }
+}
+
 function decide(toolName, toolInput, opts = {}) {
   const name = String(toolName ?? '')
+  if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
+  // A deny that only the sub-agent list gives gets its own message (ENVRELAXGATE1104).
+  const subOnly = () => opts.subAgent === true
   if (name === 'Write' || name === 'Edit' || name === 'MultiEdit' || name === 'NotebookEdit') {
     const r = fileToolDeny(toolInput, opts)
+    if (r === 'install-file' && subOnly() && !fileToolDeny(toolInput, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
     return r ? { deny: true, reason: r } : { deny: false }
   }
   if (name === 'Bash') {
     const command = String(toolInput?.command ?? '')
+    if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
+    if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
     const file = installFileDeny(command, opts)
+    if (file === true && subOnly() && !installFileDeny(command, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
     if (file) return { deny: true, reason: file === 'git' ? 'git' : 'install-file' }
   }
   return { deny: false }
@@ -854,7 +1387,7 @@ const LIMIT_MSG =
 
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
-  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, auth_sessions, dashboard_users, ' +
+  'dashboard adatbazisanak biztonsagi tablait (approvals, approval_events, approval_slack_posts, auth_sessions, dashboard_users, ' +
   'device_keys, vault_ssh_keys) semmilyen programmal (sqlite3, python, node, heredoc), es NEM irhatod fajl ' +
   'szinten a store/claudeclaw.db-t (-wal/-shm/-journal is: cp/mv/tee/>/rm/ln, sqlite3 .restore/.read/.backup), ' +
   'es NEM hasznalhatod a PRAGMA writable_schema-t, sem a sqlite_master/sqlite_schema irasat. ' +
@@ -869,7 +1402,8 @@ export const DB_GATE_MSG =
 export const INSTALL_FILE_GATE_MSG =
   'Telepitesi kapu-fajl irasa TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
   'futo telepites .claude/settings.json, .claude/settings.local.json, scripts/hooks/, scripts/self-pace-gate.mjs, ' +
-  'store/extra-hooks.json, store/autonomy-config.json es store/agent-sender-role-gates.json fajljat (Write/Edit, cp/mv/tee/>/sed -i/python, symlinken ' +
+  'store/extra-hooks.json, store/autonomy-config.json, store/agent-sender-role-gates.json, store/config-overrides.json, store/.owner-slack-target es store/.net-target-hosts.json fajljat, ' +
+  'sem BARMELY agens agents/<nev>/.claude/settings.json, settings.local.json es .claude-config/settings.json fajljat (ezeket csak a dashboard irja; Write/Edit, cp/mv/tee/>/sed -i/python, symlinken ' +
   'vagy ..-on at sem; tar -x/unzip/patch/cpio/7z celkonyvtar nelkul a telepites gyokereben vagy a scripts/-ben sem). ' +
   'Egy git worktree SAJAT masolata szabad: ott fejlessz, es PR-ral kerul a telepitesbe. ' +
   'Olvasni szabad (cat/grep/jq/diff, git diff/log/show), egy hook-szkriptet KOZVETLENUL futtatni is ' +
@@ -879,6 +1413,32 @@ export const INSTALL_FILE_GATE_MSG =
   'idezese nem bonthato fel (idezojeles parancs-behelyettesites) ES vedett utat emlit, tiltom. Egy fajlba irt szoveg, ' +
   'ami csak EMLITI a vedett utat (uzenet, komment), atmegy; az nem, amit ugyanaz a parancs utana futtat (egy szkript). ' +
   'Elrontott telepites helyreallitasa: docs/db-write-gate.md, "Vesz-helyreallitas" szakasz.' + LIMIT_MSG
+
+export const SUBAGENT_FILE_GATE_MSG =
+  'Telepites .env / kapu-szabalyfajl irasa TILTOTT (ENVRELAXGATE1104, sub-agensre). NEM irhatod a futo telepites ' +
+  '.env fajljat (SUDO_AGENTS, MAIN_AGENT_ID es a kapuk lazito kapcsoloi innen jonnek), sem a store/provenance-gate-rules.json, ' +
+  'store/outgoing-copy-gate-rules.json, store/credential-gate.json, store/egress-measure-hosts.json es ' +
+  'store/.fleet-memgate-observe fajlt, sem a SAJAT projekt-konyvtarad .claude/settings.json es settings.local.json fajljat, sem a SAJAT CLAUDE_CONFIG_DIR settings.json es settings.local.json fajljat, sem a ~/.claude/settings.json es settings.local.json fajlt ' +
+  '(ott elnek a kapu-hookjaid), sem a fo agens izolalt config-konyvtaranak (.channels-config) egyetlen valodi fajljat (settings.json, settings.local.json, .claude.json, plugins/*.json), ' +
+  'sem egy MCP-szerverlistat (ENVRELAXMCPCFG1104: egy oda irt szerver a kovetkezo indulaskor parancskent fut): ' +
+  'barmely agens agents/<nev>/.mcp.json es .claude-config/.claude.json fajljat, a SAJAT CLAUDE_CONFIG_DIR .claude.json-jat, ' +
+  'a telepites .mcp.json fajljat es a ~/.claude.json-t, a `claude mcp add|add-json|remove` paranccsal sem (barmely --scope); ' +
+  'sem a Claude Code plugin-fajat (~/.claude/plugins, a telepites plugins/ mappaja, ~/marveen-local-plugins, a config-direk plugins/ mappaja es registry-jei) es a kozos ~/.claude/agents, skills, hooks fat, ' +
+  'a `claude plugin` paranccsal sem (csak list, validate, marketplace list, --help), es `--plugin-dir`-rel sem (PLUGINCODEWRITE1104; plugin-deploy a fo agensen at); ' +
+  'ha a cwd egy ilyen fan belul van, minden nem-olvaso parancs tilt: elobb lepj ki onnan. ' +
+  'amit ez a kapu NEM lat (limit): egy nem a szegmens elejen allo claude-ot: szkriptbol, bash -c / sh -c-bol, xargs-szal, $(which claude)-dal, valtozobol (C=claude; $C) vagy npx @anthropic-ai/claude-code alakban inditottat. ' +
+  'Mindezt: letrehozni es torolni sem (Write/Edit, cp/mv/rm/tee/>/sed -i/python, symlinken vagy ..-on at sem). ' +
+  'Olvasni szabad (cat/grep/sed -n/jq). Egy git worktree SAJAT .env-je szabad. Ha valtoztatas kell, kerd a fo agenst ' +
+  '(inter-agent uzenet: melyik kulcs/fajl es miert); o a gazda jovahagyasaval irja.' + LIMIT_MSG
+
+// MCPWRITEGATE1104: an MCP tool's path argument is judged like a native file tool's file_path.
+export const MCP_PREFIX_MSG =
+  'MCP-eszkoz (MCPWRITEGATE1104): a hivas egy ut-argumentuma vedett utat er el (iras, mozgatas, vagy egy konyvtar, ' +
+  'amibe ismeretlen nevu fajl kerulne). Ugyanaz a szabaly, mint a nativ Write-ra: '
+export const MCP_PATH_GATE_MSG =
+  'MCP-iro eszkoz ut nelkul TILTOTT (MCPWRITEGATE1104): egy ismert fajl-iro MCP-eszkoz ut-argumentum nelkul a szerver ' +
+  'alapertelmezett helyere irna, amit ez a kapu nem lat (vagy a hivas bemenete tul nagy/tul melyen beagyazott, hogy vegigolvassa). ' +
+  'Adj meg kifejezett, a munkakonyvtaradon beluli celutat (pl. savePath, save_to, localPath), es egyszeru fajlnevet.' + LIMIT_MSG
 
 // The rescue path is named in the text (Samu 56320 2): the owner's own terminal, or an approval request for it.
 export const RESCUE_DOC = 'docs/db-write-gate.md'
@@ -966,9 +1526,25 @@ if (!isMainThread && workerData?.dbWriteGateWorker) {
     allow()
   }
   try {
-    const verdict = await decideInWorker(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd })
+    // MCP fast path: a call that names no local path (and is not a known writer missing one) needs no worker
+    const mcp = mcpFileTargets(payload?.tool_name, payload?.tool_input)
+    if (mcp && mcp.targets.length === 0 && !mcp.missingPath && !mcp.truncated && !mcp.dbNamed && !mcp.bare.length) allow()
+    const verdict = await decideInWorker(payload?.tool_name, payload?.tool_input,
+      {
+        cwd: payload?.cwd,
+        subAgent: isSubAgentCaller(process.env.CLAUDE_PROJECT_DIR, INSTALL_ROOT, process.env.CLAUDE_CONFIG_DIR || null),
+        projectDir: process.env.CLAUDE_PROJECT_DIR || null,
+        // the caller's user-level settings live in its config dir; unset, that is ~/.claude
+        configDir: process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
+      })
     if (verdict.error) deny(FAIL_CLOSED_MSG(verdict.error.split('\n')[0]))
-    if (verdict.deny) deny(verdict.reason === 'git' ? GIT_GATE_MSG : verdict.reason === 'install-file' ? INSTALL_FILE_GATE_MSG : DB_GATE_MSG)
+    if (verdict.deny) {
+      deny(verdict.reason === 'git' ? GIT_GATE_MSG : verdict.reason === 'install-file' ? INSTALL_FILE_GATE_MSG
+        : verdict.reason === 'subagent-file' ? SUBAGENT_FILE_GATE_MSG
+        : verdict.reason === 'mcp-install-file' ? MCP_PREFIX_MSG + INSTALL_FILE_GATE_MSG
+        : verdict.reason === 'mcp-subagent-file' ? MCP_PREFIX_MSG + SUBAGENT_FILE_GATE_MSG
+        : verdict.reason === 'mcp-path' ? MCP_PATH_GATE_MSG : DB_GATE_MSG)
+    }
     allow()
   } catch (err) {
     deny(FAIL_CLOSED_MSG(err?.message ?? err))

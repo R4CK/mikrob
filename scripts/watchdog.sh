@@ -414,6 +414,9 @@ if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
   trap 'rm -f "$HDR_FILE"' EXIT
   printf 'Authorization: Bearer %s\n' "$TOKEN" > "$HDR_FILE"
 fi
+# VOICETOKENLEAK1101 round 3: never in a child's environment (an exported TOKEN the caller had keeps its export
+# attribute through the assignment), and never on curl's argv (the replay below passes it by process substitution).
+export -n TOKEN
 
 # Replays delivered-but-not-completed messages from the last 2 hours into
 # a freshly restarted agent session. Called after a confirmed restart.

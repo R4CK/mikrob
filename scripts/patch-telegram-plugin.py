@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Take /status and /help away from the Telegram channel plugin (ELSOKOR922 D-4),
-mark forwarded messages in the inbound meta (forwarded="1"), record every
+mark forwarded messages in the inbound meta (forwarded="1"), carry the
+excerpt a reply quotes (reply_to_message_id, reply_to_text), record every
 inbound message the bot receives (the evidence owner WRITE commands need),
 strip the invisible Unicode characters a pasted or forwarded text can carry
 out of the text handed to the model, and -- only while
@@ -56,6 +57,8 @@ MARKER = "// MARVEEN-PATCH(elsokor922-d4): /status and /help belong to the comma
 FWD_MARKER = "// MARVEEN-PATCH(elsokor922-fwd): forwarded flag for the command hook"
 EVID_MARKER = "// MARVEEN-PATCH(cmd920-evid): inbound evidence for owner write commands"
 KBD_MARKER = "// MARVEEN-PATCH(c67f5f34-kbd): one-tap answer buttons"
+QUOTE_MARKER = "// MARVEEN-PATCH(quote1101): quoted excerpt of a reply"
+SILENT_MARKER = "// MARVEEN-PATCH(tgsilent): reply without a notification sound"
 
 # Each anchor is the handler's full block, up to its closing `})` at column 0.
 ANCHORS = [
@@ -69,6 +72,27 @@ ANCHORS = [
 # test bot, 2026-09-23: a forwarded /status ran). One meta key more, right
 # after user_id, and the hook refuses to run a forwarded command.
 FWD_ANCHOR = ("inbound meta user_id", re.compile(r"^( *)user_id: String\(from\.id\),\n", re.MULTILINE))
+
+# When the owner replies to an earlier message (Telegram "Reply", or a
+# selected part of it), the update carries reply_to_message and, for a
+# selection, quote -- but the meta drops both, so the session sees only "erre"
+# with nothing to point at (owner report, 2026-11-01). Two meta keys more:
+# reply_to_message_id, and reply_to_text, a single-line EXCERPT only (the
+# selected part when there is one, else the start of the quoted message;
+# whitespace collapsed, at most 300 characters), never the whole history.
+# reply_to_selected="1" marks that the excerpt is the owner's own selection.
+# The 300 counts code points (Array.from), so an emoji is never cut in half; an
+# empty selection falls back to the quoted message (||, not ??); a reply to a
+# message with no text or caption (sticker, voice) carries no reply_to_text.
+QUOTE_ANCHOR = ("inbound meta ts", re.compile(r"^( *)ts: new Date\(\(ctx\.message\?\.date \?\? 0\) \* 1000\)\.toISOString\(\),\n", re.MULTILINE))
+QUOTE_INSERT = (
+    "{indent}...(ctx.message?.reply_to_message ? ((excerpt, selected) => ({{ "
+    "reply_to_message_id: String(ctx.message.reply_to_message.message_id), "
+    "...(excerpt ? {{ reply_to_text: excerpt }} : {{}}), ...(selected ? {{ reply_to_selected: '1' }} : {{}}) }}))("
+    "Array.from((ctx.message.quote?.text || ctx.message.reply_to_message.text || ctx.message.reply_to_message.caption || '')"
+    ".replace(/\\s+/g, ' ').trim()).slice(0, 300).join(''), !!ctx.message.quote?.text) : {{}}), "
+    + QUOTE_MARKER + "\n"
+)
 
 # Owner WRITE commands (/model, /context clear, ...) run only when the message
 # they came in is on record HERE, in the plugin process, the one place that
@@ -153,7 +177,7 @@ KBD_SEND = ("reply send options", re.compile(
         "{ remove_keyboard: true as const } } : {}),",
     ]))
 KBD_SET = ("permission reply regex", re.compile(r"^( *)const PERMISSION_REPLY_RE = [^\n]*\n", re.MULTILINE), "insert-after",
-    _kbd_lines(["const marveenKbdAnswered = new Set<string>()"]))
+    _kbd_lines(["const marveenKbdAnswered = new Set<string>(), marveenKbdOpen = new Map<string, Set<number>>()"]))
 KBD_CALLBACK = ("callback perm regex", re.compile(
     r"^( *)const m = /\^perm:\(allow\|deny\|more\):\(\[a-km-z\]\{5\}\)\$/\.exec\(data\)\n", re.MULTILINE), "insert-after",
     _kbd_lines([
@@ -173,6 +197,8 @@ KBD_CALLBACK = ("callback perm regex", re.compile(
         "  if (marveenKbdAnswered.has(kbdKey)) { await kbdToast('Erre már válaszoltál.'); return }",
         "  if (marveenKbdAnswered.size >= 1000) marveenKbdAnswered.clear()",
         "  marveenKbdAnswered.add(kbdKey)",
+        "  marveenKbdOpen.get(kbdMsg.chat.id + ('is_topic_message' in kbdMsg && kbdMsg.is_topic_message "
+        "&& kbdMsg.message_thread_id != null ? '#' + kbdMsg.message_thread_id : ''))?.delete(kbdMsg.message_id)",
         "  try { await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: "
         "[[{ text: '✓ ' + kbdButton.text, callback_data: 'kbd:-' }]] } }) } "
         "catch { marveenKbdAnswered.delete(kbdKey); await kbdToast('Nem sikerült rögzíteni, írd be a választ.'); return }",
@@ -191,7 +217,37 @@ KBD_TS = ("inbound meta imagePath", re.compile(
         "...(ctx.callbackQuery?.message ? { ts: new Date().toISOString(), "
         "message_id: String(ctx.callbackQuery.message.message_id) } : {}),",
     ]))
-KBD_ANCHORS = [KBD_SCHEMA, KBD_CHECK, KBD_SEND, KBD_SET, KBD_CALLBACK, KBD_TS]
+# ISSUE2398KBD (marveen#2398): a question answered by TYPING kept its live buttons. The question's message id is
+# remembered per chat when the keyboard goes out (the last text chunk of the reply), and the next typed text message
+# from that chat takes the buttons off every open question there and marks them answered BEFORE the edit goes out,
+# so a late tap (an update already on its way) gets the "already answered" toast and delivers nothing. A tap takes
+# its own question off the open list. A permission reply ("yes abcde") returns earlier and leaves them alone; so does
+# a photo, voice or file. The open list is keyed by chat AND topic (chat_id, plus '#<message_thread_id>' for a
+# topic message, the topics patch's own rule: is_topic_message), so a text typed into ANOTHER topic of the same chat
+# closes nothing (Dani 64318, Samu 64325). The edit is fire and forget: a message too old to edit keeps its buttons, the Set still
+# refuses the tap. Both containers are bounded like the Set (emptied past 1000 chats).
+KBD_OPEN = ("reply text chunk sent", re.compile(
+    r"^( *)sentIds\.push\(sent\.message_id\)\n(?= *\}\n *\} catch \(err\) \{\n)", re.MULTILINE), "insert-after",
+    _kbd_lines([
+        "if (kbdButtons?.length && i === chunks.length - 1) { const kbdOpenKey = chat_id + (sent.is_topic_message "
+        "&& sent.message_thread_id != null ? '#' + sent.message_thread_id : ''); if (marveenKbdOpen.size >= 1000 "
+        "&& !marveenKbdOpen.has(kbdOpenKey)) marveenKbdOpen.clear(); "
+        "marveenKbdOpen.set(kbdOpenKey, (marveenKbdOpen.get(kbdOpenKey) ?? new Set<number>()).add(sent.message_id)) }",
+    ]))
+KBD_TYPED = ("inbound typing indicator", re.compile(r"^( *)// Typing indicator[^\n]*\n", re.MULTILINE), "insert-before",
+    _kbd_lines([
+        "const kbdOpenKey = chat_id + (ctx.message?.is_topic_message && ctx.message.message_thread_id != null "
+        "? '#' + ctx.message.message_thread_id : '')",
+        "if (typeof ctx.message?.text === 'string' && marveenKbdOpen.has(kbdOpenKey)) {",
+        "  if (marveenKbdAnswered.size >= 1000) marveenKbdAnswered.clear()",
+        "  for (const kbdOpenId of marveenKbdOpen.get(kbdOpenKey)!) {",
+        "    marveenKbdAnswered.add(chat_id + ':' + kbdOpenId)",
+        "    void bot.api.editMessageReplyMarkup(chat_id, kbdOpenId, { reply_markup: { inline_keyboard: [] } }).catch(() => {})",
+        "  }",
+        "  marveenKbdOpen.delete(kbdOpenKey)",
+        "}",
+    ]))
+KBD_ANCHORS = [KBD_SCHEMA, KBD_CHECK, KBD_SEND, KBD_SET, KBD_CALLBACK, KBD_TS, KBD_OPEN, KBD_TYPED]
 KBD_PATCH = {"name": "kbd", "marker": KBD_MARKER, "anchors": KBD_ANCHORS, "mode": "insert-after",
              "apply": lambda text: apply_kbd(text),  # defined below
              "fallback": "the reply tool has no buttons: a question goes out without them and is answered by typing"}
@@ -238,6 +294,36 @@ INVIS_CONTENT_ANCHOR = ("channel content", re.compile(r"^( *)content: text,\n", 
 INVIS_ATTACHMENT_ANCHOR = ("inbound meta attachment_name", re.compile(
     r"^( *)\.\.\.\(attachment\.name \? \{ attachment_name: attachment\.name \} : \{\}\),\n", re.MULTILINE))
 
+# A status / done / summary message should be able to go out without a
+# notification sound (Bot API disable_notification). The reply tool gets an
+# optional `silent` boolean: schema field (after `files`), a check before
+# anything is sent, and the option on every text chunk. The file sends are the
+# catch: the topics patch (below, run AFTER the PATCHES) REPLACES the three-line
+# `const opts = reply_to != null ...` block, so this patch must touch neither
+# that block nor the two send-call lines. Instead it captures the outer `opts`
+# in replyFileOpts before the if, and declares a new `const opts` as the first
+# line inside the if / else blocks, which shadows the outer one (legal block
+# scoping) and adds disable_notification when silent.
+_SIL_OPTS = ("{indent}const opts = silentReply ? {{ ...replyFileOpts, disable_notification: true as const }} : "
+             "replyFileOpts " + SILENT_MARKER + "\n")
+SIL_SCHEMA = ("reply schema files property", KBD_SCHEMA[1], "insert-after",
+    "{indent}silent: {{ type: 'boolean', description: 'Optional. true sends without a notification sound (the message "
+    "still arrives and shows up in the chat). Use it for status, progress, done and summary messages that need nothing "
+    "from the user right now; leave it off for a question, a decision or anything urgent.' }}, " + SILENT_MARKER + "\n")
+SIL_CHECK = ("reply chat check", KBD_CHECK[1], "insert-after",
+    "{indent}const silentReply = args.silent === undefined ? false : typeof args.silent === 'boolean' ? args.silent : "
+    "(() => {{ throw new Error('silent: true or false') }})() " + SILENT_MARKER + "\n")
+SIL_SEND = ("reply send options", KBD_SEND[1], "insert-after",
+    "{indent}...(silentReply ? {{ disable_notification: true as const }} : {{}}), " + SILENT_MARKER + "\n")
+SIL_FILE_CAPTURE = ("reply file branch", re.compile(r"^( *)if \(PHOTO_EXTS\.has\(ext\)\) \{\n", re.MULTILINE),
+    "insert-before", "{indent}const replyFileOpts = opts " + SILENT_MARKER + "\n")
+SIL_PHOTO = ("reply photo send", re.compile(
+    r"^ *if \(PHOTO_EXTS\.has\(ext\)\) \{\n(?=( *)const sent = await bot\.api\.sendPhoto\(chat_id, input, opts\)\n)",
+    re.MULTILINE), "insert-after", _SIL_OPTS)
+SIL_DOC = ("reply document send", re.compile(
+    r"^ *\} else \{\n(?=( *)const sent = await bot\.api\.sendDocument\(chat_id, input, opts\)\n)",
+    re.MULTILINE), "insert-after", _SIL_OPTS)
+
 # Independent patches: each has its own marker and is all-or-nothing on its
 # own, so a plugin update that moves one anchor does not undo the other.
 PATCHES = [
@@ -249,8 +335,17 @@ PATCHES = [
     {"name": "evid", "marker": EVID_MARKER, "anchors": [EVID_ANCHOR], "mode": "insert-before",
      "insert": EVID_INSERT,
      "fallback": "no inbound evidence is recorded, owner write commands are refused"},
+    {"name": "quote", "marker": QUOTE_MARKER, "anchors": [QUOTE_ANCHOR], "mode": "insert-before",
+     "insert": QUOTE_INSERT,
+     "fallback": "a quoted reply arrives without the quoted excerpt"},
     # an anchor may carry its own mode and insert (name, regex, mode, insert): the kbd lines differ.
     # "apply" replaces apply_patch for a patch that must also rebuild an older version of itself.
+    # silent shares three anchors with kbd and runs BEFORE it: apply_kbd strips and rebuilds its own
+    # lines right after each anchor, so a silent line inserted after kbd's would be reordered (and the
+    # file rewritten) on the next run. Placed first, both runs give the same text.
+    {"name": "silent", "marker": SILENT_MARKER,
+     "anchors": [SIL_SCHEMA, SIL_CHECK, SIL_SEND, SIL_FILE_CAPTURE, SIL_PHOTO, SIL_DOC], "mode": "insert-after",
+     "fallback": "the reply tool has no silent option: every reply plays the notification sound"},
     KBD_PATCH,
     # the four invis lines differ too, and share two regexes with evid and fwd
     {"name": "invis", "marker": INVIS_MARKER, "mode": "insert-after",

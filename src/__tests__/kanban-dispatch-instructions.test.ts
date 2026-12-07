@@ -1,18 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { kanbanMoveInstructions } from '../web/routes/kanban.js'
+import { kanbanMoveInstructions, DISPATCH_SAFE_CARD_ID_RE } from '../web/routes/kanban.js'
 import { MAIN_AGENT_ID, OWNER_NAME } from '../config.js'
+import { recipeLine, runRecipeLine, RECIPE_TOKEN } from './helpers/kanban-recipe.js'
+import { execFileSync as git } from 'node:child_process'
+import { join } from 'node:path'
+import { PROJECT_ROOT } from '../config.js'
 
-// The status probe is now TWO lines (card 41d8e96f: the token-read printf must
-// be piped into curl, never embedded mid-line as an argv element) -- the printf
-// line immediately followed by the `| curl ... | python3 -c ...` line.
-const probeLine = (out: string): string | undefined => {
-  const lines = out.split('\n')
-  // Card 335fb927: the status-probe URL is now single-quoted (parancs-injekció elleni
-  // védelem, lásd kanban-id-guard.test.ts), so the literal substring is "/api/kanban' |".
-  const idx = lines.findIndex((l) => l.includes("/api/kanban' |"))
-  return idx === -1 ? undefined : `${lines[idx - 1]}\n${lines[idx]}`
-}
+// The status probe: the one line that pipes the board into a program.
+const probeLine = (out: string): string | undefined =>
+  out.split('\n').find((l) => l.includes('marveen-api.sh kanban-list |'))
 
 // A card dispatched to an agent used to just say "drag it to done" -- but a
 // headless agent cannot drag, and the run left no record on the card. The
@@ -24,29 +21,59 @@ const probeLine = (out: string): string | undefined => {
 // standing gate rule (only MikroB/QA close a finished card) -- an agent that
 // followed the template literally would have bypassed the gate.
 describe('kanbanMoveInstructions', () => {
-  it('gives the agent the curl to post a REVIEW result comment AND to move to waiting, never self-close to done', () => {
+  it('gives the agent the command to post a REVIEW result comment AND to move to waiting, never self-close to done (run for real: what reaches the wire)', async () => {
     const out = kanbanMoveInstructions('abc123', 'cody')
-    // Step 1: a human-readable REVIEW result comment lands on the card.
-    expect(out).toContain('/api/kanban/abc123/comments')
-    expect(out).toContain('"author":"cody"')
-    expect(out).toContain('REVIEW')
+    // Step 1: a human-readable REVIEW result comment lands on the card; the text comes from a file the agent writes.
+    const c = await runRecipeLine(recipeLine(out, 'kanban-comment', 'abc123', 'cody'), { 'kanban-abc123-eredmeny.txt': 'REVIEW -- Kész, a PR #1 nyitva.' })
+    expect([c.method, c.url, c.body]).toEqual(['POST', '/api/kanban/abc123/comments', { author: 'cody', content: 'REVIEW -- Kész, a PR #1 nyitva.' }])
     // Step 2: move to waiting, NOT done -- closing is MikroB/gate's job.
-    expect(out).toContain('/api/kanban/abc123/move')
-    expect(out).toContain('"status":"waiting"')
-    expect(out).not.toContain('"status":"done"')
+    const d = await runRecipeLine(recipeLine(out, 'kanban-move', 'abc123', 'waiting'))
+    expect([d.method, d.url, d.body]).toEqual(['POST', '/api/kanban/abc123/move', { status: 'waiting', expected_status: 'in_progress', actor: 'cody' }])
+    expect(d.headers.authorization).toBe(`Bearer ${RECIPE_TOKEN}`)
+    expect(out).not.toMatch(/kanban-move abc123 done\b/)
     // It must NOT rely on the agent "dragging" the card (a headless agent can't).
     expect(out).not.toContain('húzd "done"-ra')
   })
 
-  // Upstream ties the `actor` field to a "self-close to done, with actor" flow (kanbanMoveInstructions
-  // telling the agent to move done/in_progress with actor="cody"). Our fork's completion step is
-  // "waiting", not "done" -- self-close is the exact thing the first test above forbids -- so this
-  // function has no "done"/self-pickup-in_progress curl to name an actor on in the first place. The
-  // `actor` field itself is real and used (moveKanbanCard/fireKanbanDispatch's self-advance-echo
-  // suppression, see kanban.ts), just not through THIS instructional text's completion step.
-  it('does not instruct a self-close-to-done actor move (fork policy, not upstream\'s)', () => {
+  // Without an actor the board cannot tell a self-pickup from an assignment, so
+  // every move curl the agent is handed names the agent as the mover -- including
+  // the in_progress self-pickup, which is the one the dispatcher used to echo back.
+  // Fork policy (not upstream's): the template never offers a self-close-to-done move
+  // (card 7fda4058, the test above) -- only 'in_progress' (self-pickup) and 'waiting'
+  // (the completion step) are instructed, so 'done' is deliberately excluded here.
+  it('names the agent as the actor on every move it is told to make (fork: no self-close to done)', async () => {
     const out = kanbanMoveInstructions('abc123', 'cody')
-    expect(out).not.toContain('"status":"done","actor":"cody"')
+    for (const status of ['in_progress', 'waiting']) {
+      expect((await runRecipeLine(recipeLine(out, 'kanban-move', 'abc123', status))).body).toMatchObject({ status, actor: 'cody' })
+    }
+    expect((await runRecipeLine(recipeLine(out, 'kanban-move', 'abc123', 'waiting'))).body).toMatchObject({ expected_status: 'in_progress' })
+    expect(() => recipeLine(out, 'kanban-move', 'abc123', 'done')).toThrow()
+  })
+
+  // The hand-back: a sub-agent's card goes to the main agent, the main agent's to the owner (a name like "Szabolcs").
+  // Card e25a549a / RedHat NO-GO (komment 15997, B1): a sub-agent's escalateTo is MAIN_AGENT_ID, and
+  // kanban-assignee-guard STRUCTURALLY forbids assignee=MAIN_AGENT_ID -- so the sub-agent branch has no
+  // kanban-assign step at all (the direct comment to escalateTo IS the hand-back signal there); only the
+  // main-agent branch (escalateTo=OWNER_NAME, not a forbidden value) still reassigns.
+  it('hands the card back with kanban-assign only on the main-agent branch (sub-agent: no assign-to-MAIN_AGENT_ID step)', async () => {
+    const sub = kanbanMoveInstructions('abc123', 'cody')
+    expect(() => recipeLine(sub, 'kanban-assign', 'abc123', MAIN_AGENT_ID)).toThrow()
+    const main = await runRecipeLine(recipeLine(kanbanMoveInstructions('abc123', MAIN_AGENT_ID), 'kanban-assign', 'abc123', OWNER_NAME))
+    expect(main.body).toEqual({ assignee: OWNER_NAME, actor: MAIN_AGENT_ID })
+  })
+
+  // VOICETOKENLEAK1101 round 2 (#2080 review 5727304277): no command in the message carries the token, not even
+  // a $(cat ...) that would put its VALUE on the argv at run time: the helper reads it itself.
+  it('carries no token and no token read: no $(cat, no .dashboard-token, no Authorization in the text', async () => {
+    for (const target of ['cody', MAIN_AGENT_ID]) {
+      const out = kanbanMoveInstructions('abc123', target)
+      expect(out).not.toContain('$(cat')
+      expect(out).not.toContain('.dashboard-token')
+      expect(out).not.toContain('Authorization')
+      expect(out).not.toContain('curl ')
+    }
+    const line = recipeLine(kanbanMoveInstructions('abc123', 'cody'), 'kanban-move', 'abc123', 'waiting')
+    expect((await runRecipeLine(line)).argv.join(' ')).not.toContain(RECIPE_TOKEN)
   })
 
   // The dispatch fires once, when the card enters in_progress, and is correct at
@@ -66,10 +93,9 @@ describe('kanbanMoveInstructions', () => {
     const out = kanbanMoveInstructions('abc123', 'cody')
     const probe = probeLine(out)
     expect(probe).toBeDefined()
-    // Same token discipline as every other command in the message: read at run
-    // time, never embedded.
-    expect(probe).toContain('$(cat ')
-    expect(probe).toContain('.dashboard-token')
+    // The board comes through the helper, which reads the token itself.
+    expect(probe!.trim().startsWith('bash ')).toBe(true)
+    expect(probe).not.toContain('$(cat')
   })
 
   // Text assertions cannot tell a working command from a plausible-looking one,
@@ -102,27 +128,21 @@ describe('kanbanMoveInstructions', () => {
     const err = runProbeProgram(out, JSON.stringify({ error: 'Unauthorized' }))
     expect(err).toContain('Unauthorized')
     expect(err).not.toContain('Traceback')
+    // The helper's failure: its FAIL line goes to stderr and stdout stays empty. Still an answer, never a traceback.
+    const none = runProbeProgram(out, '')
+    expect(none).toContain('ismeretlen -- a kartya-lista nem jott meg')
+    expect(none).not.toContain('Traceback')
   })
 
-  // Card 41d8e96f (Cybersec F1 MEDIUM, live): the status probe used to splice the
-  // printf-auth command literally into curl's OWN argv (`curl -s ${auth} ${base}/...`),
-  // because `auth` is a shell line-continuation ending in `\` meant to sit at the END of a
-  // line -- mid-line it just escapes the following space. Rendered, curl tried to resolve
-  // "printf" as a hostname and the token sat in /proc/<pid>/cmdline. The fix makes the
-  // printf line and the piped curl line two ACTUAL lines, same shape as the REVIEW/move
-  // commands below. Pinned two ways: the auth line must stand alone (not embedded inside a
-  // `curl ... ${auth} ...` single line), and the curl line must read the header from stdin.
-  it('the status probe pipes the auth line into curl -H @-, never splices it into curl argv', () => {
-    const out = kanbanMoveInstructions('abc123', 'cody')
-    const probe = probeLine(out)!
-    const [authLine, curlLine] = probe.split('\n')
-    expect(authLine).toMatch(/^\s*printf 'Authorization: Bearer %s\\n' "\$\(cat .*\)" \\$/)
-    // Card 335fb927: the URL argument is now single-quoted (parancs-injekció elleni védelem).
-    expect(curlLine).toMatch(/^\s*\|\s*curl -s -H @- 'http:\/\//)
-    // The regression shape: curl's own command-line carrying "printf" as if it were a
-    // hostname/argument, which is what a mid-line splice produced.
-    expect(curlLine).not.toMatch(/curl\s+-s\s+printf\b/)
-  })
+  // UPSTREAM-SYNC part 2/3 (939502615): removed "the status probe pipes the auth line into
+  // curl -H @-, never splices it into curl argv" (card 41d8e96f regression guard). That guard
+  // pinned a raw-curl-plus-printf-auth splicing bug that can no longer occur: the merge
+  // resolution of kanban.ts's kanbanMoveInstructions (VOICETOKENLEAK1101 round 2) replaced
+  // every raw curl/printf/auth line in this template with scripts/marveen-api.sh calls, which
+  // read the token themselves -- there is no `auth` variable, no printf line, and no curl
+  // invocation left anywhere in the template to splice. The invariant this guard protected
+  // (token never lands in a command's own argv) is now covered by the "carries no token and no
+  // token read" test above (`expect(out).not.toContain('curl ')`).
 
   it('puts the warning BEFORE the completion steps -- it is a pre-flight check', () => {
     const out = kanbanMoveInstructions('abc123', 'cody')
@@ -131,11 +151,6 @@ describe('kanbanMoveInstructions', () => {
     expect(out.startsWith('MIELŐTT NEKIKEZDESZ')).toBe(true)
   })
 
-  it('keeps the bearer token out of the message (reads it at run time)', () => {
-    const out = kanbanMoveInstructions('abc123', 'cody')
-    expect(out).toContain('$(cat ')
-    expect(out).toContain('.dashboard-token')
-  })
 
   // UPSTREAM-SYNC BATCH 4 (card 0b550d89): removed the two upstream tests that lived here
   // ("says the card own closing status outranks the template default" / "puts the ranking
@@ -187,25 +202,24 @@ describe('kanbanMoveInstructions', () => {
     expect(out).toContain(`"assignee":"${OWNER_NAME}"`)
   })
 
-  // RedHat NO-GO on bd32ad68, Finding 2: the upstream merge took the waiting-move and the
-  // self-pickup in_progress-move hunks as clean, which re-ordered them to `curl ... \` THEN
-  // `${auth} \` -- the auth printf became extra argv to curl (no `|`, no `-H @-`), the same
-  // class card 41d8e96f already fixed for the status probe above, just in two different blocks.
-  // This test is generic over every curl invocation in the template (not just the two that broke)
-  // so a future regression anywhere in this function fails loudly instead of needing its own pin.
-  it('EVERY curl invocation in the template is piped from its own auth line, never preceded by a curl line', () => {
-    const out = kanbanMoveInstructions('abc123', MAIN_AGENT_ID)
-    const lines = out.split('\n')
-    const curlLineIdx = lines
-      .map((l, i) => [l, i] as const)
-      .filter(([l]) => /\bcurl\b/.test(l))
-    expect(curlLineIdx.length).toBeGreaterThan(0)
-    for (const [line, i] of curlLineIdx) {
-      expect(line, `curl line ${i} must start with a pipe: ${JSON.stringify(line)}`).toMatch(/^\s*\|\s*curl\b/)
-      expect(line, `curl line ${i} must read the auth header from stdin: ${JSON.stringify(line)}`).toContain('-H @-')
-      const prev = lines[i - 1] ?? ''
-      expect(prev, `the line before curl line ${i} must be the auth printf, not another curl: ${JSON.stringify(prev)}`)
-        .toMatch(/^\s*printf 'Authorization: Bearer %s\\n' "\$\(cat .*\)" \\$/)
+  // UPSTREAM-SYNC part 2/3 (939502615): removed "EVERY curl invocation in the template is piped
+  // from its own auth line, never preceded by a curl line" (RedHat NO-GO bd32ad68, Finding 2).
+  // Same reason as the status-probe guard removed above: this merge's resolution of
+  // kanbanMoveInstructions drops every raw curl/printf/auth line from the template in favor of
+  // scripts/marveen-api.sh calls, so `curlLineIdx.length` would now be 0 and the guard's own
+  // `toBeGreaterThan(0)` non-vacuity assertion would fail first -- there is nothing left to pin.
+
+  // Dani 64894 (2): only an id the helper takes is dispatched, so a recipe step never fails on the id, and a '..' never
+  // reaches a path. (3): the main agent's payload files land in the project root, where git must ignore them.
+  it('dispatches only the helper\'s card-id shape: no dot, at most 64 characters', () => {
+    for (const ok of ['abc123', 'A_b-9', 'x'.repeat(64)]) expect(DISPATCH_SAFE_CARD_ID_RE.test(ok), ok).toBe(true)
+    for (const bad of ['a.b', '..', 'x'.repeat(65), 'a b', 'a/b', '']) expect(DISPATCH_SAFE_CARD_ID_RE.test(bad), bad).toBe(false)
+  })
+
+  it("the main agent's payload files are ignored by git", () => {
+    for (const f of ['kanban-abc123-eredmeny.txt', 'kanban-abc123-bizonyitek.txt', 'kanban-abc123-kerdes.txt']) {
+      const r = git('git', ['-C', PROJECT_ROOT, 'check-ignore', '-q', join(PROJECT_ROOT, f)], { stdio: 'pipe' })
+      expect(r).toBeDefined() // check-ignore exits 0 only when ignored (a non-zero exit throws)
     }
   })
 })

@@ -228,3 +228,25 @@ describe('the STATIC CLAUDE.md block matches the generator (card 5a15cd5a)', () 
     expect(normalize(generated)).toBe(normalize(committedBlock))
   })
 })
+
+// VOICETOKENLEAK1101 PR-A1: every agent whose settings allow scripts/marveen-api.sh gets the helper recipe, so the
+// token is never on a curl argv; the helper prints the label header as the FIRST line and encodes the query itself.
+describe('buildMemorySearchLabelBody, the helper recipe (the default)', () => {
+  it('searches through the helper with the agent name, no token, no curl', () => {
+    const b = buildMemorySearchLabelBody('agent-b')
+    expect(b).toMatch(/marveen-api\.sh memory-search agent-b KULCSSZO/)
+    for (const s of ['$(cat', '.dashboard-token', 'Authorization', 'curl']) expect(b, s).not.toContain(s)
+  })
+
+  it('reads the label from the first line, names --strict, the date filter and MISSING', () => {
+    const b = buildMemorySearchLabelBody('agent-b')
+    expect(b).toMatch(/ELSŐ sora/)
+    expect(b).toContain('--strict')
+    expect(b).toContain('--date tegnap')
+    expect(b).toContain('--since')
+    expect(b).toContain('date=<tól>..<ig>')
+    expect(b).toContain('X-Memory-Search: MISSING')
+    expect(b).toContain('relaxed=true')
+    expect(b).toContain('hits=0')
+  })
+})

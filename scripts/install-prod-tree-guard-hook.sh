@@ -301,6 +301,8 @@ if [ -z "$GUARD_BODY" ]; then
   echo "[prod-tree-guard] FIGYELEM: a branch-valtas riasztas NEM ert celba (a JSON payload nem allt elo -- python3 hianyzik?) -- a koordinator nem tud a valtasrol" >&2
   exit 0
 fi
+# VOICETOKENLEAK1101 round 3: the token reaches curl from a process substitution (printf is a builtin: nothing on
+# any argv, nothing on disk); the body is already on stdin.
 GUARD_HTTP="$(printf '%s' "$GUARD_BODY" | curl -s -m 5 -X POST "$ORIGIN/api/messages" \
   -H @"$hdr_file" \
   -H "Content-Type: application/json" \

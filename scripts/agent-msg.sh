@@ -110,6 +110,7 @@ TOKEN="$(cat "$TOKEN_FILE")"
 # if a caller already exported a variable named TOKEN, bash would keep that attribute across this
 # reassignment and leak the real token into the curl/python3 children spawned below.
 declare +x TOKEN
+[ -n "$TOKEN" ] || { echo "FAIL: the token file at $TOKEN_FILE is empty; nothing was sent"; exit 1; }
 
 # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card b267df80): the token must never be a curl
 # argv (/proc/<pid>/cmdline is world-readable). Private 0600 header file instead, -H @"$hdr_file",
