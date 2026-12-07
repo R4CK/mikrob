@@ -680,17 +680,29 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
   // joins the shared WORKER_MODEL_OVERRIDE/DEFAULT_AGENT_MODEL chain below --
   // that chain is mikrob's own Opus default plus its single global override,
   // neither of which this dedicated, narrowly-scoped session should follow.
-  const decision: WorkerModelDecision = ctx.fixedModel
-    ? { model: ctx.fixedModel, source: 'fixed-pin', unlaunchable: null }
-    : resolveWorkerModel({
-        override: WORKER_MODEL_OVERRIDE,
-        customProviderModel: null,
-        configuredDefault: DEFAULT_AGENT_MODEL,
-        defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
-        launchableDefault: () => launchableInstallDefaultSync('worker'),
-        launchableFallback: () => launchableDistributionDefaultSync('worker'),
-        installedCli: () => measureClaudeCliVersionSync().version,
-      })
+  // Kept as an early branch, not a ternary on this assignment, so the
+  // WORKERMODEL1773 binding (the plain `const decision = resolveWorkerModel(`
+  // call below, with the live CLI measurement) stays provable by source
+  // inspection for every session that does NOT carry a fixedModel.
+  if (ctx.fixedModel) {
+    launchWorkerSession(ctx, { model: ctx.fixedModel, source: 'fixed-pin', unlaunchable: null })
+    return
+  }
+  const decision = resolveWorkerModel({
+    override: WORKER_MODEL_OVERRIDE,
+    customProviderModel: null,
+    configuredDefault: DEFAULT_AGENT_MODEL,
+    defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
+    launchableDefault: () => launchableInstallDefaultSync('worker'),
+    launchableFallback: () => launchableDistributionDefaultSync('worker'),
+    installedCli: () => measureClaudeCliVersionSync().version,
+  })
+  launchWorkerSession(ctx, decision)
+}
+
+/** Shared by every startWorkerSessionFor caller (fixed-pin or resolved model alike):
+ *  logs an unlaunchable decision, builds the launch string, and starts the tmux session. */
+function launchWorkerSession(ctx: WorkerCtx, decision: WorkerModelDecision): void {
   const workerModel = decision.model
   if (decision.unlaunchable) {
     logger.warn(
