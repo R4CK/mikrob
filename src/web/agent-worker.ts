@@ -714,27 +714,7 @@ function launchWorkerSession(ctx: WorkerCtx, decision: WorkerModelDecision): voi
     notifyWorkerModelFallback(decision, Date.now())
   }
 
-  const claudeLaunchBin = tryResolveFromPath('claude') ?? 'claude'
-  const autoUpdaterEnv = workerAutoUpdaterEnv({
-    role: ctx === ctxSlow ? 'slow' : 'fast',
-    optIn: WORKER_AUTOUPDATE,
-    nativeInstall: isNativeClaudeBin(tryResolveFromPath('claude')),
-  })
-  if (WORKER_AUTOUPDATE && ctx === ctxSlow && autoUpdaterEnv.startsWith('export')) {
-    logger.warn({ session: ctx.session }, 'WORKERAUTOUPDATE1011: WORKER_AUTOUPDATE is on but claude is not a native install; the slow worker stays pinned')
-  }
-  const launch =
-    (hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : '') +
-    `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
-    autoUpdaterEnv +
-    `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false; ` +
-    // CHANSPARE925: no Agent view (Left would background the worker into the daemon).
-    `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
-    // ROOTRESPAWN1001: IS_SANDBOX=1 on a root host (see root-sandbox-env.ts).
-    `${ROOT_SANDBOX_ENV}; ` +
-    `cd ${shArg(ctx.home)} && ` +
-    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
-    (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '')
+  const launch = buildWorkerLaunchCommand(ctx, workerModel)
   // D4902522 KC4: worker sessions bind to the same shared default tmux socket
   // as the main agent launch -- reap any orphan there first (see
   // reapOrphanedLocalTmuxServerBeforeLaunch's comment in agent-process.ts).
@@ -748,6 +728,39 @@ function launchWorkerSession(ctx: WorkerCtx, decision: WorkerModelDecision): voi
     'agent-worker: launch model resolved',
   )
   logWorkerClaudeVersion(ctx)
+}
+
+/**
+ * Pure launch-string builder shared by launchWorkerSession (sync) and
+ * startWorkerSessionForAsync (async, card abb5785b) -- CYBERSEC NO-GO 43593
+ * F-1: the async twin was written by hand a second time and silently dropped
+ * the DISABLE_AUTOUPDATER clause (and its WORKERAUTOUPDATE1011 warn). A
+ * single builder is the structural fix: the two launch paths cannot drift
+ * again because there is only one place the launch string is assembled.
+ */
+function buildWorkerLaunchCommand(ctx: WorkerCtx, workerModel: string): string {
+  const claudeLaunchBin = tryResolveFromPath('claude') ?? 'claude'
+  const autoUpdaterEnv = workerAutoUpdaterEnv({
+    role: ctx === ctxSlow ? 'slow' : 'fast',
+    optIn: WORKER_AUTOUPDATE,
+    nativeInstall: isNativeClaudeBin(tryResolveFromPath('claude')),
+  })
+  if (WORKER_AUTOUPDATE && ctx === ctxSlow && autoUpdaterEnv.startsWith('export')) {
+    logger.warn({ session: ctx.session }, 'WORKERAUTOUPDATE1011: WORKER_AUTOUPDATE is on but claude is not a native install; the slow worker stays pinned')
+  }
+  return (
+    (hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : '') +
+    `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
+    autoUpdaterEnv +
+    `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false; ` +
+    // CHANSPARE925: no Agent view (Left would background the worker into the daemon).
+    `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
+    // ROOTRESPAWN1001: IS_SANDBOX=1 on a root host (see root-sandbox-env.ts).
+    `${ROOT_SANDBOX_ENV}; ` +
+    `cd ${shArg(ctx.home)} && ` +
+    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
+    (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '')
+  )
 }
 
 /**
@@ -854,16 +867,7 @@ async function startWorkerSessionForAsync(ctx: WorkerCtx): Promise<void> {
     )
     notifyWorkerModelFallback(decision, Date.now())
   }
-  const claudeLaunchBin = tryResolveFromPath('claude') ?? 'claude'
-  const launch =
-    (hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : '') +
-    `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
-    `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false; ` +
-    `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
-    `${ROOT_SANDBOX_ENV}; ` +
-    `cd ${shArg(ctx.home)} && ` +
-    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
-    (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '')
+  const launch = buildWorkerLaunchCommand(ctx, workerModel)
   await reapOrphanedLocalTmuxServerBeforeLaunchAsync()
   await execFileAsync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', launch], { timeout: 8000 })
   logger.info({ session: ctx.session, cwd: ctx.home }, 'agent-worker: launched interactive worker session')
