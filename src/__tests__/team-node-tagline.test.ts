@@ -50,6 +50,11 @@ beforeEach(() => {
   rmSync(AGENTS, { recursive: true, force: true })
   mkdirSync(join(AGENTS, 'aladar'), { recursive: true })
   mkdirSync(join(AGENTS, 'juli'), { recursive: true })
+  // Card 23a14ae1: listAgentNames() only counts a directory as a real agent once it has its
+  // own CLAUDE.md (the "Logs" phantom-agent fix) -- without one here, aladar/juli are silently
+  // dropped before the tagline is ever read.
+  writeFileSync(join(AGENTS, 'aladar', 'CLAUDE.md'), '# aladar\n')
+  writeFileSync(join(AGENTS, 'juli', 'CLAUDE.md'), '# juli\n')
   writeFileSync(cfgPath('aladar'), JSON.stringify({ displayName: 'Aladár', tagline: '  P+R  ', team: { role: 'member', reportsTo: null } }))
   writeFileSync(cfgPath('juli'), JSON.stringify({ displayName: 'Juli', team: { role: 'member', reportsTo: null } }))
 })
@@ -93,9 +98,13 @@ describe('agent tagline', () => {
   })
 
   it('the graph node renders the tagline in place of the role line', () => {
-    const app = readFileSync(join(__dirname, '..', '..', 'web', 'app.js'), 'utf-8')
-    expect(app).toContain("${escapeHtml(tagline || roleLabel)}")
-    expect(app).toContain("getElementById('editTeamTagline')")
+    // KEEP FORK: upstream ships one monolithic web/app.js; this fork splits agent-team UI
+    // across several files (app-agents-team.js has the graph-node renderer, app-messages.js
+    // has the agent-detail Team-tab load/save wiring) -- same contract, different file.
+    const teamGraph = readFileSync(join(__dirname, '..', '..', 'web', 'app-agents-team.js'), 'utf-8')
+    expect(teamGraph).toContain("${escapeHtml(tagline || roleLabel)}")
+    const teamEditor = readFileSync(join(__dirname, '..', '..', 'web', 'app-messages.js'), 'utf-8')
+    expect(teamEditor).toContain("getElementById('editTeamTagline')")
     const html = readFileSync(join(__dirname, '..', '..', 'web', 'index.html'), 'utf-8')
     expect(html).toContain('id="editTeamTagline"')
   })
