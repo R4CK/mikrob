@@ -45162,3 +45162,42 @@ round 1-2-ben) -- ez nyitott marad, a kártya saját landolásán mérhető.
 **Hivatkozás:** kártya 08f024cd; CYBERSEC NO-GO 43516; inter-agent msg 29333;
 `store/execution-surface-tripwire.py`; `store/marveen-land.sh`; `store/update-finalize.sh`; `update.sh`.
 Gate-SHA: lásd a kártya 08f024cd REVIEW (round 3) kommentjét
+
+## 2026-12-07 -- graph-refresh-target-honesty guard matcher widened for sync_live_install && live_synced=1 (kártya 08f024cd, land-refusal fix-kör)
+
+**Döntés:** MikroB saját `marveen-land.sh` landolási kísérlete a 120a3871d Gate-SHA-n REFÚZÁLT
+(EXIT=4, `store/land-08f024cd-20261207.log`): a merge-eredményen a fleet-test pirosra fordult a
+`src/__tests__/graph-refresh-target-honesty.test.ts` (kártya d2f4b273 guard) két asszerciójánál,
+mert ennek a kártyának a `sync_live_install` -> `sync_live_install && live_synced=1` átírása (a
+`store/marveen-land.sh` mindkét hívási pontján) nem végződik többé csupasz `sync_live_install`-lal,
+amit a guard régi `/sync_live_install\s*$/m` mintája a hívás megtalálásához megkövetelt.
+
+**Hogyan:** a guard maga JOGOS (a sync-blast-radius-graphify sorrendet rögzíti), ezért nem törölve,
+csak a mintája bővült: egy közös `SYNC_CALL = /^\s*sync_live_install(?:\s*&&\s*live_synced=1)?\s*$/m`
+mindkét asszerciónál, ami elfogadja az új hívás-alakot, de a függvénydefiníció sorát
+(`sync_live_install() {`) nem (az sosem végződik az opcionális csoportban vagy üres whitespace-ben).
+Új, harmadik teszt rögzíti, hogy a minta pozíciója a definíció pozíciója UTÁN áll -- ha a minta
+visszacsúszna a definíció egyezésére, a sorrend-ellenőrzés hamisan, rossz horgonyra futna zölden.
+
+**Mutáció-tesztelve:** a `store/marveen-land.sh` egy másolatán a `land_one` ági hívást a
+`blast-radius-check.py` UTÁNRA mozgatva a sorrend-teszt pirosra fordult (`expected 70402 to be less
+than 70332`), a másik 10/11 teszt zöld maradt; a másolat visszaállítva az eredetiből, diffelve
+tisztán, a valódi `store/marveen-land.sh` ebben a körben ÉRINTETLEN.
+
+A kártya ágát `origin/develop`-ra rebase-elve (régi tip 120a3871d, 38 commit-tal elmaradva a
+refúziókor); egyetlen valódi ütközés a DECISIONS.md-ben (append-only, mindkét oldal a farokra írt)
+-- kézzel oldva: a develop oldal farka változatlan, a kártya saját 4 bejegyzése utána, eredeti
+sorrendben hozzáfűzve.
+
+**Ellenőrzés:** célzott vitest (`graph-refresh|execution-surface-tripwire|every registered
+mode-selftest|marveen-land.sh syncs`) 5/5 zöld. `tsc --noEmit` tiszta. `bash -n` a
+`store/marveen-land.sh`-n és `update.sh`-n tiszta. `execution-surface-tripwire.py --selftest`:
+24/24, változatlan.
+
+**Nincs benne:** a teljes `fleet-test.sh` merge-eredmény suite ebben a körben NEM futott
+újra -- a MikroB saját következő landolási kísérlete adja ezt a valódi mérést.
+
+**Ki döntött:** fullstack (gyökér-ok + javítás); MikroB (LAND REFUSED jelzés, msg 29395).
+**Hivatkozás:** kártya 08f024cd; kártya d2f4b273 (a guard eredeti kártyája);
+`src/__tests__/graph-refresh-target-honesty.test.ts`; `store/marveen-land.sh`; MikroB msg 29395.
+Gate-SHA: lásd a kártya 08f024cd REVIEW (land-refusal fix-kör) kommentjét
