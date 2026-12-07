@@ -23,9 +23,12 @@
 // clause-scoping: only the text BEFORE the first `.`/`(`/`!`/`?` is the actual designation clause.
 // Ported here verbatim rather than re-derived, so this guard inherits that hardening instead of
 // re-introducing the bug it fixed.
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
 import { getKanbanCard, getKanbanComments, listKanbanCards, getKanbanVerdictsForGate, type GateVerdictGate, type GateVerdictWord, type KanbanVerdict } from '../db.js'
 import { isForceActor } from '../kanban-force-actors.js'
 import { logger } from '../logger.js'
+import { PROJECT_ROOT } from '../config.js'
 import { isAgentVerdictRecordEnabled, GATE_ROLE_AGENTS, shasMatch } from './kanban-verdicts.js'
 import { isGeneratedCommentAuthor, type LandedVerdict } from './kanban-landed-guard.js'
 
@@ -209,7 +212,15 @@ export function parseGateDesignation(gateLine: string): Set<GateAgent> | null {
 // builder REVIEW comment" with the exact same regex this guard already uses -- a second,
 // independently-drifting copy of "what counts as a REVIEW comment" is exactly the parser-fragility
 // class rule 4b/4c were written to stop (see this file's own header).
-export const REVIEW_RX = /^\s*REVIEW\b/im
+// CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): `[ \t]*`, not bare `\s*` -- with `m`, `^` already
+// re-anchors at every line start, so a leading `\s*` (which itself matches `\n`) lets the engine
+// try extending across many blank lines before backtracking to look for "REVIEW" at each of the
+// O(n) anchor positions it passed through -- O(n^2) on an all-newline body. Measured (32768 bare
+// `\n`): 827 ms before this fix. `[ \t]*` cannot cross a line, so there is nothing to backtrack
+// across; `m`'s own per-line `^` anchors still find the same match starting at the REVIEW line's
+// own beginning (verified identical on every existing case, blank-line-prefixed included), so this
+// changes performance only, not which comments match.
+export const REVIEW_RX = /^[ \t]*REVIEW\b/im
 /** QA's own verdict convention prefixes with "REVIEW: QA PASS/FAIL" -- the SAME word builders use
  *  to announce a new round. Counting a gate's own verdict comment as a round-marker made every
  *  OTHER gate's verdict posted BEFORE it look stale, even when nothing had changed (card b68ddae8:
@@ -700,6 +711,129 @@ export function anchoredGateVerdict(content: string): AnchoredVerdict | null {
   if (!base) return null
   const agent = (m[2] === '2' && (base === 'qa' || base === 'cybersec') ? `${base}2` : base) as GateAgent
   return { agent, outcome: m[3].toUpperCase() as AnchoredVerdict['outcome'] }
+}
+
+// Presence-only (no capture, non-global): card 2e10de7c only needs to know WHETHER a Gate-SHA line
+// exists, never which sha -- GATE_SHA_LINE_RX above is a global/stateful regex used for extraction
+// elsewhere in this file, and reusing a global regex's .test() across calls without resetting
+// lastIndex is its own bug class, so this gets its own non-global instance instead.
+// CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): `[ \t]*`, not `\s*` -- same quadratic class as
+// REVIEW_RX above (measured, 32768 bare `\n`: 761 ms before this fix; same equivalence).
+const GATE_SHA_PRESENT_RX = /^[ \t]*Gate-SHA\s*:/im
+
+// CYBERED NO-GO 42713 B-2: the consumer this classifier must not drift from includes
+// kanban-verdicts.ts's FIX_DIRECTION_LINE_RX (authorStatedFixDirection) -- a shared-token comment
+// carrying a `Fix-Direction:` line records that author as the fix's proposer, which later excludes
+// them from re-gating their own fix. Presence-only, same reasoning as GATE_SHA_PRESENT_RX.
+//
+// CYBERSEC NO-GO 43734/43746 (F-2/F-2b, MEDIUM): the WORD-TO-COLON gap must be `\s*`, not `[ \t]*`
+// -- kanban-verdicts.ts:111's real `FIX_DIRECTION_LINE_RX` is `/^\s*Fix-Direction\s*:\s*(.+)$/im`,
+// and JS's `\s` between "Fix-Direction" and the colon matches LF/CR/U+2028/U+2029 there too, so
+// "Fix-Direction<LF>: pin" is read as a real Fix-Direction line by the consumer but was missed by
+// this presence-only pre-filter's `[ \t]*` gap.
+const FIX_DIRECTION_PRESENT_RX = /^[ \t]*Fix-Direction\s*:/im
+
+// CYBERED NO-GO 42713 B-1 (HIGH): the classifiers below are plain ASCII-oriented regexes, but the
+// consumers that actually decide a land (store/landing-gate-verdict-parse.py, gate-closure-check.py)
+// use Python's Unicode-aware `\s` and Unicode case-insensitive matching. Measured live: a Gate-SHA
+// line spelling SHA with U+017F (LATIN SMALL LETTER LONG S) instead of S, or a verdict line with a
+// Unicode space (e.g. U+2003 EM SPACE) between the role and the outcome where this file's
+// `ANCHORED_VERDICT_RX` only allows `[ \t]`, reads as a real verdict to the Python side while this
+// classifier said no -- a shared-token forger could post a fake PASS/GO (or neutralise a real
+// NO-GO) that this gate waves through. Canonicalising ONCE before classifying closes the gap at the
+// root instead of chasing each confusable: NFKC folds compatibility-equivalent characters to their
+// plain ASCII form (U+017F -> "s", the Kelvin sign U+212A -> "K", fullwidth forms, etc. -- the same
+// normalization a diff-based or display-based defense would also need), and collapsing every
+// Unicode space/tab (category Zs, plus literal tab) to a single ASCII space makes the `[ \t]*` gaps
+// in ANCHORED_VERDICT_RX match a confusable the same way they already match a plain one. Format and
+// control characters (categories Cf/Cc -- NEL U+0085, the C0 separators, zero-width characters) are
+// stripped outright, since none of them carry meaning in a verdict comment; `\n`/`\r` are kept so
+// line-anchored (`^`/`$`/multiline) matching is unaffected.
+function canonicalizeForVerdictClassification(content: string): string {
+  return content
+    .normalize('NFKC')
+    .replace(/[\p{Cc}\p{Cf}]/gu, (ch) => (ch === '\n' || ch === '\r' ? ch : ''))
+    .replace(/[\t\p{Zs}]/gu, ' ')
+}
+
+/** Fast, in-process pre-filter: does this comment carry a round-opening REVIEW, a Gate-SHA line, a
+ *  Fix-Direction line, or a gate verdict (TS-only SKIP included) by the ASCII/canonicalised shapes
+ *  this file already knew about? This is deliberately kept NARROWER-OR-EQUAL to, never wider than,
+ *  the real consumers it approximates -- its "yes" is trusted standalone (no subprocess round
+ *  trip needed to refuse), but its "no" is NOT: see {@link isGateVerdictCommentContent} below. */
+function isGateVerdictCommentContentFast(content: string): boolean {
+  const canonical = canonicalizeForVerdictClassification(content)
+  return (
+    REVIEW_RX.test(canonical) ||
+    GATE_SHA_PRESENT_RX.test(canonical) ||
+    FIX_DIRECTION_PRESENT_RX.test(canonical) ||
+    anchoredGateVerdict(canonical) !== null
+  )
+}
+
+// CARD 2e10de7c, STOP-RULE ARCHITECTURE CHANGE (MikroB decision, after three rounds of THIS exact
+// function drifting from the real consumers it was built to approximate -- CYBERED NO-GO
+// 42713/42731, CYBERSEC NO-GO 42729, each finding more Unicode-confusable shapes the Python
+// readers accept and the TS regex above missed). Re-synchronising the regex a fourth time just
+// restarts the same race. Ground truth now lives in store/gate_verdict_protocol.py, which answers
+// the question by IMPORTING the real readers' own regex objects (gate-closure-check.py,
+// landing-gate-verdict-parse.py) rather than retyping them -- there is nothing left to drift,
+// because there is only one copy. This file calls that ground truth through a small CLI wrapper
+// (store/gate-verdict-protocol-check.py) instead of maintaining a second implementation.
+const GATE_VERDICT_PROTOCOL_CLI = join(PROJECT_ROOT, 'store', 'gate-verdict-protocol-check.py')
+// Dashboard comment bodies are short prose; this cap is already generous and exists only so an
+// absurdly large body cannot be used to stall the CLI call -- an oversized body fails CLOSED
+// (treated as protocol) rather than being truncated and silently misread.
+//
+// CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): shrunk from 64 KiB to 16 KiB per MikroB's required
+// list (comment 43745 item 3, "8-16 KiB"). The 64 KiB cap bounded the pre-filter cost (fixed
+// above, F-4) but not the real worst case of this file's OWN quadratic `^\s*` regexes (measured
+// before that fix: ~830 ms at 32 KiB of bare `\n`, ~7.4 s at 70 KiB) nor the CLI's own quadratic
+// Python regexes (now fixed, see gate-closure-check.py), nor the 2 s `execFileSync` timeout, which
+// still blocks the event loop for its full duration on a spawn error. 16 KiB keeps headroom above
+// every real comment measured on this card (max 11.7 KiB, 89 comments) while bounding worst-case
+// cost tightly: measured post-fix, a 16 KiB adversarial (all-newline) body classifies via the full
+// ingress (pre-filter + CLI spawn) in well under 50 ms (see the replacement cap-order test below).
+const GATE_VERDICT_PROTOCOL_MAX_BYTES = 16 * 1024
+const GATE_VERDICT_PROTOCOL_TIMEOUT_MS = 2000
+
+/** Calls the ground-truth CLI and fails CLOSED on every edge: an oversized body, a timeout, a
+ *  spawn error, or ANY non-zero exit (1 = is-protocol, 2 = oversized, 3 = internal error) all read
+ *  as "yes, this is protocol-shaped" -- only a clean exit 0 means "no". `execFileSync` throws for
+ *  every one of those non-zero/timeout/spawn-error cases, which is exactly why the catch-all
+ *  below can return `true` unconditionally: there is no exit code this function must inspect to
+ *  decide the fail-closed direction, because every failure mode already IS that direction. */
+function gateVerdictProtocolCli(content: string): boolean {
+  try {
+    execFileSync(
+      'python3',
+      [GATE_VERDICT_PROTOCOL_CLI, '--max-bytes', String(GATE_VERDICT_PROTOCOL_MAX_BYTES)],
+      { input: content, timeout: GATE_VERDICT_PROTOCOL_TIMEOUT_MS, stdio: ['pipe', 'ignore', 'ignore'] },
+    )
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** Card 2e10de7c (b) + CYBERED NO-GO 42713 (B-1/B-2) + the stop-rule architecture change above:
+ *  does this comment carry a round-opening REVIEW, a Gate-SHA line, a Fix-Direction line, a
+ *  Supersedes line, a RETRACTED/VISSZAVONVA marker, a GATE-KIJELOLES designation, or a gate
+ *  verdict -- the content subset the agent-key requirement protects when AGENT_TOKENS is on? The
+ *  fast pre-filter can independently say YES without a subprocess round trip (it also covers the
+ *  TS-only SKIP convention, which no Python reader recognises as a verdict word at all); its NO is
+ *  never trusted alone -- only the CLI's ground-truth NO, on top of the pre-filter's NO, allows a
+ *  comment through under the shared token.
+ *
+ *  CYBERSEC NO-GO 43734 (MEDIUM, F-4): the 64 KiB cap must be checked BEFORE the fast pre-filter
+ *  runs, not only before the CLI spawn. `isGateVerdictCommentContentFast` canonicalises (NFKC
+ *  normalise + two global Unicode-class regex passes) and then runs `ANCHORED_VERDICT_RX` over the
+ *  WHOLE body -- on an oversized body that cost was previously paid in full before the cap (checked
+ *  only inside `gateVerdictProtocolCli`) ever got a chance to short-circuit it. */
+export function isGateVerdictCommentContent(content: string): boolean {
+  if (Buffer.byteLength(content, 'utf8') > GATE_VERDICT_PROTOCOL_MAX_BYTES) return true
+  if (isGateVerdictCommentContentFast(content)) return true
+  return gateVerdictProtocolCli(content)
 }
 
 // F2 (RedHat, latent on the live board: 0 of 2062 gate-rounds hit this order today, but the gap is

@@ -1,7 +1,17 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
+
+// CARD 2e10de7c: node:child_process's ESM namespace is non-configurable, so execFileSync cannot be
+// vi.spyOn'd directly (see https://vitest.dev/guide/mocking/modules#mocking-a-module) -- a module
+// mock that WRAPS the real implementation in a vi.fn() is the documented way to count real calls
+// without changing their behaviour.
+vi.mock('node:child_process', async () => {
+  const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) }
+})
+import { execFileSync as mockedExecFileSync } from 'node:child_process'
 import { initDatabase, createDashboardUser } from '../db.js'
-import { resolveAuth, requiresAuth, parseCookies, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
+import { resolveAuth, requiresAuth, parseCookies, SESSION_COOKIE_NAME, gateVerdictCommentDenial } from '../web/auth-gate.js'
 import { createSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
 import { MAIN_AGENT_ID } from '../config.js'
 
@@ -219,5 +229,142 @@ describe('self-asserted caller id (X-Agent-Id, card 29c8cf33)', () => {
     )
     expect(r.kind).toBe('session')
     expect((r as { agent?: string }).agent).toBeUndefined()
+  })
+})
+
+describe('gateVerdictCommentDenial (card 2e10de7c b: gate-verdict comment agent-key requirement)', () => {
+  const REVIEW_BODY = { author: 'backend', content: 'REVIEW: kesz, lasd a diffet' }
+  const PLAIN_BODY = { author: 'backend', content: 'sima kommentar, nincs verdikt' }
+  const PATH = '/api/kanban/abc123/comments'
+
+  it('EK0: switch OFF -> always null, whatever the auth kind or content (today\'s behaviour)', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token' }, PATH, 'POST', REVIEW_BODY, false)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', REVIEW_BODY, false)).toBeNull()
+  })
+
+  it('EK1: switch ON, shared token (no tokenAgent), gate-verdict content -> 403 naming the rule', () => {
+    const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', REVIEW_BODY, true)
+    expect(d?.status).toBe(403)
+    expect(d?.body.rule).toBe('gate-comment-agent-key-required')
+    expect(d?.body.error).toMatch(/agent key/i)
+  })
+
+  it('EK2/EK3: switch ON, a per-agent token (tokenAgent set) -> always null here, whatever the content; the existing AGENT_IDENTITY_BINDINGS author-match check (not this function) judges it', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend', tokenAgent: 'backend' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend', tokenAgent: 'qa' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+  })
+
+  it('EK4: switch ON, shared token, a NON-gate-verdict comment -> null (no regression, only the gate-verdict subset is narrowed)', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', PLAIN_BODY, true)).toBeNull()
+  })
+
+  it('switch ON, shared token, gate-verdict content, but GET (not POST) or a different path -> null', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'GET', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, '/api/kanban/abc123/move', 'POST', REVIEW_BODY, true)).toBeNull()
+  })
+
+  it('switch ON, shared token, gate-verdict content, but a non-token auth kind (session/device/federation) -> null', () => {
+    expect(gateVerdictCommentDenial({ kind: 'session', user: 'op' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'device', device: 'd', deviceId: 1, scope: 'full' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'federation', peer: 'p' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'none' }, PATH, 'POST', REVIEW_BODY, true)).toBeNull()
+  })
+
+  it('switch ON, shared token, an unparseable or non-object body -> null (the handler answers that 400, not this gate)', () => {
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', undefined, true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', 'not-an-object', true)).toBeNull()
+    expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', { author: 'backend' }, true)).toBeNull()
+  })
+
+  // CARD 2e10de7c, STOP-RULE ARCHITECTURE CHANGE: isGateVerdictCommentContent now spawns a Python
+  // CLI (store/gate-verdict-protocol-check.py) when the fast TS pre-filter says "no". The AGENT_TOKENS
+  // switch must gate that subprocess spawn, not just the end result -- "off -> zero CLI invocations"
+  // is MikroB's own acceptance criterion for the architecture change, pinned here with a real spy on
+  // the actual import binding (not a reimplementation of the gating logic).
+  describe('the CLI spawn is gated by the AGENT_TOKENS switch (zero invocations when off)', () => {
+    // Deliberately a body the fast pre-filter does NOT recognise (no REVIEW/Gate-SHA/Fix-Direction/
+    // anchored-verdict shape) but the real CLI DOES (a Supersedes line) -- so a passing spy count of
+    // zero here could only mean the switch itself short-circuited before classification, not that the
+    // content happened to be fast-pre-filterable.
+    const CLI_ONLY_BODY = { author: 'backend', content: 'Supersedes: 43327 (lasd a kommentet)' }
+
+    beforeEach(() => {
+      vi.mocked(mockedExecFileSync).mockClear()
+    })
+
+    it('switch OFF -> execFileSync is never called, whatever the content', () => {
+      expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, false)).toBeNull()
+      expect(mockedExecFileSync).not.toHaveBeenCalled()
+    })
+
+    it('switch ON, shared token, CLI-only content -> execFileSync IS called, and the real CLI answer (protocol) drives a 403', () => {
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      expect(d?.status).toBe(403)
+    })
+
+    // CYBERSEC NO-GO 43734 (MEDIUM, F-4): "every failure mode fails closed" is the doc comment's
+    // claim, not yet a pinned behaviour -- these three tests exercise each distinct execFileSync
+    // failure mode (gate-verdict-protocol-check.py's own exit-code contract: 1 = protocol, 2 =
+    // oversized, 3 = internal error; a timeout or spawn error never reaches an exit code at all)
+    // and confirm each one still denies (403), not just that execFileSync throwing is swallowed.
+    it('F-4: CLI call times out -> fails closed (403), same as a real protocol answer', () => {
+      vi.mocked(mockedExecFileSync).mockImplementationOnce(() => {
+        const err = new Error('ETIMEDOUT') as NodeJS.ErrnoException & { signal?: string }
+        err.signal = 'SIGTERM'
+        throw err
+      })
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      expect(d?.status).toBe(403)
+    })
+
+    it('F-4: CLI exits non-zero (exit 3, internal error -- bad UTF-8/import failure/unexpected exception) -> fails closed (403)', () => {
+      vi.mocked(mockedExecFileSync).mockImplementationOnce(() => {
+        const err = new Error('Command failed') as NodeJS.ErrnoException & { status?: number }
+        err.status = 3
+        throw err
+      })
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      expect(d?.status).toBe(403)
+    })
+
+    it('F-4: CLI spawn fails outright (ENOENT, e.g. python3 missing) -> fails closed (403)', () => {
+      vi.mocked(mockedExecFileSync).mockImplementationOnce(() => {
+        const err = new Error('spawn python3 ENOENT') as NodeJS.ErrnoException
+        err.code = 'ENOENT'
+        throw err
+      })
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      expect(d?.status).toBe(403)
+    })
+
+    // CYBERSEC NO-GO 43746 (F-4b, MEDIUM, round 4): a mock that fabricates a timeout-shaped error
+    // (the F-4 test above) can never prove 2000 ms is the value actually passed to the real call --
+    // a regression that silently changed GATE_VERDICT_PROTOCOL_TIMEOUT_MS would leave that mocked
+    // test fully green. `mockedExecFileSync` here is `vi.fn(actual.execFileSync)` (see the file's
+    // own top-of-file comment): by default it CALLS THROUGH to the real implementation and still
+    // records the real arguments, so this inspects the REAL `options.timeout` threaded through the
+    // real, unmocked call -- a mock substituted for the call itself has nothing to inspect here.
+    it('F-4b: the real execFileSync call for a gate-verdict comment is made with timeout 2000ms (not a mocked stand-in)', () => {
+      gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      const lastCall = vi.mocked(mockedExecFileSync).mock.calls.at(-1)
+      const options = lastCall?.[2] as { timeout?: number } | undefined
+      expect(options?.timeout).toBe(2000)
+    })
+
+    // CYBERSEC NO-GO 43734/43746 (F-4/F-3b): the byte-length cap must short-circuit BEFORE the CLI
+    // is ever spawned, for a body over the cap -- a mock of the CLI's RETURN VALUE cannot prove
+    // this (it would pass equally whether the cap ran first or the CLI was called and its answer
+    // merely happened to agree); only observing that the real call is skipped entirely proves it.
+    it('F-4b/F-3b: an oversized body never reaches execFileSync at all (cap short-circuits before the spawn, not after)', () => {
+      const oversized = { author: 'backend', content: '\n'.repeat(20 * 1024) } // over the 16 KiB cap
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', oversized, true)
+      expect(mockedExecFileSync).not.toHaveBeenCalled()
+      expect(d?.status).toBe(403) // oversized fails CLOSED, same as a real protocol answer
+    })
   })
 })
