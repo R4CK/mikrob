@@ -29,16 +29,15 @@ export -n TOKEN
 [[ -n "$TOKEN" ]] || { echo "FAIL: the dashboard token at ${TOKEN_FILE} is empty" >&2; exit 3; }
 
 # The HTTP status is checked, not assumed: a 404 body would otherwise print as an empty message.
-OUT="$(mktemp)"; HDR_FILE="$(mktemp)"; chmod 600 "$HDR_FILE"
-trap 'rm -f "$OUT" "$HDR_FILE"' EXIT
-# SECURITY (card 8418b098): the token never touches argv/ps -- /proc/<pid>/cmdline is world-readable,
-# so a bare -H "Authorization: Bearer $(...)" would leak it to any local user on this host.
-# Re-measured against upstream's VOICETOKENLEAK1101 round 3 (process substitution, no disk write):
-# kept this fork's established header-file convention (src/fork-upstream/acknowledged-conflicts.ts,
-# scripts/agent-msg-get.sh entry) for consistency with every other recipe in this codebase.
-printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" > "$HDR_FILE"
+OUT="$(mktemp)"
+trap 'rm -f "$OUT"' EXIT
+# VOICETOKENLEAK1101 round 3 (card e30b6a0a: the acknowledged-conflicts.ts "kept the header-file
+# convention" decision predates this round and is now stale -- every other recipe in this codebase
+# (doctor.sh, migrate.sh, agent-msg.sh) was moved to process substitution for VOICETOKENLEAK1101
+# round 3, making the tempfile form here the outlier instead of the convention it cited). printf is
+# a shell builtin: the header never touches argv/ps (card 8418b098) and never touches disk either.
 CODE="$(curl -s -o "$OUT" -w '%{http_code}' \
-  -H @"$HDR_FILE" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
   "http://localhost:${PORT}/api/messages/${ID}")"
 if [[ "$CODE" != "200" ]]; then
   echo "FAIL: GET /api/messages/${ID} -> HTTP ${CODE}" >&2

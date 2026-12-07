@@ -112,12 +112,9 @@ TOKEN="$(cat "$TOKEN_FILE")"
 declare +x TOKEN
 [ -n "$TOKEN" ] || { echo "FAIL: the token file at $TOKEN_FILE is empty; nothing was sent"; exit 1; }
 
-# SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card b267df80): the token must never be a curl
-# argv (/proc/<pid>/cmdline is world-readable). Private 0600 header file instead, -H @"$hdr_file",
-# removed on EXIT.
-hdr_file="$(mktemp)"; chmod 600 "$hdr_file"
-trap 'rm -f "$hdr_file"' EXIT
-printf 'Authorization: Bearer %s\n' "$TOKEN" > "$hdr_file"
+# VOICETOKENLEAK1101 round 3: the header comes from a process substitution (printf is a builtin: no
+# child's argv, nothing on disk), never as -H "Authorization: Bearer <token>" on curl's argv, which
+# ps shows to the same user (Cybersec/gate-ops-scripts-token-in-argv, card b267df80).
 
 BODY="$(FROM="$FROM" TO="$TO" C="$C" P="$PRIORITY" python3 -c 'import json,os
 d={"from":os.environ["FROM"],"to":os.environ["TO"],"content":os.environ["C"]}
@@ -127,7 +124,7 @@ print(json.dumps(d))')"
 attempt=0; max=3; CODE=""; ID=""
 while [ "$attempt" -lt "$max" ]; do
   attempt=$((attempt+1))
-  RESP="$(curl -s -X POST "$URL" -H "Content-Type: application/json" -H @"$hdr_file" -d "$BODY" -w $'\n%{http_code}' 2>/dev/null || true)"
+  RESP="$(printf '%s' "$BODY" | curl -s -X POST "$URL" -H "Content-Type: application/json" -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") --data-binary @- -w $'\n%{http_code}' 2>/dev/null || true)"
   CODE="$(printf '%s' "$RESP" | tail -n1)"
   JSON="$(printf '%s' "$RESP" | sed '$d')"
   # An id ALONE is not delivery. The router answers 200 WITH an id even when the

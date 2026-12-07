@@ -403,6 +403,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.
 TOKEN=""
 if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
   TOKEN=$(cat "$INSTALL_DIR/store/.dashboard-token")
+  # Drop any inherited export attribute (613a8142 F1 class, follow-up card 2d4c7943 INFO -> 03d48dab):
+  # if a caller already exported a variable named TOKEN, bash would keep that attribute across this
+  # reassignment and leak the real token into the curl children spawned below.
+  declare +x TOKEN
 fi
 # VOICETOKENLEAK1101 round 3: never in a child's environment (an exported TOKEN the caller had keeps its export
 # attribute through the assignment), and never on curl's argv (the replay below passes it by process substitution).
