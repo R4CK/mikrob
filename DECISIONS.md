@@ -44915,3 +44915,19 @@ hermetikussá, a `TEST_TREE`-t nem).
 **Ki döntött:** backend (javítás); cybersec (NO-GO 43606, Fix-Direction).
 **Hivatkozás:** kártya b2c8666d.
 Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét (4. kör)
+
+## 2026-12-06 -- CLAUDE.md generált blokkok szűkítése trigger mögött (kártya 1f655009)
+
+**Döntés:** 4 generált CLAUDE.md-blokk (`mcp-list-channel`, `agent-id-header`, `memory-search-label`, `autonomy-wiring` -- ez utóbbi csak a gyökér agensnél) Long/Short + legacy-flag mintára állt (kártya 2ec21127 mintája): alapértelmezés a Short (rövid egy sor + link a `docs/rules/`-ba), a Long (eredeti, változatlan szöveg) a `CLAUDE_MD_LEGACY_GENERATED_BLOCKS` env-flaggel byte-azonosan visszaállítható. A `message-close` blokk csak szóhasználati javítást kapott (a gyökér `--result-stdin` szövege igazodott az al-ügynök már javított szövegéhez), a tartalom mérete nem változott.
+
+**Miért NEM lett 4 másik blokk és a `background-checkpoint` is szűkítve, a CYBERSEC PRE-REVIEW 43182 és a prompty spec v3 táblája ellenére:** a spec v3 azt állította, hogy ezek a sub-agent formánál "kiesnek, mert már van kézzel írt core". Ez minden ellenőrzött sorra HAMISNAK bizonyult -- a sub-agent CLAUDE.md fájlok generáltak, nincs kézzel írt mentő szövegük:
+- `skills-path-trap`: `ensureSkillsPathTrapSection` a gyökéren MÉG aktívan önjavító (ternary, nem no-op), és a teszt 6+ asszerciós ponton rögzíti a teljes gyökér-szöveget.
+- `system-directive-auth`: a saját tesztje jelenleg a gyökér statikus blokkját a generátor TELJES kimenetéhez köti -- a 43182 saját P2-példája ("egy injekció-védelem egészben marad inline, a trigger csak bónusz").
+- Lokális LLM (`local-first`): a teszt saját komment-szövege szerint "egy emlékeztető, hogy használd a helyi modellt, semmit nem mozdít" -- a négy teszt-kategória, a pontos hívás, DRAFT, authz és a 3-sikertelen retry-limit névvel rögzített.
+- `background-checkpoint`: NINCS `store/rule-triggers.json` v2 bejegyzés `run_in_background`-ra, tehát nincs élő trigger, ami a részletet átvenné -- a 43182 P1 szabálya szerint ez sosem volt biztonságos szűkítés. Egy próba-Short forma mérhetően KÉT valódi imperatívuszt dobott el (a háttér-alügynök briefjébe a mentett fájl útja; egy mutató-sor a kártyán/HANDOFF.md-ben, hol a mentett rész és mi a következő lépés) -- visszavonva (kommit `0048edd27`), a blokk visszaállt a teljes, szűkítetlen szövegre.
+
+**Ellenőrzés:** per-blokk karakterszám mérve közvetlen builder-hívással (nem fájl-diffelve, az `agents/` git-ignorolt); a 4 ténylegesen szűkített blokk + a gyökér `autonomy-wiring` mérése a 43442/43459 kommentekben. `claude-md-split-reachability-check.py` minden kommit után futott: 0 hiányzó sor, 0 index-struktúra probléma. 6 kommit a kártya ágán (NEM 7 -- a 43442-es REVIEW téves számot adott, MikroB javította, komment msg_id:29265), a `docs/rules/.reachability-baseline.json` `accepted_missing_lines` 5 új sort kapott (NEM 7, ugyanaz a javítás).
+
+**Ki döntött:** mikrob (eredeti dispatch msg_id:29221, CYBERSEC PRE-REVIEW 43182 pre-review-je, a számkorrekció msg_id:29265); backend3 (a szűkítés + a 4 blokk visszavonásának/meghagyásának indoklása, a spec v3 tévesnek bizonyult sorainak felfedése, komment 43440).
+
+**Hivatkozás:** kártya 1f655009; komment 43182 (CYBERSEC PRE-REVIEW), 43440 (spec v3 korrekció), 43442/43459 (REVIEW-k), 43457/43458 (QA PASS / CYBERSEC GO feltételes HC-1); `/home/neon/marveen/agents/prompty/work/ca3ef56e/v2/generator-spec-1f655009.v3.md`; `src/web/agent-scaffold.ts` (`buildAutonomyBody`, `buildBackgroundCheckpointBody`, stb.).

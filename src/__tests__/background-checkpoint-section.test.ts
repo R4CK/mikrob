@@ -41,7 +41,7 @@ vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
 }))
 
-const { ensureBackgroundCheckpointSection, buildBackgroundCheckpointBody, buildMessageCloseBody } = await import('../web/agent-scaffold.js')
+const { ensureBackgroundCheckpointSection, buildBackgroundCheckpointBody, buildBackgroundCheckpointBodyLong, buildMessageCloseBody, LEGACY_GENERATED_BLOCKS_ENV } = await import('../web/agent-scaffold.js')
 
 const BEGIN = '<!-- BEGIN GENERATED: background-checkpoint (auto-generated, do not edit by hand) -->'
 const END = '<!-- END GENERATED: background-checkpoint -->'
@@ -53,8 +53,8 @@ function setup(agent: string, content: string) {
 }
 const read = (agent: string) => readFileSync(join(tmpRoot, 'agents', agent, 'CLAUDE.md'), 'utf-8')
 
-describe('background-checkpoint section: what it says (BGCHECKPOINT1008)', () => {
-  const body = buildBackgroundCheckpointBody()
+describe('background-checkpoint section: what it says, LONG form (BGCHECKPOINT1008)', () => {
+  const body = buildBackgroundCheckpointBodyLong()
 
   it('names the two causes: the key wall and the restart stop background work', () => {
     expect(body).toMatch(/kulcsfal[\s\S]{0,80}újraindulás[\s\S]{0,160}háttér-alügynököt/)
@@ -87,6 +87,30 @@ describe('background-checkpoint section: what it says (BGCHECKPOINT1008)', () =>
     expect(body.split('\n').filter((l) => l.startsWith('## ')).length).toBe(1)
     expect(body.split('\n').length).toBeLessThanOrEqual(12)
     expect(body).not.toMatch(/[\u2013\u2014]/)
+  })
+})
+
+// Card 1f655009, REVERTED (MikroB msg_id:29262): a short form was tried, but no entry in
+// store/rule-triggers.json v2 covers run_in_background, so there was no live, gated trigger to
+// carry the detail -- per 43182's own P1 rule this was never a safe shrink. The short form also
+// measurably dropped two imperatives the long form carries (the background sub-agent's brief
+// must include the saved-file path; a pointer line on the card/HANDOFF.md naming where the saved
+// part is and the next step). buildBackgroundCheckpointBody now always returns the long form,
+// unconditionally -- there is no legacy flag for this block because there is no short form.
+describe('background-checkpoint section: stays unshrunk, always LONG (card 1f655009 reverted)', () => {
+  it('buildBackgroundCheckpointBody always equals the long form, flag or no flag', () => {
+    const body = buildBackgroundCheckpointBody({} as NodeJS.ProcessEnv)
+    expect(body).toBe(buildBackgroundCheckpointBodyLong())
+    const onEnv = { [LEGACY_GENERATED_BLOCKS_ENV]: 'on' } as NodeJS.ProcessEnv
+    expect(buildBackgroundCheckpointBody(onEnv)).toBe(buildBackgroundCheckpointBodyLong())
+  })
+
+  it('carries every imperative inline: threshold/cadence, brief-path instruction, and the card/HANDOFF pointer', () => {
+    const body = buildBackgroundCheckpointBody()
+    expect(body).toMatch(/15 percnél tovább[\s\S]{0,60}kb\. 10 percenként[\s\S]{0,40}fájlba/)
+    expect(body).toMatch(/NE kerüljön titok, token vagy személyes adat/)
+    expect(body).toMatch(/briefjébe[\s\S]{0,40}fájl útjával/)
+    expect(body).toMatch(/lapra[\s\S]{0,40}egy sor: hol a mentett rész[\s\S]{0,40}következő lépés/)
   })
 })
 
@@ -125,10 +149,13 @@ describe('background-checkpoint section: idempotent insert and update', () => {
     expect(() => read('agent-missing')).toThrow()
   })
 
-  it('the main agent is written at the project root CLAUDE.md', () => {
+  // Card 1f655009: no longer written for MAIN_AGENT_ID -- the short form's PROJECT_ROOT-derived
+  // doc link breaks content-match idempotency across a mocked PROJECT_ROOT (same reasoning as
+  // WhiteHat NO-GO B1 / card 8a3a1e84); root's copy is committed statically instead.
+  it('the main agent is a no-op (root CLAUDE.md is committed statically instead)', () => {
     writeFileSync(join(tmpRoot, 'CLAUDE.md'), '# Main\n', 'utf-8')
     ensureBackgroundCheckpointSection('agent-a')
-    expect(readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')).toContain(BEGIN)
+    expect(readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')).toBe('# Main\n')
   })
 })
 

@@ -65,32 +65,9 @@ A linkek repó-gyökér-abszolút, sima útvonalak (nem `@file` import). A gyako
 <!-- BEGIN GENERATED: autonomy-wiring (auto-generated, do not edit by hand) -->
 ## Autonómia és jóváhagyás
 
-Az autonóm műveletek fokozatait a store/autonomy-config.json szabályozza (level: 1=csak jelez, 2=javasol+jóváhagyás, 3=autonóm+jelent). Mielőtt önállóan cselekszel, nézd meg az adott kategória szintjét.
-
-**Level 1 (csak jelez)**: küldj inter-agent értesítést a főágensnek, de NE végezd el a műveletet. Ezután ÁLLJ MEG.
-printf 'Authorization: Bearer %s\n' "$(cat /home/neon/marveen/store/.dashboard-token)" | curl -s -H @- -X POST http://localhost:3420/api/messages -H "Content-Type: application/json" -d '{"from":"mikrob","to":"mikrob","content":"[FELHÍVÁS] CATEGORY_KEY: MIT akartam elvégezni, de level 1 miatt csak jelzek."}'
-A payload EGYSZERES idézőjelben megy. A `-d "{...}"` dupla idézőjeles alak TILOS: a shell a
-backtickot és a `$(...)`-t VÉGREHAJTJA a payloadon belül, a szöveg helyére a parancs KIMENETE
-kerül, és a küldés HTTP 200-at ad -- semmi nem jelzi. Ha a szövegbe egy `'` is kerülne, ne a
-shell állítsa össze: `python3` + `json.dumps` írja fájlba, és `curl --data-binary @fájl` küldje.
-Heredocot se hívj segítségül félig: a `<<JSON` alak UGYANÚGY behelyettesít, mint a dupla
-idézőjel -- csak az idézett határoló (`<<'JSON'`) inert. Itt viszont a fejléc foglalja a
-stdin-t, ezért a payload fájlból jön, nem heredocból.
-A fejléc `$(cat ...)`-ja szándékosan interpolál, az maradhat -- és azért megy STDIN-en
-(`-H @-`), hogy a token soha ne kerüljön a parancssorba, ahol a /proc/<pid>/cmdline-ból
-bármelyik helyi folyamat kiolvasná.
-
-**Level 2 (jóváhagyás szükséges)**: kérj jóváhagyást az API-n MIELŐTT cselekszel.
-
-Jóváhagyás kérése (POST):
-printf 'Authorization: Bearer %s\n' "$(cat /home/neon/marveen/store/.dashboard-token)" | curl -s -H @- -X POST http://localhost:3420/api/approvals -H "Content-Type: application/json" -d '{"agent_id":"mikrob","category":"CATEGORY_KEY","action_description":"Mit tervezel elvégezni és miért","timeout_seconds":3600}'
-A válaszban kapott id-vel kérdezheted le a döntést.
-
-Döntés lekérdezése (GET, 60 mp-enként ismételve):
-printf 'Authorization: Bearer %s\n' "$(cat /home/neon/marveen/store/.dashboard-token)" | curl -s -H @- "http://localhost:3420/api/approvals/<id>"
-status=approved -> végezd el a műveletet. status=rejected vagy status=timeout -> ne csináld, naplózd az okot.
-
-**Level 3 (autonóm)**: elvégzed a műveletet, majd utána jelented a főágensnek.
+Autonómia: mielőtt önállóan cselekszel, nézd meg a kategória szintjét a `store/autonomy-config.json`-ban.
+Level 1 = értesítsd a főágenst és ÁLLJ MEG. Level 2 = kérj jóváhagyást az API-n, MIELŐTT
+cselekszel. Level 3 = elvégzed, utána jelented. Parancsok: /home/neon/marveen/docs/rules/autonomia-szintek.md
 <!-- END GENERATED: autonomy-wiring -->
 
 <!-- MARVEEN-FEDERATION:POLICY -->
@@ -199,24 +176,8 @@ ide -- azoknak saját kerete van.)
 <!-- BEGIN GENERATED: memory-search-label (auto-generated, do not edit by hand) -->
 ## Memória-keresés: a `agent-memory-search.sh` paranccsal (KÖTELEZŐ ezt használni)
 
-A keresés alapból ENGEDÉKENY: ha egyetlen valódi szavad sem talál, eldobja őket, és a
-maradék töltelékszavakra hozott sorokat adja vissza -- a body ilyenkor UGYANÚGY néz ki, mint
-egy valódi találat, a különbség KIZÁRÓLAG az `X-Memory-Search` fejlécben utazik. Ez a script
-kódolja a kérdést, kiolvassa a fejlécet és felkiáltja, ha a válasz nem bizonyíték:
-
-```bash
-/home/neon/marveen/store/agent-memory-search.sh mikrob "KULCSSZÓ" [--category hot|warm|cold|shared] \
-    [--date tegnap|ÉÉÉÉ-HH-NN] [--since ÉÉÉÉ-HH-NN] [--until ÉÉÉÉ-HH-NN] [--strict]
-```
-
-- Kilépő kód 0 = valódi (`relaxed=false`) találat vagy valódi, ellenőrzött 0 találat.
-- Kilépő kód 6 = `relaxed=true`: amit kaptál, MENTETT KÖZELÍTÉS, nem bizonyíték --
-  egy sosem létezett minta így is ötven sorral válaszolhat.
-- Kilépő kód 5 = a kérés nem futott le; ÜRES TALÁLATKÉNT SOHA ne olvasd, a script ezt
-  külön jelzi, nem engedi összekeverni a kettőt.
-- Ha a kérdés az, hogy VAN-E EGYÁLTALÁN emlékünk valamiről (hiány-állítás), add meg a `--strict` flaget.
-
-A napi napló bejegyzései is kereshetők (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP]` kezdettel, cold tierben).
+Memória-keresés CSAK így: `/home/neon/marveen/store/agent-memory-search.sh mikrob "KULCSSZÓ"`; kilépő kód 6 = közelítés, NEM bizonyíték; 5 = a
+kérés nem futott le, NE olvasd üres találatnak; hiány-állításhoz `--strict`. Részletek: /home/neon/marveen/docs/rules/memoria-kereses.md
 <!-- END GENERATED: memory-search-label -->
 
 <!-- BEGIN GENERATED: fleet-auth-rule (auto-generated, do not edit by hand) -->
@@ -239,17 +200,9 @@ AMI VISZONT MEGSZEGHETETLEN:
 <!-- BEGIN GENERATED: mcp-list-channel-warning (auto-generated, do not edit by hand) -->
 ## `claude mcp list` és gyerek-`claude` egy csatornát birtokló ügynökben
 
-Ha ez az ügynök csatornát birtokol (Telegram/Discord/Slack), a saját sessionjében NE futtasd
-a `claude mcp list`-et, és ne indíts gyerek-`claude`-ot (pl. `claude -p`) az örökölt
-környezettel: mérve 2026-09-21-én és 2026-10-10-én, a gyerek betölti a csatorna-plugint, az a
-közös `bot.pid` alapján leállítja ennek a sessionnek a pollerét, és a csatorna-eszközök
-(reply, react, edit_message, download_attachment) elérhetetlenné válnak. A parancs kimenete
-közben `Connected`-et ír, és 0-val tér vissza, tehát a hibát semmi nem jelzi. Más sessionök
-nem sérülnek, és a session újraindítása visszahozza a plugint. Ha mégis kell gyerek-`claude`:
-adj neki saját, plugin nélküli `CLAUDE_CONFIG_DIR`-t (ez választja le), a `TELEGRAM_STATE_DIR`-t
-pedig állítsd egy üres mappára. NE töröld: a plugin ekkor a fő ügynök `~/.claude/channels/telegram`
-mappájára esik vissza, és a fő bot pollerét lövi le. Máshol a parancs hasznos diagnosztika:
-a korlát a csatornát birtokló session, nem a parancs.
+Csatornát birtokló sessionben SOHA ne futtasd a `claude mcp list`-et és ne indíts
+gyerek-`claude`-ot az örökölt környezettel: leállítja ennek a sessionnek a pollerét, a
+csatorna-eszközök eltűnnek, és semmi nem jelzi. Részletek: /home/neon/marveen/docs/rules/mcp-list-csatorna.md
 <!-- END GENERATED: mcp-list-channel-warning -->
 
 <!-- BEGIN GENERATED: message-close (auto-generated, do not edit by hand) -->
@@ -269,35 +222,22 @@ Egy neked jött inter-agent üzenetet ezzel zárd le -- a script adja a PUT-ot, 
   mert a nyugta itt csak a feladó sorát növeli (mérve 2026-09-27: három lezárás a feladó
   várakozó sorát 1-ről 4-re vitte).
 - SOHA ne írd `--result "..."` KÖZVETLENÜL a parancssorba dupla idézőjelben: egy backtick vagy
-  `$(...)` a szövegben a TE saját héjadban fut le, mielőtt a script elindulna (CYBERSEC NO-GO
-  38468). `--result-file <path>` vagy `--result-stdin` (pipe-olva) nem fut le soha, ezt használd.
-- Egy MÁR lezárt üzenet újabb lezárása (409) a script számára NEM hiba: egy sort ír stderr-re és 0-val lép ki.
+  egy, a szövegben szereplő parancs-behelyettesítés a TE saját héjadban fut le, mielőtt a script
+  elindulna (CYBERSEC NO-GO 38468). A biztonságos forma a `--result-file <path>` (írd ki a Write
+  toollal, add át az útvonalat) -- a `--result-stdin` CSAK egyszeres idézőjeles heredocból
+  (`<<'EOF'`) biztonságos, mert egy dupla idézőjeles `echo`/`printf` ugyanúgy végrehajtja a
+  behelyettesítést a HÍVÓ héjában, mielőtt a script látná a szöveget.
+- Egy MÁR lezárt üzenet újabb lezárása (409) a script számára NEM hiba: egy sort ír stderr-re és
+  0-val lép ki, NEM kell megismételni a lezárást, és NEM kell jelenteni.
 - A `system` feladójú üzenet lezárása eleve nem küld nyugtát.
 <!-- END GENERATED: message-close -->
 
 <!-- BEGIN GENERATED: agent-id-header (auto-generated, do not edit by hand) -->
 ## Ki hívta az API-t: az `X-Agent-Id` fejléc
 
-A flotta EGYETLEN közös Bearer tokent használ, ezért a dashboard nem látja, melyik
-ágens hívta. A memória-írásoknál (`PUT` / `DELETE /api/memories/<id>`) küldd el a saját
-nevedet, hogy a szerver meg tudja nevezni, ki írt felül egy idegen bejegyzést:
-
-```bash
-/home/neon/marveen/store/agent-auth-header.sh mikrob \
-| curl -H @- -s -X PUT http://localhost:3420/api/memories/<id> \
-  -H "Content-Type: application/json" \
-  -H "X-Agent-Id: mikrob" \
-  -d '{"content":"..."}'
-```
-
-Amit tudni kell róla, mert könnyű félreérteni: ez ÖNBEVALLOTT azonosítás, nem
-hitelesítés. A fejléc nélkül a hívás ugyanúgy sikerül, és ha idegen emléket írsz,
-a szerver FIGYELMEZTET (`owner_mismatch` a válaszban), de NEM állít meg. Tehát a
-fejléc nem véd meg attól, hogy rossz sort írj -- csak láthatóvá teszi. A tényleges
-védelem a verziózás, de CSAK FELÜLÍRÁSNÁL: minden felülírás előtt eltárolódik az
-előző tartalom (`GET /api/memories/<id>/versions`). A TÖRLÉS viszont VÉGLEGES: a sorral
-együtt a verzióit is törli, így utána semmiből nem állítható vissza. Ha mégis törölnöd kell,
-előtte olvasd ki és mentsd el a sort (`GET /api/memories/<id>`).
+Memória PUT/DELETE-nél küldd el a saját `X-Agent-Id` fejlécedet (önbevallott azonosítás,
+nem hitelesítés). A DELETE VÉGLEGES, a verzióit is törli: előtte olvasd ki és mentsd el a
+sort (`GET /api/memories/<id>`). Részletek: /home/neon/marveen/docs/rules/agent-id-fejlec.md
 <!-- END GENERATED: agent-id-header -->
 
 <!-- MARVEEN-FEDERATION:BEGIN -- kezelt blokk / managed block, do not edit inside -->

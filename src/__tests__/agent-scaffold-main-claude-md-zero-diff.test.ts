@@ -102,6 +102,7 @@ const {
   ensureProjectRootAnchor,
   ensureMessageCloseSection,
   ensureSkillUsageSection,
+  ensureBackgroundCheckpointSection,
 } = await import('../web/agent-scaffold.js')
 
 const SCAFFOLD_SOURCE = readFileSync(join(__dirname, '..', 'web', 'agent-scaffold.ts'), 'utf-8')
@@ -136,6 +137,9 @@ const MAIN_EXEMPT_FUNCTIONS = [
   'ensureProjectRootAnchor',
   'ensureMessageCloseSection',
   'ensureSkillUsageSection',
+  // Card 1f655009: the SHORT form embeds a PROJECT_ROOT-derived doc link, so this joined the
+  // content-match-breaks-under-a-mocked-root class the rest of this list already guards against.
+  'ensureBackgroundCheckpointSection',
 ]
 
 describe('the no-op-for-MAIN guard is present in source, on all ten exempt writers (cards 81f202bd + 8a3a1e84 + 27b02677)', () => {
@@ -187,6 +191,7 @@ describe('every static main-agent CLAUDE.md writer stays in sync with its commit
       ensureProjectRootAnchor('mikrob')
       ensureMessageCloseSection('mikrob')
       ensureSkillUsageSection('mikrob')
+      ensureBackgroundCheckpointSection('mikrob')
 
       const after = readFileSync(copyPath, 'utf-8')
       expect(normalize(after), 'a main-agent section writer changed the committed CLAUDE.md -- its generator text drifted from the statically committed block').toBe(normalize(original))

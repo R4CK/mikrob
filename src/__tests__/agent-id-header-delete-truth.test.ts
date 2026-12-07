@@ -40,7 +40,7 @@ vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
 }))
 
-const { ensureAgentIdHeaderSection, buildAgentIdHeaderBody } = await import('../web/agent-scaffold.js')
+const { ensureAgentIdHeaderSection, buildAgentIdHeaderBodyLong } = await import('../web/agent-scaffold.js')
 
 const BEGIN = '<!-- BEGIN GENERATED: agent-id-header (auto-generated, do not edit by hand) -->'
 const END = '<!-- END GENERATED: agent-id-header -->'
@@ -51,7 +51,7 @@ const dbSrc = readFileSync(join(here, '..', 'db.ts'), 'utf-8')
 const deleteFn = dbSrc.slice(dbSrc.indexOf('export function deleteMemoryById'), dbSrc.indexOf('\n}\n', dbSrc.indexOf('export function deleteMemoryById')))
 
 describe('agent-id-header: what it says about delete and versions (VERZIOTORLES1009)', () => {
-  const body = buildAgentIdHeaderBody('agent-b')
+  const body = buildAgentIdHeaderBodyLong('agent-b')
 
   it('the behaviour it describes: deleteMemoryById removes the versions with the row', () => {
     expect(deleteFn).toContain("DELETE FROM memory_versions WHERE memory_id = ?")
@@ -85,12 +85,37 @@ describe('agent-id-header: an installed section with the old sentence is replace
     const after = readFileSync(join(dir, 'CLAUDE.md'), 'utf-8')
 
     expect(after).not.toContain(OLD_CLAIM)
-    expect(after).toContain('TÖRLÉS viszont VÉGLEGES')
+    expect(after).toContain('A DELETE VÉGLEGES')
     expect(after.startsWith('# Agent B\n\nkézi szöveg\n\n')).toBe(true)
     expect(after).toContain('\n\nutána is kézi\n')
     expect(after.split(BEGIN).length - 1).toBe(1)
 
     ensureAgentIdHeaderSection('agent-b')
     expect(readFileSync(join(dir, 'CLAUDE.md'), 'utf-8')).toBe(after)
+  })
+})
+
+// Card 1f655009 (CYBERSEC PRE-REVIEW 43182 B5): the short form is now the default, and it is
+// never the sole carrier of the DELETE-is-final warning the trigger could also surface, since
+// the imperative stays inline in the one line either way.
+describe('agent-id-header: SHORT form is the default (card 1f655009)', () => {
+  it('still says DELETE is final and takes the versions, and points to the doc for the rest', async () => {
+    const { buildAgentIdHeaderBody, legacyGeneratedBlocksEnabled, LEGACY_GENERATED_BLOCKS_ENV } = await import('../web/agent-scaffold.js')
+    expect(legacyGeneratedBlocksEnabled({} as NodeJS.ProcessEnv)).toBe(false)
+    const shortBody = buildAgentIdHeaderBody('agent-b', false, {} as NodeJS.ProcessEnv)
+    expect(shortBody).toMatch(/A DELETE VÉGLEGES[\s\S]{0,40}verzióit is törli/)
+    expect(shortBody).toMatch(/előtte olvasd ki[\s\S]{0,60}GET \/api\/memories\/<id>`/)
+    expect(shortBody).toContain('agent-id-fejlec.md')
+    const onEnv = { [LEGACY_GENERATED_BLOCKS_ENV]: 'on' } as NodeJS.ProcessEnv
+    const longBody = buildAgentIdHeaderBody('agent-b', false, onEnv)
+    expect(longBody).toBe(buildAgentIdHeaderBodyLong('agent-b', false))
+    expect(shortBody.length).toBeLessThan(longBody.length)
+  })
+
+  it('the strict variant says the helper has no delete verb, escalate to the main agent', async () => {
+    const { buildAgentIdHeaderBody } = await import('../web/agent-scaffold.js')
+    const shortStrict = buildAgentIdHeaderBody('agent-b', true, {} as NodeJS.ProcessEnv)
+    expect(shortStrict).toMatch(/segédnek nincs[\s\S]{0,20}törlő igéje/)
+    expect(shortStrict).toContain('agent-id-fejlec.md')
   })
 })
