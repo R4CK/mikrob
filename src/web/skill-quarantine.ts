@@ -981,6 +981,15 @@ export type ImportResult =
 // A top-level directory name of an archive becomes a skill name.
 const IMPORT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 
+// Card 45a45700 L1 (d2d47a92 follow-up, agents-skills.ts's own hasTraversalSegment): a SUBSTRING
+// match on '..' wrongly rejects a legitimate filename like "SKILL..md", which has no '..' PATH
+// SEGMENT. Reject only when a '/'-split segment is exactly '..', matching what unzip itself
+// treats as a parent-directory reference. Re-adopted here: this merge's importArchiveToPending
+// reintroduced the naive entry.includes('..') check the 45a45700 fix had already replaced.
+function hasTraversalSegment(entry: string): boolean {
+  return entry.split('/').some((seg) => seg === '..')
+}
+
 // The zip import for both scopes: extract into a scratch dir inside the
 // pending area (never into a skill root), keep the structural checks the
 // routes had (path traversal, name clash, symlinks, a SKILL.md per skill),
@@ -1001,7 +1010,7 @@ export function importArchiveToPending(target: SkillTarget, data: Buffer): Impor
     }
     const entries = listing.split('\n').map((l) => l.trim()).filter(Boolean)
     for (const entry of entries) {
-      if (entry.includes('..') || entry.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(entry)) {
+      if (hasTraversalSegment(entry) || entry.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(entry)) {
         return { ok: false, status: 400, error: 'Invalid skill file: path traversal detected' }
       }
     }
