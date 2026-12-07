@@ -496,7 +496,11 @@ sync_live_install() {
   current="$(git -C "$MAIN" symbolic-ref --short -q HEAD 2>/dev/null || true)"
   # Not on the tracked branch (detached, or mid manual work on something else) -- nothing to sync,
   # and merging origin/$DEFAULT_BRANCH into an unrelated checkout would not even make sense.
-  [ "$current" = "$DEFAULT_BRANCH" ] || return 0
+  # Card 08f024cd: return status now MATTERS -- callers use it to decide whether the live tree
+  # actually advanced, which gates the execution-surface-tripwire rebaseline below. Returning 0
+  # here unconditionally (the old behaviour) would let a skipped/failed sync still re-baseline a
+  # tree that never moved (MikroB correction, msg 29308).
+  [ "$current" = "$DEFAULT_BRANCH" ] || { say "live install ($MAIN) not on $DEFAULT_BRANCH -- sync skipped"; return 1; }
   before="$(git -C "$MAIN" rev-parse HEAD)"
   if git -C "$MAIN" merge --ff-only -q "origin/$DEFAULT_BRANCH" 2>/dev/null; then
     say "live install ($MAIN) fast-forwarded to origin/$DEFAULT_BRANCH"
@@ -517,8 +521,10 @@ sync_live_install() {
     if npm_ci_advisory_needed "$MAIN" "$before" HEAD; then
       say "live install's package.json/package-lock.json changed by this fast-forward -- run 'npm ci --include=dev' in $MAIN by hand (card 5d365589 N3, refined by card 426adb21), or the live node_modules stays on the OLD dependency set"
     fi
+    return 0
   else
     say "live install ($MAIN) NOT fast-forwarded (dirty tree or diverged) -- sync it by hand, tell MikroB"
+    return 1
   fi
 }
 
@@ -2343,7 +2349,8 @@ Cards: $merge_cards"
     # PRE-landing tree and records the pre-landing sha. The graph was therefore always one landing
     # behind here, quietly: the refresh reported success, just about the wrong commit. The three
     # lines below used to run in the opposite order.
-    sync_live_install
+    local live_synced=0
+    sync_live_install && live_synced=1
     # Same reason as in cleancore-land.sh: the blast-radius graph must follow the landed state,
     # or the guard silently stops enforcing. Non-fatal by construction.
     "$(dirname "$0")/blast-radius-check.py" --refresh "$MAIN" 2>&1 | sed 's/^/  /' || true
@@ -2366,6 +2373,20 @@ Cards: $merge_cards"
     # Non-fatal by construction, same as the blast-radius/graphify steps above.
     "$(dirname "$0")/kg-check-landing.sh" --repo marveen --repo-dir "$wt" --base "$base_sha" \
       --sha "$merge_sha" --actor "marveen-land:$agent" --main-dist "$MAIN/dist" 2>&1 | sed 's/^/  /' || true
+    # Card 08f024cd (MikroB correction, msg 29308): the live execution surface only actually
+    # changed if sync_live_install just fast-forwarded it -- rebaselining unconditionally would
+    # re-baseline a tree that never moved (dirty/diverged live install). Gated on live_synced,
+    # run AFTER rebuild_live_install so the manifest reflects the post-rebuild dist/, not a
+    # stale pre-rebuild snapshot.
+    if [ "$live_synced" = 1 ]; then
+      # CYBERSEC NO-GO 43516 F-4 (probe P6): a FIFO/socket in the watched surface hangs the
+      # tripwire's own open() forever with no timeout here, blocking this land before the LANDED
+      # line/journal rows below are ever written. The tripwire's own lstat check (F-4, same
+      # finding) is what actually prevents the hang; this timeout is defense-in-depth for
+      # anything that check doesn't anticipate (e.g. an unexpectedly slow filesystem).
+      timeout 60 "$(dirname "$0")/execution-surface-tripwire.py" --main "$MAIN" --rebaseline \
+        --reason "marveen-land:$agent:$merge_sha" 2>&1 | sed 's/^/  /' || true
+    fi
     echo "$agent: LANDED $branch -> origin/$DEFAULT_BRANCH (develop tip $(git -C "$wt" rev-parse --short HEAD))"
     # Card a8a83d48 (F2.1.2): record this VERIFIED landing. One row per card this push actually
     # carries -- LAND_CARD alone in --card mode (that branch carries exactly one card, by
@@ -3010,7 +3031,8 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
   # -- land_batch pushed too, but never ran them, so a batch push left all four one landing stale
   # until the next single --card landing happened to refresh them. Once, for the combined result,
   # same order (sync BEFORE index) and same non-fatal-by-construction shape as land_one's copy.
-  sync_live_install
+  local live_synced=0
+  sync_live_install && live_synced=1
   "$(dirname "$0")/blast-radius-check.py" --refresh "$MAIN" 2>&1 | sed 's/^/  /' || true
   "$(dirname "$0")/graphify.sh" build "$MAIN" 2>&1 | tail -1 | sed 's/^/  graphify: /' || true
   if git -C "$wt" diff --name-only "$base_sha..$combined_head" -- src/ | grep -q .; then
@@ -3018,6 +3040,13 @@ print(json.dumps({"mode":"batch","cards":sys.argv[1].split(",") if sys.argv[1] e
   fi
   "$(dirname "$0")/kg-check-landing.sh" --repo marveen --repo-dir "$wt" --base "$base_sha" \
     --sha "$combined_head" --actor "marveen-land:batch" --main-dist "$MAIN/dist" 2>&1 | sed 's/^/  /' || true
+  # Card 08f024cd (MikroB correction, msg 29308): same gating as land_one's copy -- only
+  # rebaseline when sync_live_install actually fast-forwarded the live tree. timeout: F-4, same
+  # reasoning as land_one's copy above.
+  if [ "$live_synced" = 1 ]; then
+    timeout 60 "$(dirname "$0")/execution-surface-tripwire.py" --main "$MAIN" --rebaseline \
+      --reason "marveen-land:batch:$combined_head" 2>&1 | sed 's/^/  /' || true
+  fi
 
   say "batch: LANDED -- ${#survivors[@]} card(s) (${survivors[*]}) -> origin/$DEFAULT_BRANCH (develop tip $(git -C "$wt" rev-parse --short HEAD))"
   echo "Gate-SHA: n/a -- see per-card Merge-SHA below, each card's own merge commit"

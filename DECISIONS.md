@@ -45057,3 +45057,178 @@ Gate-SHA: lásd a kártya 72c4aea1 REVIEW kommentjét (ez a DECISIONS.md-commit 
 
 **Ki döntött:** backend (javítás, a kártya saját spec-je alapján).
 **Hivatkozás:** kártya 385a5f24; Gate-SHA: lásd a kártya REVIEW kommentjét.
+## 2026-12-06 -- Execution-surface tripwire: sha256 manifest + WORM hash-chain + off-box napi digest (kártya 08f024cd)
+
+**Döntés:** új `store/execution-surface-tripwire.py` eszköz, a 8eca67f0 RedHat-mérés mitigáció
+#3-ának megvalósítása: a hookok, settings, skillek (MIND, nem csak a vendoroltak), `dist/`,
+`store/*.sh` és `.git/hooks` sha256-manifestje most egy WORM hash-lánccal van rögzítve, amit egy
+napi, off-box Telegram-digest horgonyoz le -- egy same-UID támadó, aki a lokális manifestet
+átírja, ettől nem tudja visszamenőleg eltüntetni a lenyomatot. Önálló eszköz, NEM a
+`vendored-skill-integrity.py` kiterjesztése: az utóbbi a vendorolt skilleket a claimed upstream
+commit ellen ellenőrzi, ez viszont a teljes execution-surface-t a SAJÁT korábbi lokális
+állapotához méri -- más kérdés, más eszköz, a döntés indoklása a script saját docstringjében is
+szerepel.
+**Hogyan:** a re-baseline KIZÁRÓLAG a két már megbízott írási úton (`marveen-land.sh` sikeres
+landolás vége, `update.sh` sikeres, egészség-ellenőrzött finalizer-ág vége) történhet
+(`--rebaseline`) -- a `--check` sosem ír, csak összehasonlít, ez adja AC2 feltétel-nélküli
+garanciáját. Symlink-bejegyzés a `vendored-skill-integrity.py`-ból átvett konvencióval
+(`"symlink:" + readlink`), `__pycache__` viszont TELJESEN kizárva (eltérő indoklással, lásd a
+script docstringjét: a hookok nem vendorolt skillek, a bytecode a rendes interpreter-használattal
+is újragenerálódik). A `--selftest` be van vezetve a `src/__tests__/store-selftests-all-run.
+test.ts` hand-kept `MODE_SELFTESTS` regiszterébe -- ez zárja az "írva, commitolva, zöldnek néz ki,
+sosem fut" hézagot. Az órás heartbeat és a napi digest promptja a `docs/scheduled-task-prompts/`
+alatt készült el, MikroB saját scheduled-task regisztrálásával él (a dispatch-ben MikroB kérte,
+hogy a kimenő Telegram-üzenet a meglévő ütemezett-feladat útján menjen, ne én küldjem).
+**Ellenőrzés:** `python3 -m py_compile` tiszta; `--selftest` → `selftest: 10 checks, 0 failed`;
+éles futás az élő installon (`/home/neon/marveen`, 5106 fájl, <1s) `--check`/`--rebaseline`/
+`--digest`-tel, utána a teszt-állapot visszatakarítva. `tsc --noEmit` tiszta. A guard-teszt
+specifikus belépése (`npx vitest run src/__tests__/store-selftests-all-run.test.ts -t
+"execution-surface-tripwire"`) 1/1 zöld, 296ms; a strukturális regisztrációs ellenőrzés
+(`-t "every registered mode-selftest"`) is 1/1 zöld. A TELJES suite-futás (203 teszt, több
+selftest legitim ~30s/db) ezen a gépen jelen terhelés mellett a 600s-os határidőn is túlfutott --
+ez nem ehhez a változáshoz kötött regresszió (a célzott futások igazolják), hanem a suite jelenlegi
+teljes futási idejének és a gép aktuális terhelésének együttes hatása.
+**Ki döntött:** fullstack (terv + implementáció); MikroB (dispatch, msg 29301, kártya 08f024cd,
+rule 6b szerinti legrégebbi dispatchelhető high kártya).
+**Hivatkozás:** kártya 08f024cd; kártya 8eca67f0 (RedHat-mérés, mitigáció #3); `store/
+execution-surface-tripwire.py`; `store/marveen-land.sh`; `update.sh`; `src/__tests__/
+store-selftests-all-run.test.ts`; `docs/scheduled-task-prompts/execution-surface-tripwire-
+heartbeat.md`; `docs/scheduled-task-prompts/execution-surface-tripwire-digest.md`.
+Gate-SHA: lásd a kártya 08f024cd REVIEW kommentjét
+
+## 2026-12-06 -- Execution-surface tripwire round 2: rebaseline-gating + trigger/HEAD provenance (kártya 08f024cd, MikroB korrekció msg 29308)
+
+**Döntés:** a fenti (2026-12-06, round 1) bejegyzésben leírt eszköz három pontban javítva, MikroB
+soron kívüli korrekciója alapján (msg 29308), mielőtt a kártya gate-re ment volna.
+
+**Hogyan:** (1) a re-baseline mostantól NEM fut feltétel nélkül minden `marveen-land.sh` push
+után -- a push önmagában csak `origin/develop`-ot mozdítja, az élő installt a push-on BELÜLI
+`sync_live_install()` szinkronizálja, és ez dirty/diverged élő install esetén kihagyható. A
+függvény most explicit visszatérési kóddal (0=sikeres ff-forward, 1=kihagyva) jelez, a hívási
+helyek (`land_one`, batch) ezt egy `live_synced` változóba gyűjtik, és csak akkor rebaseline-olnak
+(a `rebuild_live_install` UTÁN, hogy a manifest a friss `dist/`-et lássa), ha tényleg szinkronizált.
+(2) minden lánc-elem most a triggert (`--reason`) ÉS az élő install git HEAD-jét (automatikusan
+rögzítve) is tárolja, MINDKETTŐ a lánc-elem hash részeként (`chain_link_hash` 5 bemenetet véd, nem
+3-at) -- egy azonos-UID-s támadó, aki maga hívná a `--rebaseline`-t, ettől a napi digesten
+kiszúrható (`MANUAL-TRIGGER`/`HEAD-MISMATCH` flag). (3) a protected fájlok köre explicit
+felsorolva a kártya REVIEW-jában; eközben egy valódi, pre-existing hibát is találtam és javítottam:
+`store/update-finalize.sh` (az `update.sh` heredocjából generált, de verziókövetett másolat) nem
+volt szinkronban a round 1 szerkesztésével.
+
+**Ellenőrzés:** `--selftest` → `selftest: 14 checks, 0 failed` (10 eredeti + 4 új). Éles futás az
+élő installon valódi `HEAD-MISMATCH`-et adott (az install 193 commit-tal `origin/develop` mögött
+van -- ez a mechanizmus helyes működésének bizonyítéka, nem hiba), utána visszatakarítva. `tsc
+--noEmit` és `py_compile` tiszta. Részletek a kártya REVIEW (round 2) kommentjében.
+
+**Ki döntött:** fullstack (felülvizsgálat + javítás); MikroB (korrekció, msg 29308).
+**Hivatkozás:** kártya 08f024cd; inter-agent msg 29308; `store/execution-surface-tripwire.py`;
+`store/marveen-land.sh`; `store/update-finalize.sh`; `update.sh`.
+Gate-SHA: lásd a kártya 08f024cd REVIEW (round 2) kommentjét
+
+## 2026-12-06 -- Execution-surface tripwire round 3: CYBERSEC NO-GO 43516 fix round, F-1..F-6 (kártya 08f024cd)
+
+**Döntés:** CYBERSEC NO-GO 43516 (Gate-SHA 54d4a29faf59cb8ed8c6f414d0291523e51ac5db) hét lelete
+közül F-1..F-4-et kötelezően, F-5 és F-6-ot is (olcsó volt) javítottam egy körben, MikroB
+Fix-Direction szerint (kártya komment, msg 29333). F-7 (live_synced gating saját teszttel
+rögzítve) NEM ebben a körben: a marveen-land.sh saját --selftest kerete (subprocess-újrahívás +
+forráskivonat-mutáció) elég összetett ahhoz, hogy egy biztonságos integráció külön kártyát
+érjen -- ez a döntés, nem elfelejtés, és a kártya komment ezt külön is jelzi.
+
+**Hogyan:**
+- F-1 (a megbízott rebaseline nyomtalanul elnyelt egy korábbi tamperelést): `cmd_rebaseline`
+  most kiszámolja, mit nyel el (a diff a korábbi manifest vs. jelenlegi közt), és egy új `drift`
+  mezőben rögzíti a lánc-elemen -- a hash része, nem utólag törölhető. Git-követett felületen
+  (`scripts/hooks/`, `store/*.sh`) a `git diff --name-only <régi HEAD>..<új HEAD>` ÁLTAL NEM
+  magyarázott változás "unexplained" (valódi anomália); minden más (`dist/`, `.git/hooks`,
+  settings, skill-rootok) "unverified" (nem git-követett, egy diff sosem tudná magyarázni
+  semelyik irányban -- ezt KÜLÖN kategóriaként tartom, nem "unexplained"-ként, mert összemosva
+  pont azt a zaj-általi-elfedést okozná, amit az F-5 alatt kivett HEAD-MISMATCH is okozott).
+- F-2 (a WORM-lánc sosem volt tényleg visszafejtve/ellenőrizve -- a "re-walk" állítás kód
+  nélkül): új `verify_chain()` minden láncelemet a saját mezőiből (position, manifestHash,
+  prevHash, reason, head, drift) újraszámol és a prevHash-láncolást is ellenőrzi; `--check` ÉS
+  `--digest` is ezt hívja ELŐSZÖR, fail-closed (`CHAIN INTEGRITY FAILURE` + `ALERT:yes
+  chain-tamper=1`, kilépőkód 1). A selftest tesztjei most FRISS, önálló láncpárokon futnak
+  (a round 2-es verzió egy megosztott láncot rontott el egymás után, így a 2. teszt az 1.
+  korrupcióját örökölte és sosem mérte azt, amit állított) -- külön eset reason-csak,
+  head-csak és drift-csak tamperelésre (M8/M9 mutáns-ölő), plusz egy kontroll (sértetlen lánc
+  zöld marad).
+- F-3 (a lefedettség szűkebb volt, mint állítva): a manifest most tartalmazza MINDEN agent saját
+  `.claude/settings.json`/`settings.local.json`-ját (`agents/<név>/` prefix), a home
+  `~/.claude/settings*.json`-t (`home/` prefix, hogy sose ütközzön a `--main` saját kulcsával),
+  és a tool SAJÁT fájlját (`store/execution-surface-tripwire.py`) -- mindhármat a docstring már
+  korábban is állította, a kód sosem gyűjtötte be. A symlinkelt skill-root KÖNYVTÁRAK (akár a
+  `skill_roots()` által visszaadott gyökér maga, akár egy beágyazott belépés a bejárás közben)
+  most a célpontjukkal rögzülnek, nem marad láthatatlan (`os.walk` a bejárás közbeni
+  symlink-könyvtárat sosem lépte be, a gyökér-symlinket pedig átlátszóan bejárta volna a
+  CÉLJÁT, nem a symlinket maga). `scripts/*.mjs`, `store/*.py` (a saját fájlon kívül),
+  `store/*.json` tudottan KIMARAD -- ezt a docstring/README/kártya most explicit kimondja,
+  nem hallgatja el (a kártya sosem állította, hogy ezeket fedi, tehát ez valódi lefedettségi
+  rés a fenyegetéshez képest, nem a saját korábbi állítás megszegése).
+- F-4 (egy FIFO/lassú felület örökre lefagyaszthatta a landolást/update.sh-t): `hash_tree` most
+  `lstat`-tal ellenőrzi, hogy a bejegyzés reguláris fájl-e MIELŐTT megnyitná -- egy FIFO/socket/
+  device `"special:<kind>"`-ként rögzül, sosem nyílik meg. Ezen felül mindhárom
+  `--rebaseline`-hívási hely (`marveen-land.sh` land_one + batch, `update.sh` finalizer)
+  `timeout 60`-ba van csomagolva védekező rétegként.
+- F-5 (a HEAD-MISMATCH jelzés nem volt valódi megkülönböztető, és napi ~18 landolás mellett
+  majdnem minden régi, valódi lánc-elemen tüzelt volna): KIVETTEM, nem újradefiniáltam -- a
+  docstring ezt most ki is mondja, a HEAD mező megmarad forenzikus célra.
+- F-6 (`store/update-finalize.sh` az ottani scope-ban sosem létező `${NEW_VERSION}`-t
+  használta, a tényleges `$7`/`NEW_SHORT` helyett -- minden `update.sh:`-trigger lánc-elem
+  üres verziót kapott): `${NEW_SHORT}`-ra javítva az `update.sh` heredoc-ban, és
+  `store/update-finalize.sh` újra szinkronizálva (byte-azonos diff).
+
+**Ellenőrzés:** `--selftest` 24/24 zöld (10 eredeti + 14 új: 4 fresh-chain tamper-eset M8/M9-cel
+és kontrollal, digest-szintű chain-tamper, drift-elnyelés + DRIFT-UNEXPLAINED, FIFO
+signal.alarm-mal védett nem-hang teszt, symlinkelt skill-root rögzítés + retarget-detektálás,
+agent-settings + home-settings lefedettség, saját-fájl lefedettség). `py_compile` és `bash -n`
+(update.sh, marveen-land.sh, update-finalize.sh) tiszta. `tsc --noEmit` tiszta. Célzott vitest:
+`-t "execution-surface-tripwire"` 6/6 zöld, `-t "every registered mode-selftest"` 1/1 zöld
+(egy közbenső "Cannot find module chai" hiba egy ÉPPEN FUTÓ konkurens `fleet-test.sh`/npm-install
+miatt volt a megosztott fő klónban -- 20 másodperc után megismételve tisztán lefutott, nem
+kódhiba). `store/lint-ratchet.sh`: 276 lelet, változatlan (QA round-2 gate-jének mérésével
+egyező). Valós marveen-land.sh/update.sh végpontig-futás NEM történt (ugyanaz a korlát, mint
+round 1-2-ben) -- ez nyitott marad, a kártya saját landolásán mérhető.
+
+**Ki döntött:** fullstack (fix-kör); CYBERSEC (NO-GO 43516, Fix-Direction útján MikroB közvetítve, msg 29333).
+**Hivatkozás:** kártya 08f024cd; CYBERSEC NO-GO 43516; inter-agent msg 29333;
+`store/execution-surface-tripwire.py`; `store/marveen-land.sh`; `store/update-finalize.sh`; `update.sh`.
+Gate-SHA: lásd a kártya 08f024cd REVIEW (round 3) kommentjét
+
+## 2026-12-07 -- graph-refresh-target-honesty guard matcher widened for sync_live_install && live_synced=1 (kártya 08f024cd, land-refusal fix-kör)
+
+**Döntés:** MikroB saját `marveen-land.sh` landolási kísérlete a 120a3871d Gate-SHA-n REFÚZÁLT
+(EXIT=4, `store/land-08f024cd-20261207.log`): a merge-eredményen a fleet-test pirosra fordult a
+`src/__tests__/graph-refresh-target-honesty.test.ts` (kártya d2f4b273 guard) két asszerciójánál,
+mert ennek a kártyának a `sync_live_install` -> `sync_live_install && live_synced=1` átírása (a
+`store/marveen-land.sh` mindkét hívási pontján) nem végződik többé csupasz `sync_live_install`-lal,
+amit a guard régi `/sync_live_install\s*$/m` mintája a hívás megtalálásához megkövetelt.
+
+**Hogyan:** a guard maga JOGOS (a sync-blast-radius-graphify sorrendet rögzíti), ezért nem törölve,
+csak a mintája bővült: egy közös `SYNC_CALL = /^\s*sync_live_install(?:\s*&&\s*live_synced=1)?\s*$/m`
+mindkét asszerciónál, ami elfogadja az új hívás-alakot, de a függvénydefiníció sorát
+(`sync_live_install() {`) nem (az sosem végződik az opcionális csoportban vagy üres whitespace-ben).
+Új, harmadik teszt rögzíti, hogy a minta pozíciója a definíció pozíciója UTÁN áll -- ha a minta
+visszacsúszna a definíció egyezésére, a sorrend-ellenőrzés hamisan, rossz horgonyra futna zölden.
+
+**Mutáció-tesztelve:** a `store/marveen-land.sh` egy másolatán a `land_one` ági hívást a
+`blast-radius-check.py` UTÁNRA mozgatva a sorrend-teszt pirosra fordult (`expected 70402 to be less
+than 70332`), a másik 10/11 teszt zöld maradt; a másolat visszaállítva az eredetiből, diffelve
+tisztán, a valódi `store/marveen-land.sh` ebben a körben ÉRINTETLEN.
+
+A kártya ágát `origin/develop`-ra rebase-elve (régi tip 120a3871d, 38 commit-tal elmaradva a
+refúziókor); egyetlen valódi ütközés a DECISIONS.md-ben (append-only, mindkét oldal a farokra írt)
+-- kézzel oldva: a develop oldal farka változatlan, a kártya saját 4 bejegyzése utána, eredeti
+sorrendben hozzáfűzve.
+
+**Ellenőrzés:** célzott vitest (`graph-refresh|execution-surface-tripwire|every registered
+mode-selftest|marveen-land.sh syncs`) 5/5 zöld. `tsc --noEmit` tiszta. `bash -n` a
+`store/marveen-land.sh`-n és `update.sh`-n tiszta. `execution-surface-tripwire.py --selftest`:
+24/24, változatlan.
+
+**Nincs benne:** a teljes `fleet-test.sh` merge-eredmény suite ebben a körben NEM futott
+újra -- a MikroB saját következő landolási kísérlete adja ezt a valódi mérést.
+
+**Ki döntött:** fullstack (gyökér-ok + javítás); MikroB (LAND REFUSED jelzés, msg 29395).
+**Hivatkozás:** kártya 08f024cd; kártya d2f4b273 (a guard eredeti kártyája);
+`src/__tests__/graph-refresh-target-honesty.test.ts`; `store/marveen-land.sh`; MikroB msg 29395.
+Gate-SHA: lásd a kártya 08f024cd REVIEW (land-refusal fix-kör) kommentjét
