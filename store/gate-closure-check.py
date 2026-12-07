@@ -321,7 +321,15 @@ def _is_path_token(tok):
 # Anchored exactly like the verdict, and for the same reason in mirror image: a comment that QUOTES a
 # REVIEW must not be able to supply the expected sha. `_LEAD_SKIP` is shared so the two orders rule
 # 4b/4c allow -- verdict first or `Gate-SHA:` first -- work here too.
-_REVIEW_OPEN = re.compile(r"^\s*REVIEW\b", re.IGNORECASE)
+# `(?![A-Za-z0-9_])` rather than `\b` (CYBERED NO-GO 43733, R-1/F-1, same class as VERDICT_RE in
+# gate_verdict_tokens.py): Python's `\b` is a boundary against its Unicode-aware `\w`, but the real
+# consumer this mirrors (kanban-gate-completeness-guard.ts's REVIEW_RX, called directly on raw
+# comment content in several places, e.g. latestReviewAt/kg/capture-pipeline.ts) uses JS's `\b`,
+# always ASCII-only. "REVIEWＡ" (fullwidth A right after REVIEW): JS sees no word character
+# there and treats "REVIEW" as having ended, reading the comment as a round-opening REVIEW; the old
+# Python `\b`, seeing Ａ as a Unicode word char, disagreed and said no. Spelling the ASCII class
+# out explicitly makes the two identical.
+_REVIEW_OPEN = re.compile(r"^\s*REVIEW(?![A-Za-z0-9_])", re.IGNORECASE)
 
 # A STATED "n/a" ON THE LATEST REVIEW RESETS THE EXPECTATION, IT DOES NOT FALL BACK TO AN OLDER
 # ONE (card 1aeed1ca, WhiteHat2 L1). CLAUDE.md rule 4e's config-only convention is a REVIEW line

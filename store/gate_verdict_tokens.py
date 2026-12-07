@@ -19,6 +19,24 @@ this module owns.
 
 `(?![-\\w])` rather than `\\b`: `\\b` matches between the S of PASS and the hyphen of
 "QA PASS-eligible", so a builder's own "QA PASS-eligible" line would parse as a QA verdict.
+
+CYBERED NO-GO 43733 (R-1/F-1, HIGH): the trailing `\\w` in that lookahead must be ASCII-only, NOT
+Python's default Unicode `\\w`. The real consumers this vocabulary feeds -- JS/TS code
+(kanban-gate-completeness-guard.ts's ANCHORED_VERDICT_RX, called directly on raw, uncanonicalised
+comment content from kanban-card-landings-guard.ts, kanban-gate-bounce-guard.ts and this file's own
+`latestCommentVerdict`) -- use JavaScript's native `\\w`, which is ALWAYS `[A-Za-z0-9_]`, regardless
+of what character follows. Measured: for raw text "QA PASS\\uff21" (fullwidth Latin A right after
+PASS, no separating space), the JS regex `(?![-\\w])` sees `\\uff21` as a NON-word character (JS
+`\\w` cannot see it at all) and matches -- JS reads the comment as a genuine "QA PASS" verdict. The
+OLD version of this regex, with Python's Unicode-aware `\\w`, saw the SAME `\\uff21` as A word
+character (it is a Letter in Unicode) and refused to match -- this module said "not a verdict" for
+text the real consumer already treats as one. A shared-token forger exploiting exactly this gap
+(1062 code points NFKC-fold to an ASCII `\\w` char, 4248 shape-variants measured by CYBERED) could
+post a comment that reads as a real PASS/GO/NO-GO to every downstream consumer while this module's
+own classifier (gate_verdict_protocol.py, which answers "would ANY consumer read this as protocol")
+said no, letting the forgery bypass the per-agent-key requirement meant to protect exactly this
+content category. Fix: spell the ASCII word-character class out explicitly, so this regex's
+boundary semantics are IDENTICAL to the JS one it mirrors, not merely similarly-named.
 """
 import re
 
@@ -26,8 +44,9 @@ GATE_NAMES = ("QA", "CYBERSEC", "WHITEHAT", "CYBERED", "REDHAT")
 OUTCOME_WORDS = ("PASS", "FAIL", "GO", "NO-GO")
 PASSING = frozenset({"PASS", "GO"})
 
+# `(?![\\-A-Za-z0-9_])`, not `(?![-\\w])`: see the module docstring (CYBERED NO-GO 43733, R-1/F-1).
 VERDICT_RE = re.compile(
-    r"^\s*(QA|CYBERSEC|WHITEHAT|CYBERED|REDHAT)(\d*)(?:[ \t]*(?:GATE|VERDICT))?[ \t]*(?::[ \t]*)?(PASS|FAIL|GO|NO-GO)(?![-\w])",
+    r"^\s*(QA|CYBERSEC|WHITEHAT|CYBERED|REDHAT)(\d*)(?:[ \t]*(?:GATE|VERDICT))?[ \t]*(?::[ \t]*)?(PASS|FAIL|GO|NO-GO)(?![\-A-Za-z0-9_])",
     re.IGNORECASE,
 )
 

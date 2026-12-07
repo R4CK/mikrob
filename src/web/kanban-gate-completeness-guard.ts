@@ -778,7 +778,6 @@ const GATE_VERDICT_PROTOCOL_TIMEOUT_MS = 2000
  *  below can return `true` unconditionally: there is no exit code this function must inspect to
  *  decide the fail-closed direction, because every failure mode already IS that direction. */
 function gateVerdictProtocolCli(content: string): boolean {
-  if (Buffer.byteLength(content, 'utf8') > GATE_VERDICT_PROTOCOL_MAX_BYTES) return true
   try {
     execFileSync(
       'python3',
@@ -798,8 +797,15 @@ function gateVerdictProtocolCli(content: string): boolean {
  *  fast pre-filter can independently say YES without a subprocess round trip (it also covers the
  *  TS-only SKIP convention, which no Python reader recognises as a verdict word at all); its NO is
  *  never trusted alone -- only the CLI's ground-truth NO, on top of the pre-filter's NO, allows a
- *  comment through under the shared token. */
+ *  comment through under the shared token.
+ *
+ *  CYBERSEC NO-GO 43734 (MEDIUM, F-4): the 64 KiB cap must be checked BEFORE the fast pre-filter
+ *  runs, not only before the CLI spawn. `isGateVerdictCommentContentFast` canonicalises (NFKC
+ *  normalise + two global Unicode-class regex passes) and then runs `ANCHORED_VERDICT_RX` over the
+ *  WHOLE body -- on an oversized body that cost was previously paid in full before the cap (checked
+ *  only inside `gateVerdictProtocolCli`) ever got a chance to short-circuit it. */
 export function isGateVerdictCommentContent(content: string): boolean {
+  if (Buffer.byteLength(content, 'utf8') > GATE_VERDICT_PROTOCOL_MAX_BYTES) return true
   if (isGateVerdictCommentContentFast(content)) return true
   return gateVerdictProtocolCli(content)
 }

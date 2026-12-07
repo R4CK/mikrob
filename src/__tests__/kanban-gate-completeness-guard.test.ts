@@ -35,7 +35,7 @@ vi.mock('../logger.js', () => ({
   logger: { warn: () => {}, info: (o: Record<string, unknown>) => infoLogs.push(o) },
 }))
 
-const { gateCompletenessGuardVerdict, extractGateLine, parseGateDesignation, anchoredGateVerdict, isGateVerdictCommentContent } = await import(
+const { gateCompletenessGuardVerdict, extractGateLine, parseGateDesignation, anchoredGateVerdict, isGateVerdictCommentContent, REVIEW_RX } = await import(
   '../web/kanban-gate-completeness-guard.js'
 )
 
@@ -1728,6 +1728,59 @@ describe('gateCompletenessGuardVerdict', () => {
         const prose = 'ez csak egy megjegyzés, nincs verdikt'
         expect(runCli(prose)).toBe(0)
         expect(isGateVerdictCommentContent(prose)).toBe(false)
+      })
+
+      // CYBERED NO-GO 43733 (R-1/F-1, HIGH): JS's `\w` is ALWAYS ASCII-only, Python's default `\w`
+      // is Unicode-aware. A character that is `\w` in Python but not in JS, sitting immediately
+      // after PASS/GO/NO-GO/REVIEW, is a word boundary to JS (so the REAL TS consumers --
+      // ANCHORED_VERDICT_RX, called directly on raw comment content from
+      // kanban-card-landings-guard.ts/kanban-gate-bounce-guard.ts/latestCommentVerdict -- read a
+      // genuine verdict) but NOT a boundary to the OLD Python VERDICT_RE (so the classifier said
+      // "not protocol"). Each shape below was confirmed live against the raw JS regex before the
+      // fix (ANCHORED_VERDICT_RX.test(...) === true) -- this is not a hypothetical.
+      it('CYBERED NO-GO 43733 (R-1/F-1): a confusable right after PASS/GO/NO-GO/REVIEW that a real consumer reads as ASCII-bounded is also classified as protocol here', () => {
+        const verdictCases = [
+          'QA PASSＡ', // FULLWIDTH LATIN CAPITAL LETTER A right after PASS
+          'CYBERSEC GOª', // FEMININE ORDINAL INDICATOR right after GO
+          'CYBERED NO-GO²', // SUPERSCRIPT TWO right after NO-GO
+        ]
+        for (const content of verdictCases) {
+          expect(anchoredGateVerdict(content)).not.toBeNull() // sanity: the real consumer (raw, uncanonicalised) reads this as a verdict
+          expect(runCli(content)).toBe(1)
+          expect(isGateVerdictCommentContent(content)).toBe(true)
+        }
+        const reviewCase = 'REVIEWＡ: kesz' // FULLWIDTH LATIN CAPITAL LETTER A right after REVIEW
+        expect(REVIEW_RX.test(reviewCase)).toBe(true) // sanity: the real consumer (raw) reads this as a round-opening REVIEW
+        expect(runCli(reviewCase)).toBe(1)
+        expect(isGateVerdictCommentContent(reviewCase)).toBe(true)
+        // CONTROL: the original hyphen-exclusion ("QA PASS-eligible" must not read as a verdict,
+        // the reason VERDICT_RE uses `(?![...])` instead of a bare `\b` at all) still holds for the
+        // ASCII-spelled boundary class.
+        expect(anchoredGateVerdict('QA PASS-eligible-nak tunik')).toBeNull()
+      })
+
+      // CYBERED NO-GO 43733 (MEDIUM): JS's `^`/`$` in multiline mode treat LF, CR, U+2028 LINE
+      // SEPARATOR and U+2029 PARAGRAPH SEPARATOR all as line breaks (kanban-verdicts.ts:111's
+      // FIX_DIRECTION_LINE_RX is `/^\s*Fix-Direction\s*:\s*(.+)$/im`); Python's `re.MULTILINE` only
+      // ever treats `\n` that way, so a Fix-Direction line preceded by a bare U+2028 read as
+      // protocol to the real consumer but not to the Python classifier before the fix.
+      it('CYBERED NO-GO 43733 (MEDIUM): a Fix-Direction line preceded by U+2028 (not \\n) is still classified as protocol', () => {
+        const content = 'elozo szoveg Fix-Direction: javitsd a hianyt'
+        expect(runCli(content)).toBe(1)
+        expect(isGateVerdictCommentContent(content)).toBe(true)
+      })
+
+      // CYBERSEC NO-GO 43734 (MEDIUM, F-4): the 64 KiB cap must short-circuit BEFORE the quadratic
+      // TS pre-filter (NFKC normalise + two global-regex passes + ANCHORED_VERDICT_RX) ever runs on
+      // an oversized body, not only before the CLI spawn. Pinned as a performance bound: an
+      // oversized body must classify in well under the time the pre-filter would need to actually
+      // scan it, proving the cap check runs FIRST.
+      it('CYBERSEC NO-GO 43734 (MEDIUM, F-4): an oversized body is rejected before the pre-filter scans it (cap runs first)', () => {
+        const huge = 'x'.repeat(200 * 1024)
+        const start = performance.now()
+        expect(isGateVerdictCommentContent(huge)).toBe(true)
+        const elapsedMs = performance.now() - start
+        expect(elapsedMs).toBeLessThan(50) // byte-length check only; no NFKC/regex pass, no subprocess spawn
       })
 
       it('a Supersedes line and a RETRACTED/VISSZAVONVA marker are classified as protocol via the CLI (no TS-side regex for either)', () => {

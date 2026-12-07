@@ -55,6 +55,15 @@ def looks_like_protocol(text):
     if not isinstance(text, str):
         return False
 
+    # CYBERED NO-GO 43733 (MEDIUM): kanban-verdicts.ts:111 and every `^.../im` regex this module
+    # relies on are matched against text where JS's `^`/`$` (multiline) treat LF, CR, U+2028 LINE
+    # SEPARATOR and U+2029 PARAGRAPH SEPARATOR all as line breaks (the ECMAScript LineTerminator
+    # set). Python's `re.MULTILINE` only ever treats `\n` as a line break -- measured: for
+    # "... Fix-Direction: ...", JS's `^Fix-Direction` matches right after the U+2028, Python's
+    # does not. Normalising every JS LineTerminator to `\n` up front makes every `^`/`$`/MULTILINE
+    # check below agree with the real consumers, instead of patching each regex separately.
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace(" ", "\n").replace(" ", "\n")
+
     skip_end = _gcc._LEAD_SKIP.match(text).end()
     body = text[skip_end:]
 

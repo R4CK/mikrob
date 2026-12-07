@@ -302,5 +302,43 @@ describe('gateVerdictCommentDenial (card 2e10de7c b: gate-verdict comment agent-
       expect(mockedExecFileSync).toHaveBeenCalled()
       expect(d?.status).toBe(403)
     })
+
+    // CYBERSEC NO-GO 43734 (MEDIUM, F-4): "every failure mode fails closed" is the doc comment's
+    // claim, not yet a pinned behaviour -- these three tests exercise each distinct execFileSync
+    // failure mode (gate-verdict-protocol-check.py's own exit-code contract: 1 = protocol, 2 =
+    // oversized, 3 = internal error; a timeout or spawn error never reaches an exit code at all)
+    // and confirm each one still denies (403), not just that execFileSync throwing is swallowed.
+    it('F-4: CLI call times out -> fails closed (403), same as a real protocol answer', () => {
+      vi.mocked(mockedExecFileSync).mockImplementationOnce(() => {
+        const err = new Error('ETIMEDOUT') as NodeJS.ErrnoException & { signal?: string }
+        err.signal = 'SIGTERM'
+        throw err
+      })
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      expect(d?.status).toBe(403)
+    })
+
+    it('F-4: CLI exits non-zero (exit 3, internal error -- bad UTF-8/import failure/unexpected exception) -> fails closed (403)', () => {
+      vi.mocked(mockedExecFileSync).mockImplementationOnce(() => {
+        const err = new Error('Command failed') as NodeJS.ErrnoException & { status?: number }
+        err.status = 3
+        throw err
+      })
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      expect(d?.status).toBe(403)
+    })
+
+    it('F-4: CLI spawn fails outright (ENOENT, e.g. python3 missing) -> fails closed (403)', () => {
+      vi.mocked(mockedExecFileSync).mockImplementationOnce(() => {
+        const err = new Error('spawn python3 ENOENT') as NodeJS.ErrnoException
+        err.code = 'ENOENT'
+        throw err
+      })
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      expect(d?.status).toBe(403)
+    })
   })
 })

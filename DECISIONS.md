@@ -45671,3 +45671,74 @@ döntés (kártya-komment, 2026-12-07); `store/gate_verdict_protocol.py`, `store
 check.py`, `store/gate_verdict_tokens.py`, `src/web/kanban-gate-completeness-guard.ts`,
 `src/web/auth-gate.ts`, `src/__tests__/kanban-gate-completeness-guard.test.ts`,
 `src/__tests__/auth-gate.test.ts`.
+
+## 2026-12-07 -- single-source-of-truth classifier fix round: ASCII-\w boundary drift + U+2028 line-break drift + cap ordering + fail-closed pinning (2e10de7c, CYBERED NO-GO 43733 / CYBERSEC NO-GO 43734)
+
+Re-gate on Gate-SHA cd1e78197391a102daadd30c4994bdef8cb84dcb (the stop-rule architecture round above)
+was NOT landable: QA PASS 43731, but CYBERED NO-GO 43733 and CYBERSEC NO-GO 43734.
+
+**R-1/F-1 (HIGH, CYBERED 43733):** JavaScript's `\w` is ALWAYS ASCII-only (`[A-Za-z0-9_]`);
+Python's default `\w` is Unicode-aware. `store/gate_verdict_tokens.py`'s `VERDICT_RE` and
+`store/gate-closure-check.py`'s `_REVIEW_OPEN` both used `\w`/`\b` to decide the boundary right
+after PASS/GO/NO-GO/REVIEW -- under Python's Unicode `\w`, a confusable character immediately
+following (U+00AA FEMININE ORDINAL INDICATOR, U+00B2 SUPERSCRIPT TWO, U+FF21 FULLWIDTH LATIN
+CAPITAL LETTER A, fullwidth digits -- 1062 code points / 4248 shape-variants per CYBERED's
+measurement) reads as "still part of the word", so the regex refused to match. Measured live: the
+REAL consumers that act on a verdict -- `anchoredGateVerdict`/`ANCHORED_VERDICT_RX` in
+`kanban-gate-completeness-guard.ts`, called directly on RAW (uncanonicalised) comment content from
+`kanban-card-landings-guard.ts`, `kanban-gate-bounce-guard.ts` and this file's own
+`latestCommentVerdict`, plus `REVIEW_RX` from `kanban-gate-completeness-guard.ts`/`kg/capture-
+pipeline.ts` -- use JS's native ASCII-only `\w`/`\b`, so the SAME confusable character is NOT a
+word character to them, the boundary IS satisfied, and the comment reads as a genuine verdict/
+REVIEW. The gap: a shared-token forger could post "QA PASSＡ..." which every real downstream
+consumer treats as a true QA PASS, while `gate_verdict_protocol.looks_like_protocol()` (the
+classifier the AGENT_TOKENS agent-key requirement relies on) said "not protocol", letting the
+forgery bypass the per-agent-key requirement meant to protect exactly this content category. Fix:
+spell the ASCII word-character class out explicitly (`(?![\-A-Za-z0-9_])` instead of `(?![-\w])`
+in `VERDICT_RE`; `(?![A-Za-z0-9_])` instead of `\b` in `_REVIEW_OPEN`) so the Python boundary
+semantics are IDENTICAL to the JS ones they mirror, not merely similarly-shaped. `VERDICT_RE` is
+the shared vocabulary module `gate-closure-check.py` itself imports (`_VERDICT`), so this also
+closes the same drift in the REAL verdict parser used for landing decisions, not only the
+defensive classifier.
+
+**MEDIUM #1 (CYBERED 43733):** JS's `^`/`$` in multiline mode treat LF, CR, U+2028 LINE SEPARATOR
+and U+2029 PARAGRAPH SEPARATOR all as line breaks (the ECMAScript LineTerminator set) --
+`kanban-verdicts.ts:111`'s `FIX_DIRECTION_LINE_RX` is `/^\s*Fix-Direction\s*:\s*(.+)$/im`. Python's
+`re.MULTILINE` only ever treats `\n` that way. Measured: for "... Fix-Direction: ...", JS's
+`^Fix-Direction` matches right after the U+2028; Python's did not. Fix: `looks_like_protocol()`
+now normalises every JS LineTerminator (`\r\n`, `\r`, U+2028, U+2029) to `\n` once, up front, before
+any of the imported `^`/`$`/MULTILINE regexes run -- this closes the gap for every one of them at
+once instead of patching each regex separately.
+
+**MEDIUM #2 (CYBERSEC 43734, F-4):** the 64 KiB body cap was only checked inside
+`gateVerdictProtocolCli` (before spawning the CLI subprocess), so an oversized body still paid the
+full cost of `isGateVerdictCommentContentFast`'s NFKC normalisation + two global Unicode-class
+regex passes + `ANCHORED_VERDICT_RX` before the cap ever got a chance to short-circuit. Fix: the
+byte-length check now runs FIRST, inside `isGateVerdictCommentContent`, before the fast pre-filter
+is even called.
+
+**F-4 (CYBERSEC 43734): fail-closed branches were correct but unpinned.** `gateVerdictProtocolCli`'s
+catch-all already treated every `execFileSync` failure (timeout, non-zero exit, spawn error) as
+"protocol" -- no test exercised each distinct failure mode. Added three tests in
+`src/__tests__/auth-gate.test.ts` using the existing `vi.mock('node:child_process', ...)` spy,
+mocking `execFileSync` to throw a timeout-shaped error, a non-zero-exit-shaped error (exit 3), and
+an ENOENT spawn error respectively, each asserting `gateVerdictCommentDenial` still returns a 403.
+Each test was confirmed non-vacuous by mutating the catch branch to `return false` and watching all
+three turn red, then reverted.
+
+**Ellenőrzés:** minden új teszt a fix ELŐTT PIROS volt (VERDICT_RE/_REVIEW_OPEN pre-fix revert +
+rerun; `gate_verdict_protocol.py`'s normalise-line removed + rerun; `gateVerdictProtocolCli`'s
+catch mutated to `return false` + rerun), majd a fix visszaállítása után ZÖLD. `store/fleet-test.sh`
+teljes futás: lásd a kártya REVIEW kommentjét a pontos számért és a fán futott sháért.
+
+**Nincs benne:** card 31509c92 (AGENT_TOKENS production flip) érintetlen, változatlanul blokkolt
+ezen a kártyán; a többi, `gate_verdict_tokens.py`-n kívüli duplikált klasszifikátor (F5/F7/F8)
+migrálása is érintetlen.
+
+**Ki döntött:** CYBERED (NO-GO 43733, Fix-Direction); CYBERSEC (NO-GO 43734, Fix-Direction); MikroB
+(Fix-Direction relay, msg 29573); backend (gyökérok-vizsgálat + javítás + mérés).
+
+**Hivatkozás:** kártya 2e10de7c; CYBERED NO-GO 43733; CYBERSEC NO-GO 43734; MikroB msg 29573;
+`store/gate_verdict_tokens.py`, `store/gate-closure-check.py`, `store/gate_verdict_protocol.py`,
+`src/web/kanban-gate-completeness-guard.ts`, `src/__tests__/kanban-gate-completeness-guard.test.ts`,
+`src/__tests__/auth-gate.test.ts`.
