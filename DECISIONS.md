@@ -44779,3 +44779,40 @@ verzió-eltérés maga előzetes/kívül esik ezen a kártyán.
 **Hivatkozás:** kártya 4b69cf3a; CYBERSEC 43371 (F-1..F-4); `store/repomix.sh`;
 `src/__tests__/repomix-wrapper-guard.test.ts`.
 Gate-SHA: lásd a kártya 4b69cf3a REVIEW kommentjét
+
+## 2026-12-07 -- fleet-test-result-cache.selftest: real-invocation false-FAIL nested a fleet-lock holder alatt (kártya b2c8666d)
+
+**Döntés:** a selftest real-invocation eseteit (Part B) úgy javítottuk, hogy ne hamisan bukjanak
+el, amikor maga a selftest egy már futó fleet-lock-tartó alatt, beágyazva fut (pl. egy gate saját
+teljes suite-futásának egy teszt-fájljaként). Gyökér-ok (MikroB 29412 lock-log bizonyíték): a
+régi hívások `--ref` nélkül futottak, ezért a valódi CLI minden hívásnál a megosztott
+`/home/neon/marveen` fa AKTUÁLIS HEAD-jéből számolta a TARGET-et -- egy másik ügynök egyidejű
+checkout/land művelete két hívás között elcsúsztathatta ezt, hamis cache-MISS-t okozva. MISS
+esetén a valódi CLI feltétel nélkül lefoglalja a LOCK_FILE-t (a kártya 2f0c7d24 szándékosan tette
+ezt a zárat a befecskendezett fától függetlenné), így ha a selftest a zárat már tartó folyamat
+ALATT fut beágyazva, a valódi hívás a SAJÁT ősére sorban áll, és a selftest saját `timeout 20`-ja
+öli meg (rc=124) -- hamis FAIL, semmi köze a cache-logikához. Ez blokkolt három landolást
+(1f655009 x2, 08f024cd x2, 0589b2d6 x1).
+
+**Hogyan:** `--ref "$HEAD_SHA"` rögzítve minden valódi CLI-hívásnál, hogy a TARGET ne csúszhasson
+el futás közben. Új `lock_probe_busy()` segédfüggvény (nem-blokkoló flock-próba, azonnali
+feloldással, az already-meglévő `--lock-path`/`--cpu-slot-path` "ask is free" mintáját követve):
+ha a valódi zár épp foglalt, a real-invocation eset SKIP-pel jelzi az okot, nem próbálja meg a
+hívást és nem versenyez a saját ősével. Új Part C regressziós teszt (eldobható fixture-zárral,
+SOHA a valós globális zárral -- "never bypass fleet-test.sh's lock on the shared tree"): bizonyítja
+a busy/free detektálást ÉS hogy a guard-olt alak terhelés alatt SKIP-pel, nem a 20s timeout-ig
+várakozik. Mutáció-tesztelve: a guard `false`-ra cserélése pirosra fordítja a regressziós esetet
+(NESTED_SKIPPED=0, elapsed=20s) -- és mellékesen, élőben is megerősítette a valós globális zár
+ellen (az a mutáns futás tényleg sorba állt és timeout-olt).
+
+**Ellenőrzés:** `bash store/fleet-test-result-cache.selftest.sh` -> 53/53 PASS (korábban 49/0),
+3x tiszta futás, nincs flake. Csak ez az egy fájl módosult (`store/fleet-test.sh` érintetlen).
+
+**Nincs benne:** a `fleet-test.sh` valódi lock/queue szemantikája (LOCK_FILE, LOCK_WAIT_SECONDS,
+land-prioritás felülírás) változatlan -- ez a kártya a SELFTEST saját hamis-pozitívját javítja,
+nem a valódi sor újratervezése.
+
+**Ki döntött:** backend (gyökér-ok + javítás); MikroB (dispatch, msg 29412, lock-log bizonyíték).
+**Hivatkozás:** kártya b2c8666d; kártya 0589b2d6 (a land, amin ez először felbukkant); kártya
+2f0c7d24 (a LOCK_FILE-t a befecskendezett fától függetlenné tevő korábbi döntés).
+Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét
