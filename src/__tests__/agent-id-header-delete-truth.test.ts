@@ -51,7 +51,7 @@ const dbSrc = readFileSync(join(here, '..', 'db.ts'), 'utf-8')
 const deleteFn = dbSrc.slice(dbSrc.indexOf('export function deleteMemoryById'), dbSrc.indexOf('\n}\n', dbSrc.indexOf('export function deleteMemoryById')))
 
 describe('agent-id-header: what it says about delete and versions (VERZIOTORLES1009)', () => {
-  const body = buildAgentIdHeaderBody('agent-b')
+  const body = buildAgentIdHeaderBody('agent-b', true)
 
   it('the behaviour it describes: deleteMemoryById removes the versions with the row', () => {
     expect(deleteFn).toContain("DELETE FROM memory_versions WHERE memory_id = ?")
