@@ -326,16 +326,23 @@ else
   # case behind a lock_probe_busy skip protected nothing -- it only deleted the only run of this
   # property that ever happens nested under a land/gate (where the lock is routinely held by the
   # ancestor process). Run it UNCONDITIONALLY. The only remaining risk is L-1 (the live host's
-  # lockfile hash drifting between pre-populate and call, a genuine rare MISS): bound it with
-  # FLEET_TEST_LOCK_WAIT=2 and accept ONLY fleet-test.sh's own explicit die(3) "timed out ...
-  # waiting for the fleet suite lock" message as a SKIP reason -- any other outcome is a FAIL.
+  # lockfile hash drifting between pre-populate and call, a genuine rare MISS, measured live on a
+  # real land: card b2c8666d's OWN first attempt at this fix fell into exactly this on the merge
+  # result's tree): a MISS falls through to the CPU-slot wait FIRST, then the tree lock -- bound
+  # BOTH quickly (never silently; only fleet-test.sh's own explicit die(3) messages count as SKIP):
+  #   - MIKROB_SUITE_POLL_S=1: the CPU-slot loop checks its own timeout before each sleep, so a
+  #     default 20s poll interval means the FIRST sleep is unconditional and outruns `timeout 20`
+  #     before the bound is ever consulted; this must come down too, not just the bound itself.
+  #   - MIKROB_SUITE_WAIT_MAX_S=2: bounds the CPU-slot wait itself (CPU_WAIT_MAX_S, default 7200s).
+  #   - FLEET_TEST_LOCK_WAIT=2: bounds the tree-lock wait (LOCK_WAIT_SECONDS) for the same reason.
+  BOUND_ENV=(FLEET_TEST_LOCK_WAIT=2 MIKROB_SUITE_WAIT_MAX_S=2 MIKROB_SUITE_POLL_S=1)
   START_S="$(date +%s)"
-  REAL_OUT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" FLEET_TEST_LOCK_WAIT=2 timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
+  REAL_OUT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" env "${BOUND_ENV[@]}" timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
   REAL_RC=$?
   ELAPSED_S=$(( $(date +%s) - START_S ))
   case "$REAL_OUT" in
-    *"waiting for the fleet suite lock"*)
-      ok "real-invocation (cache-HIT) case SKIPPED: hit fleet-test.sh's own explicit lock-wait-timeout message (rc=$REAL_RC) -- means this call took a genuine MISS (L-1) and queued; not inferred from a probe"
+    *"waiting for the fleet suite lock"*|*"no shared CPU slot after"*)
+      ok "real-invocation (cache-HIT) case SKIPPED: hit fleet-test.sh's own explicit lock/CPU-slot-wait-timeout message (rc=$REAL_RC) -- means this call took a genuine MISS (L-1) and queued; not inferred from a probe"
       ;;
     *"CACHED RESULT, not gate evidence"*)
       ok "a real (no-flag) invocation hits the pre-populated cache and prints the reuse marker"
@@ -371,13 +378,13 @@ else
   echo "$REAL_LOCKFILE_HASH" > "$RED_CLI_DIR/lockfile_hash"
   echo "$REAL_SCRIPT_ID" > "$RED_CLI_DIR/script_id"
   chmod 0700 "$RED_CLI_DIR" 2>/dev/null; chmod 0600 "$RED_CLI_DIR"/* 2>/dev/null
-  # Same reasoning as the cache-HIT case above (CYBERSEC NO-GO 43595 F-1): run unconditionally, and
-  # accept ONLY the explicit lock-wait-timeout message as a SKIP.
-  RED_OUT="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" FLEET_TEST_LOCK_WAIT=2 timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
+  # Same reasoning and same bounds as the cache-HIT case above (CYBERSEC NO-GO 43595 F-1): run
+  # unconditionally, accept ONLY an explicit die(3) message as a SKIP.
+  RED_OUT="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" env "${BOUND_ENV[@]}" timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
   RED_RC=$?
   case "$RED_OUT" in
-    *"waiting for the fleet suite lock"*)
-      ok "F-4(e) real-invocation case SKIPPED: hit fleet-test.sh's own explicit lock-wait-timeout message (rc=$RED_RC), not inferred from a probe"
+    *"waiting for the fleet suite lock"*|*"no shared CPU slot after"*)
+      ok "F-4(e) real-invocation case SKIPPED: hit fleet-test.sh's own explicit lock/CPU-slot-wait-timeout message (rc=$RED_RC), not inferred from a probe"
       ;;
     *)
       [ "$RED_RC" -eq 1 ] && ok "F-4(e) fix: a stored status=1 entry makes the real CLI exit 1, not hardcode 0 on a HIT" \
@@ -456,6 +463,13 @@ git -C "$SCRATCH_ROOT_DIR" init -q
 git -C "$SCRATCH_ROOT_DIR" -c user.email=t@t.test -c user.name=t commit -q -m init --allow-empty
 SCRATCH_SHA="$(git -C "$SCRATCH_ROOT_DIR" rev-parse HEAD)"
 
+# fleet-test.sh sources two siblings by its OWN directory (BASH_SOURCE[0]'s dirname), not by
+# $ROOT: env-compat-lib.sh and kanban-comment-lib.sh. A bare copy of fleet-test.sh into $TMP
+# cannot find either -- measured live on the real land (land-b2c8666d log): "No such file or
+# directory" on env-compat-lib.sh, which is why every Part D case came back rc=124, not the
+# intended mutant-vs-good split. Copy both siblings alongside the scratch script copies.
+cp "$HERE/env-compat-lib.sh" "$HERE/kanban-comment-lib.sh" "$TMP/"
+
 make_scratch_src() { # $1=output path $2=0 unmutated | 1 mutant A (hardcode exit 0 on every HIT)
   sed "s#^ROOT=\"/home/neon/marveen\"\$#ROOT=\"$SCRATCH_ROOT_DIR\"#" "$SRC" > "$1"
   if [ "$2" -eq 1 ]; then
@@ -492,7 +506,10 @@ scratch_red_cache_dir() { # $1=script (for script_id) $2=cache_root -> writes a 
 
 run_scratch_cli() { # $1=script $2=cache_root -> prints "RC=<n> OUT=<first 200 chars>"
   local script="$1" cache_root="$2" out rc
-  out="$(FLEET_TEST_CACHE_ROOT="$cache_root" FLEET_TEST_LOCK_WAIT=2 timeout 20 "$script" --ref "$SCRATCH_SHA" 2>&1)"
+  # Every call here pre-populates its own exact cache key first (scratch_red_cache_dir), so this
+  # should always be a HIT -- these bounds are a defensive fast-fail, not an expected path, same
+  # vars as Part B's BOUND_ENV above.
+  out="$(FLEET_TEST_CACHE_ROOT="$cache_root" env FLEET_TEST_LOCK_WAIT=2 MIKROB_SUITE_WAIT_MAX_S=2 MIKROB_SUITE_POLL_S=1 timeout 20 "$script" --ref "$SCRATCH_SHA" 2>&1)"
   rc=$?
   printf 'RC=%s OUT=%s' "$rc" "${out:0:200}"
 }
