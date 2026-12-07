@@ -44799,3 +44799,28 @@ saját sora, a verdikt-token-hamisítás miatt is).
 **Hivatkozás:** kártya 7b200ed4 (REVIEW komment); `store/freellm-handoff.sh`;
 `store/freellm-handoff.selftest.sh`; a req2+req3 kód sha-ja d8947896ac501fb174f4097d07a8d447b2432c43.
 Gate-SHA: lásd a kártya 7b200ed4 REVIEW kommentjét
+
+## 2026-12-07 11:40 -- Peti 15374 keyless free-model widen: CYBERSEC NO-GO 43680 javítva (F-1/F-2/F-3)
+
+**Döntés:** a CYBERSEC NO-GO 43680 (komment, kártya 7b200ed4) három leletét javítottuk, mind
+méréssel igazolt mutáció-teszttel (a javítás eltávolítása visszahozza a bukást): F-1 HIGH --
+az `opencode` `--auto` és üres engedély-készlet mellett egy bash/webfetch/task tool-hívást a
+modell szabadon megkaphatott; most explicit `permission` blokk (bash/webfetch/task/
+external_directory: deny, edit: allow) és `env -i`-vel szűrt környezet zárja le, a
+`node_modules` symlink pedig törölve (bash nélkül nincs mit futtatnia rajta). F-2 MEDIUM -- a
+kontextus-csomag épító egy `store/../../x` alakú útvonalat ellenőrzés nélkül olvasott be;
+most `realpath`-containment és `git ls-files` (csak követett fájl) szűri. F-3 MEDIUM -- a
+`freellm-handoff` szerzőnév hiányzott minden GENERATED_COMMENT_AUTHORS tükörből, így a modell
+nyers szövege (a 7fccc700-as eset: hamis "QA PASS" + "Gate-SHA: 7fccc700") élő verdiktnek vagy
+Draft-Review-nak nézhetett volna ki; most regisztrálva mind az 5 helyen (TS + 3 python/bash
+tükör), a `kanban-draft-review-guard.ts` saját draft-kötelezettsége is kiterjed rá.
+**Miért:** a CYBERSEC gate explicit Fix-Direction-t adott mind a 3 leletre, mutáció-bizonyított
+pin-teszttel; a req 4 saját, korábban mért 0/5 usable-rate döntése (NO-GO a dispatch-bekötésre)
+nem változott, ez csak a már meglévő, DRAFT-ONLY script biztonsági réseit zárja.
+**Ki döntött:** backend2 (javítás + mutáció-teszt mind a 3 leletre); Gate: QA + CYBERSEC
+(delta re-gate a 3b34c3f2c sha-ra).
+**Hivatkozás:** kártya 7b200ed4; CYBERSEC NO-GO 43680; `store/freellm-handoff.sh`,
+`store/freellm-handoff.selftest.sh`; `src/web/kanban-landed-guard.ts`,
+`src/web/kanban-draft-review-guard.ts`; `store/gate-closure-check.py`,
+`store/gate-dispatch-check.sh`, `store/landing-gate-verdict-parse.py`.
+Gate-SHA: lásd a kártya 7b200ed4 REVIEW kommentjét
