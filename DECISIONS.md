@@ -44931,3 +44931,98 @@ Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét (4. kör)
 **Ki döntött:** mikrob (eredeti dispatch msg_id:29221, CYBERSEC PRE-REVIEW 43182 pre-review-je, a számkorrekció msg_id:29265); backend3 (a szűkítés + a 4 blokk visszavonásának/meghagyásának indoklása, a spec v3 tévesnek bizonyult sorainak felfedése, komment 43440).
 
 **Hivatkozás:** kártya 1f655009; komment 43182 (CYBERSEC PRE-REVIEW), 43440 (spec v3 korrekció), 43442/43459 (REVIEW-k), 43457/43458 (QA PASS / CYBERSEC GO feltételes HC-1); `/home/neon/marveen/agents/prompty/work/ca3ef56e/v2/generator-spec-1f655009.v3.md`; `src/web/agent-scaffold.ts` (`buildAutonomyBody`, `buildBackgroundCheckpointBody`, stb.).
+
+## 2026-12-06 -- Kártya abb5785b: dedikált sched-worker session a csendes mechanikus ütemezett
+feladatokhoz, repo-sync-deploy marad mikrob-on
+
+**A döntés:** a mikrob-worker/mikrob-worker-fast (ctxSlow/ctxFast) megosztott, sentinel-fájl-
+protokollos session-ök helyett ÚJ, dedikált `ctxSched` worker-kontextus épült (saját tmux session,
+saját home/config dir, Sonnet 5 / medium pin) -- a megosztott session-ök újrahasználása ütközött
+volna a runViaWorker egyszeri-szöveggenerálási hívásaival ugyanazon a pane-en. A session nem
+service-managed (nincs systemd/watchdog.sh/channel-monitor-kaszkád), ezért a schedule-runner saját
+self-heal hívást kapott (`ensureSchedWorkerSession()`, idempotens), majd egy bekorlátozott
+(`SCHED_WORKER_FALLBACK_AFTER_MISSES=3`) visszaesés-logika: ha a worker session tartósan lent
+marad, az adott előfordulés mikrob valódi fő (channels) session-jén megy ki, nem vár a végtelenségig.
+
+**A 11 jelölt kártyából 10 mozdul, 1 marad mikrob-on:** repo-sync-deploy KIVÉVE -- valódi production
+döntést tartalmaz (SSH a VPS-re, rollback vs. Petinek-eszkalálás egy sikertelen smoke-teszt után),
+nem mechanikus lépés, és mikrob-on tartása olcsó (csendes, amíg nincs tényleges landolás/deploy).
+MikroB döntése (üzenet 29060).
+
+**Csatorna-tulajdonlás lelet (a kártya saját grilling-kérdése, most igazoltan):** a worker session
+nem tölti be a Telegram/Slack plugint (`WORKER_DISABLED_PLUGINS`), tehát 7 jelölt feladat SKILL.md-
+jében közvetlenül beégetett "Telegram reply chat_id" utasítás a worker-re mozgatva hangtalanul
+elveszne (nincs mire hívni a tool-t). A javítás: a 6 mozduló (repo-sync-deploy nélkül) feladat
+eszkalációs lépése inter-agent üzenetre vált mikrobnak (`[SCHED-ALERT <feladat>]` prefix, már élő
+konvenció, lásd agent-skill-drift-sync, üzenet 29040) -- ez a LÉTEZŐ eszkalációs út, nem új
+mechanizmus: a message-router.ts kizárja MAIN_AGENT_ID-t a generikus agentSessionName()-cache-ből,
+tehát a mikrobnak címzett üzenet mindig a valódi channels session-be megy, függetlenül attól, melyik
+session futtatta a feladatot.
+
+**Relatív útvonal lelet:** 2 feladat (recovery-checkpoint-daily, gpu-driver-check 3. pontja) relatív
+scriptútvonalat használ, ami a mikrob fő session cwd-jét (`/home/neon/marveen`) feltételezi -- a
+worker saját home/cwd-je (`~/.mikrob-worker-sched`) más, tehát a relatív hívás a worker-en hibázna.
+Javítás: abszolút útvonalra cserélve a batch-ben.
+
+**Ki döntött:** MikroB (Peti 15294/15296 jóváhagyása alapján, kártya abb5785b leírása); a channel-
+ownership és relatív-útvonal lelet backend2 méréséből (REVIEW, komment 43230), a repo-sync-deploy
+kizárás MikroB döntése (üzenet 29060), az eszkaláció-átírás szövege backend2 draftja, MikroB
+jóváhagyásával (üzenet 29063).
+**Hivatkozás:** kártya abb5785b; branch fix/sched-worker-session-abb5785b, Gate-SHA
+3d49df43d6dc85b57a2cbf5602b2acda0beb4261; `src/web/agent-worker.ts` (ctxSched,
+schedWorkerSessionName, ensureSchedWorkerSession); `src/web/schedule-runner.ts`
+(resolveTaskTarget, SCHED_WORKER_FALLBACK_AFTER_MISSES, schedWorkerMissStreak); üzenetek
+29052/29057/29059/29060/29062/29063.
+
+## 2026-12-06 -- Kártya abb5785b: fix-kör CYBERSEC NO-GO 43240-re, kanban-planned-retriage is
+mikrob-on marad
+
+**A döntés:** a sched-worker fallback (fenti bejegyzés) a session/host-ot MAIN_CHANNELS_SESSION-re
+állította át, de visszaesett az ÁLTALÁNOS auto-start blokkba, amely startAgentProcess(MAIN_AGENT_ID)-
+et hívta -- az "Agent not found"-ot ad a fő ágensre (nincs agents/<id> mappája), tehát a fallback
+sosem kézbesített (CYBERSEC mérése: 8 kísérlet, 0 elküldött prompt). Javítás: egy
+`fellBackToMainSession` jelző, ami a fallback-ág után kihagyja az általános auto-start blokkot (a
+fallback célsession már igazoltan létezik). Az ensureSchedWorkerSession() hívás a trip UTÁN is
+megy minden kísérletnél (korábban csak előtte), hogy a worker visszajöhessen és a streak
+nullázódhasson.
+
+**A 11 jelölt kártyából most 9 mozdul, 2 marad mikrob-on:** a korábbi repo-sync-deploy mellett
+kanban-planned-retriage IS kimarad -- CYBERSEC F-6 lelete (NO-GO 43240): a feladat bizalmatlan
+kártyaszöveget olvas az API-n, a worker session pedig --dangerously-skip-permissions móddal fut,
+a projekt governance hook-jai (self-pace gate, cd-chain guard, secret/key guard-ok) nélkül --
+támadó által befolyásolható szöveg becsatornázása egy hook nélküli sessionbe a legmagasabb
+hatású út, amit CYBERSEC talált. A maradék 9 jelölt csak fix scriptet vagy fix API-olvasást futtat
+(CYBERSEC saját elfogadási feltétele a mozgatásukra).
+
+**Ki döntött:** MikroB (üzenet 29084), CYBERSEC NO-GO 43240 F-6 lelete alapján.
+**Hivatkozás:** kártya abb5785b; branch fix/sched-worker-session-abb5785b, Gate-SHA
+7429175d1a6e927e09c3ae75c70b2f5fbf0dcdb0; `src/web/schedule-runner.ts` (fellBackToMainSession);
+`src/__tests__/schedule-runner-sched-worker-fallback.test.ts`; üzenet 29084; CYBERSEC NO-GO 43240.
+
+## 2026-12-07 -- Kártya abb5785b: sched-worker tick self-heal async fire-and-forget, fix-kör
+CYBERSEC NO-GO 43593-ra
+
+**A döntés:** a scheduler tick saját fire-path-jéből hívott ensureSchedWorkerSession() eredetileg
+synchron execFileSync-láncot futtatott (tmux new-session, claude --version próba) -- ez a
+scheduler-tick-nonblocking guard (kártya 92e2bb1b) által tiltott mintázat, mert a kártya saját
+schedule-runner.ts importja (agent-worker.ts) most már a tick-path fájlhalmaz része. Javítás:
+promisify(execFile)-alapú async self-heal (startWorkerSessionForAsync), egyetlen in-flight
+latch-csel (ne induljon két tmux session egymást átfedő tick-eken), és a schedule-runner.ts
+importja egy új, szinkron hívás nélküli src/web/sched-worker-launcher.ts-re váltott, hogy az
+agent-worker.ts saját, nem-tick-útvonali szinkron hívásai (5 másik startWorkerSessionFor
+hívási pont, boot/restart) ne essenek a guard hatálya alá.
+
+CYBERSEC NO-GO 43593 egy kör alatt javítva: F-1 (az async másolat elvesztette a
+DISABLE_AUTOUPDATER klózt) -- egy megosztott buildWorkerLaunchCommand épít a launch stringet
+mindkét útnak, hogy ne tudjanak szétcsúszni; F-2 (a tick-path guard nem látja ezt a saját async
+láncot a launcher-indirekción át) -- közvetlen forrás-szelet pin, elfogadott korlátos
+maradványokkal (tmux list-sessions, `which claude`) a teszt fejében megnevezve; F-4 (sikertelen
+indítás esetén a latch marad) -- pin teszt, hogy egy hibás próba után a latch felszabadul és a
+következő hívás új, önálló próbát indít.
+
+**Ki döntött:** CYBERSEC NO-GO 43593 Fix-Direction-je, backend2 végrehajtva.
+**Hivatkozás:** kártya abb5785b; branch fix/sched-worker-session-abb5785b, Gate-SHA
+d09e9ad63a0296c61df2221244819269070db4cd; `src/web/agent-worker.ts` (startWorkerSessionForAsync,
+buildWorkerLaunchCommand, ensureSchedWorkerSession, schedWorkerSelfHealInFlight); új
+`src/web/sched-worker-launcher.ts`; `src/web/schedule-runner.ts` (import switch); új
+`src/__tests__/sched-worker-self-heal-nonblocking.test.ts`; CYBERSEC NO-GO 43593.
