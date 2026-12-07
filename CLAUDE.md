@@ -166,6 +166,10 @@ akkor az a fő ágensé, és ami oda kerül, azt a fő ágens és minden ugyanez
 benne (saját stub git-repó vagy git nélküli telepítés). A saját, csak rád
 tartozó emlék helye ettől függetlenül a dashboard API (`POST /api/memories`,
 `agent_id`-vel).
+
+A globális skill-javaslatokra a `SKILL_QUARANTINE` kapcsoló vonatkozik: kikapcsolva
+(alapértelmezés) a javaslat azonnal élesedik; bekapcsolva a gazda jóváhagyásáig
+karanténban vár, mielőtt `live` lesz.
 <!-- END GENERATED: skills-path-trap -->
 
 <!-- BEGIN GENERATED: system-directive-auth (auto-generated, do not edit by hand) -->
