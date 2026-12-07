@@ -64,8 +64,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-_WRAP_PY="" _GATE_PY="" _PACK_PY="" _OC_CFG_PY="" WORKTREE_DIR=""
-trap 'rm -f "$_WRAP_PY" "$_GATE_PY" "$_PACK_PY" "$_OC_CFG_PY"; [[ -n "$WORKTREE_DIR" ]] && git -C "$FREELLM_HANDOFF_WORKTREE_SOURCE" worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1; [[ -n "$WORKTREE_DIR" ]] && rm -rf "$WORKTREE_DIR"' EXIT
+_WRAP_PY="" _GATE_PY="" _PACK_PY="" _OC_CFG_PY="" WORKTREE_DIR="" AUTH_HDR_FILE=""
+# token-header-no-tempfile.selftest.sh (card 0aba66b8): AUTH_HDR_FILE holds a real Bearer token
+# on disk between mktemp and the explicit rm -f below -- an untrapped SIGTERM mid-run would leave
+# it there. The EXIT trap below is the backstop; it fires on signal termination too, not just on
+# normal exit.
+trap 'rm -f "$_WRAP_PY" "$_GATE_PY" "$_PACK_PY" "$_OC_CFG_PY" "$AUTH_HDR_FILE"; [[ -n "$WORKTREE_DIR" ]] && git -C "$FREELLM_HANDOFF_WORKTREE_SOURCE" worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1; [[ -n "$WORKTREE_DIR" ]] && rm -rf "$WORKTREE_DIR"' EXIT
 
 # ---- check freellm switch (same fail-closed convention as freellm-call.sh) --------------
 if [[ ! -f "$FREELLM_SWITCH" ]] || [[ ! -r "$FREELLM_SWITCH" ]]; then
