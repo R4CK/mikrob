@@ -45851,3 +45851,69 @@ korrekció); MikroB (bounce-feloldás + egyesített kötelező lista, 43745/4374
 43745/43748; `store/gate_verdict_tokens.py`, `store/gate-closure-check.py`, `store/gate-verdict-
 protocol-check.py`, `src/web/kanban-gate-completeness-guard.ts`,
 `src/__tests__/kanban-gate-completeness-guard.test.ts`, `src/__tests__/auth-gate.test.ts`.
+
+## 2026-12-07 -- drain_id charset cap + a boot-reconcile sweep `id|drain_id` sor-protokolljának megszüntetése (e48e12bf, CYBERSEC 42677 L-1/L-2, CYBERSEC2 42726 L-1/L-2/L-4/I-3)
+
+**Mi történt:** a cbeccdfc kártyán (Restart protocol F3, drain_id) mindkét gate GO-t adott,
+de LOW lelettel: `store/agent-boot-reconcile.sh` sweep-je egy `"id|drain_id"` sima szöveges sort
+épített minden drain-tagelt üzenetsorra, és `IFS='|' read`-del bontotta szét. A `drain_id` érték
+tetszőleges string (bármely `MESSAGE_DRAIN_DEVICE_IDS`-listás kulcs beírhatja), charset-korlát
+nélkül. CYBERSEC élő mérése: egy `99` nevű idegen üzenet-id sosem volt a pending listán, de egy
+`"x\n99|D"` drain_id -- ahol a `backend` agens állapot-sora `D` drain_id-t tárolt, elévülten --
+a sweep mégis lezárta a 99-es sort. CYBERSEC2 ugyanezt `"zz\n123|zz"`-vel reprodukálta. HC-1(d)
+(cbeccdfc, GO 42677) kimondottan kötötte az élesítést (eszköz-kulcs felvétele
+`MESSAGE_DRAIN_DEVICE_IDS`-be) ehhez a javításhoz.
+
+**A gyökérok:** a drain_id a sweepben SOHA nem volt validálva se a beíráskor, se a sorprotokoll
+elválasztásakor -- egy privilegizált szereplő tetszőleges tartalmú stringje két külön bash-szintű
+elválasztón (sortörés, `|`) ment keresztül, és bármelyik felbukkanása a stringben egy IDEGEN
+üzenet-id-t von a `mid` változóba.
+
+**A javítás (két réteg, egyik sem a másik helyett):**
+1. `src/web/routes/messages.ts`: új `DRAIN_ID_RX = /^[A-Za-z0-9._:-]{1,64}$/` a drain_id egyetlen
+   írási pontján (a `telegram-outbox.ts` `IDEMPOTENCY_KEY_RX`-ével azonos minta) -- sortörés és `|`
+   innentől sosem jut be egy ÚJ drain_id-be.
+2. `store/agent-boot-reconcile.sh`: a teljes per-sor elévültség-döntés EGY python-folyamatba került
+   (a pending-JSON-t stdin-en kapja, a drain_id-t ott, Python-objektumként hasonlítja össze --
+   SOHA nem metszi bash-be tokenként), és csak a már validált, tisztán numerikus üzenet-id-ket adja
+   vissza, soronként. A drain_id tehát strukturálisan nem tud bash-elválasztóként viselkedni, akkor
+   sem, ha egy régi/sérült állapot-sor vagy egy jövőbeli hiba miatt mégis bekerülne egy gyanús
+   karakter -- a védelem nem (csak) az 1. pontra épít.
+
+**Pin-hiányok zárása (CYBERSEC 42677 L-2):** két új selftest-eset +
+mutáció-bizonyíték `store/agent-boot-reconcile.selftest.sh`-ban: (37) egy valódi sortörést
+tartalmazó drain_id nem zár le idegen id-t (élő próba, CYBERSEC mérése szerint); (38) egy MÁSIK
+drain_id-t tartalmazó, elévült állapot-sor nem zár le semmit (M2 mutáns: az egyenlőség-ellenőrzés
+elhagyása pirosra fordítja); (39) egy nem-numerikus `started_at` fail-closed, nem fail-open (M4
+mutáns: a kivétel-ág elhagyása pirosra fordítja). Mind a négy eset ZÖLD a javítás után, és a
+mutáns-bizonyítékok PIROSAK a megfelelő védelem eltávolításával.
+
+**L-4 (CYBERSEC2, funkcionális, nem biztonsági):** egy felülírt (superseded) drain -- ha az
+ágens állapot-sora már egy ÚJABB drain_id-t tárol -- sosem kerül lezárásra a réginek szóló
+üzenet esetében, mert az állapot-fájl soronként egyetlen sort tart ágensenként, és egy réginek
+szóló tag nem bizonyítható elévültnek a jelenlegi sor ellen. Ez a BIZTONSÁGOS irányba hibázik
+(kézbesítés, nem elveszett élő parancs) -- CYBERSEC2 szerint ez a helyes irány, de dokumentálni
+kell, nem némán hagyni. Kódváltozás nem történt ehhez: a meglévő egy-sor-ágensenkénti
+állapotmodell (cbeccdfc, plan 41735 R3) szándékos egyszerűsítés, egy harmadik "superseded" állapot
+bevezetése külön kártyát igényelne, ha a jövőben szükséges lesz.
+
+**Mellékesen (CYBERSEC2 42726 L-1):** `src/web/fleet-drain-state.ts`'s `writeDrainRow` sima
+`writeFileSync`-et használt a megosztott állapot-fájlra; egy megszakított írás az ÖSSZES ágens
+sorát megsérthette volna. Áttéve a már meglévő `atomicWriteFileSync` (temp fájl + rename) helperre,
+ugyanazzal a mintával, amit a `dashboard-token`/`CLAUDE.md`/telegram-access.json ír.
+
+**Ellenőrzés:** `store/agent-boot-reconcile.selftest.sh` teljes futás ZÖLD (minden korábbi eset +
+4 új eset + 2 mutáns-bizonyíték), `npx tsc --noEmit` tiszta. `store/fleet-test.sh` teljes futás:
+lásd a kártya REVIEW kommentjét a pontos számért és a fán futott sháért.
+
+**Nincs benne:** HC-1(c) (eszköz-kulcs felvétele `MESSAGE_DRAIN_DEVICE_IDS`-be, valódi leállási
+dry-run) érintetlen, MikroB döntése, parent 2658f4f8-on marad; a "superseded drain" harmadik
+állapotának bevezetése érintetlen (lásd L-4 fent).
+
+**Ki döntött:** CYBERSEC (GO 42677, L-1/L-2 lelet); CYBERSEC2 (GO 42726, L-1/L-2/L-4/I-3 lelet);
+MikroB (kör-összevonás, komment 42728); backend (javítás + mérés).
+
+**Hivatkozás:** kártya e48e12bf (parent 2658f4f8); cbeccdfc CYBERSEC GO 42677; cbeccdfc CYBERSEC2
+GO 42726; MikroB 42728; `src/web/routes/messages.ts`, `src/web/fleet-drain-state.ts`,
+`src/web/atomic-write.ts`, `store/agent-boot-reconcile.sh`,
+`store/agent-boot-reconcile.selftest.sh`.

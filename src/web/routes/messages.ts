@@ -171,6 +171,12 @@ const SYSTEM_SENDERS = parseSystemSenderIds(SYSTEM_SENDER_IDS, sanitizeAgentIden
 const URGENT_DEVICE_KEY_IDS = parseDeviceKeyIds(MESSAGE_URGENT_DEVICE_IDS)
 // Card cbeccdfc: the device keys the install lists for drain-id rows (config.ts), frozen the same way.
 const DRAIN_DEVICE_KEY_IDS = parseDeviceKeyIds(MESSAGE_DRAIN_DEVICE_IDS)
+// Card e48e12bf (cbeccdfc L-1/L-2, HC-1(d)): drain_id is matched against fleet-drain-state.json
+// and swept by a bash line-protocol in store/agent-boot-reconcile.sh (`id|drain_id`, one text
+// line per message). Capping the charset here, at the only place a drain_id is ever written,
+// means a pipe or newline can never reach that sweep in the first place -- the same bound
+// telegram-outbox.ts's IDEMPOTENCY_KEY_RX uses for an equally structural id.
+const DRAIN_ID_RX = /^[A-Za-z0-9._:-]{1,64}$/
 
 /**
  * Card 795d1f48 (a): may this request mark a row urgent? Only a FULL device key whose id the install lists. A device
@@ -327,6 +333,10 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     }
     if (drain_id !== undefined && drain_id.trim() === '') {
       json(res, { error: 'drain_id must not be empty' }, 400)
+      return true
+    }
+    if (drain_id !== undefined && !DRAIN_ID_RX.test(drain_id)) {
+      json(res, { error: 'drain_id must match [A-Za-z0-9._:-]{1,64} (no newline, pipe or other control characters)' }, 400)
       return true
     }
     if (drain_id !== undefined && !mayMarkUrgent(ctx.auth, DRAIN_DEVICE_KEY_IDS)) {
