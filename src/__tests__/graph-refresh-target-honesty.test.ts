@@ -247,19 +247,36 @@ describe('marveen-land.sh syncs the live install before indexing it (card d2f4b2
     .map((l) => l.replace(/#.*$/, ''))
     .join('\n')
 
+  // Card 08f024cd: the call sites now capture the fast-forward result (`sync_live_install &&
+  // live_synced=1`), so a bare end-of-line match no longer finds them. The matcher accepts that
+  // suffix but still excludes the definition line (`sync_live_install() {` never ends in the
+  // optional group or in whitespace), so the order check below stays anchored to the CALL.
+  const SYNC_CALL = /^\s*sync_live_install(?:\s*&&\s*live_synced=1)?\s*$/m
+
   it('the scan sees all three steps -- otherwise the order check is vacuous', () => {
-    expect(CODE).toMatch(/sync_live_install\s*$/m)
+    expect(CODE).toMatch(SYNC_CALL)
     expect(CODE).toContain('blast-radius-check.py')
     expect(CODE).toMatch(/graphify\.sh"?\s+build/)
   })
 
   it('the fast-forward comes before both graph refreshes', () => {
     // The CALL, not the definition: `sync_live_install() {` also contains the name.
-    const call = CODE.search(/^\s*sync_live_install\s*$/m)
+    const call = CODE.search(SYNC_CALL)
     const blast = CODE.indexOf('blast-radius-check.py')
     const graphify = CODE.search(/graphify\.sh"?\s+build/)
     expect(call).toBeGreaterThan(-1)
     expect(call, 'sync_live_install must run before blast-radius').toBeLessThan(blast)
     expect(call, 'sync_live_install must run before graphify').toBeLessThan(graphify)
+  })
+
+  it('does not accidentally match the function definition line', () => {
+    // Mutant check for the matcher itself, not the production code: if SYNC_CALL regressed to
+    // matching `sync_live_install() {` too, .search would return the DEFINITION's position
+    // (line 494, long before blast-radius-check.py's first mention), and the order assertion
+    // above would pass for the wrong reason -- vacuously, against the def instead of the call.
+    const defPos = CODE.indexOf('sync_live_install() {')
+    const callPos = CODE.search(SYNC_CALL)
+    expect(defPos).toBeGreaterThan(-1)
+    expect(callPos).toBeGreaterThan(defPos)
   })
 })
