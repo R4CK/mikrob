@@ -388,11 +388,21 @@ export function ensureFederationClaudeMdSection(): boolean {
 
     // Main agent: PROJECT_ROOT/CLAUDE.md (agentConfigRoot semantics) -- NEVER
     // agentDir(MAIN_AGENT_ID), which would create a phantom agents/<main> dir.
-    let changed = ensureBlockInFile(
-      join(PROJECT_ROOT, 'CLAUDE.md'),
-      cfg.enabled ? renderFederationBlock(cfg, identity) : null,
-      lang, true,
-    )
+    //
+    // Card 94dc4236 (7e202dbf REVIEW 27362 open item, Cybersec L3, RedHat F2): when disabled,
+    // this used to call ensureBlockInFile with block=null, which STRIPS the block if the
+    // git-tracked file already carries one -- exactly the case on every checkout (disposable
+    // worktree, fresh clone, this per-card worktree) other than the one true install the file
+    // was committed from, since those start with federation disabled (no store/federation.json).
+    // That re-dirtied the live checkout on every boot/mutation, the same class dc09da2f/f22ef741
+    // described for the other main-agent section writers -- fixed there with a MAIN no-op;
+    // ensureFleetRosterSection/ensureThinChiefHandoffSection (7e202dbf) took the same no-op for
+    // the same reason. Here only the DISABLED branch gets that treatment (skip touching MAIN's
+    // file at all; trust the committed text as static): the ENABLED branch still legitimately
+    // reconciles the live peer list, which the disabled case has no equivalent dynamic data for.
+    let changed = cfg.enabled
+      ? ensureBlockInFile(join(PROJECT_ROOT, 'CLAUDE.md'), renderFederationBlock(cfg, identity), lang, true)
+      : false
 
     // Sub-agents: the minimal reply/loop block so a directly-addressed
     // specialist can act and answer. No policy seed (owner policy is the main
