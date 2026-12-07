@@ -5,7 +5,7 @@
 // Static, hand-maintained -- no live provider API call, matching every other guardrail in this
 // slice (pure SQL + arithmetic, no network, no secrets). Source: the official pricing page
 // (https://platform.claude.com/docs/en/about-claude/pricing), reconciled 2026-08-17 (weekly
-// scheduled-task check, card 270e3ef4).
+// scheduled-task check, card 270e3ef4), last re-checked 2026-12-07 (card 72c4aea1).
 // Sonnet 5 launched on $2/$10 INTRO pricing, originally due to revert to $3/$15 on 2026-09-01;
 // Anthropic has since cancelled that reversion, so $2/$10 is now the standing rate, not a
 // temporary one -- do not reintroduce a date-based flip back to $3/$15. There is no automated
@@ -24,7 +24,10 @@ export interface ModelRate {
   // Per-model override for the cache-read multiplier. Opus 5.5 and Sonnet 5.5 price cache
   // hits/refreshes at 0.05x base input, not the 0.1x every other model uses (official pricing
   // page, footnote: "All other models use the standard 0.1x multiplier", fetched 2026-11-16,
-  // model-pricing-weekly-check heartbeat, card 808cd7fc). Omitted = CACHE_READ_MULTIPLIER.
+  // model-pricing-weekly-check heartbeat, card 808cd7fc). Fable/Mythos 5.1 and 5.2 use a THIRD
+  // multiplier, 0.025x (fetched 2026-12-07, model-pricing-weekly-check heartbeat, card 72c4aea1):
+  // plain Fable 5/Mythos 5 stay on the standard 0.1x, so this is per-version, not per-family.
+  // Omitted = CACHE_READ_MULTIPLIER.
   cacheReadMultiplier?: number
 }
 
@@ -42,7 +45,16 @@ export const CACHE_WRITE_MULTIPLIER = 1.25 // 5-minute TTL, Claude Code's defaul
 // appeared. Added here too so a future estimateCostUsd() call resolves instead of returning null
 // (unpriced) the moment one of these shows up in real usage.
 export const MODEL_PRICING: Readonly<Record<string, ModelRate>> = {
-  'claude-fable-5-1': { inputPerMTok: 10.0, outputPerMTok: 50.0 }, // same price as fable-5; explicit entry needed because lookup is strict-equality
+  // Weekly check 2026-12-07 (card 72c4aea1): claude-fable-5-2 had 669 rows in token_usage with no
+  // price row at all (estimateCostUsd returned null for every one). claude-fable-5-1's cache-read
+  // multiplier was ALSO wrong (defaulted to the standard 0.1x) -- the official page's footnote says
+  // Fable/Mythos 5.1 AND 5.2 use 0.025x, not the 0.1x that plain Fable 5/Mythos 5 use below.
+  // claude-mythos-5-1/5-2 are not yet in token_usage; added anyway so a future call resolves
+  // instead of null (same practice as the opus-4-5/haiku-3-5 rows added 2026-08-17).
+  'claude-fable-5-2': { inputPerMTok: 8.0, outputPerMTok: 40.0, cacheReadMultiplier: 0.025 },
+  'claude-mythos-5-2': { inputPerMTok: 8.0, outputPerMTok: 40.0, cacheReadMultiplier: 0.025 },
+  'claude-fable-5-1': { inputPerMTok: 10.0, outputPerMTok: 50.0, cacheReadMultiplier: 0.025 }, // same price as fable-5; explicit entry needed because lookup is strict-equality
+  'claude-mythos-5-1': { inputPerMTok: 10.0, outputPerMTok: 50.0, cacheReadMultiplier: 0.025 },
   'claude-fable-5': { inputPerMTok: 10.0, outputPerMTok: 50.0 },
   'claude-mythos-5': { inputPerMTok: 10.0, outputPerMTok: 50.0 },
   'claude-opus-5-5': { inputPerMTok: 4.0, outputPerMTok: 20.0, cacheReadMultiplier: 0.05 }, // lower than opus-5 (5/25); source: platform.claude.com/docs 2026-10-12

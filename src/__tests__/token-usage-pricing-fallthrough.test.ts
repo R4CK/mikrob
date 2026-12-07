@@ -86,4 +86,30 @@ describe('tuPriceForModel prefix-matching (weekly pricing check, card 270e3ef4)'
     const rate = tuPriceForModel('claude-opus-5-5-20261001')
     expect(rate.cr).toBe(0.20)
   })
+
+  // 2026-12-07 weekly check (card 72c4aea1): claude-fable-5-2 had no row at all -- longest-prefix
+  // matching fell through all the way to `default` (3/15), badly wrong for an 8/40 model.
+  it('claude-fable-5-2 resolves to its own tier (8/40), not `default` (3/15)', () => {
+    const tuPriceForModel = loadTuPriceForModel()
+    const rate = tuPriceForModel('claude-fable-5-2-20261101')
+    expect(rate.in).toBe(8.0)
+    expect(rate.out).toBe(40.0)
+  })
+
+  // Same run: claude-fable-5-1's cr was ALSO wrong -- it used the standard 0.1x (cr=1.00), but the
+  // official page's footnote says Fable/Mythos 5.1 AND 5.2 use 0.025x, not the 0.1x that plain
+  // Fable 5/Mythos 5 (CONTROL below) correctly use.
+  it('Fable 5.1 and 5.2 have the special 0.025x cache-read price, not the standard 0.1x', () => {
+    const tuPriceForModel = loadTuPriceForModel()
+    const fable51 = tuPriceForModel('claude-fable-5-1-20261101')
+    expect(fable51.cr).toBe(0.25) // 10.0 * 0.025
+    const fable52 = tuPriceForModel('claude-fable-5-2-20261101')
+    expect(fable52.cr).toBe(0.20) // 8.0 * 0.025
+  })
+
+  it('CONTROL: plain Fable 5 (no version suffix) keeps the standard 0.1x cache-read price', () => {
+    const tuPriceForModel = loadTuPriceForModel()
+    const fable5 = tuPriceForModel('claude-fable-5-20261101')
+    expect(fable5.cr).toBe(1.00) // 10.0 * 0.1, unaffected by the fable-5-1/5-2 override
+  })
 })

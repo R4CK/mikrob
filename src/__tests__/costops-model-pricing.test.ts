@@ -174,4 +174,56 @@ describe('costops estimateCostUsd', () => {
       expect(cost, `${model} should resolve to a known rate`).not.toBeNull()
     }
   })
+
+  // Weekly pricing-reconciliation check (card 270e3ef4), 2026-12-07 run: claude-fable-5-2 had 669
+  // rows in store/claudeclaw.db's token_usage with NO row at all (strict-equality lookup returned
+  // null for every one). Source: platform.claude.com/docs/en/about-claude/pricing fetched
+  // 2026-12-07 (card 72c4aea1).
+  it('resolves claude-fable-5-2, added in the 2026-12-07 reconciliation pass', () => {
+    const cost = estimateCostUsd('claude-fable-5-2', {
+      input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, thinking_tokens: 0,
+    })
+    expect(cost).toBe(8.0)
+  })
+
+  it('Fable 5.2 output bills at 40/MTok, not reused from Fable 5.1 (50/MTok)', () => {
+    const cost = estimateCostUsd('claude-fable-5-2', {
+      input_tokens: 0, output_tokens: 1_000_000, cache_read_tokens: 0, cache_creation_tokens: 0, thinking_tokens: 0,
+    })
+    expect(cost).toBe(40.0)
+  })
+
+  // Same run: claude-fable-5-1's cache-read multiplier was ALSO wrong. It had no
+  // cacheReadMultiplier override, so it defaulted to the standard 0.1x -- but the official page's
+  // footnote says Fable/Mythos 5.1 AND 5.2 use 0.025x. Plain Fable 5/Mythos 5 (CONTROL below)
+  // correctly keep the standard 0.1x.
+  it('Fable 5.1 and 5.2 discount cache reads to 0.025x input, not the standard 0.1x', () => {
+    const fable51 = estimateCostUsd('claude-fable-5-1', {
+      input_tokens: 0, output_tokens: 0, cache_read_tokens: 1_000_000, cache_creation_tokens: 0, thinking_tokens: 0,
+    })
+    expect(fable51).toBeCloseTo(0.25, 10) // 10.0 * 0.025
+
+    const fable52 = estimateCostUsd('claude-fable-5-2', {
+      input_tokens: 0, output_tokens: 0, cache_read_tokens: 1_000_000, cache_creation_tokens: 0, thinking_tokens: 0,
+    })
+    expect(fable52).toBeCloseTo(0.20, 10) // 8.0 * 0.025
+  })
+
+  it('CONTROL: plain Fable 5/Mythos 5 (no version suffix) still use the standard 0.1x cache-read multiplier', () => {
+    const fable5 = estimateCostUsd('claude-fable-5', {
+      input_tokens: 0, output_tokens: 0, cache_read_tokens: 1_000_000, cache_creation_tokens: 0, thinking_tokens: 0,
+    })
+    expect(fable5).toBeCloseTo(1.0, 10) // 10.0 * 0.1, unaffected by the fable-5-1/5-2 override
+
+    const mythos5 = estimateCostUsd('claude-mythos-5', {
+      input_tokens: 0, output_tokens: 0, cache_read_tokens: 1_000_000, cache_creation_tokens: 0, thinking_tokens: 0,
+    })
+    expect(mythos5).toBeCloseTo(1.0, 10)
+  })
+
+  it('covers the newly recorded model as of the 2026-12-07 DB sweep', () => {
+    // From store/claudeclaw.db distinct model list 2026-12-07: 669 rows of claude-fable-5-2.
+    const cost = estimateCostUsd('claude-fable-5-2', { input_tokens: 1000, output_tokens: 1000, cache_read_tokens: 0, cache_creation_tokens: 0, thinking_tokens: 0 })
+    expect(cost, 'claude-fable-5-2 should resolve to a known rate').not.toBeNull()
+  })
 })
