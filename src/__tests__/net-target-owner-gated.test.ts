@@ -60,14 +60,20 @@ describe('registry: the five targets are ownerGated, NOT loosens (their .env sta
   })
 })
 
+// KEEP FORK: rejectIfNotHumanAuth (card 93ed929a WhiteHat F1, 6eca461e RedHat N2/N3) already refuses the shared
+// 'token' kind on POST/DELETE /api/settings for EVERY key, before ownerGated/loosens is ever reached -- this
+// predates NETTARGETENV1104 and is stricter than it. The cases below that want to reach the ownerGated/loosens
+// logic itself use a bare Bridge device key (passes rejectIfNotHumanAuth's kind check, still fails the owner
+// gate without a cookie) instead of the token, which never gets that far any more.
 describe('route: any change of a target needs the owner', () => {
-  it.each(TARGETS)('%s: the shared token gets 403 for a set and a reset; the value stays', async (key) => {
+  it.each(TARGETS)('%s: a bare Bridge key gets 403 for a set and a reset; the value stays; the token is refused earlier still', async (key) => {
     settings.set(key, 'http://127.0.0.1:1')
-    const r = await call('POST', '/api/settings', { key, value: 'http://example.test:9' }, { kind: 'token' })
-    expect(r.status).toBe(403)
-    expect(r.body.code).toBe('owner_session_required')
+    const tokenRefusal = await call('POST', '/api/settings', { key, value: 'http://example.test:9' }, { kind: 'token' })
+    expect(tokenRefusal.status).toBe(403)
     expect((await call('DELETE', `/api/settings/${key}`, undefined, { kind: 'token' })).status).toBe(403)
-    expect((await call('POST', '/api/settings', { key, value: 'http://example.test:9' }, { kind: 'device', scope: 'full' })).status).toBe(403)
+    const bridge = await call('POST', '/api/settings', { key, value: 'http://example.test:9' }, { kind: 'device', scope: 'full' })
+    expect(bridge.status).toBe(403)
+    expect(bridge.body.code).toBe('owner_session_required')
     expect(settings.get(key)).toBe('http://127.0.0.1:1')
   })
 
@@ -78,13 +84,16 @@ describe('route: any change of a target needs the owner', () => {
     expect((await call('DELETE', `/api/settings/${key}`, undefined, owner, { cookie: ownerCookie() })).status).toBe(200)
   })
 
-  it('REGRESSION: a loosens key is unchanged (the token may tighten, not loosen)', async () => {
-    expect((await call('POST', '/api/settings', { key: 'BASH_SANDBOX_AGENTS', value: 'soma' }, { kind: 'token' })).status).toBe(200)
-    expect((await call('POST', '/api/settings', { key: 'BASH_SANDBOX_AGENTS', value: '' }, { kind: 'token' })).status).toBe(403)
+  it('REGRESSION: a loosens key is unchanged (a bare Bridge key may tighten, not loosen; the token is refused earlier still)', async () => {
+    expect((await call('POST', '/api/settings', { key: 'BASH_SANDBOX_AGENTS', value: 'soma' }, { kind: 'token' })).status).toBe(403)
+    const bridge = { kind: 'device' as const, scope: 'full' as const }
+    expect((await call('POST', '/api/settings', { key: 'BASH_SANDBOX_AGENTS', value: 'soma' }, bridge)).status).toBe(200)
+    expect((await call('POST', '/api/settings', { key: 'BASH_SANDBOX_AGENTS', value: '' }, bridge)).status).toBe(403)
   })
 
-  it('KONTROLL: a plain key stays open to the token', async () => {
-    expect((await call('POST', '/api/settings', { key: 'KANBAN_WIP_WARN_PCT', value: 60 }, { kind: 'token' })).status).toBe(200)
+  it('KONTROLL: a plain key stays open to a bare Bridge key; the token is refused earlier still', async () => {
+    expect((await call('POST', '/api/settings', { key: 'KANBAN_WIP_WARN_PCT', value: 60 }, { kind: 'token' })).status).toBe(403)
+    expect((await call('POST', '/api/settings', { key: 'KANBAN_WIP_WARN_PCT', value: 60 }, { kind: 'device', scope: 'full' })).status).toBe(200)
   })
 })
 

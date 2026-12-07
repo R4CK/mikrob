@@ -194,11 +194,24 @@ export function ownerCookieSession(req?: http.IncomingMessage): string | null {
  *  FULL device key sent alongside a valid owner session cookie: the Bridge, whose webview sends its key on every call
  *  while the owner signed in with the password inside it. The cookie is the owner's proof; the key adds nothing and
  *  must not hide it. A bare device key never passes; never an operator key, a peer or a sub-agent token.
- *  Each pass through the key branch is one audit line naming the owner.
+ *  The SHARED token (never a sub-agent's own, named via tokenAgent) counts too, the same cookie branch as
+ *  isOwnerSession (gromzo.ts) -- but with NO first-run exception, even though this predicate also gates credential
+ *  issuance (card 49960046, RedHat 17005 X1: the retired bootstrap exception that let a bare token mint the first
+ *  user then escalate from there; adopting upstream's first-run branch here would reopen exactly that, since this
+ *  same predicate is what POST /api/auth/users checks). A bare token with zero dashboard users is refused, same as
+ *  with any number of them -- the real first-run path stays the local CLI.
+ *  Each pass through the key or token branch is one audit line naming the owner.
  *  mayIssueCredentials here is this fork's own strict, session-only version (defined below, next to
- *  CREDENTIAL_MINT_KINDS) -- upstream's first-run bootstrap exception is not adopted (see file-top comment). */
+ *  CREDENTIAL_MINT_KINDS) -- upstream's first-run bootstrap exception is not adopted there either (file-top comment). */
 export function mayActAsOwner(auth: RouteContext['auth'], req?: http.IncomingMessage): boolean {
   if (mayIssueCredentials(auth, req)) return true
+  const sharedToken = auth?.kind === 'token' && !auth.tokenAgent
+  if (sharedToken) {
+    const owner = ownerCookieSession(req)
+    if (owner === null) return false
+    logger.info({ owner, auth: 'token', method: req?.method, path: req?.url?.split('?')[0] }, 'owner action on the shared token: the owner session beside it')
+    return true
+  }
   if (auth?.kind !== 'device' || auth.scope !== 'full') return false
   const owner = ownerCookieSession(req)
   if (owner === null) return false

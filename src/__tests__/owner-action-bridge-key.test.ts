@@ -16,7 +16,7 @@ vi.mock('../config.js', async (orig) => {
   TMP_STORE.dir = mk(j(td(), 'owner-action-store-'))
   return { ...(await orig<typeof import('../config.js')>()), STORE_DIR: TMP_STORE.dir }
 })
-import { initDatabase, getDb, getDashboardUser, getRecentConfigChanges } from '../db.js'
+import { initDatabase, getDb, createDashboardUser, getDashboardUser, getRecentConfigChanges } from '../db.js'
 import { resolveAuth, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { bridgeOwner, mayActAsOwner, mayIssueCredentials, ownerCookieSession, tryHandleAuth } from '../web/routes/auth.js'
 import { isOwnerSession } from '../web/routes/gromzo.js'
@@ -50,16 +50,16 @@ const cookieHeader = () => `${SESSION_COOKIE_NAME}=${cookie}`
 const keyOf = (scope: 'full' | 'operator' = 'full') => createDeviceKey(scope === 'full' ? 'Bridge' : 'Op', scope === 'operator' ? { scope, expiresInDays: 7 } : {}).key
 
 beforeAll(() => { process.env.NODE_ENV = 'test'; initDatabase(':memory:') })
-beforeEach(async () => {
+beforeEach(() => {
   getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users; DELETE FROM device_keys')
   _clearSessionCacheForTest()
   _clearDeviceKeyCacheForTest()
-  const out = { status: 0 }
-  const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end() {} }
-  const url = new URL('http://127.0.0.1:3420/api/auth/users')
-  await tryHandleAuth({ req: reqWith({}, '/api/auth/users', 'POST', { username: 'owner', password: 'super-secret-pw' }), res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
-  expect(out.status).toBe(201)
-  ownerId = getDashboardUser('owner')!.id
+  // Card 49960046 (RedHat 17005 X1) retired the first-user bootstrap exception on
+  // POST /api/auth/users: creating ANY dashboard user now requires an existing owner
+  // session (the real first-run path is the local CLI, scripts/dashboard-user.ts).
+  // Bootstrap the fixture owner directly against the DB, same as the sibling
+  // net-target-owner-gated.test.ts, instead of through the now-gated HTTP route.
+  ownerId = createDashboardUser('owner', 'x'.repeat(60)).id
   cookie = createSession({ userId: ownerId, username: 'owner' })
 })
 
@@ -108,12 +108,12 @@ describe('the predicate (the five-case matrix, Samu 65617, and Dani 65623 (c))',
     expect(mayActAsOwner({ kind: 'token' }, reqWith({}))).toBe(false)
   })
 
-  it('B6: before the first login a bare full key is still refused (the first-run branch is the shared token only)', () => {
+  it('B6: before the first login a bare full key, and a bare shared token, are both still refused (KEEP FORK, card 49960046: no first-run exception, this predicate also gates credential issuance)', () => {
     getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users')
     _clearSessionCacheForTest()
     const req = reqWith({ authorization: `Bearer ${keyOf()}` })
     expect(mayActAsOwner(authOf(req), req)).toBe(false)
-    expect(mayActAsOwner({ kind: 'token' }, req)).toBe(true)
+    expect(mayActAsOwner({ kind: 'token' }, req)).toBe(false)
   })
 
   it('B7: mayIssueCredentials itself still refuses a key with a cookie (the key branch lives in mayActAsOwner only); isOwnerSession reads the same cookie branch', () => {
@@ -158,9 +158,20 @@ describe('which call site asks which predicate (source pin, all 17 sites)', () =
     }
   })
   it('credential issuance takes it too (PR-2); mayIssueCredentials is left only inside mayActAsOwner', () => {
-    // auth.ts: users list/create/delete and key mint, plus the Bridge's second gate on key revoke (Dani 65912)
-    for (const [f, n] of [['auth.ts', 5], ['security.ts', 1], ['operator-access.ts', 1], ['onboarding.ts', 1], ['claude-plans-login.ts', 1]] as const) {
-      expect([f, count(f, 'mayActAsOwner'), count(f, 'mayIssueCredentials')]).toEqual([f, n, f === 'auth.ts' ? 1 : 0])
+    // auth.ts: users list/create, key mint, plus the Bridge's second gate on key revoke (Dani 65912). NOT
+    // users-delete: KEEP FORK (src/fork-upstream/acknowledged-conflicts.ts, auth-routes.test.ts entry) --
+    // deleting a user is deliberately token-admissible, an earlier round's merge gating it behind this
+    // same predicate flipped the TOKEN_AUTH delete-user assertion from 200 to 403.
+    // security.ts: KEEP FORK, own file-top comment -- ENROLL_KINDS=['session'] already fully gates
+    // bridge-enroll to session-only (plus the kind-check's own bridgeOwner exception), so neither
+    // predicate is called there.
+    // onboarding.ts: KEEP FORK (MikroB decision, msg 26761, option b, card a9417631) -- claude-auth
+    // replaces the fleet's shared Claude credential, deliberately stricter than mayActAsOwner: it stays
+    // on mayIssueCredentials (session only), no Bridge-device-key exception.
+    for (const [f, owner, issue] of [
+      ['auth.ts', 4, 1], ['security.ts', 0, 0], ['operator-access.ts', 1, 0], ['onboarding.ts', 0, 1], ['claude-plans-login.ts', 1, 0],
+    ] as const) {
+      expect([f, count(f, 'mayActAsOwner'), count(f, 'mayIssueCredentials')]).toEqual([f, owner, issue])
     }
   })
   it('the kind gates in front of issuance let only the Bridge owner through as a device', () => {
@@ -221,8 +232,11 @@ describe('on the real routes', () => {
     const key = keyOf()
     const withCookie = { authorization: `Bearer ${key}`, cookie: cookieHeader(), 'content-type': 'application/json' }
     const bare = { authorization: `Bearer ${key}`, 'content-type': 'application/json' }
-    // an empty body is refused as "missing" before any probe or write
-    expect(await hit(tryHandleOnboarding, 'POST', '/api/onboarding/claude-auth', withCookie, {})).toMatchObject({ status: 400 })
+    // claude-auth replaces the fleet's shared Claude credential: KEEP FORK, deliberately stricter than
+    // mayActAsOwner here (MikroB decision, msg 26761, option b, card a9417631) -- it gates on
+    // mayIssueCredentials (session only), so a Bridge device key beside the cookie is refused too, same
+    // as bare.
+    expect(refusedByOwnerGate(await hit(tryHandleOnboarding, 'POST', '/api/onboarding/claude-auth', withCookie, {}))).toBe(true)
     expect(refusedByOwnerGate(await hit(tryHandleOnboarding, 'POST', '/api/onboarding/claude-auth', bare, {}))).toBe(true)
     // a full key that is not a paired Bridge (no install id): the cookie is what lets it in
     expect((await hit(tryHandleClaudePlansLogin, 'GET', '/api/claude-plans/login/status', withCookie)).status).toBe(200)

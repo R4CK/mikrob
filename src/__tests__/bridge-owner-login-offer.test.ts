@@ -8,7 +8,7 @@ import type http from 'node:http'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { initDatabase, getDb, getDashboardUser } from '../db.js'
+import { initDatabase, getDb, createDashboardUser } from '../db.js'
 import { resolveAuth, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { tryHandleAuth } from '../web/routes/auth.js'
 import { createDeviceKey, _clearDeviceKeyCacheForTest } from '../web/auth-device-keys.js'
@@ -32,18 +32,17 @@ async function status(headers: Record<string, string>) {
 
 let cookie = ''
 beforeAll(() => { process.env.NODE_ENV = 'test'; initDatabase(':memory:') })
-beforeEach(async () => {
+beforeEach(() => {
   getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users; DELETE FROM device_keys')
   _clearSessionCacheForTest()
   _clearDeviceKeyCacheForTest()
-  const out = { status: 0 }
-  const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end() {} }
-  const req = Readable.from([Buffer.from(JSON.stringify({ username: 'owner', password: 'super-secret-pw' }))]) as unknown as http.IncomingMessage
-  req.headers = {}
-  const url = new URL('http://127.0.0.1:3420/api/auth/users')
-  await tryHandleAuth({ req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
-  expect(out.status).toBe(201)
-  cookie = `${SESSION_COOKIE_NAME}=${createSession({ userId: getDashboardUser('owner')!.id, username: 'owner' })}`
+  // Card 49960046 (RedHat 17005 X1) retired the first-user bootstrap exception on
+  // POST /api/auth/users: creating ANY dashboard user now requires an existing owner
+  // session (the real first-run path is the local CLI, scripts/dashboard-user.ts).
+  // Bootstrap the fixture owner directly against the DB instead of through the now-gated
+  // HTTP route (same pattern as net-target-owner-gated.test.ts, owner-action-bridge-key.test.ts).
+  const owner = createDashboardUser('owner', 'x'.repeat(60))
+  cookie = `${SESSION_COOKIE_NAME}=${createSession({ userId: owner.id, username: 'owner' })}`
 })
 
 describe('owner_session in the status (a bool, only for a caller that could hold one)', () => {
