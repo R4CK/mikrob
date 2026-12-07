@@ -362,7 +362,7 @@ NON_SUBMITTERS = set(GATE_AGENTS) | {"mikrob", "gate-pretriage"}
 # NON_SUBMITTERS ordering. Same set `kanban-landed-guard.ts` already exports as
 # GENERATED_COMMENT_AUTHORS (and `kanban-draft-review-guard.ts` already keys off of) -- this mirrors
 # that list rather than inventing a second one.
-GENERATED_COMMENT_AUTHORS = {"local-llm", "gate-pretriage"}
+GENERATED_COMMENT_AUTHORS = {"local-llm", "gate-pretriage", "freellm-handoff"}
 
 # WHAT COUNTS AS A SUBMISSION (card b60835e1; incidents beeb6963 and 339cd617). The line-anchored
 # REVIEW prefix was the ONLY signal, and build agents do not always write it: real announcements

@@ -135,7 +135,7 @@ fi
 # mention many paths cannot blow the pack past what the model can usefully read.
 _PACK_PY="$(mktemp)"; chmod 0600 "$_PACK_PY"
 cat > "$_PACK_PY" << 'PYEOF'
-import json, os, re, sys
+import json, os, re, subprocess, sys
 
 card = json.loads(os.environ["CARD_JSON_VALUE"])
 title = str(card.get("title") or "")
@@ -156,13 +156,37 @@ for m in PATH_RE.finditer(title + "\n" + desc):
     seen.add(p)
     candidates.append(p)
 
+# CYBERSEC NO-GO 43680 F-2 (card 7b200ed4): PATH_RE accepts a traversal shape like
+# "store/../../x/note.md" and the old code joined it onto root with no containment check, so a
+# card description chooses what leaves the host. Two independent checks now apply, root first:
+# (1) realpath containment -- the resolved path must stay under root (blocks ../, and blocks a
+#     symlink inside the repo that points outside it, since realpath follows symlinks);
+# (2) git-tracked allowlist -- only files `git ls-files` reports for this root are eligible, so
+#     an untracked file placed on disk (secret, local scratch) cannot be inlined even if it
+#     happens to sit inside the repo and pass check (1).
+root_real = os.path.realpath(root)
+try:
+    tracked = set(
+        subprocess.run(
+            ['git', '-C', root, 'ls-files', '-z'],
+            capture_output=True, check=True, timeout=10,
+        ).stdout.decode('utf-8', errors='replace').split('\0')
+    )
+except Exception:
+    tracked = set()
+
 parts = [f"# Card {os.environ['CARD_ID']}: {title}\n\n{desc}\n"]
 included = 0
 for p in candidates:
     if included >= max_files:
         parts.append(f"\n(skipped {len(candidates) - included} more referenced path(s) -- file-count cap reached)\n")
         break
-    full = os.path.join(root, p)
+    if p not in tracked:
+        continue
+    full_real = os.path.realpath(os.path.join(root, p))
+    if os.path.commonpath([root_real, full_real]) != root_real:
+        continue
+    full = full_real
     if not os.path.isfile(full):
         continue
     try:
@@ -294,16 +318,17 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-# ---- throwaway scratch worktree, off origin/develop, node_modules symlinked best-effort --
+# ---- throwaway scratch worktree, off origin/develop ---------------------------------------
+# CYBERSEC NO-GO 43680 F-1 (card 7b200ed4): no node_modules symlink into this worktree any more.
+# With bash/task denied below, nothing in here can run npm/tsc anyway, so the symlink was pure
+# attack surface (measured: a bash tool call could write through it into the SOURCE repo's real
+# node_modules -- a persistent dependency tamper reachable by any free model this script runs).
 WORKTREE_DIR="$(mktemp -d -t freellm-handoff-XXXXXX)"
 rm -rf "$WORKTREE_DIR"  # mktemp -d creates it; worktree add requires the path to not exist
 if ! git -C "$FREELLM_HANDOFF_WORKTREE_SOURCE" worktree add --detach "$WORKTREE_DIR" "$FREELLM_HANDOFF_SOURCE_REF" >/dev/null 2>&1; then
   echo "freellm-handoff.sh: could not create a scratch worktree at $WORKTREE_DIR" >&2
   WORKTREE_DIR=""
   exit 1
-fi
-if [[ -d "$FREELLM_HANDOFF_WORKTREE_SOURCE/node_modules" ]] && [[ ! -e "$WORKTREE_DIR/node_modules" ]]; then
-  ln -s "$FREELLM_HANDOFF_WORKTREE_SOURCE/node_modules" "$WORKTREE_DIR/node_modules" 2>/dev/null || true
 fi
 
 # ---- project-local opencode config, scoped to this one scratch worktree ------------------
@@ -327,6 +352,26 @@ cfg = {
             "models": {os.environ["OC_MODEL"]: {"name": os.environ["OC_MODEL"], "limit": {"context": 131072, "output": 16384}}},
         },
     },
+    # CYBERSEC NO-GO 43680 F-1 (card 7b200ed4): `--auto` alone ("auto-approve permissions that
+    # are not explicitly denied") left every tool open -- measured, a stub tool-call probe got a
+    # bash call offered and executed, read a file outside the worktree, and the opencode-reported
+    # "Available tools" list named bash/webfetch/task alongside edit/read/glob/grep. Denying a
+    # category here removes the tool from that list entirely (confirmed: the model then gets
+    # "Model tried to call unavailable tool"), not just a per-call refusal.
+    #   bash/webfetch/task: denied outright -- this script's own job is "read context, draft an
+    #     answer", never "execute code" or "fetch a URL" or "spawn a sub-agent".
+    #   external_directory: denied -- confirmed by the same probe that a `read` call for an
+    #     absolute path outside the worktree is then refused ("rule which prevents you from
+    #     using this specific tool call"), closing the "read the dashboard token file" path.
+    #   edit: left "allow" -- the one capability this handoff exists to use, confined to the
+    #     scratch worktree by the external_directory deny above.
+    "permission": {
+        "bash": "deny",
+        "webfetch": "deny",
+        "task": "deny",
+        "external_directory": "deny",
+        "edit": "allow",
+    },
 }
 with open(os.path.join(os.environ["OC_WORKTREE"], "opencode.json"), "w") as f:
     json.dump(cfg, f)
@@ -339,11 +384,19 @@ if [[ ! -x "$FREELLM_OPENCODE_BIN" ]]; then
   exit 1
 fi
 OC_OUT="$(mktemp)"
-FREELLMAPI_API_KEY="$FREELLMAPI_API_KEY" timeout "$FREELLM_HANDOFF_TIMEOUT" \
+# CYBERSEC NO-GO 43680 F-1: the child no longer inherits this process's full environment (which
+# would include e.g. the dashboard token or CLAUDE_CODE_MESSAGING_TOKEN-shaped vars the model's
+# own `env` tool call could read and send to the provider) -- scrubbed to exactly what opencode
+# and the provider call need. A scratch HOME keeps it from touching the real agent's opencode
+# state/cache.
+OC_SCRATCH_HOME="$(mktemp -d)"
+timeout "$FREELLM_HANDOFF_TIMEOUT" env -i \
+  HOME="$OC_SCRATCH_HOME" PATH="/usr/bin:/bin" FREELLMAPI_API_KEY="$FREELLMAPI_API_KEY" \
   "$FREELLM_OPENCODE_BIN" run "$PACK" \
   --dir "$WORKTREE_DIR" --model "freellmapi/$FREELLM_HANDOFF_MODEL" \
   --format json --auto --pure > "$OC_OUT" 2>&1
 OC_RC=$?
+rm -rf "$OC_SCRATCH_HOME"
 if [[ "$OC_RC" -eq 124 ]]; then
   echo "freellm-handoff.sh: opencode timed out after ${FREELLM_HANDOFF_TIMEOUT}s" >&2
   rm -f "$OC_OUT"
