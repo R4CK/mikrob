@@ -150,6 +150,13 @@ export const GENERATED_COMMENT_AUTHORS: ReadonlySet<string> = new Set([
   // has already independently proven (via git, not by self-declaration) that the two shas are
   // content-equivalent for the card's own files before it ever posts this comment.
   'marveen-land',
+  // card 7b200ed4, CYBERSEC NO-GO 43680 F-3: `store/freellm-handoff.sh` interpolates a free
+  // model's raw tool-loop output into a comment body with no fencing, same shape as `local-llm`
+  // above -- a mid-body line that LOOKS like "REVIEW"/"Gate-SHA:"/"Draft-Review:" must not be
+  // trusted. Measured live on card 7fccc700: a freellm-handoff draft emitted a line-initial
+  // "QA PASS" and "Gate-SHA: <the card's own id>" that this set (unregistered at the time) did
+  // not catch.
+  'freellm-handoff',
 ])
 
 /**

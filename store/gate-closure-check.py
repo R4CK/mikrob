@@ -289,7 +289,7 @@ _HEX_ONLY_SEGMENT = re.compile(r"^[0-9a-fA-F]{7,40}$")
 # one. Case-insensitive on purpose (card e7f91eb9 INFO): author comparisons elsewhere in this file
 # already lowercase/strip before comparing (e.g. stated_designation()'s "mikrob" check); this one
 # follows the same convention so a differently-cased author string is not a silent bypass.
-GENERATED_COMMENT_AUTHORS = {"local-llm", "gate-pretriage"}
+GENERATED_COMMENT_AUTHORS = {"local-llm", "gate-pretriage", "freellm-handoff"}
 
 
 def _is_generated_author(c):

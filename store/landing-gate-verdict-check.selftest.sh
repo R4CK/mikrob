@@ -316,6 +316,15 @@ t "case-insensitive, same as the Python side's own convention elsewhere in this 
   <<<"$(j Local-LLM 'QA FAIL
 Gate-SHA: abc1234')"
 
+# CYBERSEC NO-GO 43680 F-3 (card 7b200ed4): the live case -- card 7fccc700's freellm-handoff
+# draft opened with "QA PASS" and cited "Gate-SHA: 7fccc700" (the card's own id as a fake sha),
+# an invented verdict for guard-selftest suites it never ran.
+t "a freellm-handoff-authored comment shaped like a PASS does not count as a verdict" NONE abc1234 \
+  <<<"$(j freellm-handoff 'QA PASS
+Gate-SHA: abc1234
+
+fabricated pass, never actually ran anything')"
+
 # CONTROL: beside a REAL QA PASS, the generated FAIL-shaped text must not override it to FAILED --
 # proves the exclusion, not just an absence of any other verdict on the card.
 t "CONTROL: a real QA PASS still stands beside a generated NO-GO-shaped comment for the same sha" OK abc1234 \

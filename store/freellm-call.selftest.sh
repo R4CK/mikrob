@@ -39,6 +39,16 @@
 # 16. Kesz-ha 4: the auth token value never appears in `ps` output sampled DURING the call,
 #     and never appears in the script's own stdout/stderr -- while the mock confirms the
 #     header WAS sent (so the absence is concealment, not a forgotten header).
+# 17. (card 7b200ed4 req 2, ec34da99 failure: kilo-auto burned its hardcoded 2000-token cap
+#     on hidden reasoning) FREELLM_MAX_TOKENS overrides the sent max_tokens.
+# 17b. FREELLM_MAX_TOKENS="abc" (not a positive integer) fails closed, exit 2, zero requests --
+#      same validation convention as FREELLM_TIMEOUT/FREELLM_MAX_ATTEMPTS.
+# 17c. FREELLM_MAX_TOKENS unset, FREELLM_MODEL matches an entry in the per-model override
+#      table (FREELLM_MAX_TOKENS_OVERRIDES_OVERRIDE, test fixture) -- the override's value is
+#      sent, not the 2000 default.
+# 17d. FREELLM_MAX_TOKENS unset, FREELLM_MODEL has no override entry (the "auto" default
+#      every real caller uses today, since the server picks the underlying model and this
+#      script never learns which) -- sent max_tokens stays 2000, unchanged back-compat default.
 #
 set -uo pipefail
 
@@ -664,6 +674,51 @@ if command -v fakeroot >/dev/null 2>&1; then
 else
   echo "[SKIP] owner check: fakeroot not installed, cannot fake a non-self-owned file without root"
 fi
+
+# ---- Test 17 (card 7b200ed4 req 2): FREELLM_MAX_TOKENS overrides the sent max_tokens ----
+clear_mock_requests
+export FREELLM_MAX_TOKENS="5000"
+OUT="$(bash "$SCRIPT" "benign cap-override prompt" 2>/dev/null)"
+RC=$?
+assert_true "max-tokens override: exit 0" "$([[ "$RC" -eq 0 ]] && echo 1 || echo 0)"
+SENT_MAX_TOKENS="$(python3 -c "import json; print(json.loads(json.load(open('$MOCK_LOGDIR/req-0.json'))['body'])['max_tokens'])" 2>/dev/null || echo "")"
+assert_true "max-tokens override: sent max_tokens == 5000" "$([[ "$SENT_MAX_TOKENS" == "5000" ]] && echo 1 || echo 0)"
+unset FREELLM_MAX_TOKENS
+
+# ---- Test 17b: FREELLM_MAX_TOKENS="abc" fails closed, exit 2, zero requests ----
+clear_mock_requests
+export FREELLM_MAX_TOKENS="abc"
+ERR_OUT="$(bash "$SCRIPT" "benign prompt" 2>&1 1>/dev/null)"
+RC=$?
+assert_true "max-tokens invalid value: exit 2" "$([[ "$RC" -eq 2 ]] && echo 1 || echo 0)"
+assert_true "max-tokens invalid value: stderr names the variable, not silent" "$([[ "$ERR_OUT" == *"FREELLM_MAX_TOKENS"* ]] && echo 1 || echo 0)"
+assert_true "max-tokens invalid value: zero network requests" "$([[ "$(mock_request_count)" -eq 0 ]] && echo 1 || echo 0)"
+unset FREELLM_MAX_TOKENS
+
+# ---- Test 17c: FREELLM_MAX_TOKENS unset, FREELLM_MODEL matches a per-model override ----
+clear_mock_requests
+OVERRIDES_FIXTURE="$TMPDIR_TEST/max-tokens-overrides.json"
+printf '{"kilo-auto/free": 8000}' > "$OVERRIDES_FIXTURE"
+export FREELLM_MAX_TOKENS_OVERRIDES_OVERRIDE="$OVERRIDES_FIXTURE"
+export FREELLM_MODEL="kilo-auto/free"
+printf '["kilo-auto/free"]' > "$MODELS_FILE"
+OUT="$(bash "$SCRIPT" "benign reasoning-model prompt" 2>/dev/null)"
+RC=$?
+assert_true "max-tokens per-model default: exit 0" "$([[ "$RC" -eq 0 ]] && echo 1 || echo 0)"
+SENT_MAX_TOKENS="$(python3 -c "import json; print(json.loads(json.load(open('$MOCK_LOGDIR/req-0.json'))['body'])['max_tokens'])" 2>/dev/null || echo "")"
+assert_true "max-tokens per-model default: sent max_tokens == 8000 (not the 2000 default)" "$([[ "$SENT_MAX_TOKENS" == "8000" ]] && echo 1 || echo 0)"
+unset FREELLM_MAX_TOKENS_OVERRIDES_OVERRIDE
+unset FREELLM_MODEL
+printf '["auto"]' > "$MODELS_FILE"
+
+# ---- Test 17d: no override, FREELLM_MODEL="auto" (today's real-world default) -- sent
+# max_tokens stays 2000, the unchanged back-compat default. ----
+clear_mock_requests
+OUT="$(bash "$SCRIPT" "benign auto-model prompt" 2>/dev/null)"
+RC=$?
+assert_true "max-tokens default (no override, auto model): exit 0" "$([[ "$RC" -eq 0 ]] && echo 1 || echo 0)"
+SENT_MAX_TOKENS="$(python3 -c "import json; print(json.loads(json.load(open('$MOCK_LOGDIR/req-0.json'))['body'])['max_tokens'])" 2>/dev/null || echo "")"
+assert_true "max-tokens default (no override, auto model): sent max_tokens == 2000" "$([[ "$SENT_MAX_TOKENS" == "2000" ]] && echo 1 || echo 0)"
 
 # Summary
 echo ""
