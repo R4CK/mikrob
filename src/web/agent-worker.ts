@@ -635,21 +635,14 @@ function sleepMs(ms: number): Promise<void> {
  * login via the isolated CLAUDE_CONFIG_DIR; no --channels, bypassPermissions so
  * the Write-to-scratch capture works. Idempotent.
  */
-/**
- * Pure launch-plan computation shared by the sync launcher (startWorkerSessionFor,
- * used by every call site except the sched-worker tick self-heal) and its async
- * twin (startWorkerSessionForAsync, card abb5785b Fix-Direction) -- a single
- * source of truth for the launch command so the two execution paths cannot drift.
- * Returns null when there is nothing to launch (gated off, or already up).
- */
-function prepareWorkerLaunch(ctx: WorkerCtx): { launch: string; workerModel: string; decision: WorkerModelDecision } | null {
+function startWorkerSessionFor(ctx: WorkerCtx): void {
   // Gate BEFORE any side effect: in WEB_ONLY staging neither the tmux session
   // nor the ensureWorkerCwd config-dir writes may happen (WORKERHOME1).
   if (!workerStartAllowed()) {
     logger.warn({ session: ctx.session }, 'agent-worker: WEB_ONLY mode -- refusing to start a worker session or write its config dir')
-    return null
+    return
   }
-  if (workerSessionExists(ctx)) return null
+  if (workerSessionExists(ctx)) return
   ensureWorkerCwd(ctx)
   // Detached session; launch claude via a login shell so PATH + the config-dir
   // env are set. The model suffix ([1m]) is single-quoted so it is not globbed.
@@ -687,23 +680,17 @@ function prepareWorkerLaunch(ctx: WorkerCtx): { launch: string; workerModel: str
   // joins the shared WORKER_MODEL_OVERRIDE/DEFAULT_AGENT_MODEL chain below --
   // that chain is mikrob's own Opus default plus its single global override,
   // neither of which this dedicated, narrowly-scoped session should follow.
-  // The fixed-pin case is handled in its own early branch, kept out of the
-  // literal shape below, so the WORKERMODEL1773 binding (resolveWorkerModel
-  // called with the live CLI measurement) stays provable by source inspection
-  // for every session that does NOT carry a fixedModel.
-  const decision: WorkerModelDecision = (() => {
-    if (ctx.fixedModel) return { model: ctx.fixedModel, source: 'fixed-pin' as const, unlaunchable: null }
-    const decision = resolveWorkerModel({
-      override: WORKER_MODEL_OVERRIDE,
-      customProviderModel: null,
-      configuredDefault: DEFAULT_AGENT_MODEL,
-      defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
-      launchableDefault: () => launchableInstallDefaultSync('worker'),
-      launchableFallback: () => launchableDistributionDefaultSync('worker'),
-      installedCli: () => measureClaudeCliVersionSync().version,
-    })
-    return decision
-  })()
+  const decision: WorkerModelDecision = ctx.fixedModel
+    ? { model: ctx.fixedModel, source: 'fixed-pin', unlaunchable: null }
+    : resolveWorkerModel({
+        override: WORKER_MODEL_OVERRIDE,
+        customProviderModel: null,
+        configuredDefault: DEFAULT_AGENT_MODEL,
+        defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
+        launchableDefault: () => launchableInstallDefaultSync('worker'),
+        launchableFallback: () => launchableDistributionDefaultSync('worker'),
+        installedCli: () => measureClaudeCliVersionSync().version,
+      })
   const workerModel = decision.model
   if (decision.unlaunchable) {
     logger.warn(
@@ -736,22 +723,16 @@ function prepareWorkerLaunch(ctx: WorkerCtx): { launch: string; workerModel: str
     `cd ${shArg(ctx.home)} && ` +
     `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
     (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '')
-  return { launch, workerModel, decision }
-}
-
-function startWorkerSessionFor(ctx: WorkerCtx): void {
-  const plan = prepareWorkerLaunch(ctx)
-  if (!plan) return
   // D4902522 KC4: worker sessions bind to the same shared default tmux socket
   // as the main agent launch -- reap any orphan there first (see
   // reapOrphanedLocalTmuxServerBeforeLaunch's comment in agent-process.ts).
   reapOrphanedLocalTmuxServerBeforeLaunch({ host: null, runAsUser: null })
-  execFileSync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', plan.launch], { timeout: 8000 })
+  execFileSync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', launch], { timeout: 8000 })
   logger.info({ session: ctx.session, cwd: ctx.home }, 'agent-worker: launched interactive worker session')
   // APRO920 (c)(2): same rationale as startAgentProcess's model-resolved log --
   // which config-chain element supplied the --model value.
   logger.info(
-    { session: ctx.session, model: plan.workerModel, source: plan.decision.source },
+    { session: ctx.session, model: workerModel, source: decision.source },
     'agent-worker: launch model resolved',
   )
   logWorkerClaudeVersion(ctx)
@@ -826,16 +807,55 @@ async function logWorkerClaudeVersionAsync(ctx: WorkerCtx): Promise<void> {
   }
 }
 
+/**
+ * Async twin of startWorkerSessionFor, used ONLY by the sched-worker tick
+ * self-heal below. Its only caller passes ctxSched, which always carries a
+ * fixedModel (see the ctxSched definition), so the resolveWorkerModel branch
+ * startWorkerSessionFor takes for the other sessions never applies here --
+ * this intentionally does not duplicate that branch.
+ */
 async function startWorkerSessionForAsync(ctx: WorkerCtx): Promise<void> {
-  const plan = prepareWorkerLaunch(ctx)
-  if (!plan) return
+  if (!workerStartAllowed()) {
+    logger.warn({ session: ctx.session }, 'agent-worker: WEB_ONLY mode -- refusing to start a worker session or write its config dir')
+    return
+  }
+  if (workerSessionExists(ctx)) return
+  ensureWorkerCwd(ctx)
+  const decision: WorkerModelDecision = ctx.fixedModel
+    ? { model: ctx.fixedModel, source: 'fixed-pin', unlaunchable: null }
+    : resolveWorkerModel({
+        override: WORKER_MODEL_OVERRIDE,
+        customProviderModel: null,
+        configuredDefault: DEFAULT_AGENT_MODEL,
+        defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
+        launchableDefault: () => launchableInstallDefaultSync('worker'),
+        launchableFallback: () => launchableDistributionDefaultSync('worker'),
+        installedCli: () => measureClaudeCliVersionSync().version,
+      })
+  const workerModel = decision.model
+  if (decision.unlaunchable) {
+    logger.warn(
+      { session: ctx.session, model: decision.model, source: decision.source, ...decision.unlaunchable },
+      decision.unlaunchable.fallback
+        ? 'WORKERMODEL1773: the configured worker model is not launchable by the installed Claude Code CLI; this run falls back (the setting is unchanged)'
+        : 'WORKERMODEL1773: the configured worker model is not launchable by the installed Claude Code CLI, and neither is the fallback; launching it anyway, every prompt will be refused (400 unrecognized_model)',
+    )
+    notifyWorkerModelFallback(decision, Date.now())
+  }
+  const claudeLaunchBin = tryResolveFromPath('claude') ?? 'claude'
+  const launch =
+    (hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : '') +
+    `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
+    `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false; ` +
+    `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
+    `${ROOT_SANDBOX_ENV}; ` +
+    `cd ${shArg(ctx.home)} && ` +
+    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
+    (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '')
   await reapOrphanedLocalTmuxServerBeforeLaunchAsync()
-  await execFileAsync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', plan.launch], { timeout: 8000 })
+  await execFileAsync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', launch], { timeout: 8000 })
   logger.info({ session: ctx.session, cwd: ctx.home }, 'agent-worker: launched interactive worker session')
-  logger.info(
-    { session: ctx.session, model: plan.workerModel, source: plan.decision.source },
-    'agent-worker: launch model resolved',
-  )
+  logger.info({ session: ctx.session, model: workerModel, source: decision.source }, 'agent-worker: launch model resolved')
   await logWorkerClaudeVersionAsync(ctx)
 }
 

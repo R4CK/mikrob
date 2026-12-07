@@ -9,7 +9,7 @@ import {
   type GapGuardDeps,
 } from './heartbeat-direct-digest.js'
 import { verifyHeartbeatKanban, HEARTBEAT_KANBAN_WINDOW_SEC } from './heartbeat-kanban-verify.js'
-import { schedWorkerSessionName, ensureSchedWorkerSession } from './agent-worker.js'
+import { schedWorkerSessionName, ensureSchedWorkerSession } from './sched-worker-launcher.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
