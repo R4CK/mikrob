@@ -1,5 +1,6 @@
 import { tmuxStderr } from './tmux-stderr.js'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, lstatSync, symlinkSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir, userInfo } from 'node:os'
@@ -634,14 +635,21 @@ function sleepMs(ms: number): Promise<void> {
  * login via the isolated CLAUDE_CONFIG_DIR; no --channels, bypassPermissions so
  * the Write-to-scratch capture works. Idempotent.
  */
-function startWorkerSessionFor(ctx: WorkerCtx): void {
+/**
+ * Pure launch-plan computation shared by the sync launcher (startWorkerSessionFor,
+ * used by every call site except the sched-worker tick self-heal) and its async
+ * twin (startWorkerSessionForAsync, card abb5785b Fix-Direction) -- a single
+ * source of truth for the launch command so the two execution paths cannot drift.
+ * Returns null when there is nothing to launch (gated off, or already up).
+ */
+function prepareWorkerLaunch(ctx: WorkerCtx): { launch: string; workerModel: string; decision: WorkerModelDecision } | null {
   // Gate BEFORE any side effect: in WEB_ONLY staging neither the tmux session
   // nor the ensureWorkerCwd config-dir writes may happen (WORKERHOME1).
   if (!workerStartAllowed()) {
     logger.warn({ session: ctx.session }, 'agent-worker: WEB_ONLY mode -- refusing to start a worker session or write its config dir')
-    return
+    return null
   }
-  if (workerSessionExists(ctx)) return
+  if (workerSessionExists(ctx)) return null
   ensureWorkerCwd(ctx)
   // Detached session; launch claude via a login shell so PATH + the config-dir
   // env are set. The model suffix ([1m]) is single-quoted so it is not globbed.
@@ -728,16 +736,22 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
     `cd ${shArg(ctx.home)} && ` +
     `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
     (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '')
+  return { launch, workerModel, decision }
+}
+
+function startWorkerSessionFor(ctx: WorkerCtx): void {
+  const plan = prepareWorkerLaunch(ctx)
+  if (!plan) return
   // D4902522 KC4: worker sessions bind to the same shared default tmux socket
   // as the main agent launch -- reap any orphan there first (see
   // reapOrphanedLocalTmuxServerBeforeLaunch's comment in agent-process.ts).
   reapOrphanedLocalTmuxServerBeforeLaunch({ host: null, runAsUser: null })
-  execFileSync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', launch], { timeout: 8000 })
+  execFileSync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', plan.launch], { timeout: 8000 })
   logger.info({ session: ctx.session, cwd: ctx.home }, 'agent-worker: launched interactive worker session')
   // APRO920 (c)(2): same rationale as startAgentProcess's model-resolved log --
   // which config-chain element supplied the --model value.
   logger.info(
-    { session: ctx.session, model: workerModel, source: decision.source },
+    { session: ctx.session, model: plan.workerModel, source: plan.decision.source },
     'agent-worker: launch model resolved',
   )
   logWorkerClaudeVersion(ctx)
@@ -775,8 +789,76 @@ export function schedWorkerSessionName(): string {
   return ctxSched.session
 }
 
+const execFileAsync = promisify(execFile)
+
+/**
+ * Card abb5785b (Fix-Direction, MikroB 29388/29401): ensureSchedWorkerSession is called
+ * directly from the SCHEDULER TICK's own fire path (schedule-runner.ts attemptFireTaskUnguarded),
+ * so unlike every other startWorkerSessionFor caller (all worker-message-driven, never on a live
+ * timer) it must never block the event loop -- that is exactly what the scheduler-tick-nonblocking
+ * guard (card 92e2bb1b) checks for. These are async twins of the sync helpers below, using
+ * promisified execFile instead of execFileSync so each awaited step yields the event loop instead
+ * of blocking it for the child's lifetime.
+ */
+async function reapOrphanedLocalTmuxServerBeforeLaunchAsync(): Promise<void> {
+  try {
+    await execFileAsync('bash', [join(PROJECT_ROOT, 'scripts', 'channels.sh'), '--reap-orphaned-tmux-servers'], { timeout: 5000 })
+  } catch (err) {
+    logger.warn({ err }, 'pre-launch orphaned-tmux-server reap failed (non-fatal, launch proceeds)')
+  }
+}
+
+async function logWorkerClaudeVersionAsync(ctx: WorkerCtx): Promise<void> {
+  try {
+    const claudeBin = resolveFromPath('claude')
+    const { stdout } = await execFileAsync(claudeBin, ['--version'], { encoding: 'utf-8', timeout: 10_000 })
+    const v = stdout.trim()
+    const stampPath = join(ctx.home, '.last-claude-version')
+    const prev = existsSync(stampPath) ? readFileSync(stampPath, 'utf-8').trim() : null
+    if (prev && prev !== v) {
+      logger.warn({ prev, current: v }, 'agent-worker: Claude Code version changed since the last worker boot -- watch for new first-run chrome')
+    } else {
+      logger.info({ version: v }, 'agent-worker: claude version')
+    }
+    writeFileSync(stampPath, v + '\n')
+  } catch (err) {
+    logger.warn({ err }, 'agent-worker: claude version probe failed (continuing)')
+  }
+}
+
+async function startWorkerSessionForAsync(ctx: WorkerCtx): Promise<void> {
+  const plan = prepareWorkerLaunch(ctx)
+  if (!plan) return
+  await reapOrphanedLocalTmuxServerBeforeLaunchAsync()
+  await execFileAsync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', plan.launch], { timeout: 8000 })
+  logger.info({ session: ctx.session, cwd: ctx.home }, 'agent-worker: launched interactive worker session')
+  logger.info(
+    { session: ctx.session, model: plan.workerModel, source: plan.decision.source },
+    'agent-worker: launch model resolved',
+  )
+  await logWorkerClaudeVersionAsync(ctx)
+}
+
+/** Single in-flight launch per self-heal call, so two overlapping ticks finding the
+ *  sched-worker session down never race to create the same tmux session twice. */
+let schedWorkerSelfHealInFlight: Promise<void> | null = null
+
+/** Exported for tests: observe the in-flight self-heal promise, if any. */
+export function schedWorkerSelfHealInFlightForTest(): Promise<void> | null {
+  return schedWorkerSelfHealInFlight
+}
+
+/** Fire-and-forget: safe to call on every tick the sched-worker session is found down.
+ *  Returns immediately -- the actual (re)launch runs asynchronously off the tick. */
 export function ensureSchedWorkerSession(): void {
-  startWorkerSessionFor(ctxSched)
+  if (schedWorkerSelfHealInFlight) return
+  const p = startWorkerSessionForAsync(ctxSched).catch((err) => {
+    logger.warn({ err, session: ctxSched.session }, 'agent-worker: async sched-worker self-heal failed, will retry next tick')
+  })
+  schedWorkerSelfHealInFlight = p
+  void p.finally(() => {
+    schedWorkerSelfHealInFlight = null
+  })
 }
 
 /**
