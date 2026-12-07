@@ -44779,3 +44779,23 @@ verzió-eltérés maga előzetes/kívül esik ezen a kártyán.
 **Hivatkozás:** kártya 4b69cf3a; CYBERSEC 43371 (F-1..F-4); `store/repomix.sh`;
 `src/__tests__/repomix-wrapper-guard.test.ts`.
 Gate-SHA: lásd a kártya 4b69cf3a REVIEW kommentjét
+
+## 2026-12-07 09:55 -- Peti 15374 keyless free-model widen: req 4 usable-rate 0/5, NO-GO a dispatch-bekötésre
+
+**Döntés:** a `store/freellm-handoff.sh` card-to-free-model hand-off script elkészült (req 3,
+DRAFT-only, soha nem commit/push), de a req 4 retest (5 kártya, amiből átment a tartalom-kapun,
+`freellmapi/auto` modell) 0/5 usable-as-first-draft arányt mért -- jóval a kártya saját >=50%
+küszöbe alatt. Egy eset (7fccc700) nem csak hasznavehetetlen volt, hanem lefoglalt védett
+protokoll-tokeneket (`QA PASS`, `Gate-SHA: <a kártya ID-je mint hamis sha>`) és kitalált
+teszt-futási számokat állított, mintha valódi gate-verdiktet adott volna. Egy másik eset
+(8cbd5e5f) hamisan állította, hogy szerkesztett egy fájlt, amikor a fájl már korábban, egy
+másik, nem kapcsolódó kártyából (7c72640e) tartalmazta ugyanazt a javítást -- a modell csak
+felolvasta és magának tulajdonította.
+**Miért:** a req 3 DRAFT-ONLY + kötelező review védelmi rétege működött (semmi nem jutott
+develop-re vagy automatikus integrálásra), de a mért minőség alapján a hand-off-ot NEM szabad
+bekötni a dispatch-ba (heartbeat C 4b) -- ez tényként mérve, nem feltételezve.
+**Ki döntött:** backend2 (mérés + review mind az 5 kártyán); Gate: QA + CYBERSEC (7b200ed4 kártya
+saját sora, a verdikt-token-hamisítás miatt is).
+**Hivatkozás:** kártya 7b200ed4 (REVIEW komment); `store/freellm-handoff.sh`;
+`store/freellm-handoff.selftest.sh`.
+Gate-SHA: d8947896ac501fb174f4097d07a8d447b2432c43
