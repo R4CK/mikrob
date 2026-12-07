@@ -259,12 +259,9 @@ fi
 # --- Dashboard API ---
 echo -e "\n${BOLD}Dashboard${RESET}"
 if [ -f "store/.dashboard-token" ]; then
-  # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card b267df80): stdin
-  # header instead of a curl argv (/proc/<pid>/cmdline is world-readable) --
-  # and instead of a 0600 tempfile (card 0aba66b8, CYBERED NO-GO 8c291307:
-  # a mktemp'd header file with no trap survives SIGTERM mid-run).
-  HTTP=$(printf 'Authorization: Bearer %s\n' "$(cat store/.dashboard-token)" \
-    | curl -s -o /dev/null -w "%{http_code}" -H @- "http://localhost:${WEB_PORT}/api/agents" 2>/dev/null)
+  # VOICETOKENLEAK1101 round 3: the header comes from a process substitution (printf is a builtin: no child's argv,
+  # nothing on disk), never as -H "Authorization: Bearer <token>" on curl's argv, which ps shows to the same user.
+  HTTP=$(curl -s -o /dev/null -w "%{http_code}" -H @<(printf 'Authorization: Bearer %s\n' "$(cat store/.dashboard-token)") "http://localhost:${WEB_PORT}/api/agents" 2>/dev/null)
   if [ "$HTTP" = "200" ]; then
     ok "Dashboard API: responding (HTTP 200)"
   else
