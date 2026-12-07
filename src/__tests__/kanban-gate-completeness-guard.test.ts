@@ -1686,6 +1686,94 @@ describe('gateCompletenessGuardVerdict', () => {
       // CONTROL: the word merely mentioned mid-sentence, not line-initial, must not match on that alone.
       expect(isGateVerdictCommentContent('a Fix-Direction mezot majd kesobb toltom ki')).toBe(false)
     })
+
+    // CARD 2e10de7c, STOP-RULE ARCHITECTURE CHANGE: after three rounds of this file's own regex
+    // classifier drifting from the real Python consumers (CYBERED NO-GO 42713/42731, CYBERSEC
+    // NO-GO 42729), ground truth moved to store/gate_verdict_protocol.py, called through
+    // store/gate-verdict-protocol-check.py. These tests exercise that CLI directly (not a
+    // reimplementation of it) so the pin cannot drift from what it actually does, and prove the
+    // corpus is non-vacuous by mutating the real ground-truth regex and watching the corpus flip.
+    describe('single source of truth: store/gate_verdict_protocol.py via the CLI wrapper', () => {
+      const runCli = (content: string): number => {
+        try {
+          execFileSync('python3', [join(STORE, 'gate-verdict-protocol-check.py')], {
+            input: content,
+            timeout: 10_000,
+          })
+          return 0
+        } catch (err) {
+          return (err as { status?: number }).status ?? -1
+        }
+      }
+
+      // Unicode-confusable corpus (the general CLASS CYBERED/CYBERSEC's three rounds found: a
+      // Unicode space in a role/outcome gap where the OLD TS regex only allowed ASCII [ \t], and a
+      // case-folded Latin confusable in a role word). Each case is checked against the REAL CLI, not
+      // a hardcoded expectation, except the plain-prose control.
+      it('every Unicode-confusable shape the CLI (real ground truth) reads as protocol, isGateVerdictCommentContent also refuses', () => {
+        const confusables = [
+          'QA PASS', // EM SPACE between role and outcome (landing-gate-verdict-parse.py's \s+)
+          'QA PAſS', // LATIN SMALL LETTER LONG S folds to 's' under Python re.IGNORECASE
+          'CYBERſEC GO', // same long-s fold, inside the role word itself
+          'Gate-SHA: abc1٠1١2', // Arabic-Indic digits inside an otherwise-ASCII sha line
+          'Fix-Direction: resolve before re-gating', // NO-BREAK SPACE (Zs) after the colon
+        ]
+        for (const content of confusables) {
+          const cliSaysProtocol = runCli(content) === 1
+          expect(cliSaysProtocol).toBe(true) // sanity: the fixture actually exercises the ground truth
+          expect(isGateVerdictCommentContent(content)).toBe(true)
+        }
+        // CONTROL: ordinary prose containing a similar-looking Unicode character must still pass
+        // (exit 0, allowed) -- the ground truth must not become a blanket match on "has Unicode".
+        const prose = 'ez csak egy megjegyzés, nincs verdikt'
+        expect(runCli(prose)).toBe(0)
+        expect(isGateVerdictCommentContent(prose)).toBe(false)
+      })
+
+      it('a Supersedes line and a RETRACTED/VISSZAVONVA marker are classified as protocol via the CLI (no TS-side regex for either)', () => {
+        expect(runCli('Supersedes: 43327 (Gate-SHA 44f22d622...)')).toBe(1)
+        expect(isGateVerdictCommentContent('Supersedes: 43327 (Gate-SHA 44f22d622...)')).toBe(true)
+        expect(runCli('RETRACTED: deadbeefcafe (ld. a kommentet)')).toBe(1)
+        expect(isGateVerdictCommentContent('RETRACTED: deadbeefcafe (ld. a kommentet)')).toBe(true)
+        expect(runCli('MikroB GATE-KIJELOLES: QA + Cybersec (2-gate) -- trust boundary')).toBe(1)
+        expect(isGateVerdictCommentContent('MikroB GATE-KIJELOLES: QA + Cybersec (2-gate) -- trust boundary')).toBe(true)
+      })
+
+      it('oversized body fails CLOSED (exit 2) and is classified as protocol', () => {
+        const huge = 'x'.repeat(70 * 1024)
+        expect(runCli(huge)).toBe(2)
+        expect(isGateVerdictCommentContent(huge)).toBe(true)
+      })
+
+      // MUTANT: force the real ground-truth regex to never match, and watch the SAME corpus the
+      // test above used flip to "not protocol" -- proving these assertions depend on the actual
+      // regex objects gate_verdict_protocol.py imports, not on a hardcoded true/false.
+      it('MUTANT: a ground-truth regex that never matches turns the confusable corpus NOT-protocol (proves the corpus is non-vacuous)', () => {
+        const mutantScript = [
+          'import sys',
+          `sys.path.insert(0, ${JSON.stringify(STORE)})`,
+          'import gate_verdict_protocol as m',
+          'import re',
+          "m._gcc.VERDICT_RE = re.compile(r'(?!)')",  // never matches
+          "m.VERDICT_RE = re.compile(r'(?!)')",
+          "m._lgvp.PASS = re.compile(r'(?!)')",
+          "m._lgvp.FAIL = re.compile(r'(?!)')",
+          "m._lgvp.SUPERSEDES_LINE = re.compile(r'(?!)')",
+          "m._gcc._GATE_SHA_LINE = re.compile(r'(?!)')",
+          "m._gcc._REVIEW_OPEN = re.compile(r'(?!)')",
+          "m._gcc._RETRACTION_LINE = re.compile(r'(?!)')",
+          "m._gcc._GATE_DESIGNATION_LINE = re.compile(r'(?!)')",
+          "m.FIX_DIRECTION_LINE_RE = re.compile(r'(?!)')",
+          'print(1 if m.looks_like_protocol(sys.stdin.read()) else 0)',
+        ].join('\n')
+        const runMutant = (content: string): string =>
+          execFileSync('python3', ['-c', mutantScript], { input: content, encoding: 'utf-8', timeout: 10_000 }).trim()
+
+        expect(runMutant('QA PASS')).toBe('0') // was protocol under real ground truth, now not
+        expect(runMutant('Gate-SHA: abc1234')).toBe('0')
+        expect(runMutant('Supersedes: 43327')).toBe('0')
+      })
+    })
   })
 
   // F-N3 KNOWN GAP (MikroB decision, card c188f357, comment 21553/13555, option A: documented

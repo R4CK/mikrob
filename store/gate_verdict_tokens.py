@@ -30,3 +30,14 @@ VERDICT_RE = re.compile(
     r"^\s*(QA|CYBERSEC|WHITEHAT|CYBERED|REDHAT)(\d*)(?:[ \t]*(?:GATE|VERDICT))?[ \t]*(?::[ \t]*)?(PASS|FAIL|GO|NO-GO)(?![-\w])",
     re.IGNORECASE,
 )
+
+# FIX_DIRECTION_LINE_RE (card 2e10de7c, MikroB's stop-rule architecture decision): until now this
+# line had only a TS-side definition (kanban-verdicts.ts's FIX_DIRECTION_LINE_RX,
+# authorStatedFixDirection), so a Python reader asking "is this line protocol-shaped" had nothing
+# to import for it -- exactly the kind of second-copy risk this module exists to avoid for the
+# verdict vocabulary above. Promoted here, same pattern (`re.MULTILINE`, case-insensitive, `.`
+# matches no newline so it only ever captures one line), so gate_verdict_protocol.py (and any
+# future Python reader) uses the SAME regex the TS side does, not a redrawn one. Unicode-aware by
+# construction, same as VERDICT_RE: Python's `\s` already matches the confusable-space class the
+# TS side's canonicalisation step had to add by hand.
+FIX_DIRECTION_LINE_RE = re.compile(r"^[ \t]*Fix-Direction[ \t]*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)

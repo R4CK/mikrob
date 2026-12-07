@@ -1,5 +1,15 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
+
+// CARD 2e10de7c: node:child_process's ESM namespace is non-configurable, so execFileSync cannot be
+// vi.spyOn'd directly (see https://vitest.dev/guide/mocking/modules#mocking-a-module) -- a module
+// mock that WRAPS the real implementation in a vi.fn() is the documented way to count real calls
+// without changing their behaviour.
+vi.mock('node:child_process', async () => {
+  const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) }
+})
+import { execFileSync as mockedExecFileSync } from 'node:child_process'
 import { initDatabase, createDashboardUser } from '../db.js'
 import { resolveAuth, requiresAuth, parseCookies, SESSION_COOKIE_NAME, gateVerdictCommentDenial } from '../web/auth-gate.js'
 import { createSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
@@ -264,5 +274,33 @@ describe('gateVerdictCommentDenial (card 2e10de7c b: gate-verdict comment agent-
     expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', undefined, true)).toBeNull()
     expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', 'not-an-object', true)).toBeNull()
     expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', { author: 'backend' }, true)).toBeNull()
+  })
+
+  // CARD 2e10de7c, STOP-RULE ARCHITECTURE CHANGE: isGateVerdictCommentContent now spawns a Python
+  // CLI (store/gate-verdict-protocol-check.py) when the fast TS pre-filter says "no". The AGENT_TOKENS
+  // switch must gate that subprocess spawn, not just the end result -- "off -> zero CLI invocations"
+  // is MikroB's own acceptance criterion for the architecture change, pinned here with a real spy on
+  // the actual import binding (not a reimplementation of the gating logic).
+  describe('the CLI spawn is gated by the AGENT_TOKENS switch (zero invocations when off)', () => {
+    // Deliberately a body the fast pre-filter does NOT recognise (no REVIEW/Gate-SHA/Fix-Direction/
+    // anchored-verdict shape) but the real CLI DOES (a Supersedes line) -- so a passing spy count of
+    // zero here could only mean the switch itself short-circuited before classification, not that the
+    // content happened to be fast-pre-filterable.
+    const CLI_ONLY_BODY = { author: 'backend', content: 'Supersedes: 43327 (lasd a kommentet)' }
+
+    beforeEach(() => {
+      vi.mocked(mockedExecFileSync).mockClear()
+    })
+
+    it('switch OFF -> execFileSync is never called, whatever the content', () => {
+      expect(gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, false)).toBeNull()
+      expect(mockedExecFileSync).not.toHaveBeenCalled()
+    })
+
+    it('switch ON, shared token, CLI-only content -> execFileSync IS called, and the real CLI answer (protocol) drives a 403', () => {
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      expect(d?.status).toBe(403)
+    })
   })
 })

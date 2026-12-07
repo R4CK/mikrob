@@ -45615,3 +45615,59 @@ original finding).
 
 **Hivatkozás:** kártya 2e10de7c; komment 42713/42714; Gate-SHA eccb08e6fdb285c15b9d651cbb9b5d1208a19ee6;
 `src/web/kanban-gate-completeness-guard.ts`, `src/__tests__/kanban-gate-completeness-guard.test.ts`.
+
+## 2026-12-07 -- Kártya 2e10de7c, stop-rule architektúra-váltás: a gate-verdikt-komment klasszifikátor Python ground-truthot importál, nem másol
+
+A komment-tartalom klasszifikátor (`isGateVerdictCommentContent`, `src/web/kanban-gate-completeness-
+guard.ts`) három körön át ugyanazt a hibát ismételte: egy TS regex-et próbált szinkronban tartani a
+valós fogadó Python parserekkel (`store/landing-gate-verdict-parse.py`, `store/gate-closure-check.py`),
+és minden kör egy újabb Unicode-konfúzábilis alakot talált, amit a TS oldal lemaradt (CYBERED NO-GO
+42713/42731, CYBERSEC NO-GO 42729). MikroB stop-rule döntése (komment a kártyán, 2026-12-07): nem egy
+negyedik re-szinkronizálás, hanem architektúra-váltás -- a kérdésre ("ezt a szöveget bármelyik valós
+fogadó protokollnak olvasná-e?") EGYETLEN helyen válaszolunk, a valós Python olvasók saját regex-
+objektumainak IMPORTÁLÁSÁVAL, nem újraírásával.
+
+Új modulok: `store/gate_verdict_protocol.py` (a `looks_like_protocol()` egyetlen forrás-függvény,
+importálja `gate_verdict_tokens.VERDICT_RE`-t, `gate-closure-check.py` `_LEAD_SKIP`/`_REVIEW_OPEN`/
+`_GATE_SHA_LINE`/`_RETRACTION_LINE`/`_GATE_DESIGNATION_LINE` mezőit és `landing-gate-verdict-parse.py`
+`PASS`/`FAIL`/`SUPERSEDES_LINE` regexeit, a hibrid, kötőjeles fájlnevű modulokat a már bevált
+`importlib.util.spec_from_file_location` mintával töltve be, pontosan úgy, ahogy
+`landing-review-gate-sha-parse.py` is teszi); `store/gate-verdict-protocol-check.py` (vékony CLI,
+stdin-ről olvas, kilépő kóddal válaszol: 0=nem protokoll, 1=protokoll, 2=túl nagy test, 3=belső hiba
+-- a 2/3 is "igen"-ként viselkedik a hívó felől, fail-closed).
+
+A TS oldal (`src/web/auth-gate.ts`, `gateVerdictCommentDenial`, csak az AGENT_TOKENS-bekapcsolt +
+nincs-saját-agent-kulcs ágon) a régi regex-klasszifikátort MEGTARTOTTA, de csak gyors előszűrőként
+(`isGateVerdictCommentContentFast`): az ő "igen"-je önállóan elfogadott (nincs subprocess-kör), de a
+"nem"-je soha nem dönt egyedül -- a CLI-t `execFileSync`-kel hívjuk (argumentum-tömb, nem shell-
+string), 2 másodperces timeout-tal és 64 KB test-mérettel, és MINDEN hibaágon (timeout, nem-0 exit,
+spawn-hiba, túlméret) fail-closed módon "igen, protokoll"-ra esünk.
+
+A `Fix-Direction:` sornak eddig NEM volt Python-oldali olvasója (csak `kanban-verdicts.ts`
+`FIX_DIRECTION_LINE_RX`-je) -- ezt a `gate_verdict_tokens.py`-ba emelt `FIX_DIRECTION_LINE_RE`
+konstanssal zártuk, ugyanazzal a mintával (sor-eleji, kis- és nagybetű-független, többsoros), így a
+Python oldal is egyetlen, megosztott definícióból olvassa.
+
+Mérés: `store/gate-verdict-token-list-single-source.selftest.py` (10 eset) továbbra is zöld -- az új
+Python fájlok a saját regex-objektumokat IMPORTÁLJÁK, nem definiálják újra, tehát nem kerülnek az
+allowlistbe. Vitest: `src/__tests__/kanban-gate-completeness-guard.test.ts` (149 teszt, köztük új
+Unicode-konfúzábilis korpusz a valós CLI-n keresztül futtatva + MUTÁNS teszt, amely a ground-truth
+regexeket "soha nem egyezik" mintára cseréli és megméri, hogy a korpusz state váltott-e -- nem
+vacuous), `src/__tests__/auth-gate.test.ts` (39 teszt, köztük egy `vi.mock('node:child_process', ...)`
+alapú spy-pin: AGENT_TOKENS kikapcsolva -> `execFileSync` nulla hívás, bekapcsolva + CLI-only tartalom
+-> legalább egy hívás).
+
+**Nincs benne:** ez a kártya nem kapcsolja be az AGENT_TOKENS production-flip-et (az 31509c92); nem
+migrálja a TÖBBI, `gate_verdict_tokens.py`-n kívüli duplikált klasszifikátort (azok külön kártyák,
+F5/F7/F8, lásd `store/gate-verdict-token-list-single-source.selftest.py` dokumentációját).
+
+**Miért:** MikroB döntése (a kártya saját kommentje, 2026-12-07): "a stop rule is triggered now, one
+round early: a TS re-implementation of the Python readers keeps drifting, so we stop mirroring them."
+
+**Ki döntött:** MikroB (architektúra-döntés); backend (implementáció + mérés).
+
+**Hivatkozás:** kártya 2e10de7c; CYBERED NO-GO 42713/42731; CYBERSEC NO-GO 42729; MikroB stop-rule
+döntés (kártya-komment, 2026-12-07); `store/gate_verdict_protocol.py`, `store/gate-verdict-protocol-
+check.py`, `store/gate_verdict_tokens.py`, `src/web/kanban-gate-completeness-guard.ts`,
+`src/web/auth-gate.ts`, `src/__tests__/kanban-gate-completeness-guard.test.ts`,
+`src/__tests__/auth-gate.test.ts`.

@@ -23,9 +23,12 @@
 // clause-scoping: only the text BEFORE the first `.`/`(`/`!`/`?` is the actual designation clause.
 // Ported here verbatim rather than re-derived, so this guard inherits that hardening instead of
 // re-introducing the bug it fixed.
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
 import { getKanbanCard, getKanbanComments, listKanbanCards, getKanbanVerdictsForGate, type GateVerdictGate, type GateVerdictWord, type KanbanVerdict } from '../db.js'
 import { isForceActor } from '../kanban-force-actors.js'
 import { logger } from '../logger.js'
+import { PROJECT_ROOT } from '../config.js'
 import { isAgentVerdictRecordEnabled, GATE_ROLE_AGENTS, shasMatch } from './kanban-verdicts.js'
 import { isGeneratedCommentAuthor, type LandedVerdict } from './kanban-landed-guard.js'
 
@@ -737,14 +740,12 @@ function canonicalizeForVerdictClassification(content: string): string {
     .replace(/[\t\p{Zs}]/gu, ' ')
 }
 
-/** Card 2e10de7c (b) + CYBERED NO-GO 42713 (B-1/B-2): does this comment carry a round-opening
- *  REVIEW, a Gate-SHA line, a Fix-Direction line, or a gate verdict -- the content subset the
- *  agent-key requirement protects when AGENT_TOKENS is on? Reuses REVIEW_RX and anchoredGateVerdict,
- *  the SAME classifiers gate-closure-check.py and this guard already read these comments with, but
- *  tests them against the CANONICALISED content (see canonicalizeForVerdictClassification above) so
- *  this classifier is a superset of what any Unicode-aware consumer (the Python land/closure
- *  parsers) would also read as one -- it must never refuse less than they accept. */
-export function isGateVerdictCommentContent(content: string): boolean {
+/** Fast, in-process pre-filter: does this comment carry a round-opening REVIEW, a Gate-SHA line, a
+ *  Fix-Direction line, or a gate verdict (TS-only SKIP included) by the ASCII/canonicalised shapes
+ *  this file already knew about? This is deliberately kept NARROWER-OR-EQUAL to, never wider than,
+ *  the real consumers it approximates -- its "yes" is trusted standalone (no subprocess round
+ *  trip needed to refuse), but its "no" is NOT: see {@link isGateVerdictCommentContent} below. */
+function isGateVerdictCommentContentFast(content: string): boolean {
   const canonical = canonicalizeForVerdictClassification(content)
   return (
     REVIEW_RX.test(canonical) ||
@@ -752,6 +753,55 @@ export function isGateVerdictCommentContent(content: string): boolean {
     FIX_DIRECTION_PRESENT_RX.test(canonical) ||
     anchoredGateVerdict(canonical) !== null
   )
+}
+
+// CARD 2e10de7c, STOP-RULE ARCHITECTURE CHANGE (MikroB decision, after three rounds of THIS exact
+// function drifting from the real consumers it was built to approximate -- CYBERED NO-GO
+// 42713/42731, CYBERSEC NO-GO 42729, each finding more Unicode-confusable shapes the Python
+// readers accept and the TS regex above missed). Re-synchronising the regex a fourth time just
+// restarts the same race. Ground truth now lives in store/gate_verdict_protocol.py, which answers
+// the question by IMPORTING the real readers' own regex objects (gate-closure-check.py,
+// landing-gate-verdict-parse.py) rather than retyping them -- there is nothing left to drift,
+// because there is only one copy. This file calls that ground truth through a small CLI wrapper
+// (store/gate-verdict-protocol-check.py) instead of maintaining a second implementation.
+const GATE_VERDICT_PROTOCOL_CLI = join(PROJECT_ROOT, 'store', 'gate-verdict-protocol-check.py')
+// Dashboard comment bodies are short prose; this cap is already generous and exists only so an
+// absurdly large body cannot be used to stall the CLI call -- an oversized body fails CLOSED
+// (treated as protocol) rather than being truncated and silently misread.
+const GATE_VERDICT_PROTOCOL_MAX_BYTES = 64 * 1024
+const GATE_VERDICT_PROTOCOL_TIMEOUT_MS = 2000
+
+/** Calls the ground-truth CLI and fails CLOSED on every edge: an oversized body, a timeout, a
+ *  spawn error, or ANY non-zero exit (1 = is-protocol, 2 = oversized, 3 = internal error) all read
+ *  as "yes, this is protocol-shaped" -- only a clean exit 0 means "no". `execFileSync` throws for
+ *  every one of those non-zero/timeout/spawn-error cases, which is exactly why the catch-all
+ *  below can return `true` unconditionally: there is no exit code this function must inspect to
+ *  decide the fail-closed direction, because every failure mode already IS that direction. */
+function gateVerdictProtocolCli(content: string): boolean {
+  if (Buffer.byteLength(content, 'utf8') > GATE_VERDICT_PROTOCOL_MAX_BYTES) return true
+  try {
+    execFileSync(
+      'python3',
+      [GATE_VERDICT_PROTOCOL_CLI, '--max-bytes', String(GATE_VERDICT_PROTOCOL_MAX_BYTES)],
+      { input: content, timeout: GATE_VERDICT_PROTOCOL_TIMEOUT_MS, stdio: ['pipe', 'ignore', 'ignore'] },
+    )
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** Card 2e10de7c (b) + CYBERED NO-GO 42713 (B-1/B-2) + the stop-rule architecture change above:
+ *  does this comment carry a round-opening REVIEW, a Gate-SHA line, a Fix-Direction line, a
+ *  Supersedes line, a RETRACTED/VISSZAVONVA marker, a GATE-KIJELOLES designation, or a gate
+ *  verdict -- the content subset the agent-key requirement protects when AGENT_TOKENS is on? The
+ *  fast pre-filter can independently say YES without a subprocess round trip (it also covers the
+ *  TS-only SKIP convention, which no Python reader recognises as a verdict word at all); its NO is
+ *  never trusted alone -- only the CLI's ground-truth NO, on top of the pre-filter's NO, allows a
+ *  comment through under the shared token. */
+export function isGateVerdictCommentContent(content: string): boolean {
+  if (isGateVerdictCommentContentFast(content)) return true
+  return gateVerdictProtocolCli(content)
 }
 
 // F2 (RedHat, latent on the live board: 0 of 2062 gate-rounds hit this order today, but the gap is
