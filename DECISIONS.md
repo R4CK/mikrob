@@ -44848,3 +44848,31 @@ előző Gate-SHA (dde4581c9) óta: csak `store/fleet-test-result-cache.selftest.
 **Ki döntött:** backend (javítás); cybersec (NO-GO 43595, Fix-Direction).
 **Hivatkozás:** kártya b2c8666d.
 Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét (2. kör)
+
+## 2026-12-07 -- fleet-test-result-cache.selftest: a valós landoláson bukott 2. kör javítva -- CPU-slot várakozás is korlátozva, Part D hiányzó sibling-fájljai pótolva (kártya b2c8666d, 3. kör)
+
+**Döntés:** a 2. kör valódi landoláson (marveen-land.sh, `land-b2c8666d-20261207.log`) elbukott két
+okból: (1) egy valódi cache-MISS (L-1, lockfile-hash elcsúszás a land saját élő checkout-ja alatt)
+a CPU-slot várakozási szakaszba futott bele, amit a 2. kör NEM korlátozott (csak a fa-zár
+várakozását `FLEET_TEST_LOCK_WAIT=2`-vel) -- a CPU-slot ciklus első `sleep`-je feltétel nélkül a
+teljes `MIKROB_SUITE_POLL_S` (alapért. 20s), így a külső `timeout 20` megölte, mielőtt a
+wait-max egyáltalán kiértékelődött volna; (2) a Part D scratch-másolata a `fleet-test.sh` két
+sibling-fájlját (env-compat-lib.sh, kanban-comment-lib.sh) a SAJÁT könyvtárából forrásolja
+(`BASH_SOURCE[0]` dirname), amit egy puszta `$TMP`-be másolt kópia nem lát -- ez okozta mind a négy
+Part D eset "No such file or directory" hibáját a valós landoláson.
+
+**Hogyan:** a real-invocation hívásokhoz `MIKROB_SUITE_WAIT_MAX_S=2` és `MIKROB_SUITE_POLL_S=1` is
+hozzáadva (a fa-zár korlátjával együtt), és a SKIP-detektálás kiterjesztve a CPU-slot die(3)
+üzenetére ("no shared CPU slot after") is. Élőben ellenőrizve: egy scratch `CPU_LOCK_PREFIX`-re
+célzott, mind a 3 slotot egy másik folyamattal lefoglaló szimuláció 2s alatt pontosan a várt
+üzenettel tér vissza (SOHA a valós `CPU_LOCK_PREFIX` ellen). Part D javítás: a két sibling-fájl
+most átmásolódik a scratch script mellé.
+
+**Ellenőrzés:** `bash store/fleet-test-result-cache.selftest.sh` -> 58/58 PASS, 3x tiszta futás,
+plusz a fenti élő CPU-slot-szimuláció. Csak ez az egy fájl módosult.
+
+**Nincs benne:** a `fleet-test.sh` valódi lock/queue/CPU-slot szemantikája továbbra is változatlan.
+
+**Ki döntött:** backend (javítás, a valós landolás hibanaplója alapján).
+**Hivatkozás:** kártya b2c8666d.
+Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét (3. kör)
