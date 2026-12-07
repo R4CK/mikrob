@@ -44824,3 +44824,22 @@ nem változott, ez csak a már meglévő, DRAFT-ONLY script biztonsági réseit 
 `src/web/kanban-draft-review-guard.ts`; `store/gate-closure-check.py`,
 `store/gate-dispatch-check.sh`, `store/landing-gate-verdict-parse.py`.
 Gate-SHA: lásd a kártya 7b200ed4 REVIEW kommentjét
+
+## 2026-12-07 -- kártya 7b200ed4 land REFUSED (exit 4): AUTH_HDR_FILE EXIT-trap hiány javítva
+
+**Döntés:** a `marveen-land.sh --card 7b200ed4` a c39855ce3 sha-n REFUSED-t adott (exit 4,
+fleet-test a merge eredményén): a `store/token-header-no-tempfile.selftest.sh` statikus
+scannere jelezte, hogy `store/freellm-handoff.sh` AUTH_HDR_FILE (a dashboard Bearer tokent
+tartalmazó mktemp-fájl, két helyen is létrehozva) nincs az EXIT traphez kötve -- egy SIGTERM a
+mktemp és az explicit `rm -f` között a tokent a lemezen hagyta volna. Javítás: AUTH_HDR_FILE
+felvéve a már meglévő EXIT trapba, ugyanúgy mint a script többi scratch-fájlja; a scan és a
+selftest mindkettő PASS lett utána.
+**Miért:** ez a script 7b200ed4 alatt új fájl, tehát a lelet ehhez a kártyához köthető, nem egy
+máshonnan átöröklött régi hiba; a fleet-test a merge eredményén futott, nem a sima branch-en,
+ezért csak a landolási kísérletnél jött elő.
+**Ki döntött:** backend2 (javítás + statikus scan + selftest igazolás); Gate: QA + CYBERSEC
+(delta re-gate szükséges a 8ee55c78-ra, csak a trap-sort kell újra nézni).
+**Hivatkozás:** kártya 7b200ed4; `store/freellm-handoff.sh`;
+`store/token-header-no-tempfile.selftest.sh`, `store/token-header-no-tempfile-scan.py`;
+`store/land-7b200ed4-20261207.log`.
+Gate-SHA: lásd a kártya 7b200ed4 REVIEW kommentjét
