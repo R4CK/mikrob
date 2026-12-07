@@ -18,10 +18,18 @@
  * does not show), data_delete, and an email_send without a verifiable envelope.
  */
 import { recordApprovalSlackPost, pendingApprovalSlackPosts, markApprovalSlackPostChecked, decideApprovalFromSlack, setApprovalSlackNotice,
-  STANDING_DECISION_CATEGORIES, type Approval } from '../db.js'
+  type Approval } from '../db.js'
 import { logger } from '../logger.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { postApprovalPrompt, sweepOnce, slackCaller, type SlackCall, type ApprovalSlackPost, type Verdict } from '../approval-slack.js'
+
+// Local, not db.ts's STANDING_DECISION_CATEGORIES: that export (plus the category-consume
+// machinery it backed) was deleted in full (card 5dd0842a, CYBERED NO-GO 32995 -- an active
+// regression of W2, see src/fork-upstream/acknowledged-conflicts.ts). These two literals are
+// only used here to WIDEN the exclusion from the Slack-reply decision path (fail-closed
+// direction), never to consume/bind anything, so restating them locally does not reopen that
+// hole even if the fork does not (yet) file approvals under these exact category names.
+const STANDING_DECISION_CATEGORIES: readonly string[] = ['email_standing_recipient', 'credential_alias']
 
 /** Categories the typed reply never decides (see the header). */
 export const REPLY_EXCLUDED_CATEGORIES: ReadonlySet<string> = new Set([...STANDING_DECISION_CATEGORIES, 'data_delete'])

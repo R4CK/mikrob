@@ -75,7 +75,7 @@ describe('the generated helper recipes run for real', () => {
   })
 
   it('message-close --no-notify (message-close block): PUT done with a real JSON boolean false', async () => {
-    const line = recipeLine(S.buildMessageCloseBody(true, AGENT), 'message-close').replace('<id>', '7')
+    const line = recipeLine(S.buildMessageCloseBody(AGENT, true), 'message-close').replace('<id>', '7')
     const got = await runRecipeLine(line)
     expect(got.method).toBe('PUT')
     expect(got.url).toBe('/api/messages/7')

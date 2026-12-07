@@ -43,6 +43,7 @@ import {
 } from '../password-hash.js'
 import {
   createSession,
+  resolveSession,
   revokeSession,
   revokeAllForUser,
   listUserSessions,

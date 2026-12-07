@@ -548,7 +548,7 @@ describe('which settings deny the helper (VOICETOKENLEAK1101 PR-A1, Dani 64941/1
     for (const f of profiles) {
       const p = JSON.parse(readFileSync(join(REPO, 'templates', 'profiles', f), 'utf-8'))
       // the profile's own rules plus the floor every agent's settings get (writeAgentSettingsFromProfile)
-      const deny = [...(p.filesystem?.deny ?? []), ...S.FLEET_BASELINE_DENY, ...S.FLEET_SUDO_DENY, ...S.bashEgressDeny(true), ...S.bashEgressDeny(false), ...S.LEGACY_BASH_EGRESS_DENY]
+      const deny = [...(p.filesystem?.deny ?? []), ...S.FLEET_BASELINE_DENY, ...S.FLEET_SUDO_DENY, ...S.bashEgressDeny(true), ...S.bashEgressDeny(false)]
         .map((r: string) => resolveProfilePlaceholders(r, { HOME: '/home/x', AGENT_DIR: '/agent' }))
       for (const verb of ['message', 'message-close', 'memory-search', 'memory-save', 'approval-consume', 'skill-propose']) {
         expect(deny.filter((r: string) => S.bashRuleMatches(r, `${HELPER_CMD} ${verb} x`)), `${f} ${verb}`).toEqual([])

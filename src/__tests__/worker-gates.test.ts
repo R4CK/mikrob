@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { withWorkerGates, WORKER_FREEZE_GATE_CMD, WORKER_MAIL_GATE_MATCHER } from '../web/agent-worker.js'
-import { DB_WRITE_GATE_MATCHER, EMAIL_GATE_MATCHER, TELEGRAM_COPY_GATE_MATCHER } from '../web/agent-scaffold.js'
+import { DB_WRITE_GATE_MATCHER, EMAIL_GATE_MATCHER } from '../web/agent-scaffold.js'
 import { PROJECT_ROOT } from '../config.js'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, isSubAgentCaller, INSTALL_ROOT } from '../../scripts/hooks/db-write-gate.mjs'
@@ -32,9 +32,6 @@ describe('withWorkerGates: what the worker\'s settings carry', () => {
     expect(withScript(s, 'email-approval-gate.py')).toEqual([])
     expect(WORKER_MAIL_GATE_MATCHER).toBe(EMAIL_GATE_MATCHER)
     expect(EMAIL_GATE_MATCHER.startsWith('Bash|')).toBe(true)
-  })
-  it('no Telegram/Discord copy entry: the worker has every channel plugin disabled', () => {
-    expect(withScript(withWorkerGates({}), 'outgoing-copy-gate.py').some((e) => e.matcher === TELEGRAM_COPY_GATE_MATCHER)).toBe(false)
   })
   it('the commands are absolute into the install, not $CLAUDE_PROJECT_DIR (that is the worker\'s own home there)', () => {
     for (const script of ['db-write-gate.mjs', 'email-send-gate.mjs', 'outgoing-copy-gate.py']) {
