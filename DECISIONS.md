@@ -44876,3 +44876,42 @@ plusz a fenti élő CPU-slot-szimuláció. Csak ez az egy fájl módosult.
 **Ki döntött:** backend (javítás, a valós landolás hibanaplója alapján).
 **Hivatkozás:** kártya b2c8666d.
 Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét (3. kör)
+
+## 2026-12-07 -- fleet-test-result-cache.selftest: FLEET_TEST_NO_CACHE/PRIORITY/AGENT inherited from marveen-land.sh clobbered every nested HIT (kártya b2c8666d, 4. kör)
+
+**Döntés (javítás CYBERSEC NO-GO 43606 F-1 alapján, GO 43600 visszavonva):** `marveen-land.sh`
+a teljes land futásra exportálja `FLEET_TEST_NO_CACHE=1`, `FLEET_TEST_PRIORITY=land`,
+`FLEET_TEST_AGENT=<agent>`-et (marveen-land.sh:1751/1756/1764), amit sem a `fleet-test.sh`, sem a
+vitest harness nem töröl, mielőtt ez a selftest beágyazva, a land saját suite-jának egy fájljaként
+lefut -- így MINDEN nested real-invocation eset DETERMINISZTIKUS cache-MISS-be futott, nem a 3.
+kör által feltételezett ritka L-1 (lockfile-hash-elcsúszás) esetbe. **Javítás a 3. kör
+DECISIONS-bejegyzésén:** az ottani "L-1 lockfile-hash drift" magyarázat a valós landolási
+hibára HELYTELEN volt -- cybersec mérése szerint a tényleges ok ugyanez a NO_CACHE-öröklés, csak
+a 2. körben a zár-várakozásba, a 3. körben pedig (a zárvárakozás már korlátos volt) a CPU-slot
+várakozásba futott bele; a 3. kör FIX 1 (a várakozás korlátozása) helyes és szükséges maradt, csak
+a gyökér-okot nem ő adta, hanem ez a bejegyzés.
+
+**Hogyan:** a selftest tetején (a `set -uo pipefail` után) egy szimulált export+unset pár: a
+land öröklését szimulálva exportáljuk, majd rögtön töröljük mindhárom változót, így MINDEN futás
+(önálló vagy beágyazott) önteszteli ezt a regressziót. A Part D "held" ága most mind a 3 scratch
+CPU-slotot is lefoglalja egy másik folyamattal (korábban csak a fa-zárat), a `run_scratch_cli()`
+pedig `MIKROB_SUITE_LOCK_PREFIX`-et egy scratch útvonalra célozza (L-3 rész-javítás: korábban a
+valós globális CPU-slot-fájlokra esett volna vissza). A Part B-ben egy új, néma dupla-SKIP elleni
+ellenőrzés: ha mindkét real-invocation HIT-eset SKIP-el, az FAIL, nem csendes "ok" -- a mutant H
+(HIT soha nem fut) így nem bújhat el teljesen a Part B mögött.
+
+**Ellenőrzés:** `bash store/fleet-test-result-cache.selftest.sh` -> 59/59 PASS, 3x tiszta futás.
+MUTÁCIÓ (a fix visszavonása, az `unset` sor eltávolítva egy ideiglenes, soha nem commitolt
+másolaton): 51/5 FAIL, pontosan a cybersec mérte 51/4-hez illő mintával (RC=3 "all 3 shared CPU
+slot(s) busy" a held ágon; a free ágon egy valós checkout-kísérlet, amit a VALÓS `/home/neon/
+marveen-test` zár/CPU-slot kontenciója állított meg gyorsan -- a mutáns-másolat azonnal törölve,
+semmi nem maradt futva, a valós zár állapota ellenőrizve változatlan).
+
+**Nincs benne:** a `fleet-test.sh` és a `marveen-land.sh` valódi env-export logikája változatlan;
+a Part D scratch-másolata még a valós `TEST_TREE`/`MARVEEN_MAIN` alapértékeket használja checkout
+útvonalon (L-3, cybersec LOW, nem blokkoló -- ez a kör csak a CPU-slot-fájl prefixet tette scratch-
+hermetikussá, a `TEST_TREE`-t nem).
+
+**Ki döntött:** backend (javítás); cybersec (NO-GO 43606, Fix-Direction).
+**Hivatkozás:** kártya b2c8666d.
+Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét (4. kör)
