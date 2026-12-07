@@ -44816,3 +44816,35 @@ nem a valódi sor újratervezése.
 **Hivatkozás:** kártya b2c8666d; kártya 0589b2d6 (a land, amin ez először felbukkant); kártya
 2f0c7d24 (a LOCK_FILE-t a befecskendezett fától függetlenné tevő korábbi döntés).
 Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét
+
+## 2026-12-07 -- fleet-test-result-cache.selftest: a lock_probe_busy SKIP-guard eltávolítva a real-invocation HIT-esetekről (kártya b2c8666d, 2. kör, CYBERSEC NO-GO 43595)
+
+**Döntés:** a fenti (ugyanazon napi) bejegyzésben leírt `lock_probe_busy()` SKIP-guard a két
+real-invocation cache-HIT esetről (Part B) törölve, mert CYBERSEC F-1 (NO-GO 43595) rámutatott: egy
+valódi cache-HIT a `fleet-test.sh` CPU-slot várakozása és a fa-flockja ELŐTT lép ki (a fájl saját
+megjegyzése: "a cache hit needs neither"), tehát a SKIP-guard a HIT-úton SEMMIT nem védett -- csak
+törölte a HIT->exit-státusz átvitel egyetlen futását pont ott, ahol minden gate/land beágyazva
+futtatja (a zárat ekkor az ŐS tartja). CYBERSEC saját mutánsa (a cache-replay logika
+`exit "$cached_status"` -> `exit 0`) ezt élesben bizonyította: zárral szabadon elkapva, zárral
+tartva túlélte.
+
+**Hogyan:** a két real-invocation HIT-eset most feltétel nélkül fut; az egyetlen elfogadott SKIP a
+`fleet-test.sh` saját explicit `die(3)` "timed out ... waiting for the fleet suite lock" üzenete
+(`FLEET_TEST_LOCK_WAIT=2`-vel korlátozva), nem egy következtetett probe. A Part C regresszió
+hiba-ága (korábban a valódi `$SRC`-t hívta a valós globális zár ellen, ha a probe hibásan "free"-t
+jelzett) most csak `bad`-et hív, `$SRC`-t nem. Új Part D: mutáció-tesztelt regresszió, amely a
+HIT->exit-státusz átvitelt egy eldobható scratch git repóra célzott `fleet-test.sh`-másolattal és
+egy eldobható scratch zárral (SOHA a valós `/home/neon/marveen-test.lock`-kal) ellenőrzi, mind zár
+nélkül, mind egy másik folyamat által valóban tartott zár mellett.
+
+**Ellenőrzés:** `bash store/fleet-test-result-cache.selftest.sh` -> 58/58 PASS (korábban 53/53),
+3x tiszta futás. Élőben is lefuttatva, amíg a VALÓS globális `/home/neon/marveen-test.lock`-ot egy
+másik ügynök egy független futása tényleg tartotta (nem-zavaró `flock -n` próbával ellenőrizve
+előtte/utána) -- a HIT-esetek lefutottak és zöldek lettek, nem SKIP-eltek. `git diff --stat` az
+előző Gate-SHA (dde4581c9) óta: csak `store/fleet-test-result-cache.selftest.sh` módosult.
+
+**Nincs benne:** a `fleet-test.sh` valódi lock/queue szemantikája továbbra is változatlan.
+
+**Ki döntött:** backend (javítás); cybersec (NO-GO 43595, Fix-Direction).
+**Hivatkozás:** kártya b2c8666d.
+Gate-SHA: lásd a kártya b2c8666d REVIEW kommentjét (2. kör)
