@@ -446,8 +446,12 @@ describe('fleet-test.sh timeout message distinguishes a LAND-blocked wait (card 
   })
 
   it('CONTROL: a timeout branch with the land-check deleted is rejected by the same reading', () => {
+    // Card 0589b2d6 made the die() message span two source lines (the holder description from
+    // fleet_test_describe_lock_holder is interpolated via $(...) on its own line, after
+    // "...Holder:\n"), so the match must allow exactly one embedded newline before the closing
+    // quote -- a single-line [^\n]*" no longer matches the real text.
     const mutant = SOURCE.replace(
-      /if fleet_test_any_land_ticket_pending "\$TREE_TICKET_DIR"; then\n\s*die 3 "timed out[^\n]*queued behind a LAND ticket[^\n]*"\n\s*fi\n/,
+      /if fleet_test_any_land_ticket_pending "\$TREE_TICKET_DIR"; then\n\s*die 3 "[^\n]*queued behind a LAND ticket[^\n]*\n[^\n]*"\n\s*fi\n/,
       '',
     )
     expect(mutant).not.toBe(SOURCE) // the replace must actually have matched something
