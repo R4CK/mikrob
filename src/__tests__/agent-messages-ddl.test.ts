@@ -57,6 +57,10 @@ describe('agent_messages DDL parity (card 26ad5302)', () => {
         // reasoning -- a column createAgentMessage writes to, and the coordinator winning the
         // boot race must create it too.
         'drain_id',
+        // Card 26ad5302 follow-up: requeued_at/requeue_skipped_at, message-requeue-sweep's
+        // one-shot revival markers. Same reasoning -- the coordinator winning the boot race must
+        // create both columns too.
+        'requeued_at', 'requeue_skipped_at',
       ].sort(),
     )
     const indexes = handle

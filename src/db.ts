@@ -1725,13 +1725,10 @@ export function initDatabase(dbPathOverride?: string): void {
   // recipient was seen to have the message, message-seen-sweep.ts) is actually new, added there
   // instead of inline to match that convention.
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_agent_messages_unseen ON agent_messages(delivered_at) WHERE seen_at IS NULL') } catch { /* exists */ }
-  // remote_ref (federated inbound rows: the sending peer's message id, the inbox `ref`) is also
-  // added here instead of inline, same convention as seen_at above -- see
-  // src/schema/agent-messages-ddl.ts's ALTER_COLUMNS array.
-  // requeued_at/requeue_skipped_at (message-requeue-sweep, below) are genuinely new here: not yet
-  // folded into agent-messages-ddl.ts's convention array.
-  try { db.exec('ALTER TABLE agent_messages ADD COLUMN requeued_at INTEGER') } catch { /* exists */ }
-  try { db.exec('ALTER TABLE agent_messages ADD COLUMN requeue_skipped_at INTEGER') } catch { /* exists */ }
+  // remote_ref (federated inbound rows: the sending peer's message id, the inbox `ref`) and
+  // requeued_at/requeue_skipped_at (message-requeue-sweep, below) are also added here instead of
+  // inline, same convention as seen_at above -- see src/schema/agent-messages-ddl.ts's
+  // ALTER_COLUMNS array.
 
   // INVARIANT: a row that says 'delivered' must carry a delivered_at.
   //
