@@ -17,6 +17,27 @@ pass=0; fail=0
 ok()  { printf '  ok   %s\n' "$1"; pass=$((pass+1)); }
 bad() { printf '  FAIL %s\n       %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 
+# lock_probe_busy $1=lock_path; 0=busy right now, 1=free (and releases immediately if it got it).
+# Non-blocking, same "ask is free" read as --lock-path/--cpu-slot-path -- never queues, never
+# holds. Card b2c8666d: a real (plain) invocation of $SRC takes this EXACT lock unconditionally
+# (LOCK_FILE is derived from the hardcoded $ROOT, not from any injected tree -- card 2f0c7d24
+# closed that override on purpose), so if this selftest itself runs nested under a process that
+# already holds it (e.g. as one file in a gate's own full-suite run), a real invocation here would
+# queue behind its OWN ancestor and only escape via the external `timeout 20` below, rc=124 --
+# exactly the b2c8666d symptom. Probing first lets the real-invocation cases skip-with-reason
+# instead of racing their own parent's lock.
+lock_probe_busy() {
+  local lock_path="$1" fd
+  exec {fd}>>"$lock_path" || return 1
+  if flock -n "$fd"; then
+    flock -u "$fd"; exec {fd}>&-
+    return 1
+  else
+    exec {fd}>&-
+    return 0
+  fi
+}
+
 extract_functions() { # $1=output path, pulls every fleet_test_cache_* function body verbatim
   : > "$1"
   for fn in fleet_test_cache_lockfile_hash fleet_test_cache_key fleet_test_cache_script_identity \
@@ -263,23 +284,30 @@ HEAD_SHA="$(git -C /home/neon/marveen rev-parse HEAD 2>/dev/null)"
 if [ -z "$HEAD_SHA" ]; then
   echo "  ok   Part B SKIPPED: could not resolve /home/neon/marveen HEAD (not a git repo on this host?)"
 else
-  CLI_KEY="$("$SRC" --cache-key 2>/dev/null)"
+  # Card b2c8666d root cause (MikroB 29412, lock-log evidence): with no --ref, the real CLI
+  # re-resolves TARGET from /home/neon/marveen's LIVE HEAD at the moment EACH call below runs, not
+  # at the moment HEAD_SHA was captured above. Another agent's concurrent checkout/land on that
+  # shared tree between two calls flips TARGET, so the cache key this test pre-populates (for
+  # HEAD_SHA) no longer matches the key a later call computes for itself -- a false MISS, not a
+  # real cache miss. Pinning --ref "$HEAD_SHA" on every call below makes TARGET the fixed value we
+  # already captured, immune to concurrent HEAD movement on the shared tree.
+  CLI_KEY="$("$SRC" --ref "$HEAD_SHA" --cache-key 2>/dev/null)"
   EXPECT_CLI_KEY="$(fleet_test_cache_key "$HEAD_SHA" /home/neon/marveen)"
-  [ "$CLI_KEY" = "$EXPECT_CLI_KEY" ] && ok "--cache-key (HEAD) matches the pure function computed the same way" \
+  [ "$CLI_KEY" = "$EXPECT_CLI_KEY" ] && ok "--cache-key (pinned --ref) matches the pure function computed the same way" \
     || bad "--cache-key mismatch" "want=$EXPECT_CLI_KEY got=$CLI_KEY"
 
   SCRATCH_CACHE_ROOT="$TMP/scratch-cache-root"
-  CLI_DIR="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" "$SRC" --cache-dir 2>/dev/null)"
+  CLI_DIR="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" "$SRC" --ref "$HEAD_SHA" --cache-dir 2>/dev/null)"
   [ "$CLI_DIR" = "${SCRATCH_CACHE_ROOT}/${CLI_KEY}" ] && ok "--cache-dir honours FLEET_TEST_CACHE_ROOT and matches --cache-key" \
     || bad "--cache-dir mismatch" "want=${SCRATCH_CACHE_ROOT}/${CLI_KEY} got=$CLI_DIR"
 
-  CLI_LOOKUP_MISS="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" "$SRC" --cache-lookup 2>/dev/null)"
+  CLI_LOOKUP_MISS="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" "$SRC" --ref "$HEAD_SHA" --cache-lookup 2>/dev/null)"
   [ "$CLI_LOOKUP_MISS" = "MISS" ] && ok "--cache-lookup on an empty scratch cache root reports MISS" \
     || bad "--cache-lookup (empty) mismatch" "got '$CLI_LOOKUP_MISS'"
 
-  # Pre-populate the scratch cache for the REAL current HEAD key via the extracted store()
+  # Pre-populate the scratch cache for the PINNED HEAD_SHA key via the extracted store()
   # function directly -- no real vitest run, no real lock, never touching the live cache root.
-  # Integrity fields must match what the REAL CLI will compute (real HEAD sha, real lockfile hash,
+  # Integrity fields must match what the REAL CLI will compute (pinned sha, real lockfile hash,
   # real sha256 of fleet-test.sh itself) or this HIT would legitimately MISS under the F-1/F-2 fix.
   PREPOP_LOG="$TMP/prepop.log"
   printf 'RUN  v2.1.9\n Test Files  814 passed (814)\n' > "$PREPOP_LOG"
@@ -287,35 +315,51 @@ else
   REAL_SCRIPT_ID="$(fleet_test_cache_script_identity "$SRC")"
   fleet_test_cache_store "$CLI_DIR" 0 "$PREPOP_LOG" 0 "$HEAD_SHA" "$REAL_LOCKFILE_HASH" "$REAL_SCRIPT_ID"
 
-  CLI_LOOKUP_HIT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" "$SRC" --cache-lookup 2>/dev/null)"
+  CLI_LOOKUP_HIT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" "$SRC" --ref "$HEAD_SHA" --cache-lookup 2>/dev/null)"
   case "$CLI_LOOKUP_HIT" in
     "HIT 0 "*) ok "--cache-lookup reports HIT once the exact same key is pre-populated in the scratch root" ;;
     *) bad "--cache-lookup (populated) mismatch" "got '$CLI_LOOKUP_HIT'" ;;
   esac
 
-  # The REAL end-to-end cache-HIT path: a plain invocation (no diagnostic flag) with the scratch
-  # cache root pre-populated for the real current HEAD + real lockfile. This is SAFE to run for
-  # real specifically BECAUSE a hit exits before the tree lock / CPU slot / checkout / vitest are
-  # ever reached -- the whole point of placing the lookup first. Bounded wall-clock is the proof
-  # it never fell through to a real build+suite (which takes minutes, not seconds).
-  START_S="$(date +%s)"
-  REAL_OUT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" timeout 20 "$SRC" 2>&1)"
-  REAL_RC=$?
-  ELAPSED_S=$(( $(date +%s) - START_S ))
-  case "$REAL_OUT" in
-    *"CACHED RESULT, not gate evidence"*) ok "a real (no-flag) invocation hits the pre-populated cache and prints the reuse marker" ;;
-    *) bad "real invocation did not show the reuse marker" "rc=$REAL_RC elapsed=${ELAPSED_S}s out[0:300]='${REAL_OUT:0:300}'" ;;
-  esac
-  case "$REAL_OUT" in
-    *"Test Files  814 passed (814)"*) ok "the real invocation's stdout includes the STORED log content, not a fresh run's" ;;
-    *) bad "stored log content missing from real invocation output" "${REAL_OUT:0:300}" ;;
-  esac
-  [ "$REAL_RC" -eq 0 ] && ok "the real invocation exits with the STORED status (0), not something else" \
-    || bad "real invocation exit code" "got $REAL_RC, expected 0"
-  if [ "$ELAPSED_S" -le 10 ]; then
-    ok "the real invocation finished in ${ELAPSED_S}s -- far too fast to have run a real build+suite (proves it never reached that code)"
+  # LOCK_PATH is the exact file a real (plain) invocation takes unconditionally on a cache MISS
+  # (LOCK_FILE in fleet-test.sh, derived from the hardcoded $ROOT -- never from an injected tree,
+  # card 2f0c7d24). Probing it (non-blocking, "ask is free") before attempting the real invocation
+  # below tells us whether THIS selftest is itself running nested under a process that already
+  # holds it -- in which case a plain invocation would only queue behind its own ancestor and die
+  # at the `timeout 20` below (rc=124), a false FAIL that has nothing to do with the cache logic
+  # under test. ${LOCK_PROBE_PATH_OVERRIDE:-} lets the Part C regression test below point this at
+  # a disposable fixture instead of the real path -- never read by fleet-test.sh itself, pure test
+  # scaffolding, same category as FLEET_TEST_CACHE_ROOT above.
+  LOCK_PATH="$("$SRC" --lock-path 2>/dev/null)"
+  PROBE_LOCK_PATH="${LOCK_PROBE_PATH_OVERRIDE:-$LOCK_PATH}"
+
+  # The REAL end-to-end cache-HIT path: a plain invocation (no diagnostic flag, pinned --ref) with
+  # the scratch cache root pre-populated for the pinned sha + real lockfile. This is SAFE to run
+  # for real specifically BECAUSE a hit exits before the tree lock / CPU slot / checkout / vitest
+  # are ever reached -- the whole point of placing the lookup first. Bounded wall-clock is the
+  # proof it never fell through to a real build+suite (which takes minutes, not seconds).
+  if lock_probe_busy "$PROBE_LOCK_PATH"; then
+    ok "real-invocation (cache-HIT) case SKIPPED: fleet lock ($PROBE_LOCK_PATH) is busy right now -- this selftest is nested under a holder, and a plain invocation would only queue behind its own ancestor (card b2c8666d); skipping avoids racing the lock instead of testing the cache"
   else
-    bad "real invocation took ${ELAPSED_S}s" "a true cache hit should be near-instant; this suggests it fell through to a real run"
+    START_S="$(date +%s)"
+    REAL_OUT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
+    REAL_RC=$?
+    ELAPSED_S=$(( $(date +%s) - START_S ))
+    case "$REAL_OUT" in
+      *"CACHED RESULT, not gate evidence"*) ok "a real (no-flag) invocation hits the pre-populated cache and prints the reuse marker" ;;
+      *) bad "real invocation did not show the reuse marker" "rc=$REAL_RC elapsed=${ELAPSED_S}s out[0:300]='${REAL_OUT:0:300}'" ;;
+    esac
+    case "$REAL_OUT" in
+      *"Test Files  814 passed (814)"*) ok "the real invocation's stdout includes the STORED log content, not a fresh run's" ;;
+      *) bad "stored log content missing from real invocation output" "${REAL_OUT:0:300}" ;;
+    esac
+    [ "$REAL_RC" -eq 0 ] && ok "the real invocation exits with the STORED status (0), not something else" \
+      || bad "real invocation exit code" "got $REAL_RC, expected 0"
+    if [ "$ELAPSED_S" -le 10 ]; then
+      ok "the real invocation finished in ${ELAPSED_S}s -- far too fast to have run a real build+suite (proves it never reached that code)"
+    else
+      bad "real invocation took ${ELAPSED_S}s" "a true cache hit should be near-instant; this suggests it fell through to a real run"
+    fi
   fi
 
   # F-4(e): a stored RED status must make the real CLI exit with THAT status, not hardcode exit 0
@@ -323,7 +367,7 @@ else
   # entry is written directly here -- this isolates the LOOKUP+exit WIRING from the store-side
   # policy, proving the propagation itself is real and not just untested dead code.
   RED_SCRATCH_ROOT="$TMP/scratch-cache-root-red"
-  RED_CLI_DIR="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" "$SRC" --cache-dir 2>/dev/null)"
+  RED_CLI_DIR="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" "$SRC" --ref "$HEAD_SHA" --cache-dir 2>/dev/null)"
   mkdir -p "$RED_CLI_DIR"
   printf 'RUN  v2.1.9\n Test Files  1 failed | 813 passed (814)\n' > "$RED_CLI_DIR/log"
   echo 1 > "$RED_CLI_DIR/status"
@@ -333,10 +377,14 @@ else
   echo "$REAL_LOCKFILE_HASH" > "$RED_CLI_DIR/lockfile_hash"
   echo "$REAL_SCRIPT_ID" > "$RED_CLI_DIR/script_id"
   chmod 0700 "$RED_CLI_DIR" 2>/dev/null; chmod 0600 "$RED_CLI_DIR"/* 2>/dev/null
-  RED_OUT="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" timeout 20 "$SRC" 2>&1)"
-  RED_RC=$?
-  [ "$RED_RC" -eq 1 ] && ok "F-4(e) fix: a stored status=1 entry makes the real CLI exit 1, not hardcode 0 on a HIT" \
-    || bad "F-4(e): stored-red exit code" "got rc=$RED_RC, want 1; out[0:200]='${RED_OUT:0:200}'"
+  if lock_probe_busy "$PROBE_LOCK_PATH"; then
+    ok "F-4(e) real-invocation case SKIPPED: fleet lock ($PROBE_LOCK_PATH) is busy right now -- same nested-holder reason as above"
+  else
+    RED_OUT="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
+    RED_RC=$?
+    [ "$RED_RC" -eq 1 ] && ok "F-4(e) fix: a stored status=1 entry makes the real CLI exit 1, not hardcode 0 on a HIT" \
+      || bad "F-4(e): stored-red exit code" "got rc=$RED_RC, want 1; out[0:200]='${RED_OUT:0:200}'"
+  fi
 
   # FLEET_TEST_NO_CACHE=1's bypass is NOT re-tested via a real invocation here: letting it fall
   # through past the cache reaches the real tree lock / checkout / vitest, which this selftest
@@ -345,6 +393,53 @@ else
   # the ONLY thing standing between the main code path and a fresh run, and it already asserts
   # FLEET_TEST_NO_CACHE=1 flips it to "skip the cache" in both directions.
   ok "FLEET_TEST_NO_CACHE bypass is proven directly in A7 (pure fleet_test_cache_should_check) -- no real invocation needed, see that function's own comment on why a real fallthrough is never safe to exercise here"
+fi
+
+# --- Part C: regression -- lock_probe_busy must correctly detect contention and the
+#     real-invocation cases above must actually SKIP (not queue/timeout) when it does. Uses a
+#     DISPOSABLE fixture lock file via LOCK_PROBE_PATH_OVERRIDE, never the real global fleet lock
+#     ("never bypass fleet-test.sh's lock on the shared tree" -- holding the real one, even
+#     briefly, is exactly the shared-host disruption this selftest exists to avoid; see header). ---
+
+FIXTURE_LOCK="$TMP/fixture-fleet-test.lock"
+: >>"$FIXTURE_LOCK"
+if lock_probe_busy "$FIXTURE_LOCK"; then
+  bad "lock_probe_busy (baseline)" "expected free on a fresh, unheld fixture lock"
+else
+  ok "lock_probe_busy: a fresh, unheld fixture lock reports free"
+fi
+
+( exec 9>>"$FIXTURE_LOCK"; flock 9; sleep 2 ) &
+LOCK_HOLDER_PID=$!
+sleep 0.3
+if lock_probe_busy "$FIXTURE_LOCK"; then
+  ok "lock_probe_busy: a fixture lock genuinely held by another process -> busy, detected"
+else
+  bad "lock_probe_busy (contended case)" "expected busy while a holder process holds the fixture lock"
+fi
+
+# Wire the SAME override the real-invocation cases above read: run the exact guarded shape --
+# probe, and only invoke the real CLI if free -- against the held fixture, and prove it SKIPS
+# near-instantly instead of invoking "$SRC" and riding its own `timeout 20` to a false FAIL.
+START_NESTED_S="$(date +%s)"
+if lock_probe_busy "$FIXTURE_LOCK"; then
+  NESTED_SKIPPED=1
+else
+  NESTED_SKIPPED=0
+  timeout 20 "$SRC" --ref "${HEAD_SHA:-HEAD}" >/dev/null 2>&1
+fi
+ELAPSED_NESTED_S=$(( $(date +%s) - START_NESTED_S ))
+if [ "$NESTED_SKIPPED" -eq 1 ] && [ "$ELAPSED_NESTED_S" -le 2 ]; then
+  ok "nested-under-a-holder regression: the guarded real-invocation shape skips in ${ELAPSED_NESTED_S}s while the lock is held, instead of queueing to the 20s timeout (card b2c8666d repro)"
+else
+  bad "nested-under-a-holder regression" "NESTED_SKIPPED=$NESTED_SKIPPED elapsed=${ELAPSED_NESTED_S}s -- expected an instant skip, not an attempted real invocation"
+fi
+
+wait "$LOCK_HOLDER_PID" 2>/dev/null
+if lock_probe_busy "$FIXTURE_LOCK"; then
+  bad "lock_probe_busy (post-release case)" "expected free once the holder exited"
+else
+  ok "lock_probe_busy: after the holder releases the fixture lock -> free again"
 fi
 
 echo
