@@ -1,0 +1,9 @@
+{
+  "kilo-auto/free": 8000,
+  "@cf/openai/gpt-oss-120b": 8000,
+  "@cf/openai/gpt-oss-20b": 8000,
+  "gpt-oss-20b": 8000,
+  "Qwen3.6-27B": 8000,
+  "Qwen3.8-27B": 8000,
+  "command-a-reasoning-08-2025": 8000
+}

@@ -9,6 +9,10 @@
 #   freellm-call.sh --dry-run "prompt"            # no API call, prints placeholder
 #   freellm-call.sh --validate-key                # check config, exit 0=valid
 #
+# FREELLM_MAX_TOKENS: optional caller override for the request's max_tokens (card 7b200ed4
+# req 2). Unset = per-model default (store/freellm-max-tokens-overrides.json, falls back to
+# 2000 on no match) -- see the FREELLM_MAX_TOKENS_OVERRIDES comment near its definition below.
+#
 # EXIT CODES: 0 ok  |  2 disabled/invalid config  |  3 API auth (401/403)  |  5 API quota (429)  |
 #             1 other API failure  |  4 content gate refused
 # (card 555419a8, Cybersec M1 on af8ddbf0: 401/403 and 429 used to share exit 3 -- a caller could
@@ -42,6 +46,15 @@ FREELLM_API_BASE="${FREELLM_API_BASE:-http://127.0.0.1:3001/v1}"
 # confirmed live to return 200. Callers that need a specific model still set FREELLM_MODEL.
 FREELLM_MODEL="${FREELLM_MODEL:-auto}"
 FREELLM_AUTH_TOKEN_FILE="${FREELLM_AUTH_TOKEN_FILE:-/home/neon/.config/freellmapi/auth-token}"
+# Card 7b200ed4 req 2 (ec34da99 failure: kilo-auto burned its hardcoded 2000-token cap on
+# hidden reasoning before producing a visible answer). Caller override wins outright; absent
+# that, a literal per-model-id default table (grounded in the 2026.12.06 catalog's own
+# reasoning/thinking-token-room quirk tags: kilo-auto/free, cloudflare/ovh gpt-oss, ovh
+# Qwen3.6/3.8-27B, cohere command-a-reasoning). This table only engages when FREELLM_MODEL is
+# set to a specific id -- the "auto" default every real caller uses today has the SERVER pick
+# the underlying model, which this script never learns, so no per-model default can apply to
+# that common case; FREELLM_MAX_TOKENS is the lever for it instead.
+FREELLM_MAX_TOKENS_OVERRIDES="${FREELLM_MAX_TOKENS_OVERRIDES_OVERRIDE:-$ROOT/store/freellm-max-tokens-overrides.json}"
 CATEGORY_CHECK="${FREELLM_CATEGORY_CHECK_OVERRIDE:-$ROOT/store/gemini-agy-category-check.py}"
 TIMEOUT="${FREELLM_TIMEOUT:-60}"
 # F1 (WhiteHat2 MEDIUM-LOW, comment 31204, card 4cd2a0fc delta): FREELLM_TIMEOUT,
@@ -96,6 +109,31 @@ _SAFE_ATTEMPT_TIMEOUT=$(( TIMEOUT / FREELLM_MAX_ATTEMPTS > 0 ? TIMEOUT / FREELLM
 if (( FREELLM_ATTEMPT_TIMEOUT > _SAFE_ATTEMPT_TIMEOUT )); then
   FREELLM_ATTEMPT_TIMEOUT="$_SAFE_ATTEMPT_TIMEOUT"
 fi
+
+# Resolve the effective max_tokens (see FREELLM_MAX_TOKENS_OVERRIDES comment above): an
+# explicit caller value wins outright and is validated like every other numeric config here;
+# otherwise look up FREELLM_MODEL in the override table, falling back to 2000 (the original
+# hardcoded value, preserved exactly) on no match or an unreadable/malformed table -- a
+# missing override file is a UX nicety lost, not a config error, so it fails OPEN to the
+# unchanged default rather than closed like the security-relevant checks below.
+if [[ -n "${FREELLM_MAX_TOKENS:-}" ]]; then
+  _validate_positive_int "$FREELLM_MAX_TOKENS" 7 FREELLM_MAX_TOKENS
+  EFFECTIVE_MAX_TOKENS="$FREELLM_MAX_TOKENS"
+else
+  EFFECTIVE_MAX_TOKENS="$(FREELLM_MODEL_LOOKUP="$FREELLM_MODEL" FREELLM_OVERRIDES_PATH="$FREELLM_MAX_TOKENS_OVERRIDES" python3 -I -c '
+import json, os
+try:
+    with open(os.environ["FREELLM_OVERRIDES_PATH"]) as f:
+        d = json.load(f)
+except Exception:
+    d = {}
+model = os.environ["FREELLM_MODEL_LOOKUP"]
+v = d.get(model) if isinstance(d, dict) else None
+print(v if isinstance(v, int) and v > 0 else 2000)
+' 2>/dev/null)"
+  [[ "$EFFECTIVE_MAX_TOKENS" =~ ^[1-9][0-9]*$ ]] || EFFECTIVE_MAX_TOKENS=2000
+fi
+
 DRY_RUN=0
 
 # Card e96d56c5 (F4): caller/task identity travels via env var, not a new positional flag
@@ -442,11 +480,11 @@ request = {
     "model": os.environ["FREELLM_MODEL_VALUE"],
     "messages": [{"role": "user", "content": prompt}],
     "temperature": 0,
-    "max_tokens": 2000
+    "max_tokens": int(os.environ["FREELLM_MAX_TOKENS_VALUE"])
 }
 print(json.dumps(request))
 PYEOF
-FREELLM_MODEL_VALUE="$FREELLM_MODEL" python3 -I "$_REQ_PY" <<< "$PROMPT" > "$REQ_FILE"
+FREELLM_MODEL_VALUE="$FREELLM_MODEL" FREELLM_MAX_TOKENS_VALUE="$EFFECTIVE_MAX_TOKENS" python3 -I "$_REQ_PY" <<< "$PROMPT" > "$REQ_FILE"
 if [[ ! -s "$REQ_FILE" ]]; then
   exit 1  # request body build failed
 fi
