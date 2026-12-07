@@ -321,46 +321,40 @@ else
     *) bad "--cache-lookup (populated) mismatch" "got '$CLI_LOOKUP_HIT'" ;;
   esac
 
-  # LOCK_PATH is the exact file a real (plain) invocation takes unconditionally on a cache MISS
-  # (LOCK_FILE in fleet-test.sh, derived from the hardcoded $ROOT -- never from an injected tree,
-  # card 2f0c7d24). Probing it (non-blocking, "ask is free") before attempting the real invocation
-  # below tells us whether THIS selftest is itself running nested under a process that already
-  # holds it -- in which case a plain invocation would only queue behind its own ancestor and die
-  # at the `timeout 20` below (rc=124), a false FAIL that has nothing to do with the cache logic
-  # under test. ${LOCK_PROBE_PATH_OVERRIDE:-} lets the Part C regression test below point this at
-  # a disposable fixture instead of the real path -- never read by fleet-test.sh itself, pure test
-  # scaffolding, same category as FLEET_TEST_CACHE_ROOT above.
-  LOCK_PATH="$("$SRC" --lock-path 2>/dev/null)"
-  PROBE_LOCK_PATH="${LOCK_PROBE_PATH_OVERRIDE:-$LOCK_PATH}"
-
-  # The REAL end-to-end cache-HIT path: a plain invocation (no diagnostic flag, pinned --ref) with
-  # the scratch cache root pre-populated for the pinned sha + real lockfile. This is SAFE to run
-  # for real specifically BECAUSE a hit exits before the tree lock / CPU slot / checkout / vitest
-  # are ever reached -- the whole point of placing the lookup first. Bounded wall-clock is the
-  # proof it never fell through to a real build+suite (which takes minutes, not seconds).
-  if lock_probe_busy "$PROBE_LOCK_PATH"; then
-    ok "real-invocation (cache-HIT) case SKIPPED: fleet lock ($PROBE_LOCK_PATH) is busy right now -- this selftest is nested under a holder, and a plain invocation would only queue behind its own ancestor (card b2c8666d); skipping avoids racing the lock instead of testing the cache"
-  else
-    START_S="$(date +%s)"
-    REAL_OUT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
-    REAL_RC=$?
-    ELAPSED_S=$(( $(date +%s) - START_S ))
-    case "$REAL_OUT" in
-      *"CACHED RESULT, not gate evidence"*) ok "a real (no-flag) invocation hits the pre-populated cache and prints the reuse marker" ;;
-      *) bad "real invocation did not show the reuse marker" "rc=$REAL_RC elapsed=${ELAPSED_S}s out[0:300]='${REAL_OUT:0:300}'" ;;
-    esac
-    case "$REAL_OUT" in
-      *"Test Files  814 passed (814)"*) ok "the real invocation's stdout includes the STORED log content, not a fresh run's" ;;
-      *) bad "stored log content missing from real invocation output" "${REAL_OUT:0:300}" ;;
-    esac
-    [ "$REAL_RC" -eq 0 ] && ok "the real invocation exits with the STORED status (0), not something else" \
-      || bad "real invocation exit code" "got $REAL_RC, expected 0"
-    if [ "$ELAPSED_S" -le 10 ]; then
-      ok "the real invocation finished in ${ELAPSED_S}s -- far too fast to have run a real build+suite (proves it never reached that code)"
-    else
-      bad "real invocation took ${ELAPSED_S}s" "a true cache hit should be near-instant; this suggests it fell through to a real run"
-    fi
-  fi
+  # CYBERSEC NO-GO 43595 (F-1): a true cache HIT exits BEFORE the CPU-slot wait and the tree flock
+  # (fleet-test.sh:936's own comment: "a cache hit needs neither"), so gating this real-invocation
+  # case behind a lock_probe_busy skip protected nothing -- it only deleted the only run of this
+  # property that ever happens nested under a land/gate (where the lock is routinely held by the
+  # ancestor process). Run it UNCONDITIONALLY. The only remaining risk is L-1 (the live host's
+  # lockfile hash drifting between pre-populate and call, a genuine rare MISS): bound it with
+  # FLEET_TEST_LOCK_WAIT=2 and accept ONLY fleet-test.sh's own explicit die(3) "timed out ...
+  # waiting for the fleet suite lock" message as a SKIP reason -- any other outcome is a FAIL.
+  START_S="$(date +%s)"
+  REAL_OUT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" FLEET_TEST_LOCK_WAIT=2 timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
+  REAL_RC=$?
+  ELAPSED_S=$(( $(date +%s) - START_S ))
+  case "$REAL_OUT" in
+    *"waiting for the fleet suite lock"*)
+      ok "real-invocation (cache-HIT) case SKIPPED: hit fleet-test.sh's own explicit lock-wait-timeout message (rc=$REAL_RC) -- means this call took a genuine MISS (L-1) and queued; not inferred from a probe"
+      ;;
+    *"CACHED RESULT, not gate evidence"*)
+      ok "a real (no-flag) invocation hits the pre-populated cache and prints the reuse marker"
+      case "$REAL_OUT" in
+        *"Test Files  814 passed (814)"*) ok "the real invocation's stdout includes the STORED log content, not a fresh run's" ;;
+        *) bad "stored log content missing from real invocation output" "${REAL_OUT:0:300}" ;;
+      esac
+      [ "$REAL_RC" -eq 0 ] && ok "the real invocation exits with the STORED status (0), not something else" \
+        || bad "real invocation exit code" "got $REAL_RC, expected 0"
+      if [ "$ELAPSED_S" -le 10 ]; then
+        ok "the real invocation finished in ${ELAPSED_S}s -- far too fast to have run a real build+suite (proves it never reached that code)"
+      else
+        bad "real invocation took ${ELAPSED_S}s" "a true cache hit should be near-instant; this suggests it fell through to a real run"
+      fi
+      ;;
+    *)
+      bad "real invocation neither showed the reuse marker nor hit the explicit lock-wait-timeout" "rc=$REAL_RC elapsed=${ELAPSED_S}s out[0:300]='${REAL_OUT:0:300}'"
+      ;;
+  esac
 
   # F-4(e): a stored RED status must make the real CLI exit with THAT status, not hardcode exit 0
   # on any HIT. store() itself now refuses to write a non-zero status (F-5 fix), so a scratch
@@ -377,14 +371,19 @@ else
   echo "$REAL_LOCKFILE_HASH" > "$RED_CLI_DIR/lockfile_hash"
   echo "$REAL_SCRIPT_ID" > "$RED_CLI_DIR/script_id"
   chmod 0700 "$RED_CLI_DIR" 2>/dev/null; chmod 0600 "$RED_CLI_DIR"/* 2>/dev/null
-  if lock_probe_busy "$PROBE_LOCK_PATH"; then
-    ok "F-4(e) real-invocation case SKIPPED: fleet lock ($PROBE_LOCK_PATH) is busy right now -- same nested-holder reason as above"
-  else
-    RED_OUT="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
-    RED_RC=$?
-    [ "$RED_RC" -eq 1 ] && ok "F-4(e) fix: a stored status=1 entry makes the real CLI exit 1, not hardcode 0 on a HIT" \
-      || bad "F-4(e): stored-red exit code" "got rc=$RED_RC, want 1; out[0:200]='${RED_OUT:0:200}'"
-  fi
+  # Same reasoning as the cache-HIT case above (CYBERSEC NO-GO 43595 F-1): run unconditionally, and
+  # accept ONLY the explicit lock-wait-timeout message as a SKIP.
+  RED_OUT="$(FLEET_TEST_CACHE_ROOT="$RED_SCRATCH_ROOT" FLEET_TEST_LOCK_WAIT=2 timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
+  RED_RC=$?
+  case "$RED_OUT" in
+    *"waiting for the fleet suite lock"*)
+      ok "F-4(e) real-invocation case SKIPPED: hit fleet-test.sh's own explicit lock-wait-timeout message (rc=$RED_RC), not inferred from a probe"
+      ;;
+    *)
+      [ "$RED_RC" -eq 1 ] && ok "F-4(e) fix: a stored status=1 entry makes the real CLI exit 1, not hardcode 0 on a HIT" \
+        || bad "F-4(e): stored-red exit code" "got rc=$RED_RC, want 1; out[0:200]='${RED_OUT:0:200}'"
+      ;;
+  esac
 
   # FLEET_TEST_NO_CACHE=1's bypass is NOT re-tested via a real invocation here: letting it fall
   # through past the cache reaches the real tree lock / checkout / vitest, which this selftest
@@ -418,21 +417,22 @@ else
   bad "lock_probe_busy (contended case)" "expected busy while a holder process holds the fixture lock"
 fi
 
-# Wire the SAME override the real-invocation cases above read: run the exact guarded shape --
-# probe, and only invoke the real CLI if free -- against the held fixture, and prove it SKIPS
-# near-instantly instead of invoking "$SRC" and riding its own `timeout 20` to a false FAIL.
+# CYBERSEC NO-GO 43595 (F-2): the previous version's "else" branch here invoked the REAL "$SRC"
+# against the REAL /home/neon/marveen (no FLEET_TEST_CACHE_ROOT, no fixture lock) whenever the probe
+# FAILED to detect the held fixture lock -- i.e. exactly the failure case touched the real global
+# lock/cache/tickets as a side effect of a test regressing. A probe-correctness regression must
+# never cause THAT; it must just fail the assertion. So: call `bad`, never invoke "$SRC".
 START_NESTED_S="$(date +%s)"
 if lock_probe_busy "$FIXTURE_LOCK"; then
-  NESTED_SKIPPED=1
+  NESTED_DETECTED=1
 else
-  NESTED_SKIPPED=0
-  timeout 20 "$SRC" --ref "${HEAD_SHA:-HEAD}" >/dev/null 2>&1
+  NESTED_DETECTED=0
 fi
 ELAPSED_NESTED_S=$(( $(date +%s) - START_NESTED_S ))
-if [ "$NESTED_SKIPPED" -eq 1 ] && [ "$ELAPSED_NESTED_S" -le 2 ]; then
-  ok "nested-under-a-holder regression: the guarded real-invocation shape skips in ${ELAPSED_NESTED_S}s while the lock is held, instead of queueing to the 20s timeout (card b2c8666d repro)"
+if [ "$NESTED_DETECTED" -eq 1 ] && [ "$ELAPSED_NESTED_S" -le 2 ]; then
+  ok "nested-under-a-holder regression: lock_probe_busy detects the held fixture lock in ${ELAPSED_NESTED_S}s, the probe a real-invocation guard would use to avoid queueing"
 else
-  bad "nested-under-a-holder regression" "NESTED_SKIPPED=$NESTED_SKIPPED elapsed=${ELAPSED_NESTED_S}s -- expected an instant skip, not an attempted real invocation"
+  bad "nested-under-a-holder regression" "NESTED_DETECTED=$NESTED_DETECTED elapsed=${ELAPSED_NESTED_S}s -- the probe failed to detect the held fixture lock (did NOT invoke \$SRC, to avoid touching the real lock/cache/tickets on a probe regression)"
 fi
 
 wait "$LOCK_HOLDER_PID" 2>/dev/null
@@ -441,6 +441,106 @@ if lock_probe_busy "$FIXTURE_LOCK"; then
 else
   ok "lock_probe_busy: after the holder releases the fixture lock -> free again"
 fi
+
+# --- Part D: regression -- CYBERSEC NO-GO 43595 F-1's exact ask, "pin it": the HIT-path
+#     status-propagation wiring (F-4(e)'s property) must go RED on a cache-replay mutant REGARDLESS
+#     of fleet-lock contention, because a true HIT never reaches the lock (fleet-test.sh:936's own
+#     comment) -- the prior round's skip-guard made this untestable exactly where every land/gate
+#     nests this selftest, under a held lock. Runs the REAL top-level script, but a throwaway COPY
+#     with ROOT retargeted to a disposable scratch git repo, and (for the "held" half) a disposable
+#     SCRATCH lock file -- never /home/neon/marveen, never the real lock/cache/tickets.
+
+SCRATCH_ROOT_DIR="$TMP/scratch-root-repo"
+mkdir -p "$SCRATCH_ROOT_DIR"
+git -C "$SCRATCH_ROOT_DIR" init -q
+git -C "$SCRATCH_ROOT_DIR" -c user.email=t@t.test -c user.name=t commit -q -m init --allow-empty
+SCRATCH_SHA="$(git -C "$SCRATCH_ROOT_DIR" rev-parse HEAD)"
+
+make_scratch_src() { # $1=output path $2=0 unmutated | 1 mutant A (hardcode exit 0 on every HIT)
+  sed "s#^ROOT=\"/home/neon/marveen\"\$#ROOT=\"$SCRATCH_ROOT_DIR\"#" "$SRC" > "$1"
+  if [ "$2" -eq 1 ]; then
+    sed -i 's/exit "\$cached_status"/exit 0/' "$1"
+  fi
+  chmod +x "$1"
+}
+SRC_SCRATCH_GOOD="$TMP/fleet-test-scratch-good.sh"
+SRC_SCRATCH_MUTANT="$TMP/fleet-test-scratch-mutantA.sh"
+make_scratch_src "$SRC_SCRATCH_GOOD" 0
+make_scratch_src "$SRC_SCRATCH_MUTANT" 1
+if grep -q "ROOT=\"$SCRATCH_ROOT_DIR\"" "$SRC_SCRATCH_GOOD"; then
+  ok "Part D setup: ROOT retarget onto the scratch repo took effect in the scratch copy"
+else
+  bad "Part D setup" "ROOT= retarget sed did not match -- fleet-test.sh's ROOT= line shape may have changed"
+fi
+
+scratch_red_cache_dir() { # $1=script (for script_id) $2=cache_root -> writes a manual RED entry
+  local script="$1" cache_root="$2" lfh sid key dir      # store() itself refuses status!=0 by
+  lfh="$(fleet_test_cache_lockfile_hash "$SCRATCH_ROOT_DIR")"  # design (F-5) -- same reason Part B's
+  sid="$(fleet_test_cache_script_identity "$script")"          # F-4(e) writes the RED entry by hand
+  key="$(fleet_test_cache_key "$SCRATCH_SHA" "$SCRATCH_ROOT_DIR")"
+  dir="${cache_root}/${key}"
+  mkdir -p "$dir"
+  printf 'RUN  v2.1.9\n Test Files  1 failed | 813 passed (814)\n' > "$dir/log"
+  echo 1 > "$dir/status"
+  date +%s > "$dir/stored_at"
+  echo "${RANDOM}${RANDOM}" > "$dir/run_id"
+  echo "$SCRATCH_SHA" > "$dir/target_sha"
+  echo "$lfh" > "$dir/lockfile_hash"
+  echo "$sid" > "$dir/script_id"
+  chmod 0700 "$dir" 2>/dev/null; chmod 0600 "$dir"/* 2>/dev/null
+}
+
+run_scratch_cli() { # $1=script $2=cache_root -> prints "RC=<n> OUT=<first 200 chars>"
+  local script="$1" cache_root="$2" out rc
+  out="$(FLEET_TEST_CACHE_ROOT="$cache_root" FLEET_TEST_LOCK_WAIT=2 timeout 20 "$script" --ref "$SCRATCH_SHA" 2>&1)"
+  rc=$?
+  printf 'RC=%s OUT=%s' "$rc" "${out:0:200}"
+}
+
+# D1/D2: lock FREE.
+CACHE_ROOT_D_FREE_GOOD="$TMP/scratch-cache-d-free-good"
+scratch_red_cache_dir "$SRC_SCRATCH_GOOD" "$CACHE_ROOT_D_FREE_GOOD"
+D_FREE_GOOD="$(run_scratch_cli "$SRC_SCRATCH_GOOD" "$CACHE_ROOT_D_FREE_GOOD")"
+case "$D_FREE_GOOD" in
+  "RC=1 "*) ok "Part D (lock free): the unmutated scratch script propagates a stored red status (rc=1)" ;;
+  *) bad "Part D (lock free, unmutated)" "$D_FREE_GOOD" ;;
+esac
+
+CACHE_ROOT_D_FREE_MUTANT="$TMP/scratch-cache-d-free-mutant"
+scratch_red_cache_dir "$SRC_SCRATCH_MUTANT" "$CACHE_ROOT_D_FREE_MUTANT"
+D_FREE_MUTANT="$(run_scratch_cli "$SRC_SCRATCH_MUTANT" "$CACHE_ROOT_D_FREE_MUTANT")"
+case "$D_FREE_MUTANT" in
+  "RC=0 "*) ok "MUTATION A (lock free): hardcoding exit 0 on every HIT DOES swallow a stored red status, proving Part D's assertion is load-bearing" ;;
+  *) bad "MUTATION A (lock free) did not reproduce the bug -- vacuous" "$D_FREE_MUTANT" ;;
+esac
+
+# D3/D4: lock HELD BY ANOTHER PROCESS -- on a SCRATCH lock only, never /home/neon/marveen-test.lock.
+# A true HIT exits before ever touching the lock, so this must behave IDENTICALLY to D1/D2 above --
+# this is exactly the property cybersec's F-1 said the prior round's skip-guard made untestable
+# precisely where it matters (every land/gate nests this selftest under a lock holder).
+SCRATCH_LOCK_FILE="${SCRATCH_ROOT_DIR}-test.lock"
+: >>"$SCRATCH_LOCK_FILE"
+( exec 9>>"$SCRATCH_LOCK_FILE"; flock 9; sleep 3 ) &
+SCRATCH_LOCK_HOLDER_PID=$!
+sleep 0.3
+
+CACHE_ROOT_D_HELD_GOOD="$TMP/scratch-cache-d-held-good"
+scratch_red_cache_dir "$SRC_SCRATCH_GOOD" "$CACHE_ROOT_D_HELD_GOOD"
+D_HELD_GOOD="$(run_scratch_cli "$SRC_SCRATCH_GOOD" "$CACHE_ROOT_D_HELD_GOOD")"
+case "$D_HELD_GOOD" in
+  "RC=1 "*) ok "Part D (lock HELD by another process): the unmutated scratch script still propagates the stored red status (rc=1) -- a HIT never reaches the lock" ;;
+  *) bad "Part D (lock held, unmutated)" "$D_HELD_GOOD" ;;
+esac
+
+CACHE_ROOT_D_HELD_MUTANT="$TMP/scratch-cache-d-held-mutant"
+scratch_red_cache_dir "$SRC_SCRATCH_MUTANT" "$CACHE_ROOT_D_HELD_MUTANT"
+D_HELD_MUTANT="$(run_scratch_cli "$SRC_SCRATCH_MUTANT" "$CACHE_ROOT_D_HELD_MUTANT")"
+case "$D_HELD_MUTANT" in
+  "RC=0 "*) ok "MUTATION A (lock HELD by another process): the hardcoded-exit-0 mutant STILL swallows the red status while the scratch lock is genuinely held -- the exact coverage cybersec's F-1 said was dark under nesting, now pinned under both lock states" ;;
+  *) bad "MUTATION A (lock held) did not reproduce the bug -- vacuous" "$D_HELD_MUTANT" ;;
+esac
+
+wait "$SCRATCH_LOCK_HOLDER_PID" 2>/dev/null
 
 echo
 if [ "$fail" -eq 0 ]; then
