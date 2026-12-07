@@ -195,11 +195,13 @@ describe('kanbanMoveInstructions', () => {
   })
 
   // Positive control: the main-agent's OWN escalation (to the human operator) is a different
-  // value (OWNER_NAME, never the forbidden "mikrob"), so the old reassignment step is untouched
+  // value (OWNER_NAME, never the forbidden "mikrob"), so the reassignment step is untouched
   // there -- this guards against the fix accidentally deleting the main-agent branch too.
+  // VOICETOKENLEAK1101 round 2 rendered this as a marveen-api.sh kanban-assign call (no raw
+  // PUT body) for every branch, so the assertion checks the new recipe shape, not the old JSON.
   it('the main agent escalating to the operator still reassigns the card (unaffected branch)', () => {
     const out = kanbanMoveInstructions('abc123', MAIN_AGENT_ID)
-    expect(out).toContain(`"assignee":"${OWNER_NAME}"`)
+    expect(out).toContain(`kanban-assign abc123 ${OWNER_NAME} --actor ${MAIN_AGENT_ID}`)
   })
 
   // UPSTREAM-SYNC part 2/3 (939502615): removed "EVERY curl invocation in the template is piped
