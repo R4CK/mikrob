@@ -15,9 +15,10 @@ const VECTORS: Record<string, MailEnvelope> = {
   accents_emoji: { to: ['tüttő.sára@example.hu'], cc: ['b@example.com'], text: 'Árvíztűrő tükörfúrógép 🚀 “idézet” — ok' },
   control_chars: { to: ['a@example.com'], cc: [], text: 'tab\there\r\nback\\slash "quote" \u0001\u001f\u007f end' },
   with_bcc: { to: ['a@example.com'], cc: [], bcc: ['hidden@example.com'], text: 'x' },
-  empty_optionals_left_out: { to: ['a@example.com'], cc: [], bcc: [], render: '', attachments: [], text: 'x' },
-  html_and_attachments: { to: ['a@example.com'], cc: ['c@example.com'], text: 'x', render: 'html', html_sha256: 'ab'.repeat(32),
-    attachments: [{ name: 'számla.pdf', sha256: 'cd'.repeat(32) }, { name: 'b.txt', sha256: 'ef'.repeat(32) }] },
+  empty_optionals_left_out: { to: ['a@example.com'], cc: [], bcc: [], attachments: [], text: 'x' },
+  html_and_attachments: { to: ['a@example.com'], cc: ['c@example.com'], text: 'x',
+    attachments: [{ name: 'számla.pdf', sha256: 'cd'.repeat(32) }, { name: 'b.txt', sha256: 'ef'.repeat(32) }],
+    inline_images: [{ cid: 'logo1', filename: 'logo.png', sha256: 'ab'.repeat(32) }] },
   harder_mail: { to: ['a@example.com'], cc: [], text: 'x', account: 'info@example.hu', reply_to: ['INBOX', 4242], body_format: 'html' },
   no_recipients: { to: [], cc: [], text: '' },
 }
@@ -47,7 +48,7 @@ describe('content_anchor: the TS port and the Python hook agree', () => {
     const base = VECTORS.html_and_attachments
     const variants: MailEnvelope[] = [
       { ...base, to: ['z@example.com'] }, { ...base, cc: [] }, { ...base, bcc: ['x@example.com'] }, { ...base, text: 'y' },
-      { ...base, render: 'html-wrap' }, { ...base, html_sha256: 'aa'.repeat(32) }, { ...base, attachments: [] },
+      { ...base, attachments: [] }, { ...base, inline_images: [] },
       { ...base, account: 'other@example.hu' }, { ...base, reply_to: ['INBOX', 1] }, { ...base, body_format: 'plain' },
     ]
     for (const v of variants) expect(contentAnchor(v)).not.toBe(contentAnchor(base))
@@ -96,8 +97,9 @@ describe('verifiedEnvelope: the letter only when its anchor is the request\'s ha
 
   it('the owner\'s text shows every covered field and the whole body', () => {
     const t = envelopeText(VECTORS.html_and_attachments, 'h'.repeat(64))
-    for (const s of ['Címzett: a@example.com', 'Másolat: c@example.com', 'Megjelenítés: html', `HTML sha256: ${'ab'.repeat(32)}`,
-      `számla.pdf (sha256 ${'cd'.repeat(32)})`, 'Szöveg:\nx', `Horgony (sha256): ${'h'.repeat(64)}`]) expect(t).toContain(s)
+    for (const s of ['Címzett: a@example.com', 'Másolat: c@example.com',
+      `számla.pdf (sha256 ${'cd'.repeat(32)})`, `logo.png (cid logo1, sha256 ${'ab'.repeat(32)})`,
+      'Szöveg:\nx', `Horgony (sha256): ${'h'.repeat(64)}`]) expect(t).toContain(s)
     expect(envelopeText(VECTORS.with_bcc, 'h')).toContain('Titkos másolat: hidden@example.com')
   })
 })

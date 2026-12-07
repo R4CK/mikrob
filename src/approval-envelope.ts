@@ -8,27 +8,29 @@
  * and only an envelope whose anchor equals content_hash counts as the letter. Anything else is "no verified letter".
  *
  * The rule is the Python one, byte for byte (shared test vectors: src/__tests__/approval-envelope.test.ts runs both):
- * fields to, cc, text always; bcc, render, html_sha256, attachments, account, reply_to, body_format only when Python
+ * fields to, cc, text always; bcc, attachments, inline_images, account, reply_to, body_format only when Python
  * would call them truthy; canonical JSON with sorted keys, "," and ":" separators, non-ASCII as is; sha256 hex.
+ * Python's content_anchor (scripts/hooks/email-approval-gate.py) has no render/html_sha256 field anywhere -- those
+ * never existed on either side of this merge; do not reintroduce them here.
  */
 import { createHash } from 'node:crypto'
 
 export interface MailAttachment { name: string; sha256: string }
+export interface MailInlineImage { cid: string; filename: string; sha256: string }
 
 export interface MailEnvelope {
   to: string[]
   cc: string[]
   text: string
   bcc?: string[]
-  render?: string
-  html_sha256?: string
   attachments?: MailAttachment[]
+  inline_images?: MailInlineImage[]
   account?: string
   reply_to?: Array<string | number>
   body_format?: string
 }
 
-const OPTIONAL = ['bcc', 'render', 'html_sha256', 'attachments', 'account', 'reply_to', 'body_format'] as const
+const OPTIONAL = ['bcc', 'attachments', 'inline_images', 'account', 'reply_to', 'body_format'] as const
 const KNOWN = new Set<string>(['to', 'cc', 'text', ...OPTIONAL])
 
 /** A string Python can encode as UTF-8 (no lone surrogate: there Python raises and no anchor exists). */
@@ -58,7 +60,7 @@ export function parseEnvelope(raw: unknown): MailEnvelope | null {
   if (!isStrList(o.to) || !isStrList(o.cc) || !isStr(o.text)) return null
   const env: MailEnvelope = { to: o.to, cc: o.cc, text: o.text }
   if (o.bcc !== undefined) { if (!isStrList(o.bcc)) return null; env.bcc = o.bcc }
-  for (const k of ['render', 'html_sha256', 'account', 'body_format'] as const) {
+  for (const k of ['account', 'body_format'] as const) {
     if (o[k] !== undefined) { const v = o[k]; if (!isStr(v)) return null; env[k] = v }
   }
   if (o.attachments !== undefined) {
@@ -72,6 +74,18 @@ export function parseEnvelope(raw: unknown): MailEnvelope | null {
       list.push({ name: e.name, sha256: e.sha256 })
     }
     env.attachments = list
+  }
+  if (o.inline_images !== undefined) {
+    const a = o.inline_images
+    if (!Array.isArray(a)) return null
+    const list: MailInlineImage[] = []
+    for (const x of a) {
+      if (!x || typeof x !== 'object' || Array.isArray(x)) return null
+      const e = x as Record<string, unknown>
+      if (Object.keys(e).length !== 3 || !isStr(e.cid) || !isStr(e.filename) || !isStr(e.sha256)) return null
+      list.push({ cid: e.cid, filename: e.filename, sha256: e.sha256 })
+    }
+    env.inline_images = list
   }
   if (o.reply_to !== undefined) {
     const r = o.reply_to
@@ -124,10 +138,9 @@ export function envelopeText(env: MailEnvelope, contentHash: string): string {
   if (truthy(env.bcc)) lines.push(`Titkos másolat: ${env.bcc!.join(', ')}`)
   if (truthy(env.account)) lines.push(`Fiók: ${env.account}`)
   if (truthy(env.reply_to)) lines.push(`Válasz erre: ${env.reply_to!.join(' / ')}`)
-  if (truthy(env.render)) lines.push(`Megjelenítés: ${env.render}`)
   if (truthy(env.body_format)) lines.push(`Formátum: ${env.body_format}`)
-  if (truthy(env.html_sha256)) lines.push(`HTML sha256: ${env.html_sha256}`)
   if (truthy(env.attachments)) lines.push(`Csatolmány: ${env.attachments!.map((a) => `${a.name} (sha256 ${a.sha256})`).join(', ')}`)
+  if (truthy(env.inline_images)) lines.push(`Beágyazott kép: ${env.inline_images!.map((i) => `${i.filename} (cid ${i.cid}, sha256 ${i.sha256})`).join(', ')}`)
   lines.push('Szöveg:', env.text, `Horgony (sha256): ${contentHash}`)
   return lines.join('\n')
 }
