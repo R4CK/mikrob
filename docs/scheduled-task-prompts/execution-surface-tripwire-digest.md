@@ -24,6 +24,17 @@ KIKERULT (nem ujradefinialodott): naponta kb. 18 landolas mellett majdnem minden
 lanc-elemen felrevezetoen tuzott volna, es sosem volt valodi megkulonbozteto kritika. A HEAD
 tovabbra is rogzitve van minden elemen (forenzikus/audit celra), csak mar nem jelzesforras.
 
+3. kor (CYBERSEC GO conditional 43521, kartya cbfb7061 kovetoje): a `drift` mezo MOST ket
+tovabbi jelzest is hordozhat. `baseline-untrusted=1` -- a store/.execution-surface-last-manifest.json
+fajl (amihez a drift szamitasa tortenik) NEM a lanc fejenek sajat rogzitett allapota volt (hamisitott,
+elavult vagy hianyzik); ilyenkor MINDEN git-kovetett-prefixu valtozas "unexplained"-kent szamit,
+fuggetlenul attol, mit mond a git diff. A korabbi egyseges `unverified=` mezo MOST ketfele:
+`unverified-other=` (settings, skillek, .git/hooks -- ezek sosem veszhetnek el a sapka miatt,
+MINDIG elobb allnak, mint a dist-torzsek) es `unverified-dist=` (dist/ build-kimenet, nagy
+mennyisegben is varhato). A `--digest` ket UJ jelzest ad: `DRIFT-BASELINE-UNTRUSTED` (a baseline
+fajl hamisitott/elavult volt) es `DRIFT-UNVERIFIED-NONDIST` (nem-dist unverified valtozas, pl.
+settings/skill/.git-hooks).
+
 ## TEENDO
 
 A kimenet TOBB SOR lehet:
@@ -43,7 +54,10 @@ SZERINT, PLUSZ minden `new link` sort, ha volt ilyen. Ha BARMELYIK `new link` so
 szerepel (`MANUAL-TRIGGER` = a trigger nem `update.sh:`/`marveen-land:` kezdetu, tehat nem a
 ket megbizott iras-uton jott; `DRIFT-UNEXPLAINED` = ez a rebaseline olyan valtozast nyelt el
 egy git-kovetett feluleten -- `scripts/hooks/`, `store/*.sh` --, amit a git-tortenet NEM
-magyaraz), EMELD KI azt a sort kulon, ne csak a tobbi kozott.
+magyaraz; `DRIFT-BASELINE-UNTRUSTED` = a drift-szamitas alapjaul szolgalo baseline-fajl maga
+hamisitott/elavult volt -- LEGSULYOSABB a harom FLAG kozul, ez azt jelenti valaki a lanc melletti
+allapotot is manipulalta; `DRIFT-UNVERIFIED-NONDIST` = nem-dist, nem-git-kovetett valtozas, pl.
+settings/skill/.git-hooks), EMELD KI azt a sort kulon, ne csak a tobbi kozott.
 `no chain yet` vagy nemzero kilepokod -> ez magaban is riasztas: a lanc hianyzik vagy serult.
 Jelezd Petinek KULON kiemelve, ne csak a rendes digest soraban.
 
