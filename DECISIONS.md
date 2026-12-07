@@ -45337,3 +45337,154 @@ ezért csak a landolási kísérletnél jött elő.
 `store/token-header-no-tempfile.selftest.sh`, `store/token-header-no-tempfile-scan.py`;
 `store/land-7b200ed4-20261207.log`.
 Gate-SHA: lásd a kártya 7b200ed4 REVIEW kommentjét
+
+## 2026-12-06 -- land starvation a megosztott fleet-test suite-zaron: a land-prioritasu varakozas 900s -> 1800s, es a timeout megnevezi a tartot (kartya 0589b2d6)
+
+**A problema:** `store/fleet-test.sh` sajat suite-lockjara varo cap (`LOCK_WAIT_SECONDS`,
+alapertelmezes 900s) rovidebb, mint egy tipikus teljes futas. Meres 7 napra
+(`store/marveen-fleet-test-lock.log`, 168 teljes-korunk futas): p50=1049s, p90=1174s,
+p95=1283s, max=4994s. Egy landolas `FLEET_TEST_PRIORITY=land` jegyet kap, ami a FIFO sorban
+elore engedi -- de mihelyt a sor feje, a maradek varakozas csak az eppen tarto futas
+hossza, es a 900s cap ettol fuggetlenul lejar. Merve: 13 valodi land-prioritasu timeout
+pontosan a 900s sapkan ugyanebben a 7 napos ablakban.
+
+**A javitas:** `store/marveen-land.sh` a sajat `store/fleet-test.sh` hivasaihoz
+`FLEET_TEST_LOCK_WAIT=1800`-at export (uj `LAND_FLEET_LOCK_WAIT_S` konstans, env-fellulirhato,
+`:-` miatt egy mar beallitott ertek sosem veszik felul). Ez a mert p95-ot (1283s) margoval
+fedi, mig messze a 7200s-es develop-lock give-up alatt marad, es a 900s-es alapertelmezes
+MINDEN mas hivonal (gate-ek, scoped CI-futasok) valtozatlan marad -- azok a "egy beragadt
+futas hangosan bukjon" elvet tartjak.
+
+`store/fleet-test.sh` uj `fleet_test_describe_lock_holder` segedfuggvenye a lock-timeout die
+uzenetbe mar automatikusan belefuzi a zar tenyleges tartojat (`fuser -v` + a pid cmdline-ja),
+igy a reader/automatizalt re-dispatch nem kell kezzel futtassa. `store/marveen-land.sh` uj
+`fleet_test_refusal_label()` fuggvenye megkulonbozteti a fleet-test.sh precondition-refusaljat
+(exit 3 -- lock-timeout vagy hianyzo CPU-slot, SOHA nem futott teszt) egy valodi piros teszttol
+(vitest sajat, tipikusan 1-es kilepokodja) a land-notice szovegeben, "(LOCK-TIMEOUT or other
+fleet-test precondition refusal...)" jelzessel -- mindket eset tovabbra is rc=4-et ad vissza
+(a flottaban mindenhol mas rc=4-et feldolgozo kod valtozatlan marad), csak a LEIRAS lesz
+megkulonbozthetobb.
+
+**Ellenorzes:** 4 uj, celzott `--selftest` eset (`store/marveen-land.sh --selftest`, 125/125
+zold): a resolved `FLEET_TEST_LOCK_WAIT` ertek (nem a forrasszoveg) elofeltetel nelkul es
+elofeltettel egyarant; `fleet_test_refusal_label` LOCK-TIMEOUT jelzese rc=3-ra, ures rc=1-re.
+Mutacio-teszt (guards-that-pin-behaviour): `land_set_fleet_test_lock_wait` no-op-pa alakitva
+pirosra valt a megfelelo uj eset; `fleet_test_refusal_label` no-op-pa alakitva ugyanugy. A
+`fleet_test_describe_lock_holder` fuggveny kulon, izolalt futassal igazoltan a valodi
+flock-tartot (pid + cmdline) adja vissza.
+
+**Nincs benne:** a develop-lock (`LAND_LOCK_WAIT_MAX_S`, 7200s) erintetlen; a normal/scoped
+prioritasu hivok 900s-es capja erintetlen; a kartya "Kesz, ha" 2. opciojabol (b/c/d) csak az
+(a)-hoz legkozelebbi forma kerult megvalositasra (hosszabb land-cap a mert p95 felett),
+sorrend-garantalo lock-atadas vagy gate-yield nem.
+
+**Ki dontott:** backend (meres + javitas + teszt, karpathy-guidelines, sp-systematic-debugging,
+guards-that-pin-behaviour).
+**Hivatkozas:** kartya 0589b2d6; `store/marveen-fleet-test-lock.log`;
+`store/fleet-test.sh` (`fleet_test_describe_lock_holder`); `store/marveen-land.sh`
+(`LAND_FLEET_LOCK_WAIT_S`, `land_set_fleet_test_lock_wait`, `fleet_test_refusal_label`); a
+REVIEW a teljes Gate-SHA-ert.
+
+## 2026-12-06 -- korrekcio: a 900->1800 emeles holt kod volt, mert a 671a1101 mar 2400s-et ad a verifikalt landolasnak (kartya 0589b2d6, 2. kor)
+
+**A hiba az elozo bejegyzesben:** a fenti `LAND_FLEET_LOCK_WAIT_S`/`FLEET_TEST_LOCK_WAIT=1800`
+emeles sosem erte el az utat, amire epult. `store/fleet-test.sh` 481. sora, FELTETEL NELKUL,
+minden VERIFIKALT land-prioritasu futasnal felulirja a `LOCK_WAIT_SECONDS`-t egy KULON,
+mar meglevo valtozoval (`LOCK_WAIT_SECONDS_LAND`, alapertelmezes 2400s, kartya 671a1101,
+landolva develop-ra 2026-12-06 13:29:22-kor -- ez a kartya sajat branch-je ekkor meg nem is
+letezett). Harom gate (QA2 FAIL 43427, CYBERSEC NO-GO 43431, QA FAIL 43432) fuggetlenul
+olvasva `store/fleet-test.sh`-t talalta meg ugyanazt: az uj export erteke csak az ELLENKEZO
+agban (demotalt/verifikacio-hibas futas) ervenyesult, nem a kartya cimeben allitott
+verifikalt-land agban.
+
+**Ujra-meres (MikroB Fix-Direction 43434, 3. pont):** `store/marveen-fleet-test-lock.log`
+teljes allomanyan (nem csak 7 nap) 24 valodi (nem ref=HEAD selftest-artefakt) land-prioritasu,
+teljes-korunk, 900s-es cap-on bekovetkezo timeout van (2026-11-18 -- 2026-12-05 kozott).
+**MIND a 24 a 671a1101 landolasa (2026-12-06 12:29:22 UTC) ELOTT tortent.** Utana (671a1101
+landolasa ota) NULLA ilyen timeout van a logban -- sem verifikalt, sem demotalt agon
+(a demotalt agat a logban a `priority=normal` mezo jelezte volna egy olyan futasnal, ami
+eredetileg landkent indult; ilyen sem talalhato). Tehat a kartya sajat 4. pontja ("ha 0 (c)
+eset van 13:29 ota, a kartya a 2. ponton zarul") teljesul: a 671a1101-es, mar landolt javitas
+onmagaban lefedi a mert problemat, nincs maradek bug a verifikacios utban.
+
+**A javitas (2. kor):** a `LAND_FLEET_LOCK_WAIT_S` konstans, a `land_set_fleet_test_lock_wait()`
+fuggveny es a ket export (`land_one`, `land_batch`) teljesen kivonva `store/marveen-land.sh`-bol
+(holt kod volt a verifikalt-land utan). MEGMARAD: a `fleet_test_describe_lock_holder()` (a
+lock-timeout die-uzenet megnevezi a tenyleges tartot) es a `fleet_test_refusal_label()` (a
+LOCK-TIMEOUT precondition-refusal megkulonbozteve egy valodi piros teszttol) -- ezeket mind
+harom gate fuggetlenul mukodokent igazolta, a kartya cimeben allitott hiba nem ezeket erinti.
+
+**Uj teszt:** `store/fleet-test-land-wait-resolution.selftest.sh` (uj fajl) a tenyleges
+VEGSO `LOCK_WAIT_SECONDS`-t pinneli -- amit `fleet-test.sh` valojaban HASZNAL --, nem csak amit
+`marveen-land.sh` export. Harom eset: (A) verifikalt land -> `LOCK_WAIT_SECONDS_LAND` (2400s
+alapertelmezes); (B) demotalt land (verifikacio hibas) -> az alap `LOCK_WAIT_SECONDS` (900s);
+(C) kontroll, soha nem is allitott land -> ugyanaz mint B, mas okbol. Mutacio-teszt
+(guards-that-pin-behaviour): a 481. sor felulirasat kivonva (B/C-vel azonos ertekre esik vissza)
+az A eset pirosra valt; a felteteles `[ "$FLEET_TEST_PRIORITY" = land ] &&`-et kivonva (mindig
+felulirva) a B es C esetek valnak pirosra -- mindket iranyu mutans elkapva. A blokk sourced
+kivonattal (`# >>> LOCK_WAIT_RESOLUTION_BLOCK_START/END` uj markerek a 473-482. sorban, csak
+komment, viselkedest nem valtoztat), nem kezzel masolt logikaval van pinnelve.
+
+**Nincs benne:** a verifikacios mechanizmus maga (`fleet_test_verify_land_priority`) erintetlen
+es nem is targya ennek a korrekcionak -- azt mar `src/__tests__/fleet-test-land-priority-verified.test.ts`
+fedi valodi forkolt folyamatokkal. A kartya "Kesz, ha" 2. pontja a 671a1101-es, korabban landolt
+javitas altal mar teljesult, nem ez a kartya hozza letre -- ez a bejegyzes ezt rogziti, nem
+ujra-javitja.
+
+**Ki dontott:** MikroB (Fix-Direction 43434) a harom gate (QA2 43427, CYBERSEC 43431, QA 43432)
+egyezo leletere; backend a meres + visszavonas + uj teszt vegrehajtasa.
+**Hivatkozas:** kartya 0589b2d6; kartya 671a1101 (`f0ffd611d`, a tenyleges javitas);
+`store/fleet-test.sh` (`LOCK_WAIT_RESOLUTION_BLOCK`); `store/fleet-test-land-wait-resolution.selftest.sh`;
+MikroB 43434; QA2 43427; CYBERSEC 43431; QA 43432.
+
+## 2026-12-07 -- land refused (exit 4): two guard tests drifted vs develop after this card's own edits (kartya 0589b2d6, 3. kor)
+
+**Mi tortent:** MikroB a valodi landolast elinditotta (`marveen-land.sh`, log
+`store/land-0589b2d6-20261207.log`). A merge `card/0589b2d6` (`14f19cae9`) x `origin/develop`
+fan 2 teszt piros volt: `src/__tests__/fleet-test-land-priority-verified.test.ts:453` (a CONTROL
+mutans regex nem talalt mar semmit) es `src/__tests__/landing-downward-check.test.ts:243`
+(shared-block parity 82 vs 80). Mindket talalt fajlt (`store/fleet-test.sh`,
+`store/marveen-land.sh`) ez a kartya maga modositja, es `develop` kozben elore ment
+(`b2c8666d`, `1f655009`, `abb5785b` landoltak), ezert a ket guard a SAJAT regisztrait kellett
+volna kovetnie, nem a korabbi fat.
+
+**Gyokerok 1 (fleet-test-land-priority-verified.test.ts):** a CONTROL mutans regexe
+`die 3 "timed out[^\n]*queued behind a LAND ticket[^\n]*"` volt -- egysoros illesztes, a `timed
+out` literallal rogton az idezojel utan. A kartya sajat korabbi commitja a die-uzenetet
+`LOCK-TIMEOUT: timed out after ...Holder:\n$(fleet_test_describe_lock_holder ...)`-re valtotta:
+uj prefix ES uj beagyazott sortores a `$(...)`-bol. A `.replace()` ezert no-op lett, a
+`expect(mutant).not.toBe(SOURCE)` pirosra valt.
+
+**Javitas 1:** a regex `timed out` literalt elhagyta, es pontosan EGY beagyazott sortores
+toleranciajat adta hozza az idezojel elott (`"[^\n]*queued behind a LAND ticket[^\n]*\n[^\n]*"`),
+a tenyleges uj szoveget olvasva, nem fejbol.
+
+**Gyokerok 2 (landing-downward-check.test.ts):** a kartya `marveen-land.sh`-hoz 2 uj sajat-blokk
+`--selftest` esetet adott (`fleet_test_refusal_label()` LOCK-TIMEOUT cimkezesenek pinnelese,
+rc=3 es rc=1 esetek), de a teszt kemenykodolt `mv` sajat-eset-padlo konstansa (41) nem lett
+emelve -- a shared-block-parity (`cc - 54 === mv - 41`) ezert torott (mert: cc=134, mv=123,
+134-54=80, 123-41=82).
+
+**Javitas 2:** a `mv` padlo 41 -> 43 (uj tortenelmi kommenttal, a fajl eddigi mintajat kovetve).
+Meres utana: `bash store/cleancore-land.sh --selftest` -> 134 eset; `bash store/marveen-land.sh
+--selftest` -> 123 eset; `134-54=80`, `123-43=80` -- parity helyreallt.
+
+**Ellenorzes:** `npx vitest run src/__tests__/fleet-test-land-priority-verified.test.ts
+src/__tests__/landing-downward-check.test.ts` -> 2 fajl, 26 teszt, mind zold (178,7s, ez a
+fajl valoban lefuttatja mindket lander valodi `--selftest`-jet). Teljes suite
+`store/fleet-test.sh`-on at kulon futott, a PR/komment a Gate-SHA mellett hivatkozza.
+
+**HC-1 (671a1101/b2c8666d BINDING):** a kartya `store/fleet-test.sh`-erintese
+(`fleet_test_describe_lock_holder()`, `LOCK_WAIT_RESOLUTION_BLOCK` korulvett
+priority/lock-wait-seconds feloldas, a ket-soros die-uzenet) NEM erinti a cache logikat --
+`git diff origin/develop..HEAD -- store/fleet-test.sh` nem ad talalatot `cache`,
+`FLEET_TEST_NO_CACHE` vagy `cache_should_check`-re. A Part-D override follow-up tehat nem
+elofeltetele ennek a landolasnak.
+
+**Nincs benne:** a kartya eredeti funkcionalis javitasa (lock-wait/priority logika) erintetlen,
+csak a ket guard teszt frissult a develop-oldali driftre.
+
+**Ki dontott:** MikroB (LAND REFUSED komment + Fix-Direction, 2026-12-07, land log
+`store/land-0589b2d6-20261207.log`); backend a gyokerok + javitas vegrehajtasa.
+**Hivatkozas:** kartya 0589b2d6; `src/__tests__/fleet-test-land-priority-verified.test.ts`;
+`src/__tests__/landing-downward-check.test.ts`; `store/fleet-test.sh`; `store/marveen-land.sh`.

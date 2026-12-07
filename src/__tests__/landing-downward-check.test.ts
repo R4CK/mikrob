@@ -238,8 +238,15 @@ describe('the shared downward-check cases run from BOTH landers, not just one', 
     // (run_orphan_probe_group) in marveen-land-run-fg-killable.selftest.sh, folded into
     // marveen-land.sh's own --selftest total the same way as every other bump above --
     // marveen-only own-block, cleancore-land.sh untouched.
+    //
+    // mv's own-case constant moves 41 -> 43 with card 0589b2d6 (land-priority fleet-lock wait
+    // 900s -> 1800s, name the lock holder on timeout): two new selftest cases pinning
+    // fleet_test_refusal_label()'s LOCK-TIMEOUT labelling (rc=3 case, rc=1 no-op case) --
+    // marveen-only own-block (this function only exists in marveen-land.sh, it names
+    // fleet-test.sh's own precondition-refusal exit code in the land notice), cleancore-land.sh
+    // untouched.
     expect(cc).toBeGreaterThan(54) // 54 = cleancore-land.sh's own cases
-    expect(mv).toBeGreaterThan(41) // 41 = marveen-land.sh's own cases
-    expect(cc - 54).toBe(mv - 41) // the same shared block, in both
+    expect(mv).toBeGreaterThan(43) // 43 = marveen-land.sh's own cases
+    expect(cc - 54).toBe(mv - 43) // the same shared block, in both
   })
 })

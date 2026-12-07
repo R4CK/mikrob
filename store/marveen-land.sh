@@ -306,6 +306,14 @@ run_fg_killable() { # $1 = working dir, $2 = command string (already eval-safe)
   run_fg_killable_pid=""
   return "$rc"
 }
+# Card 0589b2d6: fleet-test.sh exits 3 for any precondition refusal it never ran a test for
+# (missing flock, no CPU slot, fleet-suite-lock timeout) -- distinct from vitest's own nonzero
+# exit (normally 1) on an actual red test. Labelling rc=3 separately in the land notice lets a
+# reader (or an automated re-dispatch) tell "nothing was tested, go unstick the lock" apart from
+# "a real test failed", instead of both reading as the same generic "fleet-test failed".
+fleet_test_refusal_label() { # $1 = run_fg_killable's captured rc
+  [ "$1" -eq 3 ] && echo " (LOCK-TIMEOUT or other fleet-test precondition refusal, exit 3 -- not a red test; see the fleet-test die message above, which names the lock holder for a lock-timeout)" || true
+}
 g() { git -C "$MAIN" "$@"; }
 
 # release_land_lock_fd (card cd3e577b, RedHat NO-GO 16401 finding B2): land_one's cleanup() calls
@@ -1410,6 +1418,20 @@ STUBEOF
     "clean"
   rm -rf "$_SELFTEST_JOURNAL_TMPDIR"
 
+  # Card 0589b2d6: fleet_test_refusal_label distinguishes a fleet-test precondition refusal
+  # (exit 3 -- lock-timeout, no CPU slot, nothing ran) from a real red test in the REFUSED text.
+  n=$((n+1))
+  _0589_label3="$(fleet_test_refusal_label 3)"
+  case "$_0589_label3" in
+    *LOCK-TIMEOUT*) : ;;
+    *) echo "  FAIL fleet_test_refusal_label(3) does not mention LOCK-TIMEOUT: got [$_0589_label3]"; fail=1 ;;
+  esac
+
+  n=$((n+1))
+  _0589_label1="$(fleet_test_refusal_label 1)"
+  [ -z "$_0589_label1" ] \
+    || { echo "  FAIL fleet_test_refusal_label(1) (a real red test, not a precondition refusal) should be empty: got [$_0589_label1]"; fail=1; }
+
   echo "selftest: $n case(s), $([ $fail -eq 0 ] && echo PASS || echo FAIL)"
   exit $fail
 fi
@@ -2258,16 +2280,18 @@ Cards: $merge_cards"
   if [ -n "$TEST_CMD" ]; then
     # Env override wins outright (selftest stub) -- exactly the old, single-judge behaviour.
     # shellcheck disable=SC2086 -- TEST_CMD is an intentional word-split command prefix
-    if ! run_fg_killable "$wt" "$TEST_CMD $merge_sha"; then
-      echo "$agent: REFUSED -- fleet-test failed on the merge result. Nothing pushed; $branch is untouched."
+    run_fg_killable "$wt" "$TEST_CMD $merge_sha"; local _ft_rc=$?
+    if [ "$_ft_rc" -ne 0 ]; then
+      echo "$agent: REFUSED -- fleet-test failed on the merge result.$(fleet_test_refusal_label "$_ft_rc") Nothing pushed; $branch is untouched."
       return 4
     fi
     say "$agent: fleet-test green on the merge result"
   elif [ -z "$touched_fleet_test" ]; then
     # THE SAFE DEFAULT, UNCHANGED FROM BEFORE THIS CARD PAIR: the branch has no reason to be its
     # own judge, so the judge stays the ALREADY-REVIEWED live copy at $MAIN.
-    if ! run_fg_killable "$wt" "$MAIN/store/fleet-test.sh --ref $merge_sha"; then
-      echo "$agent: REFUSED -- fleet-test failed on the merge result (judged by \$MAIN's already-reviewed copy). Nothing pushed; $branch is untouched."
+    run_fg_killable "$wt" "$MAIN/store/fleet-test.sh --ref $merge_sha"; local _ft_rc=$?
+    if [ "$_ft_rc" -ne 0 ]; then
+      echo "$agent: REFUSED -- fleet-test failed on the merge result (judged by \$MAIN's already-reviewed copy).$(fleet_test_refusal_label "$_ft_rc") Nothing pushed; $branch is untouched."
       return 4
     fi
     say "$agent: fleet-test green on the merge result (judged by \$MAIN's already-reviewed copy -- $branch does not touch store/fleet-test.sh)"
@@ -2278,13 +2302,15 @@ Cards: $merge_cards"
     # works. Twice the cost, paid only on the rare landing that touches this one file, in exchange
     # for closing the "the fox guards the henhouse" hole Cybersec measured (comment 3431).
     say "$agent: $branch touches store/fleet-test.sh -- requiring BOTH the trusted \$MAIN copy AND the branch's own copy to pass (Cybersec NO-GO, cards 88a0a5e1/03cff5c1)"
-    if ! run_fg_killable "$wt" "$MAIN/store/fleet-test.sh --ref $merge_sha"; then
-      echo "$agent: REFUSED -- fleet-test (the trusted \$MAIN copy) failed on the merge result. Nothing pushed; $branch is untouched."
+    run_fg_killable "$wt" "$MAIN/store/fleet-test.sh --ref $merge_sha"; local _ft_rc=$?
+    if [ "$_ft_rc" -ne 0 ]; then
+      echo "$agent: REFUSED -- fleet-test (the trusted \$MAIN copy) failed on the merge result.$(fleet_test_refusal_label "$_ft_rc") Nothing pushed; $branch is untouched."
       return 4
     fi
     say "$agent: fleet-test (the trusted \$MAIN copy) green"
-    if ! run_fg_killable "$wt" "$wt/store/fleet-test.sh --ref $merge_sha"; then
-      echo "$agent: REFUSED -- fleet-test (the branch's OWN fleet-test.sh) failed on the merge result. Nothing pushed; $branch is untouched."
+    run_fg_killable "$wt" "$wt/store/fleet-test.sh --ref $merge_sha"; local _ft_rc=$?
+    if [ "$_ft_rc" -ne 0 ]; then
+      echo "$agent: REFUSED -- fleet-test (the branch's OWN fleet-test.sh) failed on the merge result.$(fleet_test_refusal_label "$_ft_rc") Nothing pushed; $branch is untouched."
       return 4
     fi
     say "$agent: fleet-test (the branch's own copy) also green -- its own fleet-test.sh change verifies itself"
