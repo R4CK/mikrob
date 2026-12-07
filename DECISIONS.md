@@ -45026,3 +45026,44 @@ d09e9ad63a0296c61df2221244819269070db4cd; `src/web/agent-worker.ts` (startWorker
 buildWorkerLaunchCommand, ensureSchedWorkerSession, schedWorkerSelfHealInFlight); új
 `src/web/sched-worker-launcher.ts`; `src/web/schedule-runner.ts` (import switch); új
 `src/__tests__/sched-worker-self-heal-nonblocking.test.ts`; CYBERSEC NO-GO 43593.
+## 2026-12-07 -- schedule-runner nem indítja el a parkolt ügynököt heti hard stop alatt (kártya 1b3bdc99)
+
+**Hiba:** Megfigyelve 2026-11-09 09:00:16: a `weekly-hard-stop.json` `active:true` (percent 100)
+állapotban, minden role-ügynök parkolva, a `model-pricing-weekly-check` cron (ügynök: backend,
+`0 9 * * 1`) mégis ELINDÍTOTTA a parkolt backend sessiont (`runningSince 1794211216`, 90%
+kontextus). MikroB 09:01-kor leállította. Gyökérok: a schedule-runner session-missing ágában
+(`attemptFireTaskUnguarded`, `src/web/schedule-runner.ts`) semmilyen kódút nem olvasta a
+`weekly-hard-stop.json`-t a `startAgentProcess(agentName)` hívás előtt -- csak a főügynök
+(`isMainAgent`) volt kivételezve, egy nem-fő ügynökre a hívás feltétel nélkül ment.
+
+**Döntés:** a session-missing ág most, a főügynök-ág után és a tényleges `startAgentProcess`
+hívás előtt, meghívja a `weekly-hard-stop.ts` már meglévő `isParkedByHardStop(agentName)`
+predikátumát (ugyanaz, amit a kanban new-dev-stop guard is használ -- nem egy helyben
+újraírt `exemptAgents`-ellenőrzés, lásd guards-that-pin-behaviour). Ha a célügynök parkolva van
+a hard stop alatt, a schedule-runner NEM indítja el: egy log-sort ír (`task.name`, `agentName`,
+az ok) és egy új `'hard-stop'` `FireOutcome`-ot ad vissza. Ez a visszatérési érték nem szerepel
+semelyik meglévő retry/alert elágazásban, tehát nem generál `insertPendingTaskRetryIfNew` sort
+és nem riasztja az operátort -- a parkolás szándékos, nem egy "beragadt ügynök" eset, a
+következő cron-előfordulás magától újra próbálkozik, ha a hard stop addigra feloldódott. A
+főügynök (`isMainAgent`, kivéve a `exemptAgents`-ben) ágat a `isMainAgent`-ellenőrzés korábban
+visszatér, ehhez a ponthoz sosem ér el.
+
+**Hogyan:** `src/web/schedule-runner.ts`: `isParkedByHardStop` import a
+`../costops/weekly-hard-stop.js`-ből; `FireOutcome` union kiegészítve `'hard-stop'`-tal; a
+`if (!sessionExistsOnHost(...))` ág `isMainAgent`-branch-e UTÁN, a `startAgentProcess(agentName)`
+hívás ELŐTT egy `if (isParkedByHardStop(agentName))` korai visszatérés.
+
+**Ellenőrzés:** `tsc --noEmit` tiszta. Új kontraktus-teszt:
+`src/__tests__/schedule-runner-hard-stop-skip.test.ts` (7/7 zöld) -- forrás-horgony alapú, ugyanaz
+a minta, mint a szomszédos `schedule-runner-autostart.test.ts` és
+`schedule-runner-main-agent-missing.test.ts` (a célfüggvény nincs exportálva és tmux/fájlrendszer
+mellékhatásai vannak, ezért az élő futtatás helyett ez a meglévő konvenció). Mutáció-tesztelve:
+az új ág eltávolítása 3/7 tesztet pirosra fordít, visszaállítás után ismét 7/7 zöld. Regresszió:
+`schedule-runner-autostart.test.ts`, `schedule-runner-main-agent-missing.test.ts`,
+`schedule-runner-retry-missing.test.ts`, `schedule-runner-parked-janitor.test.ts`,
+`weekly-hard-stop.test.ts` -- mind zöld (40/40).
+
+**Ki döntött:** fullstack (self-advance, rule 11, MikroB fleet-nudger msg 29460).
+**Hivatkozás:** kártya 1b3bdc99; `src/web/schedule-runner.ts`; `src/costops/weekly-hard-stop.ts`;
+`src/__tests__/schedule-runner-hard-stop-skip.test.ts`.
+Gate-SHA: lásd a kártya 1b3bdc99 REVIEW kommentjét

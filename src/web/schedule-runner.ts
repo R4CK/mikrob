@@ -17,6 +17,7 @@ import { isRepoShippedScript } from './precheck-trust.js'
 import { preCheckScriptPath } from './precheck-path.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { logger } from '../logger.js'
+import { isParkedByHardStop } from '../costops/weekly-hard-stop.js'
 import { decideDesktopGate, readDesktopLock, recordDesktopSkip } from './desktop-lock.js'
 import {
   PROJECT_ROOT,
@@ -1861,7 +1862,7 @@ export function resolveTaskTarget(
 
 // Koteg 22: 'usage-limited' added (already used below at the usageLimitHoldsInjection
 // return site and its retry-queue checks) -- this alias had drifted behind its own usage.
-type FireOutcome = 'fired' | 'busy' | 'missing' | 'starting' | 'error' | 'mcp-missing' | 'first-run' | 'respawning' | 'usage-limited'
+type FireOutcome = 'fired' | 'busy' | 'missing' | 'starting' | 'error' | 'mcp-missing' | 'first-run' | 'respawning' | 'usage-limited' | 'hard-stop'
 
 /**
  * Card e9d3cd12: ONE task must never end the tick.
@@ -2108,6 +2109,21 @@ async function attemptFireTaskUnguarded(
       // branch below already calls 'missing', and the retry row + operator alert it drives are what a
       // wedged agent should produce. Caught here rather than at the call sites because THIS is where
       // that meaning is known; the call sites keep a separate backstop for anything else.
+
+      // Card 1b3bdc99: while the weekly hard stop parks every role agent (rule 7, MikroB stays
+      // exempt via exemptAgents), a scheduled task must not auto-start a parked agent -- that is
+      // exactly the control the hard stop exists to enforce. No scheduler code path read the flag
+      // before this, so a parked sub-agent got woken by its own cron (observed 2026-11-09 09:00:16,
+      // model-pricing-weekly-check on backend). The main agent already returned above via isMainAgent
+      // and never reaches this check.
+      if (isParkedByHardStop(agentName)) {
+        logger.info(
+          { task: task.name, agent: agentName, session },
+          'Schedule target session missing, weekly hard stop active -- not auto-starting a parked agent',
+        )
+        return 'hard-stop'
+      }
+
       let start: { ok: boolean; error?: string }
       try {
         start = await startAgentProcess(agentName)
