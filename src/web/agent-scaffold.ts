@@ -5312,7 +5312,12 @@ function buildSkillsPathTrapBody(name: string): string {
     'tartozó emlék helye ettől függetlenül a dashboard API (`POST /api/memories`,',
     '`agent_id`-vel).',
   ]
-  return [...shared, ...perAgent, '', ...memory].join('\n')
+  const quarantine = [
+    'A globális skill-javaslatokra a `SKILL_QUARANTINE` kapcsoló vonatkozik: kikapcsolva',
+    '(alapértelmezés) a javaslat azonnal élesedik; bekapcsolva a gazda jóváhagyásáig',
+    'karanténban vár, mielőtt `live` lesz.',
+  ]
+  return [...shared, ...perAgent, '', ...memory, '', ...quarantine].join('\n')
 }
 
 // Same five-rule idempotency contract as ensureFleetRosterSection /
@@ -6523,7 +6528,7 @@ Te egy önfejlesztő ágens vagy. A munkád során tanulsz, és újrafelhasznál
 
 ### Skill-ek helye
 - A te skilljeid: agents/AGENT_NAME/.claude/skills/ mappa. Csak te látod; ide közvetlenül írsz.
-- A globális ~/.claude/skills/ NEM látható neked közvetlenül (csak MikroB-nak) -- onnan csak az kerül hozzád, amit a skill-map provisioner a saját mappádba szimlinkelt induláskor (e060a794 E2/E3 mérés, kártya 340585f6). Ide közvetlenül NE írj: új globális skill vagy egy meglévő javítása csak javaslatként megy (lásd lent), és a gazda jóváhagyásáig karanténban vár.
+- A globális ~/.claude/skills/ NEM látható neked közvetlenül (csak MikroB-nak) -- onnan csak az kerül hozzád, amit a skill-map provisioner a saját mappádba szimlinkelt induláskor (e060a794 E2/E3 mérés, kártya 340585f6). Ide közvetlenül NE írj: új globális skill vagy egy meglévő javítása csak javaslatként megy (lásd lent). Hogy azonnal élesedik (a scan és az audit akkor is lefut), vagy a gazda jóváhagyásáig karanténban vár, azt a SKILL_QUARANTINE kapcsoló dönti el; a válasz \`live\` mezője megmondja, melyik történt.
 - CSAPDA: a .claude-config/skills NEM a tiéd -- az a globális mappa symlinken át; saját skill a .claude/skills alá menjen
 
 ### Automatikus skill generálás

@@ -33,7 +33,6 @@ vi.mock('../web/agent-scaffold.js', async (orig) => ({
 const q = await import('../web/skill-quarantine.js')
 const { tryHandleSkills } = await import('../web/routes/skills.js')
 const { tryHandleSettings } = await import('../web/routes/settings.js')
-const { tryHandleAuth } = await import('../web/routes/auth.js')
 const { SETTINGS_REGISTRY } = await import('../config-registry.js')
 const { initDatabase, getDb } = await import('../db.js')
 const { _clearSessionCacheForTest } = await import('../web/auth-sessions.js')
@@ -146,11 +145,15 @@ describe('OFF: live at once, on the approval path, audited', () => {
     expect(String(audit[0].why)).toContain('hash mismatch')
   })
 
-  it('S5: a generated global skill goes live at once', async () => {
+  // KEEP FORK (src/web/routes/skills.ts:513-522): POST /api/skills (global skill generation) is hard-refused,
+  // fail-closed, for every auth kind, until a non-forgeable approval channel ships (card 3fb0ef97) -- a much
+  // broader, pre-existing gate than the SKILL_QUARANTINE switch this file otherwise tests, and it fires before
+  // the quarantine logic is ever reached. Upstream's "goes live at once" premise does not hold here.
+  it('S5: a generated global skill is hard-refused, fail-closed, regardless of the quarantine switch (card 3fb0ef97)', async () => {
     const r = await call('POST', '/api/skills', { name: 'gen-skill', description: 'd' }, TOKEN)
-    expect(r.body).toMatchObject({ ok: true, name: 'gen-skill', live: true, pending: false })
-    expect(existsSync(join(GLOBAL, 'gen-skill', 'SKILL.md'))).toBe(true)
-    expect(auditLines().map((l) => [l.event, l.source])).toEqual([['live_unquarantined', 'generate']])
+    expect(r.status).toBe(403)
+    expect(r.body.error).toContain('card 3fb0ef97')
+    expect(existsSync(join(GLOBAL, 'gen-skill', 'SKILL.md'))).toBe(false)
   })
 
   it('S5b: an import: each skill on its own; the clean one goes live, the one with a compiled program waits', async () => {
@@ -356,13 +359,16 @@ describe('the switch itself', () => {
   const resetIt = (auth: Auth) => call('DELETE', '/api/settings/SKILL_QUARANTINE', undefined, auth, tryHandleSettings)
 
   it('S9: once a login exists, turning it OFF (set or reset) takes the owner session; turning it ON does not', async () => {
-    await call('POST', '/api/auth/users', { username: 'owner', password: 'super-secret-pw' }, TOKEN, tryHandleAuth)
     sw.value = '1'
     expect((await setIt('0', TOKEN)).status).toBe(403)
     expect((await resetIt(TOKEN)).status).toBe(403)
     expect((await setIt('0', { kind: 'token', agent: 'soma', tokenAgent: 'soma' })).status).toBe(403)
     expect((await setIt('0', SESSION)).status).toBe(200)
     sw.value = '0'
-    expect((await setIt('1', TOKEN)).status).toBe(200)
+    // KEEP FORK: settings.ts's rejectIfNotHumanAuth (card 93ed929a WhiteHat F1, 6eca461e RedHat N2/N3)
+    // already refuses the shared token on EVERY /api/settings write, turning ON included -- a bare
+    // Bridge device key (no cookie) is what reaches the loosens() check itself, which (correctly) does
+    // not block the ON direction.
+    expect((await setIt('1', { kind: 'device', scope: 'full' })).status).toBe(200)
   })
 })
