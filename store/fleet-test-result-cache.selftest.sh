@@ -8,6 +8,20 @@
 # take the real machine-wide lock and could trigger a real vitest run on this shared host.
 set -uo pipefail
 
+# CYBERSEC NO-GO 43606 (F-1): marveen-land.sh exports FLEET_TEST_NO_CACHE=1 for its whole run
+# (marveen-land.sh:1764, own comment: the land path must never consume the result cache), and
+# FLEET_TEST_PRIORITY/FLEET_TEST_AGENT are set the same way -- neither fleet-test.sh nor the
+# vitest harness scrubs any of the three before this selftest runs nested as one of its test
+# files, so every real-invocation case below inherited a DETERMINISTIC cache MISS, not the rare
+# L-1 drift the earlier rounds assumed (cybersec measured: 51 passed/4 failed with the var alone).
+# The simulated export+unset pair below makes that regression self-testing on every run of this
+# file, standalone or nested: it simulates exactly what a real land already does to this process,
+# then strips it, so every real-invocation case downstream sees a clean environment regardless of
+# what actually spawned this script. Revert the unset (or drop the simulated export) and the
+# existing Part B/D cases below reproduce cybersec's measured failures on their own.
+export FLEET_TEST_NO_CACHE=1 FLEET_TEST_PRIORITY=land FLEET_TEST_AGENT=land-pin-selftest
+unset FLEET_TEST_NO_CACHE FLEET_TEST_PRIORITY FLEET_TEST_AGENT
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$HERE/fleet-test.sh"
 TMP="$(mktemp -d)"
@@ -336,12 +350,15 @@ else
   #   - MIKROB_SUITE_WAIT_MAX_S=2: bounds the CPU-slot wait itself (CPU_WAIT_MAX_S, default 7200s).
   #   - FLEET_TEST_LOCK_WAIT=2: bounds the tree-lock wait (LOCK_WAIT_SECONDS) for the same reason.
   BOUND_ENV=(FLEET_TEST_LOCK_WAIT=2 MIKROB_SUITE_WAIT_MAX_S=2 MIKROB_SUITE_POLL_S=1)
+  PART_B_HIT_SKIPPED=0
+  PART_B_F4E_SKIPPED=0
   START_S="$(date +%s)"
   REAL_OUT="$(FLEET_TEST_CACHE_ROOT="$SCRATCH_CACHE_ROOT" env "${BOUND_ENV[@]}" timeout 20 "$SRC" --ref "$HEAD_SHA" 2>&1)"
   REAL_RC=$?
   ELAPSED_S=$(( $(date +%s) - START_S ))
   case "$REAL_OUT" in
     *"waiting for the fleet suite lock"*|*"no shared CPU slot after"*)
+      PART_B_HIT_SKIPPED=1
       ok "real-invocation (cache-HIT) case SKIPPED: hit fleet-test.sh's own explicit lock/CPU-slot-wait-timeout message (rc=$REAL_RC) -- means this call took a genuine MISS (L-1) and queued; not inferred from a probe"
       ;;
     *"CACHED RESULT, not gate evidence"*)
@@ -384,6 +401,7 @@ else
   RED_RC=$?
   case "$RED_OUT" in
     *"waiting for the fleet suite lock"*|*"no shared CPU slot after"*)
+      PART_B_F4E_SKIPPED=1
       ok "F-4(e) real-invocation case SKIPPED: hit fleet-test.sh's own explicit lock/CPU-slot-wait-timeout message (rc=$RED_RC), not inferred from a probe"
       ;;
     *)
@@ -391,6 +409,16 @@ else
         || bad "F-4(e): stored-red exit code" "got rc=$RED_RC, want 1; out[0:200]='${RED_OUT:0:200}'"
       ;;
   esac
+
+  # CYBERSEC NO-GO 43606 (F-1, item 3): a double SKIP here must not pass silently. Both
+  # real-invocation HIT cases skipping (CPU-slot/lock contention) means mutant H (HIT never
+  # taken) could hide behind the SKIP in THIS part -- Part D below is the load-bearing pin for
+  # that property, but a silent double-SKIP here must still be visible, not a quiet "ok" x2.
+  if [ "$PART_B_HIT_SKIPPED" -eq 1 ] && [ "$PART_B_F4E_SKIPPED" -eq 1 ]; then
+    bad "Part B: both real-invocation HIT cases SKIPPED (CPU-slot/lock contention)" "mutant H (HIT never taken) could hide behind this double SKIP; Part D below is relied on to still catch it, but this must not go silently 'ok' twice in a row -- re-run when the host is less contended"
+  else
+    ok "Part B: at least one real-invocation HIT case actually ran (not a double SKIP), so a HIT-never-taken regression cannot hide entirely behind CPU-slot/lock contention in this part"
+  fi
 
   # FLEET_TEST_NO_CACHE=1's bypass is NOT re-tested via a real invocation here: letting it fall
   # through past the cache reaches the real tree lock / checkout / vitest, which this selftest
@@ -504,12 +532,19 @@ scratch_red_cache_dir() { # $1=script (for script_id) $2=cache_root -> writes a 
   chmod 0700 "$dir" 2>/dev/null; chmod 0600 "$dir"/* 2>/dev/null
 }
 
+# CYBERSEC NO-GO 43606 (L-3, carried from 43600): the scratch CPU-slot prefix, so Part D's "held"
+# case can hold 3 SCRATCH slots (the real land condition) without ever touching the real global
+# CPU-slot files -- previously this fell through to the real default prefix, so a Part D run under
+# a genuinely busy real tree was contending on a live resource it never declared.
+SCRATCH_CPU_LOCK_PREFIX="$TMP/scratch-cpu-slot"
+
 run_scratch_cli() { # $1=script $2=cache_root -> prints "RC=<n> OUT=<first 200 chars>"
   local script="$1" cache_root="$2" out rc
   # Every call here pre-populates its own exact cache key first (scratch_red_cache_dir), so this
   # should always be a HIT -- these bounds are a defensive fast-fail, not an expected path, same
-  # vars as Part B's BOUND_ENV above.
-  out="$(FLEET_TEST_CACHE_ROOT="$cache_root" env FLEET_TEST_LOCK_WAIT=2 MIKROB_SUITE_WAIT_MAX_S=2 MIKROB_SUITE_POLL_S=1 timeout 20 "$script" --ref "$SCRATCH_SHA" 2>&1)"
+  # vars as Part B's BOUND_ENV above. MIKROB_SUITE_LOCK_PREFIX/SLOTS point CPU-slot acquisition at
+  # the scratch prefix above, never the real global one.
+  out="$(FLEET_TEST_CACHE_ROOT="$cache_root" env FLEET_TEST_LOCK_WAIT=2 MIKROB_SUITE_WAIT_MAX_S=2 MIKROB_SUITE_POLL_S=1 MIKROB_SUITE_LOCK_PREFIX="$SCRATCH_CPU_LOCK_PREFIX" MIKROB_SUITE_SLOTS=3 timeout 20 "$script" --ref "$SCRATCH_SHA" 2>&1)"
   rc=$?
   printf 'RC=%s OUT=%s' "$rc" "${out:0:200}"
 }
@@ -531,14 +566,23 @@ case "$D_FREE_MUTANT" in
   *) bad "MUTATION A (lock free) did not reproduce the bug -- vacuous" "$D_FREE_MUTANT" ;;
 esac
 
-# D3/D4: lock HELD BY ANOTHER PROCESS -- on a SCRATCH lock only, never /home/neon/marveen-test.lock.
-# A true HIT exits before ever touching the lock, so this must behave IDENTICALLY to D1/D2 above --
-# this is exactly the property cybersec's F-1 said the prior round's skip-guard made untestable
-# precisely where it matters (every land/gate nests this selftest under a lock holder).
+# D3/D4: lock HELD BY ANOTHER PROCESS, AND all 3 scratch CPU slots held too -- on SCRATCH
+# resources only, never the real /home/neon/marveen-test.lock or the real CPU-slot files. A true
+# HIT exits before ever touching either, so this must behave IDENTICALLY to D1/D2 above -- this is
+# the exact land condition cybersec's F-1 (43606) measured (lock held + all 3 CPU slots held +
+# the inherited FLEET_TEST_NO_CACHE/PRIORITY/AGENT the top-of-file unset strips).
 SCRATCH_LOCK_FILE="${SCRATCH_ROOT_DIR}-test.lock"
 : >>"$SCRATCH_LOCK_FILE"
 ( exec 9>>"$SCRATCH_LOCK_FILE"; flock 9; sleep 3 ) &
 SCRATCH_LOCK_HOLDER_PID=$!
+
+SCRATCH_SLOT_HOLDER_PIDS=()
+for slot_n in 1 2 3; do
+  slot_file="${SCRATCH_CPU_LOCK_PREFIX}-${slot_n}.lock"
+  : >>"$slot_file"
+  ( exec 9>>"$slot_file"; flock 9; sleep 3 ) &
+  SCRATCH_SLOT_HOLDER_PIDS+=("$!")
+done
 sleep 0.3
 
 CACHE_ROOT_D_HELD_GOOD="$TMP/scratch-cache-d-held-good"
@@ -558,6 +602,7 @@ case "$D_HELD_MUTANT" in
 esac
 
 wait "$SCRATCH_LOCK_HOLDER_PID" 2>/dev/null
+for pid in "${SCRATCH_SLOT_HOLDER_PIDS[@]}"; do wait "$pid" 2>/dev/null; done
 
 echo
 if [ "$fail" -eq 0 ]; then
