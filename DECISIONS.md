@@ -45232,3 +45232,61 @@ mode-selftest|marveen-land.sh syncs`) 5/5 zöld. `tsc --noEmit` tiszta. `bash -n
 **Hivatkozás:** kártya 08f024cd; kártya d2f4b273 (a guard eredeti kártyája);
 `src/__tests__/graph-refresh-target-honesty.test.ts`; `store/marveen-land.sh`; MikroB msg 29395.
 Gate-SHA: lásd a kártya 08f024cd REVIEW (land-refusal fix-kör) kommentjét
+
+## 2026-12-06 -- Execution-surface tripwire round 4: CYBERSEC GO conditional 43521 residuals R-1/R-2 + mutáns-pinek + F-7 kiszervezés (kártya cbfb7061)
+
+**Döntés:** CYBERSEC a 120a3871d sha-n feltételes GO-t adott (43521), két KEMÉNY feltétellel
+(HC-1, HC-2) a két ütemezett feladat regisztrálása előtt, plusz két MEDIUM reziduál (R-1, R-2),
+egy LOW (R-3, nem kötelező kódváltás) és hét hiányzó mutáns-pin (N6, N7, N9, N15, N16, N17, N27).
+Ez a kör mindkét HC-t lezárja kóddal+teszttel, mind a hét listázott mutánst lefogja, és F-7-et
+(a `live_synced`-kapuzás teszteletlensége) külön kártyába szervezi ki (`7f32d4ae`), ahogy a 08f024cd
+REVIEW 43519 és a CYBERSEC 43521 is elfogadta. R-3 (git-mentesítés útnév szerint, nem
+tartalom szerint) saját kódváltást NEM kapott -- CYBERSEC explicit "suggested shape, not a
+Fix-Direction pin" --, de a hozzá tartozó N6/N7 mutáns-pint egy VALÓDI git-fixture-ral igen.
+
+**Hogyan:**
+- R-1/HC-1 (a drift-bázis hamisítható, probe PB: egy hamisított last-manifest, ami már a
+  tamperelt állapotot tükrözi, `drift=none`-t adott): `cmd_rebaseline` MOST összehasonlítja a
+  betöltött `old` manifest saját hash-ét a lánc fejének rögzített `manifestHash`-ével. Ha nem
+  egyezik (hamisított/elavult/hiányzó fájl), a `git_changed`-et is `None`-ra kényszeríti (egy
+  nem-megbízható bázisnál a git diff sem tisztázhat semmit), és a lánc-elem `baseline-untrusted=1`-et
+  rögzít, MÉG AKKOR IS, ha a hamisított diff egyébként üresnek tűnne. `--digest` erre
+  `DRIFT-BASELINE-UNTRUSTED` jelzést ad.
+- R-2/HC-2 (probe PC, mutáns N24: a nagy `dist/`-újraépítés kiszorította a settings/skill/
+  `.git/hooks` útvonalakat a 10-es sapkás, egységes `unverified=` mezőből, nyomtalanul):
+  `build_drift_summary` a nem-git-követett változásokat MOST két külön, egyenként sapkázott
+  mezőre bontja: `unverified-other=` (settings, skillek, `.git/hooks` -- mindig ELŐBB áll, sosem
+  szorul ki) és `unverified-dist=` (`dist/`, nagy mennyiségben is várt). `--digest` erre
+  `DRIFT-UNVERIFIED-NONDIST` jelzést ad.
+- N6/N7 (a git-mentesítés sosem futott valódi git-repóval a selftestben, így a "sosem
+  unexplained, ha a git működik" és a "mindig unexplained" mutánsok is 24/24 zöldek maradtak):
+  új selftest-fixture VALÓDI `git init`-tel, `user.email`/`user.name` configgal -- egy commitolt
+  szerkesztés (git-magyarázott) és egy UGYANAZON rebaseline-ban nem-commitolt szerkesztés
+  (git-nem-magyarázott, ugyanazon prefixen) egyszerre, és a lánc-elem `drift`-je pontosan
+  `unexplained=1:scripts/hooks/other.py` -- sem kevesebb (N6), sem több (N7).
+- N9 (a beágyazott symlink-könyvtár eset -- a 353-linkes élő alak -- fedetlen maradt, csak a
+  "gyökér maga symlink" eset (teszt 21) volt pinnelve): új teszt egy skill-root ALATT beágyazott
+  symlink-könyvtárral, ami a `hash_tree` saját `dirnames`-symlink-ellenőrzését gyakorolja.
+- N15/N16/N17 (a `dist/`, `store/*.sh` és a `--main` saját `.claude/settings.json`-jának
+  begyűjtése sosem volt pozitívan tesztelve -- bármelyik `collect_manifest`-sor eldobása 24/24
+  zöld maradt volna): három új, direkt létezés-ellenőrző selftest-eset.
+- N27 (egy `__pycache__`/`.git` egy skill-root ALATT sosem volt kizárva a hash-elésből egy saját
+  teszttel, csak a `scripts/hooks` alatti eset, teszt 7, volt pinnelve): új teszt egy skill-root
+  alá tett `__pycache__`/`.git` almappával, ami kizárva marad.
+- Mind a kilenc érintett mutáns (R-1 forgery, N24, N6, N7, N9, N15, N16, N17, N27) MUTÁCIÓVAL
+  egyenként megölve: a javítás ideiglenes visszavonása minden esetben pontosan az odatartozó
+  selftest-esetet piros-ította, a többi 31 változatlanul zöld maradt, majd a fájl visszaállítva
+  (byte-azonos diff a visszaállítás után).
+
+**Ellenőrzés:** `--selftest` 32/32 zöld (24 eredeti + 8 új). `py_compile` és `bash -n`
+(`update.sh`, `marveen-land.sh`, `update-finalize.sh` -- e három fájl ebben a körben NEM
+változott, csak ellenőrzésképp futtatva) tiszta. `tsc --noEmit` tiszta. `store/lint-ratchet.sh`:
+276 lelet, változatlan. `git diff --stat` 120a3871d..HEAD: 3 fájl (`README.md`, egy
+scheduled-task-prompt doc, `store/execution-surface-tripwire.py`), a tool-fájlon kívül nincs
+kódváltás. Kilenc mutáns egyenként megölve (fent). Valós marveen-land.sh/update.sh
+végpontig-futás NEM történt (ugyanaz a korlát, mint minden korábbi körben).
+
+**Ki döntött:** fullstack (fix-kör); CYBERSEC (GO conditional 43521, kártya cbfb7061 Fix-Direction-je).
+**Hivatkozás:** kártya 08f024cd; kártya cbfb7061; CYBERSEC GO conditional 43521; QA PASS 43522;
+F-7 follow-up kártya 7f32d4ae; `store/execution-surface-tripwire.py`.
+Gate-SHA: lásd a kártya cbfb7061 REVIEW kommentjét

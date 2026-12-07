@@ -28,11 +28,26 @@ on the new link as `drift` (part of the hashed content, so it cannot be scrubbed
 every changed path under a GIT-TRACKED surface (scripts/hooks/**, store/*.sh) that `git diff` does
 NOT attribute to the commit range since the previous rebaseline is "unexplained" -- a real anomaly,
 since a legitimate land/update always explains its own changes via its own commit range. Everything
-else that changed (dist/, .git/hooks, settings.json, skill roots) is "unverified", not "unexplained"
--- none of those are git-tracked (dist/ is build output; a diff can never explain them either way),
-so lumping them in with the real signal would drown it in noise exactly the way F-5's dropped
-HEAD-MISMATCH flag did (see below). --digest flags DRIFT-UNEXPLAINED whenever a link's drift field
-is non-empty on the unexplained side.
+else that changed (dist/, .git/hooks, settings.json, skill roots) is "unverified-other" or
+"unverified-dist" (split so a dist/ rebuild's large file count can never crowd a higher-value
+non-dist path out of the recorded/hashed string -- CYBERSEC 43521 R-2/HC-2: a single capped
+"unverified" bucket let a legitimate dist rebuild of 30+ files push settings/skill/.git-hooks
+paths out of the string entirely, with no trace left anywhere); none of those are git-tracked
+(dist/ is build output; a diff can never explain them either way), so lumping them in with the
+real signal would drown it in noise exactly the way F-5's dropped HEAD-MISMATCH flag did (see
+below). --digest flags DRIFT-UNEXPLAINED whenever a link's drift field is non-empty on the
+unexplained side, and DRIFT-UNVERIFIED-NONDIST whenever it names a non-dist unverified path.
+
+THE DRIFT BASELINE ITSELF IS AUTHENTICATED AGAINST THE CHAIN (CYBERSEC 43521 R-1/HC-1). The file
+`drift` is computed against (store/.execution-surface-last-manifest.json) is a plain, same-UID-
+writable file, not part of the WORM chain -- a same-UID attacker could forge it to already equal
+the tampered live state, making the diff empty and the drift computation report nothing at all
+(probe PB: edit a hook, overwrite the last-manifest file with the post-edit manifest, then a
+trusted rebaseline said "drift=none"). --rebaseline now trusts that file only when its OWN hash
+equals the chain tail's manifestHash; when it does not, every git-tracked-prefix path counts as
+unexplained regardless of what git diff says (fail toward suspicion, same stance as an unresolvable
+git ref), and the link records "baseline-untrusted=1" even when the forged diff would otherwise
+look empty. --digest flags DRIFT-BASELINE-UNTRUSTED whenever a link carries that marker.
 
 WHO MAY ADVANCE THE BASELINE. --rebaseline is the only way the chain moves forward, and it is
 called from exactly two places: inside marveen-land.sh's sync_live_install(), gated on that
@@ -430,25 +445,34 @@ def _cap_list(rels, cap=10):
     return ",".join(rels[:cap]) + ("+%d more" % (len(rels) - cap))
 
 
-def build_drift_summary(changed_rels, git_changed):
+def build_drift_summary(changed_rels, git_changed, baseline_untrusted=False):
     """Classify every path a rebaseline is about to silently absorb (CYBERSEC NO-GO 43516 F-1:
     a trusted rebaseline must not erase the record of what it absorbed). git_changed is the set of
     repo-relative paths `git diff` says moved between the previous link's head and the current
-    HEAD, or None if that comparison could not be made.
+    HEAD, or None if that comparison could not be made. baseline_untrusted is True when the
+    on-disk last-manifest file that changed_rels was computed against does NOT itself hash to the
+    chain tail's manifestHash (CYBERSEC 43521 R-1: a same-UID attacker can forge that file to match
+    whatever it just tampered, making changed_rels come out empty with no record at all).
 
+    - "baseline-untrusted=1": the loaded prior-manifest file is not the one the chain actually
+      recorded -- forged, stale, or missing. Reported even when changed_rels is otherwise empty,
+      because an empty diff against a forged baseline is exactly what the forgery is for.
     - "unexplained": a path under a GIT-TRACKED manifest prefix (scripts/hooks/, store/) that did
       NOT show up in the git diff -- on these two surfaces a real land/update explains every
       change via the commit range, so one that is not explained is a real anomaly, not noise.
-    - "unverified": everything else that changed (dist/, .git/hooks, settings.json, skill roots)
-      -- none of those are git-tracked (dist/ is build output, .git/hooks is local, settings/
-      skills can live outside --main entirely), so a diff can never explain them either way. This
-      is NOT a tamper signal, just an honest "could not classify" -- kept separate from
-      "unexplained" so it does not drown the real signal in noise (same alarm-fatigue lesson as
-      F-5's dropped HEAD-MISMATCH).
+    - "unverified-other" / "unverified-dist": everything else that changed (dist/ is build output,
+      .git/hooks is local, settings/skills can live outside --main entirely), split so a dist/
+      rebuild's typically-large file count can never crowd the higher-value non-dist paths
+      (settings, skills, .git/hooks) out of the capped list (CYBERSEC 43521 R-2: a 10-item cap
+      over one merged bucket let a legitimate dist rebuild of 30+ files push every settings/skill
+      path out of the recorded -- and hashed -- string, with no trace left anywhere). Neither
+      bucket is a tamper signal by itself, just an honest "could not classify via git" -- kept
+      separate from "unexplained" so it does not drown the real signal in noise (same
+      alarm-fatigue lesson as F-5's dropped HEAD-MISMATCH).
 
-    Returns "" when nothing changed, else a "; "-joined summary string -- this exact string is
-    what the chain link hashes, so it is itself tamper-evident."""
-    if not changed_rels:
+    Returns "" when nothing changed and the baseline was trusted, else a "; "-joined summary
+    string -- this exact string is what the chain link hashes, so it is itself tamper-evident."""
+    if not changed_rels and not baseline_untrusted:
         return ""
     if git_changed is None:
         unexplained = sorted(r for r in changed_rels if r.startswith(GIT_TRACKED_MANIFEST_PREFIXES))
@@ -462,11 +486,17 @@ def build_drift_summary(changed_rels, git_changed):
                 unexplained.append(rel)
             else:
                 pass  # explained by the git diff -- not drift worth recording
+    unverified_other = sorted(r for r in unverified if not r.startswith("dist/"))
+    unverified_dist = sorted(r for r in unverified if r.startswith("dist/"))
     parts = []
+    if baseline_untrusted:
+        parts.append("baseline-untrusted=1")
     if unexplained:
         parts.append("unexplained=%d:%s" % (len(unexplained), _cap_list(unexplained)))
-    if unverified:
-        parts.append("unverified=%d:%s" % (len(unverified), _cap_list(unverified)))
+    if unverified_other:
+        parts.append("unverified-other=%d:%s" % (len(unverified_other), _cap_list(unverified_other)))
+    if unverified_dist:
+        parts.append("unverified-dist=%d:%s" % (len(unverified_dist), _cap_list(unverified_dist)))
     return "; ".join(parts)
 
 
@@ -531,10 +561,18 @@ def cmd_rebaseline(args):
         if os.path.isfile(last_path):
             with open(last_path, encoding="utf-8") as fh:
                 old = json.load(fh)
+        # CYBERSEC 43521 R-1/HC-1: the loaded `old` manifest is a plain, same-UID-writable file --
+        # trust it only when it hashes to what the chain itself recorded as the tail's manifestHash.
+        # A forged file crafted to equal the already-tampered live state would otherwise make
+        # changed_rels empty and the tamper would vanish with no record (probe PB). When the
+        # baseline cannot be trusted, also refuse to let a git diff clear anything: every
+        # git-tracked-prefix path counts as unexplained, same as "cannot verify" elsewhere in this
+        # tool (fail toward suspicion).
+        baseline_trusted = manifest_hash(old) == links[-1]["manifestHash"]
         missing, added, changed = diff_manifests(old, manifest)
         changed_rels = set(missing) | set(added) | set(changed)
-        git_changed = git_diff_name_only(args.main, links[-1].get("head"), head)
-        drift = build_drift_summary(changed_rels, git_changed)
+        git_changed = git_diff_name_only(args.main, links[-1].get("head"), head) if baseline_trusted else None
+        drift = build_drift_summary(changed_rels, git_changed, baseline_untrusted=not baseline_trusted)
 
     link = append_chain(chain_path, mh, args.reason or "unspecified", head, drift)
     with open(last_path, "w", encoding="utf-8") as fh:
@@ -588,8 +626,17 @@ def cmd_digest(args):
         if not link["reason"].startswith(TRUSTED_REASON_PREFIXES):
             flags.append("MANUAL-TRIGGER")
         drift = link.get("drift", "")
-        if drift.startswith("unexplained="):
+        # Substring checks, not startswith -- baseline-untrusted=1 (CYBERSEC 43521 R-1), when
+        # present, is always the FIRST part, so unexplained=/unverified-other= can appear after it.
+        if "baseline-untrusted=1" in drift:
+            flags.append("DRIFT-BASELINE-UNTRUSTED")
+        if "unexplained=" in drift:
             flags.append("DRIFT-UNEXPLAINED")
+        if "unverified-other=" in drift:
+            # CYBERSEC 43521 R-2: settings/skills/.git-hooks drift (never git-explainable) is
+            # flagged on its own -- it used to be absorbed silently unless it also happened to be
+            # a git-tracked-prefix path.
+            flags.append("DRIFT-UNVERIFIED-NONDIST")
         if flags:
             any_anomaly = True
         print("new link position=%d trigger=%s head=%s drift=%s at=%s%s"
@@ -917,7 +964,133 @@ def selftest():
         check("the tool's own file is in the manifest when present under --main", True,
               "store/execution-surface-tripwire.py" in manifest6)
 
-        print("selftest: %d checks, %d failed" % (24, len(fails)))
+        # 25. CYBERSEC 43521 R-1/HC-1 (probe PB): a FORGED last-manifest file -- a same-UID write
+        #     made outside this tool, crafted to equal whatever it just tampered -- must not make
+        #     a trusted rebaseline report drift=none. The baseline is only trusted when its own
+        #     hash matches the chain tail's manifestHash; here it does not (it was overwritten with
+        #     the ALREADY-tampered manifest, not the one the previous link actually recorded).
+        fresh_chain()
+        with open(os.path.join(main, "scripts", "hooks", "guard.py"), "a") as fh:
+            fh.write("# R-1 tamper\n")
+        forged = collect_manifest(main, home)
+        with open(last_path, "w", encoding="utf-8") as fh:
+            json.dump(forged, fh, sort_keys=True)
+            fh.write("\n")
+        rc, out = run_captured(cmd_rebaseline, trusted_args)
+        check("a forged last-manifest baseline is flagged untrusted, not drift=none (kills probe PB)",
+              True, rc == 0 and "drift=none" not in out and "baseline-untrusted=1" in out)
+
+        # 26. CYBERSEC 43521 R-2/HC-2 (probe PC, mutant N24): a large dist/ rebuild must never
+        #     crowd a higher-value non-dist path (here .git/hooks) out of the recorded -- and
+        #     hashed -- drift string, and that non-dist path must raise its own digest flag.
+        fresh_chain()
+        for i in range(15):
+            with open(os.path.join(main, "dist", "chunk-%02d.js" % i), "w") as fh:
+                fh.write("// %d\n" % i)
+        with open(os.path.join(main, ".git", "hooks", "pre-push"), "a") as fh:
+            fh.write("# tamper\n")
+        rc, out = run_captured(cmd_rebaseline, trusted_args)
+        check("a non-dist unverified path is named, not crowded out by dist churn (kills probe PC)",
+              True, rc == 0 and "unverified-other=1:.git/hooks/pre-push" in out)
+        rc, out = run_captured(cmd_digest, args)
+        check("digest flags DRIFT-UNVERIFIED-NONDIST for a non-dist unverified change (kills N24)",
+              True, rc == 0 and "DRIFT-UNVERIFIED-NONDIST" in out)
+        for i in range(15):
+            os.remove(os.path.join(main, "dist", "chunk-%02d.js" % i))
+
+        # 27. CYBERSEC 43521 missing pins N6 ("never unexplained when git works") and N7 ("always
+        #     unexplained") -- round 3's selftest fixture had no real git repo backing --main, so
+        #     git_changed was always None and the real git-explained/unexplained split (as opposed
+        #     to the path-prefix-only fallback) was never actually exercised. Build one real repo:
+        #     a committed edit to guard.py is the "explained by a legit land" shape, an UNCOMMITTED
+        #     edit to a sibling file is the "unexplained" shape, in the SAME rebaseline call.
+        git_main = os.path.join(tmp, "git-fixture")
+        os.makedirs(os.path.join(git_main, "scripts", "hooks"))
+        os.makedirs(os.path.join(git_main, "dist"))
+        with open(os.path.join(git_main, "scripts", "hooks", "guard.py"), "w") as fh:
+            fh.write("A\n")
+        with open(os.path.join(git_main, "scripts", "hooks", "other.py"), "w") as fh:
+            fh.write("B\n")
+        subprocess.run(["git", "init", "-q", git_main], check=True)
+        subprocess.run(["git", "-C", git_main, "config", "user.email", "t@t"], check=True)
+        subprocess.run(["git", "-C", git_main, "config", "user.name", "t"], check=True)
+        subprocess.run(["git", "-C", git_main, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", git_main, "commit", "-q", "-m", "init"], check=True)
+        git_home = os.path.join(tmp, "git-fixture-home")
+        os.makedirs(git_home, exist_ok=True)
+        git_args = argparse.Namespace(main=git_main, home=git_home, reason="init")
+        run_captured(cmd_rebaseline, git_args)
+
+        with open(os.path.join(git_main, "scripts", "hooks", "guard.py"), "a") as fh:
+            fh.write("# legit land edit\n")
+        subprocess.run(["git", "-C", git_main, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", git_main, "commit", "-q", "-m", "land"], check=True)
+        with open(os.path.join(git_main, "scripts", "hooks", "other.py"), "a") as fh:
+            fh.write("# uncommitted tamper\n")
+
+        git_trusted_args = argparse.Namespace(main=git_main, home=git_home, reason="marveen-land:test")
+        run_captured(cmd_rebaseline, git_trusted_args)
+        git_links = read_chain(os.path.join(git_main, CHAIN_REL))
+        check("a git-explained edit is excluded and only the uncommitted one is unexplained "
+              "(kills mutants N6 and N7)", "unexplained=1:scripts/hooks/other.py",
+              git_links[-1]["drift"])
+
+        # 28. CYBERSEC 43521 N9 (nested directory symlink not recorded -- the 353-link live
+        #     shape survives although the symlinked-ROOT case, test 21, is already pinned). A
+        #     symlinked directory NESTED inside an otherwise-plain skill root must be recorded by
+        #     its target too, exercising hash_tree's own dirnames-symlink check, not just
+        #     collect_manifest's root-is-symlink special case.
+        nested_root = os.path.join(main, "agents", "nestedagent", ".claude", "skills")
+        os.makedirs(nested_root, exist_ok=True)
+        with open(os.path.join(nested_root, "README.md"), "w") as fh:
+            fh.write("# root\n")
+        nested_target = os.path.join(tmp, "nested-target")
+        os.makedirs(nested_target, exist_ok=True)
+        with open(os.path.join(nested_target, "x.txt"), "w") as fh:
+            fh.write("x\n")
+        nested_link = os.path.join(nested_root, "linked-sub")
+        os.symlink(nested_target, nested_link)
+        manifest_n9 = collect_manifest(main, home)
+        nested_hits = [k for k, v in manifest_n9.items() if v == "symlink:" + nested_target]
+        check("a symlinked directory nested inside a skill root is recorded by target (kills N9)",
+              True, len(nested_hits) == 1 and "linked-sub" in nested_hits[0])
+        os.remove(nested_link)
+
+        # 29-31. CYBERSEC 43521 N15/N16/N17: positive-coverage checks that dist/, store/*.sh and
+        #     --main's own .claude/settings.json actually reach the manifest -- round 2/3 added
+        #     these surfaces but no selftest case ever asserted their presence, so silently
+        #     dropping any one of the three collect_manifest calls stayed 24/24 green.
+        manifest_cov = collect_manifest(main, home)
+        check("dist/ files reach the manifest (kills N15)", True,
+              any(k.startswith("dist/") for k in manifest_cov))
+        check("store/*.sh files reach the manifest (kills N16)", True,
+              any(k.startswith("store/") and k.endswith(".sh") for k in manifest_cov))
+        check("--main's own .claude/settings.json reaches the manifest (kills N17)", True,
+              ".claude/settings.json" in manifest_cov)
+
+        # 32. CYBERSEC 43521 N27: __pycache__ and .git inside a SKILL ROOT must be excluded from
+        #     hashing, same scoping choice already pinned for scripts/hooks (test 7) -- otherwise a
+        #     stray bytecode cache or an embedded git dir under a skill would false-alarm on every
+        #     build/clone.
+        skill_root_plain = os.path.join(main, "agents", "pycacheagent", ".claude", "skills")
+        os.makedirs(skill_root_plain, exist_ok=True)
+        with open(os.path.join(skill_root_plain, "SKILL.md"), "w") as fh:
+            fh.write("# skill\n")
+        pycache_in_skill = os.path.join(skill_root_plain, "__pycache__")
+        os.makedirs(pycache_in_skill, exist_ok=True)
+        with open(os.path.join(pycache_in_skill, "x.pyc"), "wb") as fh:
+            fh.write(b"\x00")
+        git_in_skill = os.path.join(skill_root_plain, ".git")
+        os.makedirs(git_in_skill, exist_ok=True)
+        with open(os.path.join(git_in_skill, "HEAD"), "w") as fh:
+            fh.write("ref: refs/heads/main\n")
+        manifest_n27 = collect_manifest(main, home)
+        skill_keys = [k for k in manifest_n27 if k.startswith("skill-root:") and "pycacheagent" in k]
+        check("__pycache__ and .git inside a skill root are excluded from hashing (kills N27)",
+              True, not any("__pycache__" in k or "/.git/" in k for k in skill_keys)
+              and any(k.endswith("SKILL.md") for k in skill_keys))
+
+        print("selftest: %d checks, %d failed" % (32, len(fails)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
