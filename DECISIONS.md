@@ -43747,3 +43747,31 @@ hatású út, amit CYBERSEC talált. A maradék 9 jelölt csak fix scriptet vagy
 **Hivatkozás:** kártya abb5785b; branch fix/sched-worker-session-abb5785b, Gate-SHA
 7429175d1a6e927e09c3ae75c70b2f5fbf0dcdb0; `src/web/schedule-runner.ts` (fellBackToMainSession);
 `src/__tests__/schedule-runner-sched-worker-fallback.test.ts`; üzenet 29084; CYBERSEC NO-GO 43240.
+
+## 2026-12-07 -- Kártya abb5785b: sched-worker tick self-heal async fire-and-forget, fix-kör
+CYBERSEC NO-GO 43593-ra
+
+**A döntés:** a scheduler tick saját fire-path-jéből hívott ensureSchedWorkerSession() eredetileg
+synchron execFileSync-láncot futtatott (tmux new-session, claude --version próba) -- ez a
+scheduler-tick-nonblocking guard (kártya 92e2bb1b) által tiltott mintázat, mert a kártya saját
+schedule-runner.ts importja (agent-worker.ts) most már a tick-path fájlhalmaz része. Javítás:
+promisify(execFile)-alapú async self-heal (startWorkerSessionForAsync), egyetlen in-flight
+latch-csel (ne induljon két tmux session egymást átfedő tick-eken), és a schedule-runner.ts
+importja egy új, szinkron hívás nélküli src/web/sched-worker-launcher.ts-re váltott, hogy az
+agent-worker.ts saját, nem-tick-útvonali szinkron hívásai (5 másik startWorkerSessionFor
+hívási pont, boot/restart) ne essenek a guard hatálya alá.
+
+CYBERSEC NO-GO 43593 egy kör alatt javítva: F-1 (az async másolat elvesztette a
+DISABLE_AUTOUPDATER klózt) -- egy megosztott buildWorkerLaunchCommand épít a launch stringet
+mindkét útnak, hogy ne tudjanak szétcsúszni; F-2 (a tick-path guard nem látja ezt a saját async
+láncot a launcher-indirekción át) -- közvetlen forrás-szelet pin, elfogadott korlátos
+maradványokkal (tmux list-sessions, `which claude`) a teszt fejében megnevezve; F-4 (sikertelen
+indítás esetén a latch marad) -- pin teszt, hogy egy hibás próba után a latch felszabadul és a
+következő hívás új, önálló próbát indít.
+
+**Ki döntött:** CYBERSEC NO-GO 43593 Fix-Direction-je, backend2 végrehajtva.
+**Hivatkozás:** kártya abb5785b; branch fix/sched-worker-session-abb5785b, Gate-SHA
+d09e9ad63a0296c61df2221244819269070db4cd; `src/web/agent-worker.ts` (startWorkerSessionForAsync,
+buildWorkerLaunchCommand, ensureSchedWorkerSession, schedWorkerSelfHealInFlight); új
+`src/web/sched-worker-launcher.ts`; `src/web/schedule-runner.ts` (import switch); új
+`src/__tests__/sched-worker-self-heal-nonblocking.test.ts`; CYBERSEC NO-GO 43593.
