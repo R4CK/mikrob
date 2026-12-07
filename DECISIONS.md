@@ -45742,3 +45742,112 @@ migrálása is érintetlen.
 `store/gate_verdict_tokens.py`, `store/gate-closure-check.py`, `store/gate_verdict_protocol.py`,
 `src/web/kanban-gate-completeness-guard.ts`, `src/__tests__/kanban-gate-completeness-guard.test.ts`,
 `src/__tests__/auth-gate.test.ts`.
+
+## 2026-12-07 -- round-4 fix: case-sensitive boundary (R-1b), Fix-Direction word-to-colon gap (F-2b), quadratic `^\s*` regexes + smaller cap (F-3b), real-CLI fail-closed pins (F-4b) (2e10de7c, CYBERED NO-GO 43742 / QA FAIL 43744 / CYBERSEC NO-GO 43746)
+
+**CORRECTION to the 2026-12-07 entry above:** two of its claims were false, per CYBERSEC NO-GO
+43746's measurement. (1) "the Python boundary semantics are IDENTICAL to the JS ones they mirror"
+-- false: `re.IGNORECASE` on the whole `VERDICT_RE`/`_REVIEW_OPEN` pattern let the spelled-out
+`[A-Za-z0-9_]` class ALSO match U+017F and U+212A via Unicode case-folding, which JS's `\w` never
+does for any code point. (2) "this closes the gap for every one of them at once" (re: the
+LineTerminator normalisation) -- false for the WORD-TO-COLON gap between "Fix-Direction" and its
+colon, which still used `[ \t]*` and so did not benefit from the line-start normalisation. Both are
+fixed in this round; see below.
+
+Re-gate on Gate-SHA 5a0be793673ae29e5768c146eec076796f660be6 (the round-3 fix above) was NOT
+landable: CYBERED NO-GO 43742, QA FAIL 43744, CYBERSEC NO-GO 43746 (the most detailed). MikroB
+allowed one more round (comment 43745, amended 43748) after the gate-bounce guard fired twice
+(43743, 5 consecutive), judging the findings as residues of the same three items, not a new bypass
+class.
+
+**R-1b (HIGH, CYBERSEC 43746):** spelling the boundary class as `[A-Za-z0-9_]` (round 3's fix) was
+not enough on its own, because the whole `VERDICT_RE`/`_REVIEW_OPEN` pattern still compiles with
+`re.IGNORECASE`. Python's Unicode-aware case-folding under `IGNORECASE` makes that literal ASCII
+class ALSO match U+017F (LATIN SMALL LETTER LONG S, case-folds to "s") and U+212A (KELVIN SIGN,
+case-folds to "k") -- neither is in the class's own alphabet, but IGNORECASE treats it as a
+case-variant of one that is. The TS pre-filter's NFKC step folds both of those down to plain ASCII
+"s"/"k" too, so Python and TS both said "word character here, no boundary, not a verdict" for e.g.
+"QA PASSſ" -- while the real JS consumer's `\w` (`ANCHORED_VERDICT_RX`, always exactly
+`[A-Za-z0-9_]`, no case-fold reinterpretation for any code point) does not see U+017F or U+212A as
+a word character at all, and reads a genuine verdict. Measured (differential over every code point
+except surrogates): exactly 4 drift code points (U+0130, U+0131, U+017F, U+212A) under this exact
+bug; of those, the end-to-end bypass (through BOTH the TS pre-filter's NFKC and the Python CLI) was
+2 (U+017F, U+212A) -- U+0130/U+0131 are already caught by the NFKC pre-filter. Fix: scope
+`re.IGNORECASE` OFF for just the lookahead's character class with `(?-i:...)` in both
+`gate_verdict_tokens.VERDICT_RE` and `gate-closure-check.py`'s `_REVIEW_OPEN`, so the class matches
+literal ASCII bytes only, with no case-folding reinterpretation -- identical to what `[A-Za-z0-9_]`
+means in JS for every code point. Added a GENERATED test (full 0x110000-codepoint scan, not
+hand-picked) asserting the real CLI alone refuses every drift code point right after a verdict word
+and after REVIEW; confirmed non-vacuous (RED before the `(?-i:...)` fix, GREEN after).
+
+**F-2b (MEDIUM, CYBERSEC 43746):** the Fix-Direction WORD-TO-COLON gap. The real consumer
+(`kanban-verdicts.ts:111`, `/^\s*Fix-Direction\s*:\s*(.+)$/im`) uses `\s*` between "Fix-Direction"
+and the colon, which in JS also matches LF, CR, U+2028 and U+2029 -- but
+`gate_verdict_tokens.FIX_DIRECTION_LINE_RE` and the TS pre-filter's `FIX_DIRECTION_PRESENT_RX` only
+allowed `[ \t]*` there, so "Fix-Direction<LineTerminator>: pin" was read as a real Fix-Direction
+line by the consumer but not refused by either. Distinct from the LINE-START gap the round-3 fix's
+LineTerminator normalisation already closed (CYBERSEC 43746 confirmed that existing test is NOT
+vacuous and left it untouched, per MikroB 43748's correction). Fix: changed both regexes' gap to
+`\s*`, matching the real consumer exactly; the Python side relies on the round-3 LineTerminator
+normalisation already running before this regex, so the now-literal `\n` from a normalised
+CR/U+2028/U+2029 also matches. Added 4 new tests (LF, CR, U+2028, U+2029 between the word and the
+colon), confirmed RED before the fix, GREEN after.
+
+**F-3b (MEDIUM, CYBERSEC 43746):** cost bound not met. Root-caused (not assumed): `gate-closure-
+check.py`'s `_GATE_SHA_LINE`, `_RETRACTION_LINE` and `_GATE_DESIGNATION_LINE` (all `^\s*...\s*:` with
+`re.MULTILINE`) and this file's own `REVIEW_RX`/`GATE_SHA_PRESENT_RX` (same shape, JS) are quadratic
+on an adversarial all-newline body: `\s*` includes `\n`, so `MULTILINE`'s per-line `^` anchors each
+try extending `\s*` across the remaining blank lines before backtracking to look for the literal
+word, at every one of the O(n) anchor positions -- O(n^2) total. Measured before this fix: Python
+side ~740-1880 ms at 16-32 KiB of bare `\n` per regex (matches CYBERSEC's own numbers); TS side
+~760-830 ms at 32 KiB. Fix: changed the leading gap in all five regexes from `\s*`/bare to `[ \t]*`
+-- verified semantically equivalent first (every existing match case, including blank-line-prefixed
+ones, produces the identical result, because `MULTILINE`'s own per-line `^` anchors still find the
+match starting at the actual line, just without the cross-line backtracking). Measured after:
+linear, ~1.6 ms at 16 KiB, ~6.3 ms at 65 KiB for the whole `looks_like_protocol()` path. Also
+shrunk `GATE_VERDICT_PROTOCOL_MAX_BYTES` (TS) and `_DEFAULT_MAX_BYTES` (Python CLI) from 64 KiB to
+16 KiB per MikroB's required range (comment 43745 item 3), above every real comment measured on
+this card (max 11.7 KiB / 89 comments) but far below the old cap. Measured at the new cap with an
+adversarial (all-newline) body: pre-filter ~2 ms, full CLI spawn ~27 ms -- both far under the 2 s
+`execFileSync` timeout. Replaced the round-3 cap-order test (200 KiB of `'x'`), which CYBERSEC
+43746 found vacuous (prose is linear regardless of cap ordering), with an adversarial all-newline
+body over the new cap, plus a new test exercising the full ingress (pre-filter + real CLI spawn) on
+a body sized exactly AT the cap. `_LANDING_LINE` (gate-closure-check.py) has the same `^\s*` shape
+but is not on this card's CLI ingress path (not imported by `gate_verdict_protocol.py`) -- noted,
+left untouched, out of scope.
+
+**F-4b (MEDIUM, CYBERSEC 43746):** pin gaps. The round-3 F-4 tests in `auth-gate.test.ts` mock
+`execFileSync` to throw a status-3-shaped error, pinning only the TS catch branch, never the real
+Python CLI's own exit-3 branches (`gate-verdict-protocol-check.py`'s `except` clauses for a
+`UnicodeDecodeError` and an import failure). Added two tests in
+`kanban-gate-completeness-guard.test.ts` that drive the REAL, unmocked CLI binary: genuinely
+invalid UTF-8 bytes on stdin, and a genuinely failing import (the CLI script copied alone, without
+its dependency modules, into an isolated scratch directory) -- both confirmed to exit 3 against the
+real process. Also added, in `auth-gate.test.ts`, a timeout-value pin (inspects the REAL
+`execFileSync` call's `options.timeout` via the existing call-through spy, asserting it is exactly
+2000 -- a mocked-return-value test could never prove this) and a cap-order pin (asserts
+`execFileSync` is never called at all for an oversized body -- a mock of the CLI's answer cannot
+prove the spawn was skipped, only that observing the call itself can).
+
+**Ellenőrzés:** minden új teszt a fix ELŐTT PIROS volt (VERDICT_RE/_REVIEW_OPEN pre-`(?-i:...)`
+revert, FIX_DIRECTION_LINE_RE/FIX_DIRECTION_PRESENT_RX pre-`\s*` revert, a cap/regex-sorrend
+visszaállítása -- mind egy `git stash` kör alatt, a teljes diff ideiglenes visszavonásával és
+visszaállításával, nem egyenként kézzel), majd a fix visszaállítása után ZÖLD. A két F-4b real-CLI
+teszt (érvénytelen UTF-8, törött import) és a timeout-érték pin FÜGGETLEN ettől a körtől (már
+korábban is helyes, csak eddig nem volt pinnelve) -- ZÖLD mindkét állapotban, ahogy elvárható egy
+nem-regressziós pintől. `store/fleet-test.sh` teljes futás: lásd a kártya REVIEW kommentjét a
+pontos számért és a fán futott sháért.
+
+**Nincs benne:** card 31509c92 (AGENT_TOKENS production flip) érintetlen, változatlanul blokkolt
+ezen a kártyán; `gate-closure-check.py`'s `_LANDING_LINE` (azonos `^\s*` alakú, de nem ezen a
+CLI-útvonalon) érintetlen; a többi, `gate_verdict_tokens.py`-n kívüli duplikált klasszifikátor
+(F5/F7/F8) migrálása is érintetlen.
+
+**Ki döntött:** CYBERED (NO-GO 43742); QA (FAIL 43744); CYBERSEC (NO-GO 43746, Fix-Direction +
+korrekció); MikroB (bounce-feloldás + egyesített kötelező lista, 43745/43748); backend
+(gyökérok-vizsgálat + javítás + mérés).
+
+**Hivatkozás:** kártya 2e10de7c; CYBERED NO-GO 43742; QA FAIL 43744; CYBERSEC NO-GO 43746; MikroB
+43745/43748; `store/gate_verdict_tokens.py`, `store/gate-closure-check.py`, `store/gate-verdict-
+protocol-check.py`, `src/web/kanban-gate-completeness-guard.ts`,
+`src/__tests__/kanban-gate-completeness-guard.test.ts`, `src/__tests__/auth-gate.test.ts`.

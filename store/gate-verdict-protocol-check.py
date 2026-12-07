@@ -24,7 +24,11 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-_DEFAULT_MAX_BYTES = 64 * 1024  # dashboard comment bodies are short prose; this is already generous
+# CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): shrunk from 64 KiB to 16 KiB, matching the TS
+# caller's GATE_VERDICT_PROTOCOL_MAX_BYTES (kanban-gate-completeness-guard.ts) -- see that
+# constant's comment for the measurement. The caller always passes --max-bytes explicitly, so this
+# default only matters for a direct/manual invocation of this CLI.
+_DEFAULT_MAX_BYTES = 16 * 1024  # dashboard comment bodies are short prose; this is already generous
 
 
 def main():

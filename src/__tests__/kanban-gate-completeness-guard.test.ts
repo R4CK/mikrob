@@ -4,9 +4,10 @@
 // narrow, mirroring kanban-landed-guard.test.ts's own discipline: it must block the one case it
 // claims and stay out of the way everywhere else.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, copyFileSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 // CYBERED NO-GO 42713 (B-1): the real sha/verdict consumer that decides a land, not a reimplemented
 // stand-in -- the same pattern src/__tests__/landing-gate-verdict-check.test.ts already uses.
@@ -1759,28 +1760,123 @@ describe('gateCompletenessGuardVerdict', () => {
         expect(anchoredGateVerdict('QA PASS-eligible-nak tunik')).toBeNull()
       })
 
+      // CYBERSEC NO-GO 43746 (R-1b/F-1b, HIGH, round 4): the ROUND-3 fix spelled the boundary
+      // class out as `[A-Za-z0-9_]`, but the WHOLE pattern still compiles with `re.IGNORECASE`, and
+      // Python's Unicode-aware case-folding under IGNORECASE makes that literal ASCII class also
+      // match U+017F (LATIN SMALL LETTER LONG S, case-folds to "s") and U+212A (KELVIN SIGN,
+      // case-folds to "k") -- neither is in the class's own alphabet, but IGNORECASE treats them as
+      // case-variants of a character that is. The TS pre-filter's NFKC step folds both of THOSE
+      // down to plain ASCII "s"/"k" too, so Python and TS both say "word character here, no
+      // boundary, not a verdict" -- while the real JS consumer's `\w` (`ANCHORED_VERDICT_RX`,
+      // always exactly `[A-Za-z0-9_]`, no case-fold reinterpretation for any code point) does not
+      // see U+017F or U+212A as `[A-Za-z0-9_]` at all, and reads a boundary -- a genuine verdict.
+      //
+      // GENERATED, not hand-picked (MikroB 43745 item 1): scans every code point in the full
+      // Unicode range (minus UTF-16 surrogates, which are not valid scalar values) for exactly this
+      // class of drift -- Python's `re.IGNORECASE` matches `[A-Za-z0-9_]` for it, but the character
+      // is not itself one of those 63 ASCII bytes. Asserts the REAL CLI (`gate-verdict-protocol-
+      // check.py`, pre-filter not involved) refuses every one, right after a verdict word and
+      // right after REVIEW. A full 0x110000-codepoint scan is ~0.5 s in Python; this keeps it to a
+      // handful of comments against the real CLI binary (one execFileSync per generated codepoint x
+      // 2 shapes) rather than invoking the scan itself inside the assertion loop.
+      it('CYBERSEC NO-GO 43746 (R-1b/F-1b, HIGH): every Python-IGNORECASE-vs-JS-ASCII-\\w boundary-class drift codepoint (generated scan) is refused by the real CLI alone', () => {
+        const scanScript = [
+          'import re, sys',
+          "ascii_set = set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-')",
+          'hits = []',
+          'for cp in range(0x110000):',
+          '    if 0xD800 <= cp <= 0xDFFF:',
+          '        continue',
+          '    ch = chr(cp)',
+          '    if ch in ascii_set:',
+          '        continue',
+          "    if re.match(r'[A-Za-z0-9_]', ch, re.IGNORECASE):",
+          '        hits.append(cp)',
+          "sys.stdout.write(','.join(str(cp) for cp in hits))",
+        ].join('\n')
+        const hitsCsv = execFileSync('python3', ['-c', scanScript], { encoding: 'utf-8', timeout: 10_000 }).trim()
+        const driftCodepoints = hitsCsv.length > 0 ? hitsCsv.split(',').map(Number) : []
+        // Sanity: the generated scan must find something (CYBERED/CYBERSEC measured exactly 4:
+        // U+0130, U+0131, U+017F, U+212A) -- an empty result would make every assertion below
+        // vacuously pass, which is exactly the failure mode this skill warns about.
+        expect(driftCodepoints.length).toBeGreaterThan(0)
+        for (const cp of driftCodepoints) {
+          const ch = String.fromCodePoint(cp)
+          for (const content of [`QA PASS${ch}`, `CYBERSEC GO${ch}`, `CYBERED NO-GO${ch}`, `REVIEW${ch}: pin`]) {
+            expect(runCli(content)).toBe(1)
+          }
+        }
+      })
+
       // CYBERED NO-GO 43733 (MEDIUM): JS's `^`/`$` in multiline mode treat LF, CR, U+2028 LINE
       // SEPARATOR and U+2029 PARAGRAPH SEPARATOR all as line breaks (kanban-verdicts.ts:111's
       // FIX_DIRECTION_LINE_RX is `/^\s*Fix-Direction\s*:\s*(.+)$/im`); Python's `re.MULTILINE` only
       // ever treats `\n` that way, so a Fix-Direction line preceded by a bare U+2028 read as
       // protocol to the real consumer but not to the Python classifier before the fix.
+      // CYBERSEC NO-GO 43746 confirmed this test's string really contains U+2028 (not a plain
+      // space -- it only renders like one) and pins the LINE-START half of the Fix-Direction gap
+      // only. Left exactly as-is per MikroB 43748's correction; the WORD-TO-COLON half (between
+      // "Fix-Direction" and its colon) gets its own tests below (F-2b).
       it('CYBERED NO-GO 43733 (MEDIUM): a Fix-Direction line preceded by U+2028 (not \\n) is still classified as protocol', () => {
         const content = 'elozo szoveg Fix-Direction: javitsd a hianyt'
         expect(runCli(content)).toBe(1)
         expect(isGateVerdictCommentContent(content)).toBe(true)
       })
 
-      // CYBERSEC NO-GO 43734 (MEDIUM, F-4): the 64 KiB cap must short-circuit BEFORE the quadratic
-      // TS pre-filter (NFKC normalise + two global-regex passes + ANCHORED_VERDICT_RX) ever runs on
-      // an oversized body, not only before the CLI spawn. Pinned as a performance bound: an
-      // oversized body must classify in well under the time the pre-filter would need to actually
-      // scan it, proving the cap check runs FIRST.
-      it('CYBERSEC NO-GO 43734 (MEDIUM, F-4): an oversized body is rejected before the pre-filter scans it (cap runs first)', () => {
-        const huge = 'x'.repeat(200 * 1024)
+      // CYBERSEC NO-GO 43746 (F-2b, MEDIUM, round 4): the WORD-TO-COLON gap, distinct from the
+      // line-START gap pinned above. kanban-verdicts.ts:111's real consumer is
+      // `/^\s*Fix-Direction\s*:\s*(.+)$/im` -- JS's `\s*` BETWEEN "Fix-Direction" and the colon
+      // matches LF, CR, U+2028 and U+2029 there too. Before this round's fix, both
+      // gate_verdict_tokens.FIX_DIRECTION_LINE_RE (Python) and FIX_DIRECTION_PRESENT_RX (TS
+      // pre-filter) only allowed `[ \t]*` in that specific gap, so a comment reading
+      // "Fix-Direction<LineTerminator>: pin" was recorded as a Fix-Direction line by the real
+      // consumer but not refused here.
+      it.each([
+        ['LF', '\n'],
+        ['CR', '\r'],
+        ['U+2028 LINE SEPARATOR', '\u2028'],
+        ['U+2029 PARAGRAPH SEPARATOR', '\u2029'],
+      ])('CYBERSEC NO-GO 43746 (F-2b, MEDIUM): a %s between "Fix-Direction" and the colon is still classified as protocol', (_label, sep) => {
+        const content = `Fix-Direction${sep}: resolve before re-gating`
+        expect(runCli(content)).toBe(1)
+        expect(isGateVerdictCommentContent(content)).toBe(true)
+      })
+
+      // CYBERSEC NO-GO 43734/43746 (F-4/F-3b, MEDIUM): the cap must short-circuit BEFORE the
+      // quadratic TS pre-filter (NFKC normalise + two global-regex passes + ANCHORED_VERDICT_RX)
+      // ever runs on an oversized body, not only before the CLI spawn. CYBERSEC 43746 found the
+      // ROUND-3 version of this test (200 KiB of `'x'`) VACUOUS: plain prose is linear for every
+      // regex here, so it stayed under 50 ms whether the cap ran first or not -- it never actually
+      // exercised the quadratic blowup it claimed to guard against. The adversarial shape is a
+      // newline-heavy body, which triggers the `^\s*`-style backtracking REVIEW_RX/GATE_SHA_
+      // PRESENT_RX/gate-closure-check.py's line regexes had (measured pre-fix: 32768 bytes of bare
+      // `\n` cost ~800 ms in either TS regex alone, ~1.9 s in gate-closure-check.py's
+      // _RETRACTION_LINE). This body is well over the 16 KiB cap specifically so a reintroduced
+      // "cap checked after the pre-filter" bug would pay that cost in full before ever reaching the
+      // (now-fixed) regexes -- proven by reverting just the cap-ordering line during this round's
+      // own verification (manual mutation, not left in the suite): elapsedMs jumped from <10 ms to
+      // >150 ms on the SAME body.
+      it('CYBERSEC NO-GO 43734/43746 (MEDIUM, F-4/F-3b): an oversized newline-heavy body is rejected before the pre-filter scans it (cap runs first)', () => {
+        const huge = '\n'.repeat(64 * 1024) // well over the 16 KiB cap; adversarial, not prose
         const start = performance.now()
         expect(isGateVerdictCommentContent(huge)).toBe(true)
         const elapsedMs = performance.now() - start
         expect(elapsedMs).toBeLessThan(50) // byte-length check only; no NFKC/regex pass, no subprocess spawn
+      })
+
+      // CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): the cap bounds cost only if what is UNDER the
+      // cap is itself fast -- the quadratic regexes fixed this round were exactly as reachable on a
+      // body AT the cap as on one far below it. Exercises the WHOLE ingress (pre-filter AND the
+      // real CLI spawn) on an adversarial (all-newline) body sized exactly at the 16 KiB cap, so a
+      // future cap increase or a regression in either the TS or the Python line-start regexes
+      // shows up here as a slow test, not only as an oversized-body test that never reaches this
+      // code path at all.
+      it('CYBERSEC NO-GO 43746 (F-3b, MEDIUM): a newline-heavy body AT the 16 KiB cap classifies through the full ingress (pre-filter + real CLI spawn) well under the 2 s timeout', () => {
+        const atCap = '\n'.repeat(16 * 1024)
+        const start = performance.now()
+        expect(isGateVerdictCommentContent(atCap)).toBe(false) // pure newlines carry no verdict/REVIEW/Gate-SHA/Fix-Direction shape
+        const elapsedMs = performance.now() - start
+        expect(elapsedMs).toBeLessThan(500) // measured ~30 ms (pre-filter ~2 ms + CLI spawn ~27 ms); generous margin for CI jitter, still far under the 2000 ms execFileSync timeout
       })
 
       it('a Supersedes line and a RETRACTED/VISSZAVONVA marker are classified as protocol via the CLI (no TS-side regex for either)', () => {
@@ -1796,6 +1892,45 @@ describe('gateCompletenessGuardVerdict', () => {
         const huge = 'x'.repeat(70 * 1024)
         expect(runCli(huge)).toBe(2)
         expect(isGateVerdictCommentContent(huge)).toBe(true)
+      })
+
+      // CYBERSEC NO-GO 43746 (F-4b, MEDIUM, round 4): auth-gate.test.ts's F-4 tests mock
+      // execFileSync to THROW a status-3-shaped error -- that pins the TS catch branch only, never
+      // the real Python exit-3 branches (`gate-verdict-protocol-check.py`'s own `except:` clauses
+      // for a UnicodeDecodeError and an import failure). These two drive the REAL CLI binary to
+      // each of those branches with real conditions no mock can fabricate: actual invalid UTF-8
+      // bytes on stdin, and an actual import that fails because the dependency module is absent.
+      it('CYBERSEC NO-GO 43746 (F-4b): the real CLI exits 3 on genuinely invalid UTF-8 on stdin (not a mocked error)', () => {
+        const invalidUtf8 = Buffer.from([0x51, 0x41, 0x20, 0xff, 0xfe, 0x50, 0x41, 0x53, 0x53]) // "QA " + two invalid continuation bytes + "PASS"
+        let status: number | undefined
+        try {
+          execFileSync('python3', [join(STORE, 'gate-verdict-protocol-check.py')], { input: invalidUtf8, timeout: 10_000 })
+          status = 0
+        } catch (err) {
+          status = (err as { status?: number }).status
+        }
+        expect(status).toBe(3)
+      })
+
+      it('CYBERSEC NO-GO 43746 (F-4b): the real CLI exits 3 when its own import genuinely fails (not a mocked error)', () => {
+        const scratchDir = mkdtempSync(join(tmpdir(), 'gate-verdict-cli-broken-import-'))
+        try {
+          // Copy ONLY the CLI script, deliberately without gate_verdict_protocol.py or
+          // gate_verdict_tokens.py -- its own `sys.path.insert(0, _HERE)` means `_HERE` is this
+          // scratch dir, so `from gate_verdict_protocol import looks_like_protocol` genuinely
+          // fails to import (ModuleNotFoundError), caught by the CLI's own bare `except Exception`.
+          copyFileSync(join(STORE, 'gate-verdict-protocol-check.py'), join(scratchDir, 'gate-verdict-protocol-check.py'))
+          let status: number | undefined
+          try {
+            execFileSync('python3', [join(scratchDir, 'gate-verdict-protocol-check.py')], { input: 'QA PASS', timeout: 10_000 })
+            status = 0
+          } catch (err) {
+            status = (err as { status?: number }).status
+          }
+          expect(status).toBe(3)
+        } finally {
+          rmSync(scratchDir, { recursive: true, force: true })
+        }
       })
 
       // MUTANT: force the real ground-truth regex to never match, and watch the SAME corpus the

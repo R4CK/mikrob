@@ -340,5 +340,31 @@ describe('gateVerdictCommentDenial (card 2e10de7c b: gate-verdict comment agent-
       expect(mockedExecFileSync).toHaveBeenCalled()
       expect(d?.status).toBe(403)
     })
+
+    // CYBERSEC NO-GO 43746 (F-4b, MEDIUM, round 4): a mock that fabricates a timeout-shaped error
+    // (the F-4 test above) can never prove 2000 ms is the value actually passed to the real call --
+    // a regression that silently changed GATE_VERDICT_PROTOCOL_TIMEOUT_MS would leave that mocked
+    // test fully green. `mockedExecFileSync` here is `vi.fn(actual.execFileSync)` (see the file's
+    // own top-of-file comment): by default it CALLS THROUGH to the real implementation and still
+    // records the real arguments, so this inspects the REAL `options.timeout` threaded through the
+    // real, unmocked call -- a mock substituted for the call itself has nothing to inspect here.
+    it('F-4b: the real execFileSync call for a gate-verdict comment is made with timeout 2000ms (not a mocked stand-in)', () => {
+      gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', CLI_ONLY_BODY, true)
+      expect(mockedExecFileSync).toHaveBeenCalled()
+      const lastCall = vi.mocked(mockedExecFileSync).mock.calls.at(-1)
+      const options = lastCall?.[2] as { timeout?: number } | undefined
+      expect(options?.timeout).toBe(2000)
+    })
+
+    // CYBERSEC NO-GO 43734/43746 (F-4/F-3b): the byte-length cap must short-circuit BEFORE the CLI
+    // is ever spawned, for a body over the cap -- a mock of the CLI's RETURN VALUE cannot prove
+    // this (it would pass equally whether the cap ran first or the CLI was called and its answer
+    // merely happened to agree); only observing that the real call is skipped entirely proves it.
+    it('F-4b/F-3b: an oversized body never reaches execFileSync at all (cap short-circuits before the spawn, not after)', () => {
+      const oversized = { author: 'backend', content: '\n'.repeat(20 * 1024) } // over the 16 KiB cap
+      const d = gateVerdictCommentDenial({ kind: 'token', agent: 'backend' }, PATH, 'POST', oversized, true)
+      expect(mockedExecFileSync).not.toHaveBeenCalled()
+      expect(d?.status).toBe(403) // oversized fails CLOSED, same as a real protocol answer
+    })
   })
 })

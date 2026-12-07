@@ -212,7 +212,15 @@ export function parseGateDesignation(gateLine: string): Set<GateAgent> | null {
 // builder REVIEW comment" with the exact same regex this guard already uses -- a second,
 // independently-drifting copy of "what counts as a REVIEW comment" is exactly the parser-fragility
 // class rule 4b/4c were written to stop (see this file's own header).
-export const REVIEW_RX = /^\s*REVIEW\b/im
+// CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): `[ \t]*`, not bare `\s*` -- with `m`, `^` already
+// re-anchors at every line start, so a leading `\s*` (which itself matches `\n`) lets the engine
+// try extending across many blank lines before backtracking to look for "REVIEW" at each of the
+// O(n) anchor positions it passed through -- O(n^2) on an all-newline body. Measured (32768 bare
+// `\n`): 827 ms before this fix. `[ \t]*` cannot cross a line, so there is nothing to backtrack
+// across; `m`'s own per-line `^` anchors still find the same match starting at the REVIEW line's
+// own beginning (verified identical on every existing case, blank-line-prefixed included), so this
+// changes performance only, not which comments match.
+export const REVIEW_RX = /^[ \t]*REVIEW\b/im
 /** QA's own verdict convention prefixes with "REVIEW: QA PASS/FAIL" -- the SAME word builders use
  *  to announce a new round. Counting a gate's own verdict comment as a round-marker made every
  *  OTHER gate's verdict posted BEFORE it look stale, even when nothing had changed (card b68ddae8:
@@ -709,13 +717,21 @@ export function anchoredGateVerdict(content: string): AnchoredVerdict | null {
 // exists, never which sha -- GATE_SHA_LINE_RX above is a global/stateful regex used for extraction
 // elsewhere in this file, and reusing a global regex's .test() across calls without resetting
 // lastIndex is its own bug class, so this gets its own non-global instance instead.
-const GATE_SHA_PRESENT_RX = /^\s*Gate-SHA\s*:/im
+// CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): `[ \t]*`, not `\s*` -- same quadratic class as
+// REVIEW_RX above (measured, 32768 bare `\n`: 761 ms before this fix; same equivalence).
+const GATE_SHA_PRESENT_RX = /^[ \t]*Gate-SHA\s*:/im
 
 // CYBERED NO-GO 42713 B-2: the consumer this classifier must not drift from includes
 // kanban-verdicts.ts's FIX_DIRECTION_LINE_RX (authorStatedFixDirection) -- a shared-token comment
 // carrying a `Fix-Direction:` line records that author as the fix's proposer, which later excludes
 // them from re-gating their own fix. Presence-only, same reasoning as GATE_SHA_PRESENT_RX.
-const FIX_DIRECTION_PRESENT_RX = /^[ \t]*Fix-Direction[ \t]*:/im
+//
+// CYBERSEC NO-GO 43734/43746 (F-2/F-2b, MEDIUM): the WORD-TO-COLON gap must be `\s*`, not `[ \t]*`
+// -- kanban-verdicts.ts:111's real `FIX_DIRECTION_LINE_RX` is `/^\s*Fix-Direction\s*:\s*(.+)$/im`,
+// and JS's `\s` between "Fix-Direction" and the colon matches LF/CR/U+2028/U+2029 there too, so
+// "Fix-Direction<LF>: pin" is read as a real Fix-Direction line by the consumer but was missed by
+// this presence-only pre-filter's `[ \t]*` gap.
+const FIX_DIRECTION_PRESENT_RX = /^[ \t]*Fix-Direction\s*:/im
 
 // CYBERED NO-GO 42713 B-1 (HIGH): the classifiers below are plain ASCII-oriented regexes, but the
 // consumers that actually decide a land (store/landing-gate-verdict-parse.py, gate-closure-check.py)
@@ -768,7 +784,17 @@ const GATE_VERDICT_PROTOCOL_CLI = join(PROJECT_ROOT, 'store', 'gate-verdict-prot
 // Dashboard comment bodies are short prose; this cap is already generous and exists only so an
 // absurdly large body cannot be used to stall the CLI call -- an oversized body fails CLOSED
 // (treated as protocol) rather than being truncated and silently misread.
-const GATE_VERDICT_PROTOCOL_MAX_BYTES = 64 * 1024
+//
+// CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): shrunk from 64 KiB to 16 KiB per MikroB's required
+// list (comment 43745 item 3, "8-16 KiB"). The 64 KiB cap bounded the pre-filter cost (fixed
+// above, F-4) but not the real worst case of this file's OWN quadratic `^\s*` regexes (measured
+// before that fix: ~830 ms at 32 KiB of bare `\n`, ~7.4 s at 70 KiB) nor the CLI's own quadratic
+// Python regexes (now fixed, see gate-closure-check.py), nor the 2 s `execFileSync` timeout, which
+// still blocks the event loop for its full duration on a spawn error. 16 KiB keeps headroom above
+// every real comment measured on this card (max 11.7 KiB, 89 comments) while bounding worst-case
+// cost tightly: measured post-fix, a 16 KiB adversarial (all-newline) body classifies via the full
+// ingress (pre-filter + CLI spawn) in well under 50 ms (see the replacement cap-order test below).
+const GATE_VERDICT_PROTOCOL_MAX_BYTES = 16 * 1024
 const GATE_VERDICT_PROTOCOL_TIMEOUT_MS = 2000
 
 /** Calls the ground-truth CLI and fails CLOSED on every edge: an oversized body, a timeout, a

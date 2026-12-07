@@ -37,6 +37,23 @@ own classifier (gate_verdict_protocol.py, which answers "would ANY consumer read
 said no, letting the forgery bypass the per-agent-key requirement meant to protect exactly this
 content category. Fix: spell the ASCII word-character class out explicitly, so this regex's
 boundary semantics are IDENTICAL to the JS one it mirrors, not merely similarly-named.
+
+CYBERSEC NO-GO 43746 (R-1b/F-1b, HIGH, round 4): spelling the class as `[A-Za-z0-9_]` was not
+enough on its own, because this whole pattern compiles with `re.IGNORECASE`, and Python's
+Unicode-aware case folding under `IGNORECASE` makes that *literal ASCII* class also match U+017F
+LATIN SMALL LETTER LONG S (case-folds to "s") and U+212A KELVIN SIGN (case-folds to "k") -- both
+outside the class's own alphabet, but still recognised by the IGNORECASE-aware matcher as
+case-variants of "s"/"k". The TS pre-filter's NFKC canonicalisation *also* folds both of those
+characters down to plain ASCII "s"/"k" before classifying, so both Python and TS say "not a word
+character here, not a verdict" for "QA PASS\\u017f" -- while the real JS consumer's `\\w`, being
+ASCII-only and NOT Unicode-case-aware the same way, still does not see `\\u017f` or `\\u212a` as a
+`[A-Za-z0-9_]` character (JS `\\w` is literally `[A-Za-z0-9_]`, no case-folding reinterpretation
+applies to code points outside that set) and reads the comment as a real verdict. Measured:
+`(?![\\-A-Za-z0-9_])(?i)` lets `PASS\\u017f` and `PASS\\u212a` both fail to match the base pattern
+(lookahead says "yes, word char, no boundary"), where the real JS boundary says there IS one. Fix:
+scope the lookahead's character class OFF from `IGNORECASE` with `(?-i:...)`, so it is matched as
+literal ASCII bytes only, with no case-folding reinterpretation -- identical to what `\\w` means in
+JS, where no such reinterpretation exists for any code point.
 """
 import re
 
@@ -44,9 +61,13 @@ GATE_NAMES = ("QA", "CYBERSEC", "WHITEHAT", "CYBERED", "REDHAT")
 OUTCOME_WORDS = ("PASS", "FAIL", "GO", "NO-GO")
 PASSING = frozenset({"PASS", "GO"})
 
-# `(?![\\-A-Za-z0-9_])`, not `(?![-\\w])`: see the module docstring (CYBERED NO-GO 43733, R-1/F-1).
+# `(?!(?-i:[\\-A-Za-z0-9_]))`, not `(?![\\-A-Za-z0-9_])` or `(?![-\\w])`: see the module docstring
+# (CYBERED NO-GO 43733 R-1/F-1, CYBERSEC NO-GO 43746 R-1b/F-1b). The `(?-i:...)` scope turns OFF
+# this whole pattern's `re.IGNORECASE` for just the lookahead's class, so it matches only the
+# literal ASCII bytes A-Za-z0-9_- with no Unicode case-folding reinterpretation (which is what let
+# U+017F/U+212A slip through when the class was merely spelled out but still IGNORECASE-scoped).
 VERDICT_RE = re.compile(
-    r"^\s*(QA|CYBERSEC|WHITEHAT|CYBERED|REDHAT)(\d*)(?:[ \t]*(?:GATE|VERDICT))?[ \t]*(?::[ \t]*)?(PASS|FAIL|GO|NO-GO)(?![\-A-Za-z0-9_])",
+    r"^\s*(QA|CYBERSEC|WHITEHAT|CYBERED|REDHAT)(\d*)(?:[ \t]*(?:GATE|VERDICT))?[ \t]*(?::[ \t]*)?(PASS|FAIL|GO|NO-GO)(?!(?-i:[\-A-Za-z0-9_]))",
     re.IGNORECASE,
 )
 
@@ -59,4 +80,15 @@ VERDICT_RE = re.compile(
 # future Python reader) uses the SAME regex the TS side does, not a redrawn one. Unicode-aware by
 # construction, same as VERDICT_RE: Python's `\s` already matches the confusable-space class the
 # TS side's canonicalisation step had to add by hand.
-FIX_DIRECTION_LINE_RE = re.compile(r"^[ \t]*Fix-Direction[ \t]*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+#
+# CYBERSEC NO-GO 43734/43746 (F-2/F-2b, MEDIUM): the WORD-TO-COLON gap (between "Fix-Direction" and
+# ":") was `[ \t]*` here -- only horizontal whitespace -- but the real consumer
+# (kanban-verdicts.ts:111, `/^\s*Fix-Direction\s*:\s*(.+)$/im`) uses `\s*` there too, which in JS
+# also matches LF, CR, U+2028 and U+2029. gate_verdict_protocol.looks_like_protocol() normalises
+# every JS LineTerminator to `\n` before calling this regex (closing the LINE-START `^\s*` gap),
+# but a LineTerminator sitting BETWEEN "Fix-Direction" and the colon becomes a literal `\n`, which
+# `[ \t]*` does not match -- so "Fix-Direction<LF>: pin" was read as a Fix-Direction line by the
+# real JS consumer but not by this regex. Changed the word-to-colon gap to `\s*` (which, after the
+# LineTerminator normalisation upstream, also matches the now-literal `\n`), mirroring the real
+# consumer's gap exactly instead of only its line-start whitespace.
+FIX_DIRECTION_LINE_RE = re.compile(r"^[ \t]*Fix-Direction\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
