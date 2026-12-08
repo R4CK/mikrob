@@ -98,3 +98,43 @@ describe('POST /api/messages: drain_id only on a device key the install lists (c
     expect(getAgentMessage(Number(r.json.id))?.drain_id).toBeNull()
   })
 })
+
+// Card e48e12bf criterion 1 (cbeccdfc L-1/L-2, HC-1(a)/(b)): QA FAIL 43759, QA2 FAIL 43761,
+// CYBERED F-1 43760 and CYBERSEC HC-1 43762 all agreed the DRAIN_ID_RX charset cap (messages.ts)
+// had no HTTP-layer test -- the regex was correct (manually verified by all four gates) but a
+// silent removal, widening, or reorder behind the device-key check would have passed every
+// existing test. These cases close that gap, reusing the exact injection probes CYBERSEC (42677,
+// "x\n99|D") and CYBERSEC2 (42726, "zz\n123|zz") measured live against the pre-fix sweep.
+describe('POST /api/messages: drain_id charset cap (DRAIN_ID_RX, card e48e12bf)', () => {
+  const before64 = 'a'.repeat(64)
+  const before65 = 'a'.repeat(65)
+
+  it.each([
+    ['cybersec probe (42677)', 'x\n99|D'],
+    ['cybersec2 probe (42726)', 'zz\n123|zz'],
+    ['trailing newline', 'drain-ok\n'],
+    ['embedded space', 'drain ok'],
+    ['65 chars (1 over the cap)', before65],
+    ['non-ASCII', 'drain-éé'],
+  ])('%s: 400 with the descriptive error, nothing persisted', async (_label, value) => {
+    const before = rowCount()
+    const r = await post({ from: SENDER, to: MAIN_AGENT_ID, content: 'x', drain_id: value }, LISTED_KEY)
+    expect(r.statusCode).toBe(400)
+    expect(String(r.json.error)).toMatch(/drain_id must match/)
+    expect(rowCount()).toBe(before)
+  })
+
+  it('exactly 64 chars (at the cap) is accepted', async () => {
+    const r = await post({ from: SENDER, to: MAIN_AGENT_ID, content: 'x', drain_id: before64 }, LISTED_KEY)
+    expect(r.statusCode).toBe(200)
+    expect(getAgentMessage(Number(r.json.id))?.drain_id).toBe(before64)
+  })
+
+  it('the charset 400 comes before the device-key 403 (HC-1(b)): an unlisted key with a bad-charset drain_id is still 400, not 403', async () => {
+    const before = rowCount()
+    const r = await post({ from: SENDER, to: MAIN_AGENT_ID, content: 'x', drain_id: 'zz\n123|zz' }, UNLISTED_KEY)
+    expect(r.statusCode).toBe(400)
+    expect(String(r.json.error)).toMatch(/drain_id must match/)
+    expect(rowCount()).toBe(before)
+  })
+})
