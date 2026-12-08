@@ -34,6 +34,11 @@ A Marveen saját licensze: [LICENSE](./LICENSE) (MIT).
 - **Forrás**: Andrej Karpathy CLAUDE.md útmutatása (publikus)
 - **Hol a Marveen-ben**: a saját gyökér `CLAUDE.md` mintareferenciája. Nem másoltunk kódot; a felépítés és a szabály-stílus Karpathy mintájából inspirálódott.
 
+### BitterSecurity/Decepticon -- adversary-emulation profilok (kartya d6a690e8)
+- **Forrás**: https://github.com/BitterSecurity/Decepticon (Apache-2.0), commit `7dc600e21ab1c95def03165ef12342174da5e8f2`
+- **Hol a Marveen-ben**: `seed-fleet-agents/cybered/.claude/skills/adversary-profile-library/` (a RedHat saját skillje, nem globális)
+- **Mit csinál nálunk**: a kiválasztás (melyik támadó-profil illik a mi fenyegetési modellünkhöz) a Decepticon scattered-spider, apt29, lazarus, apt41 és fin7 profiljainak elolvasásából indult. Szöveget nem másoltunk: a profilok újraírtak, a mi rendszerünkre szabottak és nyilvános advisory-kkal ellenőrzöttek. A forrást csak olvastuk (nem futtattuk, nem építettük).
+
 ### Matt Pocock -- "/handoff is my new favourite skill"
 - **Forrás**: https://youtu.be/dtAJ2dOd3ko
 - **Hol a Marveen-ben**: a "purpose" argumentum mint kötelező paraméter a `/fleet-handoff`-on, és a cross-agent portable design (hogy egy HANDOFF.md működjön Claude Code, Codex, Copilot CLI stb. között) Matt videós design-javaslataiból átvéve.

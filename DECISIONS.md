@@ -45896,3 +45896,24 @@ javítás + mérés).
 `src/__tests__/federation-onboarding-isolation-guard.test.ts` (a defektus eredeti élő mérése);
 `src/__tests__/agent-scaffold-main-claude-md-zero-diff.test.ts` (a korábban "undecided" státusz
 dokumentálva).
+
+## 2026-12-08 -- Kártya d6a690e8 (Decepticon Phase 0, 0.4): a RedHat támadó-profil könyvtár a cybered seed saját skilljeként él, nem globálisan
+
+**Döntés:** hat támadó-profil (Scattered Spider, APT29, Lazarus/APT41 supply chain, FIN7, opportunista
+multi-tenant támadó, rosszindulatú tenant/insider) a `seed-fleet-agents/cybered/.claude/skills/adversary-profile-library/`
+alatt, a `seed-agents/cybered.md` "Assigned skills" listája hivatkozik rá. A szöveg újraírt, nem másolt;
+a Decepticon (Apache-2.0, `7dc600e21ab1c95def03165ef12342174da5e8f2`) csak a kiválasztáshoz volt olvasott forrás
+(ATTRIBUTIONS.md bejegyzés).
+
+**Miért nem globális:** a globális `~/.claude/skills` flotta-szintű hatású (Peti jóváhagyás kell, kutatási terv 15. pont 6.);
+ez a könyvtár csak a RedHat kapujához kell. A `store/skill-role-map.json` NINCS módosítva, mert az a provisioner
+forrása és flotta-szintű hatású lehet; az élő telepítéshez (a seed bemásolása az élő `agents/cybered/.claude/skills`-be)
+MikroB szinkron-lépése kell, és ezt a kártya nem hajtotta végre.
+
+**Határ:** minden detektálás (SS-D1.. MI-D6) JAVASLAT, egyik sincs telepítve. A profilok nem tartalmaznak malware-,
+phishing-kit-, pretext- vagy evasion-építési utasítást. skill-security-auditor lépések: PASS (nincs nem-ASCII, nincs
+vezérlőkarakter, nincs ignore-fájl, nincs URL, nincs futtatható fájl).
+
+**Ki döntött:** MikroB (kártya d6a690e8 brief), Peti (Decepticon Phase 0 jóváhagyás, Telegram 15432); RedHat (szerző).
+
+**Hivatkozás:** kártya d6a690e8, szülő kutatás 8d54745c, `store/research/decepticon-analysis.md` 11. fejezet.
