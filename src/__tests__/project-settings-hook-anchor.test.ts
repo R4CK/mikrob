@@ -225,7 +225,12 @@ const EXPECTED_PRETOOLUSE_PAIRS: HookPair[] = [
   // APPROVALDBGATE1030 (upstream #2364 batch, card a9417631): security tables, the database
   // file, the install's gate wiring -- adopted this round, wired into the repo-root
   // .claude/settings.json (verified: line 96, same matcher).
-  { script: 'db-write-gate.mjs', matcher: 'Bash|Write|Edit|MultiEdit|NotebookEdit' },
+  // The matcher was anchored and widened to also cover mcp__* tool calls (.claude/settings.json
+  // line 99: '^(?:Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$') after this entry was
+  // written -- a DB-write gate that only watched Bash/Write/Edit/MultiEdit/NotebookEdit would
+  // miss an MCP tool writing to the DB directly. A widened trigger is the safe direction for
+  // Cybersec F1 (narrowing is the dangerous one); updated to match the live file.
+  { script: 'db-write-gate.mjs', matcher: '^(?:Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$' },
   { script: 'channel-image-resize.sh', matcher: 'Read' },
   { script: 'egress-gate.mjs', matcher: 'WebFetch' },
   { script: 'secret-write-guard.py', matcher: 'Write|Edit|MultiEdit' },

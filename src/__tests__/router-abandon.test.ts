@@ -85,7 +85,11 @@ describe('the router closes its OWN span on ITS OWN terminal failures too (card 
     const closeIdx = stripped.indexOf('closeRouterSpanOnFailure(msg.trace_id, msg.span_id)', failIdx)
     expect(failIdx, 'the local abandon markPendingMessageFailed call not found').toBeGreaterThan(-1)
     expect(closeIdx, 'the span close is not wired into the local abandon path').toBeGreaterThan(-1)
-    expect(closeIdx - failIdx).toBeLessThan(400)
+    // 400 -> 500: the branch grew a concurrent-close guard (if (closed) {...} else {...}, two
+    // notify calls) between the fail and the span-close, still the same branch -- measured
+    // distance is 465. A coincidental later match (a different branch/function) would be far
+    // beyond this, so 500 still rejects that.
+    expect(closeIdx - failIdx).toBeLessThan(500)
   })
 
   it('inject-retry exhaustion closes the span, using the traceCtx already computed for delivery', () => {
