@@ -45917,3 +45917,40 @@ vezérlőkarakter, nincs ignore-fájl, nincs URL, nincs futtatható fájl).
 **Ki döntött:** MikroB (kártya d6a690e8 brief), Peti (Decepticon Phase 0 jóváhagyás, Telegram 15432); RedHat (szerző).
 
 **Hivatkozás:** kártya d6a690e8, szülő kutatás 8d54745c, `store/research/decepticon-analysis.md` 11. fejezet.
+
+## 2026-12-08 -- Kártya 4193b50a: explicit --agent minden élő, nem-gate ügynök shared-memory-inject hookjában
+
+**Döntés:** a 13 élő, nem-gate ügynök (`backend`, `backend2`, `backend3`, `elemzo`, `fron-ted`,
+`fron-teddy`, `fullstack`, `jogasz`, `marketing`, `penzugy`, `prompty`, `teszter`, `videooo`)
+`agents/<név>/.claude/settings.json` SessionStart hookja mostantól explicit `--agent <név>`
+argumentumot kap a `shared-memory-inject.py` hívásban, ugyanúgy, mint a 5 gate-ügynök (kártya
+7b12182a, változatlan). A `store/session-memory-inject-agents.json` `_gate_exclusion` megjegyzése
+kiegészült a cybersec2 névvel (korábban is ki volt zárva, csak nem volt leírva), és új
+`_non_gate_agent_arg` megjegyzést kapott. A README.md "Saját kurált memória injektálása" sora
+egy mondattal kiegészült a gate-kizárásról és az explicit `--agent` azonosításról.
+
+**Miért:** a `_agent_id_from_cwd()` a SessionStart cwd `agents/<név>` szegmensébõl vonja le az
+azonosságot; nem-kanonikus cwd-ből (gate-worktree, `marveen-agent-worktrees/<név>`, élő klón
+gyökere) ez None-ra, majd "fleet"-re esik vissza, ami helytelen agent-azonosítást eredményez az
+own-curated memória lekérdezésben és a felbontási naplóban. Az 5 gate-ügynöknél ez biztonsági
+kérdés volt (669b7f92 F-N1); a többi 13 ügynöknél nem kizárási kérdés (õk sosem voltak a
+shared-tier kizárásban), hanem azonosítás-robusztusság: ugyanaz a mechanizmus, egységesen minden
+élő ügynökre.
+
+**Mérve:** a hook-script valós futtatása (nem csak konfig-grep) nem-kanonikus cwd-ből
+(`cwd_had_agents_segment=false`) mind a 13 ügynökre + fullstack-ra: `resolved_agent=<helyes név>`,
+`used_explicit_agent_arg=true` minden sorban (`store/shared-memory-inject-agent-resolution.jsonl`).
+
+**Nincs benne:** `src/web/agent-scaffold.ts` `ensureSharedMemoryInject()` (új nem-gate ügynök
+onboarding-sablonja) továbbra is `--agent` NÉLKÜL drótozza be a hookot egy jövőbeli új ügynöknél --
+ezt a kártya nem javította, a mellette álló komment szándékosan ezt az állapotot írja le, és
+EZUTÁN már ELAVULT ehhez a döntéshez képest. Külön kártya kell, ha ezt is frissíteni kell.
+
+**Ki döntött:** MikroB (kártya 4193b50a brief); forrás a cybersec2 CYBERSEC GO (komment 21098,
+msg 13401) a 44091907-en, amely a gate-roster kötelező --agent bekötését kérte, és "(a)" pontban
+followed-up kártyát kért az off-repo élő bekötésre; ez a kártya a bekötést a nem-gate agentekre is
+kiterjesztette, MikroB saját scope-döntése szerint.
+
+**Hivatkozás:** kártya 4193b50a; kártya 44091907 (eredeti lelet, RedHat 669b7f92 F-N1); kártya
+7b12182a (gate-roster fix, korábbi); `scripts/hooks/shared-memory-inject.py`; `README.md`
+("Saját kurált memória injektálása" sor); `store/session-memory-inject-agents.json`.
