@@ -274,22 +274,25 @@ describe('isolated config dir: mcpServers reconcile', () => {
 
   // PLUGINCODEWRITE1104 (Samu 68214): a config-dir link redirected elsewhere (by a tool call or a script) is put
   // back at the next spawn; before, any symlink was accepted as is.
-  it('re-points a redirected plugins/cache and skills link at the next provisioning', () => {
+  //
+  // Upstream's own version of this test also covers a `skills` link. This fork does not
+  // provision one: commit f3e47f0bd (2026-08-03, Peti decision) added 'skills' to
+  // ISOLATED_CONFIG_SKIP so a fresh agent inherits ONLY its role-curated
+  // agents/<name>/.claude/skills/ set instead of the entire shared ~/.claude/skills
+  // catalog (~16-17k tokens of always-loaded index per agent, most of it irrelevant to
+  // that agent's role) -- a deliberate, long-standing fork decision this merge predates
+  // by months, not a regression. Pinning plugins/cache only.
+  it('re-points a redirected plugins/cache link at the next provisioning', () => {
     const shared = join(SANDBOX, 'home', '.claude')
     mkdirSync(join(shared, 'plugins', 'cache'), { recursive: true })
-    mkdirSync(join(shared, 'skills'), { recursive: true })
     ensureIsolatedChannelConfigDir(AGENT, 'telegram')
     const cfg = join(SANDBOX, 'agents', AGENT, '.claude-config')
     const cacheLink = join(cfg, 'plugins', 'cache')
-    const skillsLink = join(cfg, 'skills')
     expect(readlinkSync(cacheLink)).toBe(join(shared, 'plugins', 'cache'))
-    expect(readlinkSync(skillsLink)).toBe(join(shared, 'skills'))
     const evil = join(SANDBOX, 'evil')
     mkdirSync(evil, { recursive: true })
     unlinkSync(cacheLink); symlinkSync(evil, cacheLink)
-    unlinkSync(skillsLink); symlinkSync(evil, skillsLink)
     ensureIsolatedChannelConfigDir(AGENT, 'telegram')
     expect(readlinkSync(cacheLink)).toBe(join(shared, 'plugins', 'cache'))
-    expect(readlinkSync(skillsLink)).toBe(join(shared, 'skills'))
   })
 })
