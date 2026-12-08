@@ -5098,14 +5098,20 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
   // no-functional-difference, self-referential test content, or already escalated to their own card
   // -- went to UNANCHORED_BACKLOG in that same test file instead, with the reasoning per item).
   'scripts/install-prod-tree-guard-hook.sh': {
-    needle: 'hdr_file',
+    needle: "printf 'Authorization: Bearer",
     file: 'scripts/install-prod-tree-guard-hook.sh',
     expect: 'present',
     because:
-      "this entry keeps the fork's -H @\"$hdr_file\" 0600-temp-file pattern instead of upstream's " +
-      "argv-embedded Authorization header (the token-in-argv vulnerability, /proc/<pid>/cmdline is " +
-      "world-readable -- same class as watchdog.sh's b267df80 fix). hdr_file's disappearance means " +
-      "the call site reverted to the insecure form.",
+      "UPDATED 2026-12-08 (backend3, card e30b6a0a): the needle moved from 'hdr_file' to this " +
+      "process-substitution fragment because card e30b6a0a's own agent-msg-get.sh entry (this " +
+      "file, above) already superseded the 0600-temp-file form fleet-wide with VOICETOKENLEAK1101 " +
+      "round-3 process substitution (-H @<(printf 'Authorization: Bearer %s\\n' \"$(cat " +
+      "\"$TOKEN_FILE\")\"), commit 10a189bed) -- identical security property (never touches curl's " +
+      "argv), and additionally never touches disk at all. This entry's OWN needle was not updated " +
+      "in that same commit, so this anchor kept pinning the retired form. The original guard's " +
+      "intent is unchanged: if THIS needle disappears, the call site has reverted to an " +
+      "argv-embedded or disk-based Authorization header (the token-in-argv vulnerability, " +
+      "/proc/<pid>/cmdline is world-readable -- same class as watchdog.sh's b267df80 fix).",
   },
   'scripts/limit-monitor.sh': {
     needle: 'session-limit-pattern.sh',
