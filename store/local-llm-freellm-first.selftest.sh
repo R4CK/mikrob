@@ -115,6 +115,16 @@ echo "selftest-token" > "$DASH_TOKEN"
 VRAM_STUB="$TMPDIR/vram-stub.sh"
 printf '#!/bin/sh\nexit 0\n' > "$VRAM_STUB"; chmod +x "$VRAM_STUB"
 
+# LOCAL_LLM_USAGE_LOG override (card ee528495, same bug class as card 35ca2aae): every
+# bash "$SCRIPT" call below runs with FAKE_MODEL and deliberately hits the err path, and
+# local-llm.sh writes a usage row on every call. Without this, those rows went straight into
+# the LIVE production ledger under the real board-reconcile/morning-brief/daily-log task
+# labels, indistinguishable from real traffic (measured: 405 leaked rows). Exported once here
+# so every call site -- run_llm() and the standalone bash "$SCRIPT" invocations alike --
+# inherits it without having to be touched individually.
+FAKE_USAGE_LOG="$TMPDIR/usage.log"
+export LOCAL_LLM_USAGE_LOG="$FAKE_USAGE_LOG"
+
 FAKE_MODEL="nonexistent-freellm-first-selftest-model:latest"
 CLEAN_KANBAN_TEXT="Card a1b2c3d4 moved to waiting. QA PASS, Gate-SHA abc123. 3 in_progress, 2 planned."
 CLEAN_LOG_TEXT="1796152598 ERROR build failed: 12 tests failed, timeout after 30000ms, see CI run 4821."
@@ -305,6 +315,17 @@ if [[ ! -f "$MARK12B" && "$RC12B" -eq 3 ]]; then
   ok "a reachable but non-allowlisted loopback host (127.0.0.2) is still refused by the hostname check"
 else
   bad "127.0.0.2 must be refused even though it is reachable" "rc=$RC12B marker=$([[ -f "$MARK12B" ]] && echo yes || echo no) err=$ERR12B"
+fi
+
+# --- 13. LEDGER ISOLATION (card ee528495, same bug class as card 35ca2aae): every case above ran
+# with FAKE_MODEL and deliberately hit the err path, which local-llm.sh logs on every call. A
+# non-empty FAKE_USAGE_LOG proves LOCAL_LLM_USAGE_LOG was actually honored -- if the export above
+# were removed, log_usage would fall back to the live production path and this file would stay
+# empty while store/local-llm-usage.log gained board-reconcile/morning-brief/daily-log rows: RED.
+if [[ -s "$FAKE_USAGE_LOG" ]]; then
+  ok "selftest usage rows landed in the isolated FAKE_USAGE_LOG, not the live production ledger"
+else
+  bad "LOCAL_LLM_USAGE_LOG override not honored -- rows may have leaked into the live ledger" ""
 fi
 
 echo
