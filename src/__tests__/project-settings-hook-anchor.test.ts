@@ -247,6 +247,11 @@ const EXPECTED_PRETOOLUSE_PAIRS: HookPair[] = [
   { script: 'memory-frontmatter-gate.py', matcher: 'Write|Edit|MultiEdit' },
   { script: 'memory-frontmatter-bash-gate.py', matcher: 'Bash' },
   { script: 'rule-trigger-inject.py', matcher: 'Bash|Write|Edit|MultiEdit' },
+  // Refuses a Bash command whose own text the shell would re-scan (a backtick in double
+  // quotes, $( ) in an inline interpreter payload, ...). Present in the top-level EXPECTED
+  // map above but missing from this stricter (script, matcher)-pair list until now -- the
+  // two lists drifted out of sync when the hook was added.
+  { script: 'shell-rescan-guard.py', matcher: 'Bash' },
 ]
 
 // One descriptor per handler, in the EXPECTED form: '<script>' or '<script> @ <matcher>'.

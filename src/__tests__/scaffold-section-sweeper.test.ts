@@ -20,11 +20,12 @@ describe('scaffold-section sweeper: wiring (card 75a6fbe6)', () => {
     expect(WEB).toMatch(/startScaffoldSectionSweeper\(\)/)
   })
 
-  it('is webOnly-GUARDED, like every other section writer in that file', () => {
+  it('is servicesOff-GUARDED, like every other section writer in that file', () => {
     // A staging/WEB_ONLY copy must never rewrite the live fleet's persona files. The existing
     // ensure* calls in web.ts carry that guard and say why; a sweeper without it would hand a
-    // staging instance a fleet-wide write loop.
-    expect(WEB).toMatch(/scaffoldSweepInterval = webOnly \? undefined : startScaffoldSectionSweeper\(\)/)
+    // staging instance a fleet-wide write loop. The guard variable itself was renamed
+    // webOnly -> servicesOff fleet-wide (every other *Interval line in web.ts uses it).
+    expect(WEB).toMatch(/scaffoldSweepInterval = servicesOff \? undefined : startScaffoldSectionSweeper\(\)/)
   })
 
   it('is CLEARED on shutdown, like its sibling watcher', () => {

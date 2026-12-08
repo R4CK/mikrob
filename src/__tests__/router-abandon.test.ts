@@ -78,9 +78,12 @@ describe('the router closes its OWN span on ITS OWN terminal failures too (card 
   })
 
   it('local-queue abandon closes the span too', () => {
-    const failIdx = stripped.indexOf("markMessageFailed(msg.id, 'Abandoned: target session absent for full retry window')")
+    // The literal error string moved into the ABANDONED_SESSION_ABSENT constant, and the call
+    // site is markPendingMessageFailed (db.ts), not markMessageFailed -- same abandon event,
+    // refactored shape.
+    const failIdx = stripped.indexOf('markPendingMessageFailed(msg.id, ABANDONED_SESSION_ABSENT)')
     const closeIdx = stripped.indexOf('closeRouterSpanOnFailure(msg.trace_id, msg.span_id)', failIdx)
-    expect(failIdx, 'the local abandon markMessageFailed call not found').toBeGreaterThan(-1)
+    expect(failIdx, 'the local abandon markPendingMessageFailed call not found').toBeGreaterThan(-1)
     expect(closeIdx, 'the span close is not wired into the local abandon path').toBeGreaterThan(-1)
     expect(closeIdx - failIdx).toBeLessThan(400)
   })
