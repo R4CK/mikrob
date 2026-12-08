@@ -45917,3 +45917,33 @@ vezérlőkarakter, nincs ignore-fájl, nincs URL, nincs futtatható fájl).
 **Ki döntött:** MikroB (kártya d6a690e8 brief), Peti (Decepticon Phase 0 jóváhagyás, Telegram 15432); RedHat (szerző).
 
 **Hivatkozás:** kártya d6a690e8, szülő kutatás 8d54745c, `store/research/decepticon-analysis.md` 11. fejezet.
+
+## 2026-12-08 -- Kártya 4f47f8bb: 03d48dab F1/F2 INFO leletek lezárása -- GH_TOKEN szándékos kivétel, nem hiányzó pin
+
+**Döntés:** F2 (3 pin nélküli TOKEN-betöltő): `declare +x DASH_TOKEN` hozzáadva install-linux.sh és
+install-macos.sh-hoz (ugyanaz a minta, mint a többi betöltőn). `scripts/github-pr-monitor.sh` GH_TOKEN-je
+SZÁNDÉKOSAN kimaradt a pinelésből -- a fájl explicit `export GH_TOKEN`-t ad, mert a később futó `gh pr
+list`/`gh repo view`/`gh pr view` hívások a `gh` CLI-n keresztül KIZÁRÓLAG a környezeti változóból olvasnak
+auth-tokent; a `declare +x` itt nem egy szivárgást zárna le, hanem elrontaná a PR-monitorozást. Helyette egy
+teszt rögzíti a FORDÍTOTT invariánst (GH_TOKEN-nek exportáltnak KELL maradnia), dokumentálva, hogy ez tudatos
+kivétel, nem elfelejtett eset.
+
+F1 (agent-regex karakterkészlet pin): a shipped regex (`^[a-z0-9-]+$`) már helyes volt, élő hiba nem volt --
+F1 egy teszt-lefedettségi rés (mutáció-érzékenység hiánya) volt. Két új eset a selftestbe (`..`, `a/b`), ami a
+WhiteHat2 által mért M7/M8 mutánsokat (pont/perjel engedése a karakterkészletben) most már elfogja.
+
+**Miért nem egyszerű "pinelj mindent":** a card leírása és a helyi-LLM draft is vakon ugyanazt a mintát kérte
+volna rá GH_TOKEN-re is -- a tényleges kód elolvasása (nem a kártya szövegéből kitalálva) mutatta meg, hogy ez
+itt hibát okozna, nem fixet.
+
+**Ellenőrzés:** store/skill-dispatch-hint.selftest.sh 12/12 zöld (+2); src/__tests__/token-export-attribute-guard.test.ts
+45/45 zöld (+3); tsc --noEmit tiszta. Mutáció-verifikáció mindkét F1 mutánsra (M7, M8) és az F2 install-linux.sh
+pin-törlésére: mind piros a megfelelő új teszttel, majd zöld a visszaállítás után -- lásd a kártya REVIEW kommentjét.
+
+**Nincs benne:** scripts/github-pr-monitor.sh kódja nem módosult (csak olvasva/tesztelve); nincs új token-tárolás.
+
+**Ki döntött:** backend2 (gyökérok-vizsgálat + fix + mérés); cybersec (eredeti F1/F2 INFO lelet, 03d48dab CYBERSEC GO).
+
+**Hivatkozás:** kártya 4f47f8bb; szülő-lelet kártya 03d48dab (Gate-SHA db0064ba); install-linux.sh; install-macos.sh;
+scripts/github-pr-monitor.sh; store/skill-dispatch-hint.sh; store/skill-dispatch-hint.selftest.sh;
+src/__tests__/token-export-attribute-guard.test.ts.
