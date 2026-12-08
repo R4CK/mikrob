@@ -96,6 +96,31 @@ check "legitimate hyphenated agent id is still accepted (regression)" \
   "$(hint_for 'Uj tenant-scope domain modul kell egy uj endpointhoz.')" \
   "tenant-pure-domain"
 
+# --- card 4f47f8bb (03d48dab CYBERSEC GO F1 follow-up): the two traversal cases above both pass
+# even against a mutant regex that loosens the charset -- '../secret-outside' and
+# 'foo/../../secret-outside' still contain the slash, which M7 (^[a-z0-9.-]+$, dot allowed) still
+# rejects; neither contains the digits/letters-only charset M8 (^[a-z0-9/-]+$, slash allowed) would
+# need isolated. These two pin each character on its own, with a real target the mutant WOULD read
+# if it let the agent id through -- matching the exact scenario cybersec measured: "a '..' agent
+# reads the root CLAUDE.md".
+cat > "$TMPDIR/CLAUDE.md" <<'EOF'
+## Core skilljeid
+
+- `tenant-pure-domain` -- pure domain modul injektalt portokkal es tenant-scope invarians
+EOF
+check "bare '..' agent id is rejected, not read as the root CLAUDE.md (M7 mutant: dot allowed)" \
+  "$(MARVEEN_MAIN="$TMPDIR" skill_dispatch_hint ".." "Uj tenant-scope domain modul kell." | paste -sd, -)" \
+  ""
+mkdir -p "$TMPDIR/agents/a/b"
+cat > "$TMPDIR/agents/a/b/CLAUDE.md" <<'EOF'
+## Core skilljeid
+
+- `tenant-pure-domain` -- pure domain modul injektalt portokkal es tenant-scope invarians
+EOF
+check "'a/b' agent id is rejected, not read as a nested path (M8 mutant: slash allowed)" \
+  "$(MARVEEN_MAIN="$TMPDIR" skill_dispatch_hint "a/b" "Uj tenant-scope domain modul kell." | paste -sd, -)" \
+  ""
+
 # --- same input twice -> same output (determinism, the whole point of the design) -----------------
 first="$(hint_for 'Design STRIDE elemzes mielott epitesz, mernoki baseline is kell.')"
 second="$(hint_for 'Design STRIDE elemzes mielott epitesz, mernoki baseline is kell.')"

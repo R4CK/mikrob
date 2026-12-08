@@ -79,6 +79,40 @@ describe('TOKEN/DASHBOARD_TOKEN export-attribute guard present in scripts/ (card
   }
 })
 
+// Card 4f47f8bb (03d48dab CYBERSEC GO F2 follow-up): the cybersec GO on 03d48dab did its own
+// git-grep for every `VAR=$(cat ...)` token-loader assignment in tracked *.sh files and found 15
+// total, 3 still unpinned: install-linux.sh and install-macos.sh (DASH_TOKEN, used only to print
+// the dashboard URL to the installer's own stdout) and scripts/github-pr-monitor.sh (GH_TOKEN).
+// The first two get the same guard as every other case above -- same leak class (a caller-exported
+// DASH_TOKEN would otherwise survive the reassignment and be visible to every later command in
+// these ~2700-line installers, even though nothing right after this assignment itself spawns a
+// child).
+describe('TOKEN export-attribute guard present in the installers (card 4f47f8bb)', () => {
+  const INSTALLERS: Array<{ file: string; varName: string }> = [
+    { file: 'install-linux.sh', varName: 'DASH_TOKEN' },
+    { file: 'install-macos.sh', varName: 'DASH_TOKEN' },
+  ]
+  for (const { file, varName } of INSTALLERS) {
+    it(`${file} drops the export attribute immediately after assigning ${varName} from the token file`, () => {
+      checkGuard(join(REPO_ROOT, file), file, varName)
+    })
+  }
+})
+
+// scripts/github-pr-monitor.sh's GH_TOKEN is the one DELIBERATE exception, not a 4th case for the
+// describe block above: read the script -- `export GH_TOKEN` (line 52) exists SO THAT the `gh`
+// CLI calls later in the same script (`gh pr list`, `gh repo view`, `gh pr view`) pick it up as
+// their auth token; `gh` only reads GH_TOKEN from the process environment, it is never passed as
+// an argument. Applying `declare +x GH_TOKEN` here would not close a leak, it would break PR
+// monitoring outright by un-exporting the one thing `gh` needs. This test pins the opposite
+// invariant: GH_TOKEN must STAY exported in this file.
+describe('github-pr-monitor.sh keeps GH_TOKEN exported for the gh CLI (card 4f47f8bb, intentional exception)', () => {
+  it('scripts/github-pr-monitor.sh still exports GH_TOKEN after loading it from the vault/file', () => {
+    const src = readFileSync(join(REPO_ROOT, 'scripts', 'github-pr-monitor.sh'), 'utf-8')
+    expect(src).toMatch(/\[\s*-n\s*"\$\{GH_TOKEN:-}"\s*\]\s*&&\s*export GH_TOKEN/)
+  })
+})
+
 // Card 02b5e13b (WhiteHat F1 follow-up on 647e0b6f, komment 22586): the carve-out comment above
 // for pre-pr-review.sh asserts "no assignment to pin" -- true on today's source (verified: zero
 // occurrences of the literal "DASHBOARD_TOKEN" anywhere in the file; the token travels only as a
