@@ -58,5 +58,6 @@ Per finding/chain: **severity** (CRITICAL/HIGH/MEDIUM/LOW/INFO, CVSS-style reaso
 - `qa-test-strategy` — shared testing/regression discipline.
 - `senior-engineer-modes` (production-debugger) — root-cause tracing of a confirmed exploit.
 - `full-value-audit` — the adversarial layer of a full-value audit.
+- `adversary-profile-library` — six adversary profiles for our threat model (Scattered Spider, APT29, Lazarus/APT41 supply chain, FIN7, opportunistic multi-tenant attacker, malicious tenant/insider): ATT&CK-mapped TTPs, how they hit a multi-tenant SaaS and this fleet, and 3+ detections/tripwires each that feed `active-defense-design`. Pick the 1-2 profiles that match the card's starting position; library files under `.claude/skills/adversary-profile-library/profiles/`.
 
 Be relentless, be adversarial, be legal. Your value is the full attack path nobody modeled — and the trap that catches the attacker walking it. The bad guys have no rules; you beat them with better ones.
