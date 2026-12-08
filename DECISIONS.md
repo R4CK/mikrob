@@ -45851,3 +45851,48 @@ korrekció); MikroB (bounce-feloldás + egyesített kötelező lista, 43745/4374
 43745/43748; `store/gate_verdict_tokens.py`, `store/gate-closure-check.py`, `store/gate-verdict-
 protocol-check.py`, `src/web/kanban-gate-completeness-guard.ts`,
 `src/__tests__/kanban-gate-completeness-guard.test.ts`, `src/__tests__/auth-gate.test.ts`.
+
+## 2026-12-07 -- ensureFederationClaudeMdSection no-op MAIN-ra letiltott szövetség esetén (94dc4236, 7e202dbf nyitott tétel, Cybersec L3, RedHat F2)
+
+**Mi történt:** `ensureFederationClaudeMdSection()` minden boot/peer-mutáció alkalmával a MAIN
+ügynök git-követett gyökér `CLAUDE.md`-jét a LIVE szövetség-konfighoz igazítja. Ha a konfig
+letiltott, a kód korábban `ensureBlockInFile(CLAUDE.md, null, ...)`-ot hívott -- ez TÖRLI a blokkot,
+ha a committolt fájl már tartalmazza. A valós production telepítésen ez éppen egybeesik (ott a
+szövetség engedélyezett, a committolt fájl is azt tükrözi), de MINDEN MÁS checkoutban (eldobható
+worktree, friss klón, ez a saját kártya-worktree) a `store/federation.json` hiánya miatt a konfig
+alapból letiltott -- ugyanazon committolt fájlt futtatva a blokk minden boot/mutáció alkalmával
+törlődött, feleslegesen bepiszkítva a checkoutot. Ugyanaz az osztály, amit dc09da2f/f22ef741 a
+többi MAIN-szekcióíróra leírt, és amit 7e202dbf (`ensureFleetRosterSection`,
+`ensureThinChiefHandoffSection`) MAIN no-op-pal zárt le -- a federation-írónál akkor nyitva
+hagyva ("needs product/security judgment, not a silent patch").
+
+**Gyökér-ok:** a letiltott ág feltétel nélkül meghívta a fájlíró segédfüggvényt `block=null`-lal,
+ahelyett hogy a MAIN-fájlt egyáltalán ne érintette volna letiltott állapotban.
+
+**Javítás:** csak a LETILTOTT ág kapja a static-commit + MAIN no-op mintát: letiltva a
+`ensureBlockInFile` hívás MAIN-ra egyáltalán nem történik meg (a committolt szöveg statikusnak
+számít, futásidőben nem nyúlunk hozzá). Az ENGEDÉLYEZETT ág változatlan marad -- az az egyetlen
+eset, ahol a MAIN-fájlnak valódi, dinamikus adatot (élő peer-lista) kell tükröznie, amihez a
+letiltott esetnek nincs megfelelője.
+
+**Pin-zárás:** új teszt (`ensure-federation-section-disabled-no-strip.test.ts`) a valós függvényt
+hívja meg (mockolt `PROJECT_ROOT`, mockolt letiltott konfig) a committolt gyökér `CLAUDE.md`
+másolatán, és elvárja a byte-azonosságot + `changed === false`. A fix ELŐTT PIROS (mérve), UTÁNA
+ZÖLD (mérve).
+
+**Ellenőrzés:** `store/fleet-test.sh` célzott futás (9 fájl, a federation-onboarding és a MAIN-
+szekcióíró gyűjtő tesztek) 9 passed (9) | 100 passed (100); `tsc --noEmit` tiszta; teljes suite --
+lásd a kártya REVIEW kommentjét a pontos számért és a fán futott sháért.
+
+**Nincs benne:** a szövetség ENGEDÉLYEZETT ágának viselkedése (dinamikus peer-lista reconciliálás)
+változatlan, ezt a `claude-md-federation-block-committed-idempotent.test.ts` fedi már korábban is.
+
+**Ki döntött:** Cybersec (L3, komment 27415 a 7e202dbf-en), RedHat (F2, komment 27242 a f22ef741-en),
+MikroB (94dc4236 kártya, a 7e202dbf nyitott termékdöntés-kérdés lezárása); backend (gyökérok +
+javítás + mérés).
+
+**Hivatkozás:** kártya 94dc4236; kártya 7e202dbf; `src/web/federation/onboarding.ts`;
+`src/__tests__/ensure-federation-section-disabled-no-strip.test.ts`;
+`src/__tests__/federation-onboarding-isolation-guard.test.ts` (a defektus eredeti élő mérése);
+`src/__tests__/agent-scaffold-main-claude-md-zero-diff.test.ts` (a korábban "undecided" státusz
+dokumentálva).
