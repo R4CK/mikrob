@@ -132,6 +132,17 @@ const EXEMPT: Record<string, string> = {
     'selftest for live-checkout-write-guard.py, which is registered; the selftest itself is not a hook',
   'rule-trigger-inject.selftest.py':
     'selftest for rule-trigger-inject.py (card 6d68add3), which is registered; the selftest itself is not a hook',
+  // Card e30b6a0a (backend3, 2026-12-08, upstream-sync Koteg 27 / upstream #2202): the
+  // "opt-in second reviewer for high-risk tool calls" gate is a DELIBERATE, EXPLICIT
+  // standing refusal, not a gap -- src/web/agent-scaffold.ts's own header comment states
+  // "profileWantsSecondReviewer is the SAME shape (`p?.secondReviewer === true`, a new
+  // fleet-wide opt-in security gate) -- NOT adopted either, same standing refusal" (next to
+  // the already-refused credential-gate from Koteg 25). The hook file ships (merged in from
+  // upstream) but src/web/profiles.ts's own secondReviewer flag is never wired into any
+  // seedSettingsFromTemplate/bashEgressDeny call, on any REGISTRATION_SURFACE, by design.
+  'second-reviewer-gate.py':
+    'standing refusal (Koteg 27 / upstream #2202), not an unwired gap -- see ' +
+    'src/web/agent-scaffold.ts header comment next to profileWantsSecondReviewer',
   // Card 4f15966e (backend, 2026-09-07): the four entries below PRE-DATE this test (all
   // present at pre-merge checkpoint b0e63a39) and are genuinely unwired on every
   // REGISTRATION_SURFACE -- this new completeness check is the first thing to notice, not

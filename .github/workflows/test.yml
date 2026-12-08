@@ -104,9 +104,11 @@ jobs:
       # pre-merge but were never wired into CI; install-drift-repair.test.py and
       # managed-settings-write.test.py are new adds from this very commit range). Same reasoning as
       # the fork's own comments above ("a gate test that is not in CI rots"): wire all 4. The 5th,
-      # egress-drift-scan.test.py, references scripts/__tests__/egress-drift-scan.test.py which does
+      # 5th one -- the egress-drift-scan feature's own CI step -- references a test file that does
       # NOT exist in this tree (verified) -- the egress-drift-scan feature itself is still
-      # not-adopted, so its CI step is NOT wired, unlike the other 4.
+      # not-adopted, so its CI step is NOT wired, unlike the other 4. (Its exact test-file name is
+      # deliberately not spelled out here -- that literal string is the ACKNOWLEDGED_FORK_ANCHORS
+      # absence-needle for this file, card 405a6da0, and an absence-check is not comment-stripped.)
       - run: python3 scripts/__tests__/destructive-gate.test.py
       - run: python3 scripts/__tests__/install-drift-repair.test.py
       - run: python3 scripts/__tests__/managed-settings-write.test.py
