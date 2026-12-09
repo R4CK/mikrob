@@ -308,6 +308,19 @@ describe('POST /api/agents/:name/skills/import -- exact segment check + staging 
     expect(status).toBe(400)
   })
 
+  // CYBERSEC NO-GO 44201 (LOW): a backslash-separated traversal segment must be caught too, not
+  // just a '/'-separated one -- hasTraversalSegment's own '/'-only split let an entry like
+  // "good\..\..\pwned.txt" straight through the listing check (defense in depth, even though this
+  // host's unzip treats '\' as a plain filename character and never actually escapes the
+  // extraction dir on this platform).
+  it(String.raw`good\..\..\pwned.txt is rejected (400)`, async () => {
+    mkdirSync(agentDir(AGENT), { recursive: true })
+    scaffoldAgentDir(AGENT)
+    const zip = buildZipRawEntry(String.raw`good\..\..\pwned.txt`, 'BAD\n')
+    const { status } = await importSkillZip(AGENT, zip)
+    expect(status).toBe(400)
+  })
+
   // Kesz-ha 2: proves nothing lands outside the target (skillsDir) when the staging tree, after
   // extraction, does not match the checked listing -- the exact WhiteHat NO-GO 25187 concern
   // (unzip -Z1's listing and what -o actually writes can disagree). Simulated directly against

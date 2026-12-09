@@ -986,8 +986,13 @@ const IMPORT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 // SEGMENT. Reject only when a '/'-split segment is exactly '..', matching what unzip itself
 // treats as a parent-directory reference. Re-adopted here: this merge's importArchiveToPending
 // reintroduced the naive entry.includes('..') check the 45a45700 fix had already replaced.
+// Also split on '\\' (CYBERSEC NO-GO 44201, LOW): on this host's unzip a backslash is just a
+// filename character, so an entry like "good\..\..\pwned.txt" cannot escape the extraction dir
+// here -- but a listing-level check should not depend on one archiver's platform behaviour, and
+// a Windows-built client could read this as path traversal. Defense in depth, no behaviour
+// change for a legitimate filename that merely contains "..".
 function hasTraversalSegment(entry: string): boolean {
-  return entry.split('/').some((seg) => seg === '..')
+  return entry.split(/[/\\]/).some((seg) => seg === '..')
 }
 
 // The zip import for both scopes: extract into a scratch dir inside the
