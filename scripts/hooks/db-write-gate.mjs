@@ -803,7 +803,14 @@ export function installFileDeny(command, opts = {}) {
       moveCwd(own, seg, ctx)
       continue
     }
-    if (name === 'git' && gitIsRead(words)) continue
+    // usesTainted: a variable set earlier in the command carries the git words here. gitIsRead
+    // only inspects each word's LITERAL text for --output/--ext-diff/--output= -- a tainted word
+    // (e.g. $F resolving to --output=<protected path> at run time) never matches that regex, so
+    // without this guard a dangerous flag hidden in a variable read as a plain revision argument
+    // and the segment passed as a safe read (late finding, cybersec2 msg 30512, CYBERSEC NO-GO
+    // 44201; the command-substitution form of this same bypass was already closed in round 6,
+    // see 3f2 above -- this is the bare, non-substitution shape that round 6 missed).
+    if (name === 'git' && !usesTainted && gitIsRead(words)) continue
     const hitWords = new Set(hits.map((h) => h.word))
     if (!usesTainted && isExecOf(words, name, hitWords)) continue
     if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name)) continue

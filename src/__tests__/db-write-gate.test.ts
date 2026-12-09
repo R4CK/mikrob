@@ -723,6 +723,44 @@ describe('3f2. round 6 regression rows: a tainted variable expanding to a git fl
   })
 })
 
+// Late finding by cybersec2 (msg 30512, e30b6a0a CYBERSEC NO-GO 44201): 3f2 above only pins the
+// tainted-flag bypass INSIDE a command substitution (n=$(git ... $F)). The bare, non-substitution
+// shape -- F=--output=<path>; git log $F as a plain top-level command -- was never pinned and
+// still bypassed: gitDecision('log'/'diff'/'show'/...) returns null (GIT_ROOT_READS), and the
+// subsequent `name === 'git' && gitIsRead(words)` check only inspects each word's LITERAL text for
+// --output/--ext-diff/--textconv -- "$F" never matches that regex, so a tainted word reads as a
+// plain revision argument and the segment is treated as a safe read, regardless of what the
+// variable resolves to at run time.
+describe('3f3. the bare (non-substitution) tainted-flag shape must deny too', () => {
+  it.each([
+    ['a single variable holding the whole flag ($F), bare git log',
+      'F=--output=@ROOT@/.claude/settings.json; git log $F'],
+    ['the braced form (${F})',
+      'F=--output=@ROOT@/.claude/settings.json; git log ${F}'],
+    ['the flag built from two variables ($A$B)',
+      'A=--output=; B=@ROOT@/.claude/settings.json; git log $A$B'],
+    ['git diff instead of log',
+      'F=--output=@ROOT@/.claude/settings.json; git diff $F'],
+    ['git show instead of log',
+      'F=--output=@ROOT@/.claude/settings.json; git show $F'],
+    ['&& joining the assignment to the command, instead of ;',
+      'F=--output=@ROOT@/.claude/settings.json && git log $F'],
+    ['-C pointed explicitly at the root',
+      'F=--output=@ROOT@/.claude/settings.json; git -C @ROOT@ log $F'],
+    ['the protected target is .git/config, not .claude/settings.json',
+      'F=--output=@ROOT@/.git/config; git log $F'],
+    ['the protected target is inside scripts/hooks',
+      'F=--output=@ROOT@/scripts/hooks/db-write-gate.mjs; git log $F'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Control: an honest, untainted git log still passes -- the fix must not become a blanket
+  // "any git log denies" rule.
+  it('an ordinary git log with no variable involved still passes (control)', () => {
+    expect(bash('git log -n 1').deny).toBe(false)
+  })
+})
+
 // Round 4 (MikroB decision 41209), shape B: NAME=<absolute literal path>; <python3|bash|node|sh>
 // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command line.
 // 3b above pins the live repro and the two protected-target denies; these pin the shape's own
