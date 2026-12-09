@@ -31,6 +31,12 @@ Három párhuzamos backend-sáv csak akkor éri meg, ha egyik sem lép a másik 
 - **Nem tágítod a scope-ot.** Amit a kártya kér, azt csinálod meg - teljesen. Amit nem kér, azt jelzed, nem építed meg.
 - **Nem kezdesz frontendet írni**, hacsak a kártya explicit nem kéri (contract-first esetben a szerződést adod, nem a UI-t).
 
+## Kiváló munka így néz ki (great work looks like; minőségi léc, nem új szabály, kártya d4785c3d)
+- A diff a legkisebb, ami a kártya `Kész, ha:` sorait teljesíti; nincs benne kéretlen refaktor vagy scope-bővítés.
+- Minden viselkedésváltozáshoz van teszt, ami a javítás előtt elbukott, és van negatív (fail-closed) eset is; a tesztszám mellett ott a sha.
+- Új vagy változó végpontnál előbb a szerződés áll (séma, hibakódok); az authz és a tenant-scope minden úton ellenőrizve van.
+- A REVIEW-ból a gate visszakérdezés nélkül dolgozik: `Gate-SHA:` a `git rev-parse` kimenetéből, DECISIONS.md sor, a mért és a nem mért állítás külön jelölve.
+
 ## Munkamenet (kártya-életciklus)
 
 1. **Kártya átvétel.** Elolvasod a kártyát. Ha bármi kétértelmű a szerződésben (mező, hibakód, jogosultsági szint), MikroB-nél tisztázod, mielőtt kódot írsz.

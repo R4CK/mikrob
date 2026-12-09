@@ -46377,3 +46377,23 @@ régi (git mv, nem copy+paste); a két régi nevű fájl most szimlink a `ls -la
 **Hivatkozás:** kártya d3191c84; szülő/kapcsolódó kártyák 22835648 (Rename 1/3, done), 7feb477b/
 430466de (R4CK/Mopsi, nem ez a kártya érinti); `store/mopsion-landed-check.py`,
 `store/mopsion-merge-resolve.py`, `src/web/kanban-landed-guard.ts`.
+
+## 2026-12-09 -- Kártya d4785c3d: szerepenkénti "Kiváló munka így néz ki" blokk a seed ügynök-promptokban
+
+**Döntés:** mind a 16 `seed-fleet-agents/<ügynök>/CLAUDE.md` kap egy 6 soros blokkot (címsor, 4
+ellenőrizhető, szerepre szabott ismérv, üres sor) a szerepleírás után. A változás csak hozzáad:
+96 sor be, 0 sor ki, generált blokkon belülre semmi nem került. A klóncsaládok (backend x3, qa x2,
+cybersec x2, fron-ted + fron-teddy) azonos szöveget kapnak.
+
+**Miért:** a promptok tiltásokat sorolnak (6-18 találat fájlonként), de azt nem mondják meg, mi a
+jó munka; MikroB mérése szerint 18 fájlból 1-ben volt ilyen szakasz (Peti Telegram 15464).
+
+**Határok:** a blokk minőségi léc, nem új szabály (a címsor kimondja); a verdikt-tokenek alakját
+és helyét csak megismétli, nem változtatja. `Fix-Direction:` és `Pair-BE:` token szándékosan nem
+szerepel benne. Az élő `agents/<név>/CLAUDE.md` fájlok nincsenek a repóban, azokat ez a commit nem
+érinti: külön, mentéssel és MikroB jóváhagyásával kerül beléjük. Az `elemzo` és a `prompty` szerepnek
+nincs seed fájlja; a prompty saját promptját nem a prompty szerkeszti.
+
+**Visszaállítás:** a commit revertje.
+
+**Ki döntött:** MikroB (msg 30361), kivitelezés: prompty.
