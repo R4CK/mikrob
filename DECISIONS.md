@@ -47777,3 +47777,35 @@ hatókörben, nem blokkoló, külön kártyára nem bontva -- csak itt rögzítv
 
 **Hivatkozás:** kártya 21d81109, komment 43994 (az eredeti élő módosítás), 43995 (decisions-guard WARN),
 44016 (CYBERSEC GO + MEDIUM-1/LOW-1/LOW-2), 44017 (MikroB fix-round instrukció).
+
+## 2026-12-09 -- Kártya 98cd429e (F3, szülő d3ed36a4): verdikt-parser BLOKKOLÓ/JAVASLAT jelölés + 4. kör eszkaláció
+
+**Mi:** `store/gate-dispatch-check.sh` additív kiterjesztése: új `_round_decide` függvény + két új
+CLI alparancs (`round-decide <agent>`, `round-check <cardId> <agent>`). A meglévő `_decide`
+függvényt és a hozzá tartozó selftest-asszerciókat nem érinti.
+
+**Miért:** a 82a42796 (F2) által rögzített 4h. szabály szövegét a verdikt-parsernek is fel kell
+ismernie, különben a BLOKKOLÓ/JAVASLAT jelölés és a 4. körös eszkaláció csak papíron létezik.
+
+**Mit csinál:** felismeri az ügynök legutóbbi verdikt-kommentjén belül a `BLOKKOLÓ:`/`JAVASLAT:`
+jelölést leletenként (sor elején, fence-eken át nem), a kártyán az ügynök korábbi verdiktjeiből
+számolja a kört, jelöletlen NO-GO/FAIL kommentnél a teljes törzset egy blokkoló leletnek veszi
+(fail-safe default), és `ROUND >= 4`-nél `ESCALATE:yes`-t ad (exit 9). A QA2/cybersec2
+"covered-by" kör-örökítés szándékosan NEM része -- a szabály szövege nem beszél erről, ez nyitott
+pont marad.
+
+**Hogyan ellenőrizve:** teljes selftest zöld (meglévő ~75 + új 16 asszerció), 4 kézi mutációs teszt
+(fail-safe-ág eltávolítása, eszkalációs határ mindkét irányú elmozdítása, ékezetes BLOKKOLÓ-alak
+eltávolítása a regexből) -- az utolsó mutáns elsőre zöld maradt egy saját vacuous-teszt miatt
+(a JAVASLAT-sor hiánya miatt a fail-safe ág ugyanazt a számot adta vissza, mint a helyes út),
+javítva a tesztek kiegészítésével. 3 releváns meglévő TS teszt-fájl (store-selftests-all-run,
+store-shell-scripts-syntax-sweep, fleet-nudger-gate-skip-comment-scope) 591/591 zöld, regresszió
+nélkül.
+
+**Nincs benne (külön, már jelzett függőség):** a gate-ügynök promptok (qa-engineer,
+cybersecurity-redteam, cybered) szöveg-frissítése az új jelölési konvencióval -- prompty/MikroB
+feladata, a kártya leírása szerint sem része e kártyának.
+
+**Ki döntött:** fullstack (self-advance, rule 11, F3 a d3ed36a4 FÁZIS alatt, 82a42796/F2-től függően).
+
+**Hivatkozás:** kártya 98cd429e (F3), szülő d3ed36a4, testvér 82a42796 (F2), REVIEW komment 44255.
