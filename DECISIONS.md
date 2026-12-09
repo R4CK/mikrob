@@ -47778,7 +47778,7 @@ hatókörben, nem blokkoló, külön kártyára nem bontva -- csak itt rögzítv
 **Hivatkozás:** kártya 21d81109, komment 43994 (az eredeti élő módosítás), 43995 (decisions-guard WARN),
 44016 (CYBERSEC GO + MEDIUM-1/LOW-1/LOW-2), 44017 (MikroB fix-round instrukció).
 
-## Chat live-poll refresh ported into web/app-messages.js (card 5720608c)
+## 2026-12-09 -- Chat live-poll refresh ported into web/app-messages.js (card 5720608c)
 
 Ported upstream's live-poll chat mechanism (base feature `e59cdae0f` #2391, fix-on-top `70737076c`
 #2405) into `web/app-messages.js`, not `web/app.js` -- this fork split messages logic out of
