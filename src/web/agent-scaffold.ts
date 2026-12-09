@@ -5857,9 +5857,11 @@ export function buildAgentIdHeaderBodyLong(name: string, helper = false): string
 
 // Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 B5): the imperative itself (the header
 // is self-asserted, not auth; a DELETE is final and takes the versions with it) stays inline,
-// backed by the live agent-id-header trigger in store/rule-triggers.json (294be61b). No curl
-// recipe survives in this form, so the argv-leak concern buildAgentIdHeaderBodyLong is pinned
-// against does not apply to it -- there is nothing here for a token to leak from.
+// backed by the live agent-id-header trigger in store/rule-triggers.json (294be61b). The
+// non-helper branch keeps no curl recipe, so the argv-leak concern buildAgentIdHeaderBodyLong is
+// pinned against does not apply to it. The helper branch (card e30b6a0a merge: this fork's own
+// `helper` param, not in develop's upstream version of this function) does name a payload file,
+// so it carries the same ONE_FILE_ONE_SEND reminder as the Long form's helper branch.
 // `helper` (not upstream's `strict`): this fork replaced strictPayloadPath with the general
 // apiPayloadPath(name, kind) + shellWord pattern earlier; the param name follows that rename.
 function buildAgentIdHeaderBodyShort(name: string, helper = false): string {
@@ -5875,6 +5877,7 @@ function buildAgentIdHeaderBodyShort(name: string, helper = false): string {
         '```bash',
         `${apiHelper} memory-update <id> ${name} ${shellWord(apiPayloadPath(name, 'memoria'))}`,
         '```',
+        ONE_FILE_ONE_SEND,
       ].join('\n')
     : [
         '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
