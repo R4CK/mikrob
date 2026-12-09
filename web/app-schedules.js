@@ -433,7 +433,7 @@ function makeScheduleRow(task) {
         const r = await fetch(`/api/schedules/${encodeURIComponent(task.name)}/run`, { method: 'POST' })
         const data = await r.json().catch(() => ({}))
         if (r.ok) showToast(t('tasks.toast.run_started') + (data.result ? ': ' + data.result : ''))
-        else showToast('Hiba: ' + (data.error || r.status))
+        else showToast(t('common.not_done', { msg: refusalReason(r, data) }))
         loadSchedules()
       } catch { showToast(t('tasks.toast.run_error')) }
     })
@@ -441,8 +441,10 @@ function makeScheduleRow(task) {
     row.querySelector('[data-action="toggle"]').addEventListener('click', async (e) => {
       e.stopPropagation()
       try {
-        await fetch(`/api/schedules/${encodeURIComponent(task.name)}/toggle`, { method: 'POST' })
-        showToast(task.enabled ? t('tasks.toast.toggled_paused') : t('tasks.toast.toggled_resumed'))
+        const res = await fetch(`/api/schedules/${encodeURIComponent(task.name)}/toggle`, { method: 'POST' })
+        const reply = await readActionReply(res)
+        if (reply.ok) showToast(task.enabled ? t('tasks.toast.toggled_paused') : t('tasks.toast.toggled_resumed'))
+        else showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }))
         loadSchedules()
       } catch { showToast(t('common.error')) }
     })
@@ -457,8 +459,10 @@ function makeScheduleRow(task) {
       })
       if (!confirmed) return
       try {
-        await fetch(`/api/schedules/${encodeURIComponent(task.name)}`, { method: 'DELETE' })
-        showToast(t('tasks.toast.deleted'))
+        const res = await fetch(`/api/schedules/${encodeURIComponent(task.name)}`, { method: 'DELETE' })
+        const reply = await readActionReply(res)
+        if (reply.ok) showToast(t('tasks.toast.deleted'))
+        else showToast(t('common.not_done', { msg: refusalReason(res, reply.body) }))
         loadSchedules()
       } catch { showToast(t('common.error_delete')) }
     })

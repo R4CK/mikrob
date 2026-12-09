@@ -383,9 +383,12 @@ async function sendChatMessage(toAgent) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ from, to: toAgent, content }),
     })
-    if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Hiba') }
+    const reply = await readActionReply(res)
+    if (!reply.ok) throw new Error(refusalReason(res, reply.body))
     if (textarea) textarea.value = ''
-    showToast(t('messages.sent'))
+    // A stopped target (#2426): the server stores the message as pending and says
+    // queued; it is delivered when the agent starts, so "sent" would be wrong.
+    showToast(reply.body.queued === true ? t('messages.queued', { agent: toAgent }) : t('messages.sent'), reply.body.queued === true ? 6000 : 3000)
     await loadChatThread(toAgent)
     await loadChatAgentList()
   } catch (e) {

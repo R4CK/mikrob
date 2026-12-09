@@ -13,23 +13,33 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
+// KEEP FORK: upstream ships one monolithic web/app.js (c69034e41). This fork
+// splits the dashboard into web/app-*.js slices; the helpers next to showToast
+// live in app-helpers.js, and each caller lives in its own slice (same split
+// documented in ui-schedule-not-firing.test.ts and federation-apply-gate.test.ts's
+// "card 4f5e43e6 porting note"). Same contract, different files.
+const HELPERS_JS = readFileSync(new URL('../../web/app-helpers.js', import.meta.url), 'utf-8')
+const SCHEDULES_JS = readFileSync(new URL('../../web/app-schedules.js', import.meta.url), 'utf-8')
+const MEMORIES_JS = readFileSync(new URL('../../web/app-memories.js', import.meta.url), 'utf-8')
+const MESSAGES_JS = readFileSync(new URL('../../web/app-messages.js', import.meta.url), 'utf-8')
+const APPROVALS_JS = readFileSync(new URL('../../web/app-approvals.js', import.meta.url), 'utf-8')
+const FEDERATION_JS = readFileSync(new URL('../../web/app-federation.js', import.meta.url), 'utf-8')
 
-function slice(startMarker: string, endMarker: string): string {
-  const start = APP.indexOf(startMarker)
-  const end = APP.indexOf(endMarker, start + 1)
+function slice(src: string, startMarker: string, endMarker: string): string {
+  const start = src.indexOf(startMarker)
+  const end = src.indexOf(endMarker, start + 1)
   if (start < 0 || end < 0) throw new Error(`snippet not found: ${startMarker}`)
-  return APP.slice(start, end)
+  return src.slice(start, end)
 }
 
-const HELPERS = slice('async function readActionReply(', '\n// === Agents API ===')
+const HELPERS = slice(HELPERS_JS, 'async function readActionReply(', '\nfunction pauseIcon(')
 // The row and the helpers it calls (#2429: the status badge and the not-firing
 // note sit right above it); sliced from the same marker as
 // ui-schedule-not-firing.test.ts, so a new helper there is loaded here too.
-const SCHEDULE_ROW = slice('const SCHEDULE_REGISTRY_REASONS', '\nfunction renderScheduleList(')
-const SAVE_MEMORY = slice('async function saveMemoryFromModal() {', "\ndocument.getElementById('saveMemBtn')")
-const SEND_CHAT = slice('async function sendChatMessage(toAgent) {', "\ndocument.getElementById('chatRefreshBtn')")
-const RESOLVE_APPROVAL = slice('async function _resolveApproval(id, decision) {', '\n}\n') + '\n}\n'
+const SCHEDULE_ROW = slice(SCHEDULES_JS, 'const SCHEDULE_REGISTRY_REASONS', '\nfunction renderScheduleList(')
+const SAVE_MEMORY = slice(MEMORIES_JS, 'async function saveMemoryFromModal() {', "\ndocument.getElementById('saveMemBtn')")
+const SEND_CHAT = slice(MESSAGES_JS, 'async function sendChatMessage(toAgent) {', "\ndocument.getElementById('chatRefreshBtn')")
+const RESOLVE_APPROVAL = slice(APPROVALS_JS, 'async function _resolveApproval(id, decision) {', '\n}\n') + '\n}\n'
 
 function dict(lang: 'hu' | 'en'): Record<string, string> {
   const win: { _i18n?: Record<string, Record<string, string>> } = {}
@@ -96,7 +106,7 @@ async function clickSchedule(action: 'toggle' | 'delete' | 'run', reply: Reply, 
 }
 
 describe('#2424 schedule row actions show the server answer', () => {
-  it('the snippets are found in web/app.js', () => {
+  it('the snippets are found in their web/app-*.js slice', () => {
     for (const s of [HELPERS, SCHEDULE_ROW, SAVE_MEMORY, SEND_CHAT, RESOLVE_APPROVAL]) expect(s.length).toBeGreaterThan(50)
     // the row and every helper it calls (DEVELOPRED1103: a missing helper threw at call time)
     expect(SCHEDULE_ROW).toContain('function makeScheduleRow(task) {')
@@ -272,14 +282,16 @@ describe('#2427 the owner-session refusal is shown in the page language', () => 
     expect(toasts[0]).toContain('already resolved')
   })
 
-  it('every caller named in the issue goes through refusalReason, none shows the raw error', () => {
-    const fed = APP.slice(APP.indexOf('async function loadFederationPage'), APP.indexOf('async function fedApplyToMainAgent'))
+  it('every federation caller named in the issue goes through refusalReason, none shows the raw error', () => {
+    const fed = slice(FEDERATION_JS, 'async function loadFederationPage', 'async function fedApplyToMainAgent')
     expect(fed.length).toBeGreaterThan(1000)
     expect(fed).not.toMatch(/msg: data\.error \|\|/)
-    expect((APP.match(/federation\.toast\.error', \{ msg: refusalReason\(res, data\) \}/g) || []).length).toBe(10)
-    const skills = APP.slice(APP.indexOf("`/api/skills/pending/${encodeURIComponent(p.id)}/approve`"), APP.indexOf("t('skills.pending.rejected'"))
-    expect((skills.match(/refusalReason\(res, /g) || []).length).toBe(2)
+    expect((FEDERATION_JS.match(/federation\.toast\.error', \{ msg: refusalReason\(res, data\) \}/g) || []).length).toBe(10)
     expect(RESOLVE_APPROVAL).toContain('refusalReason(res, data)')
+    // NOT COVERED HERE: the quarantined-skills approve/reject pair from the
+    // issue (#2427) -- that UI (pendingFileOrigin skill approval) does not exist
+    // in this fork yet; it is tracked separately on card c8e0b414 (fron-ted),
+    // not part of this upstream-sync card.
   })
 
   it.each(['hu', 'en'] as const)('the new keys exist in %s', (lang) => {
@@ -312,7 +324,7 @@ describe('#2427 the owner-session text is a working path, also in the Bridge', (
 })
 
 describe('toast duration follows the message length', () => {
-  const toastDuration = new Function(`${slice('function toastDuration(', '\n// The server')}\nreturn toastDuration`)() as (m: unknown, d: number) => number
+  const toastDuration = new Function(`${slice(HELPERS_JS, 'function toastDuration(', '\nasync function readActionReply(')}\nreturn toastDuration`)() as (m: unknown, d: number) => number
 
   it('a short message keeps the default 3 s', () => {
     expect(toastDuration('Task paused', 3000)).toBe(3000)

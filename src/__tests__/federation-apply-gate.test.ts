@@ -91,7 +91,11 @@ const start = APP.indexOf('async function fedApplyToMainAgent()')
 const end = APP.indexOf('\n// Re-poll peer reachability', start)
 const SNIPPET = APP.slice(start, end)
 // The page's refusal text comes from the shared helper next to showToast (#2427).
-const HELPERS = APP.slice(APP.indexOf('async function readActionReply('), APP.indexOf('\n// === Agents API ==='))
+// KEEP FORK: upstream keeps the helper in the same monolithic web/app.js as the
+// caller; this fork's modularisation put it in web/app-helpers.js, next to
+// showToast (card 4f5e43e6 porting note, same split as fedApplyToMainAgent above).
+const HELPERS_JS = readFileSync(new URL('../../web/app-helpers.js', import.meta.url), 'utf-8')
+const HELPERS = HELPERS_JS.slice(HELPERS_JS.indexOf('async function readActionReply('), HELPERS_JS.indexOf('\nfunction pauseIcon('))
 
 interface Reply { status: number; body: Record<string, unknown> }
 async function click(replies: Reply[], confirms: boolean[]) {
