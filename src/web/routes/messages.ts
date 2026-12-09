@@ -36,6 +36,7 @@ import { containsPrivateData } from '../federation/capabilities.js'
 import { FEDERATION_MAX_CONTENT_BYTES } from '../federation/bridge.js'
 import { findSensitiveShape, truncateUtf8, type SensitiveShape } from '../federation/outbound-scrub.js'
 import { decidePriority, parsePriorityField } from '../message-priority.js'
+import { botLoopGuardEnabled, isBotLoopExempt, recordBotLoopEvent } from '../bot-loop-guard.js'
 import { rankedSenders } from '../../delivery-order.js'
 import type { RouteContext } from './types.js'
 
@@ -636,7 +637,23 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
         ? { priority: parsedPriority.level === 'high' ? 1 as const : 0 as const, downgraded: false }
         : decidePriority(parsedPriority.level, from.trim(), storedTo, Math.floor(Date.now() / 1000))
     const drainId = typeof drain_id === 'string' ? drain_id.trim() : null
-    const msg = createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, drainId })
+    // Card 95b9cdb7: the bot-loop guard, OFF by default (botLoopGuardEnabled()). Only evaluated
+    // for an ordinary local agent-to-agent pair -- never for a federated/qualified `to`, the
+    // voice mailbox, or a SYSTEM_SENDER_IDS recipient, none of which are a "bot pair" in the
+    // guard's sense, and never for a self-message (already handled elsewhere). Exempt senders
+    // (system, system-directive, the main agent) are carved out inside isBotLoopExempt.
+    let heldUntil: number | null = null
+    if (
+      botLoopGuardEnabled() &&
+      from.trim() !== storedTo &&
+      !isQualifiedId(storedTo) &&
+      !isVoiceMailbox &&
+      !isBotLoopExempt(from.trim(), storedTo)
+    ) {
+      const guardDecision = recordBotLoopEvent(from.trim(), storedTo, Math.floor(Date.now() / 1000))
+      if (guardDecision.hold) heldUntil = guardDecision.heldUntil
+    }
+    const msg = createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, drainId, heldUntil })
     // Card cbeccdfc R3: the boot side's contract (fleet-drain-state.json) is written here, at the
     // same moment the structural tag is stored, so the two halves of the drain never disagree
     // about whether a given drain_id is "live" for this agent. Only for a qualified single

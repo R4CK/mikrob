@@ -7,7 +7,7 @@ import { isSearchStopword } from './memory-search-stopwords.js'
 import { getEffectiveSettingValue } from './settings-store.js'
 import { logger } from './logger.js'
 import { TOOL_TIMEOUTS } from './tool-timeouts.js'
-import { AGENT_MESSAGES_DDL, AGENT_MESSAGES_ALTER_COLUMNS } from './schema/agent-messages-ddl.js'
+import { AGENT_MESSAGES_DDL, AGENT_MESSAGES_ALTER_COLUMNS, BOT_LOOP_PAIRS_DDL } from './schema/agent-messages-ddl.js'
 import { isQuietMessageClass } from './web/message-wake.js'
 import { isForbiddenAssignee, isInvalidAssigneeShape, FORBIDDEN_ASSIGNEE_MESSAGE, INVALID_ASSIGNEE_TYPE_MESSAGE } from './web/kanban-assignee-guard.js'
 import { isGeneratedCommentAuthor } from './web/kanban-landed-guard.js'
@@ -1716,6 +1716,7 @@ export function initDatabase(dbPathOverride?: string): void {
       // column already exists
     }
   }
+  for (const stmt of BOT_LOOP_PAIRS_DDL) db.exec(stmt)
   // Koteg 27 (upstream 6b457343): trace_id/span_id/parent_span_id/priority/urgent/
   // stop_authorized are already in AGENT_MESSAGES_ALTER_COLUMNS above (our fork refactored the
   // same statements into src/schema/agent-messages-ddl.ts) -- only seen_at (F9: when the
@@ -7638,6 +7639,12 @@ export interface AgentMessage {
   // Card cbeccdfc: an opaque drain id on a "stop at a safe point" shutdown broadcast (see the
   // migration). Null for every row that is not a drain broadcast.
   drain_id?: string | null
+  // Card 95b9cdb7: set when the bot-loop guard (web/bot-loop-guard.ts) held this row for
+  // exceeding its pair's sliding-window budget. The row still reads 'pending' (no CHECK-
+  // constraint rebuild needed) -- getPendingMessages excludes it from delivery until
+  // held_until <= now, at which point it is picked up exactly like any other pending row. Null
+  // for every row the guard never held, and for every row when the guard is disabled (default).
+  held_until?: number | null
 }
 
 export function createAgentMessage(
@@ -7649,7 +7656,7 @@ export function createAgentMessage(
   // Card 795d1f48 (a) / 71263d15 (C): urgent/stopAuthorized are IN-PROCESS-ONLY grants -- the whole
   // point is that POST /api/messages on the shared dashboard token can never set them (see the
   // migration comments), so they live next to quietClass rather than in a route-reachable opts bag.
-  opts?: { quietClass?: string; urgent?: boolean; stopAuthorized?: boolean; priority?: 0 | 1; remoteRef?: string | null; drainId?: string | null },
+  opts?: { quietClass?: string; urgent?: boolean; stopAuthorized?: boolean; priority?: 0 | 1; remoteRef?: string | null; drainId?: string | null; heldUntil?: number | null },
 ): AgentMessage {
   const now = Math.floor(Date.now() / 1000)
   // A wake:false message waits for the receiver's NEXT NATURAL CHECK -- so the
@@ -7698,9 +7705,13 @@ export function createAgentMessage(
   // the HTTP route (routes/messages.ts) is the one place that decides WHO may ask; this
   // function stores whatever it is given, same division of labor as stopAuthorized above.
   const drainId = opts?.drainId ?? null
+  // Card 95b9cdb7: the bot-loop guard's own decision (web/bot-loop-guard.ts) -- never set by any
+  // caller other than the route that computed it right before this insert, same division of
+  // labor as priority/decidePriority above.
+  const heldUntil = opts?.heldUntil ?? null
   const info = db.prepare(
-    'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, wake, urgent, stop_authorized, priority, remote_ref, drain_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, wake, urgent, stopAuthorized, priority, remoteRef, drainId)
+    'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, wake, urgent, stop_authorized, priority, remote_ref, drain_id, held_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, wake, urgent, stopAuthorized, priority, remoteRef, drainId, heldUntil)
   return {
     id: Number(info.lastInsertRowid),
     from_agent: from, to_agent: to, content, status: 'pending',
@@ -7715,6 +7726,7 @@ export function createAgentMessage(
     priority,
     remote_ref: remoteRef,
     drain_id: drainId,
+    held_until: heldUntil,
   }
 }
 
@@ -7735,14 +7747,43 @@ export function getMessageStatus(id: number): string | null {
 // rows are all normal gets exactly today's order (created_at; id breaks a same-second tie). The
 // classes (delivery-order.ts): an authenticated STOP, an urgent row, a system or owner row (whatever
 // it stored: review point 1, a priority only reorders peer traffic), a granted peer high, the rest.
+// Card 95b9cdb7: a row the bot-loop guard held (held_until set, in the future) is excluded from
+// delivery here -- the ONE chokepoint every delivery path reads through (router tick, pull
+// endpoint, inbox watcher, agent status; verified by grep, nothing else selects status='pending'
+// for actual delivery). Once held_until <= now the row needs no separate release step: it simply
+// starts matching this WHERE clause again on the next call, same as any other pending row.
 export function getPendingMessages(toAgent?: string): AgentMessage[] {
   const rank = deliveryRankSql()
+  const now = Math.floor(Date.now() / 1000)
   if (toAgent) {
-    return db.prepare(`SELECT * FROM agent_messages WHERE status = 'pending' AND to_agent = ? ORDER BY ${rank.sql} DESC, created_at ASC, id ASC`)
-      .all(toAgent, ...rank.params) as AgentMessage[]
+    return db.prepare(`SELECT * FROM agent_messages WHERE status = 'pending' AND to_agent = ? AND (held_until IS NULL OR held_until <= ?) ORDER BY ${rank.sql} DESC, created_at ASC, id ASC`)
+      .all(toAgent, now, ...rank.params) as AgentMessage[]
   }
-  return db.prepare(`SELECT * FROM agent_messages WHERE status = 'pending' ORDER BY ${rank.sql} DESC, created_at ASC, id ASC`)
-    .all(...rank.params) as AgentMessage[]
+  return db.prepare(`SELECT * FROM agent_messages WHERE status = 'pending' AND (held_until IS NULL OR held_until <= ?) ORDER BY ${rank.sql} DESC, created_at ASC, id ASC`)
+    .all(now, ...rank.params) as AgentMessage[]
+}
+
+// Card 95b9cdb7: the bot-loop guard's own per-(unordered-pair) sliding-window state. One row per
+// pair, upserted on every event the guard evaluates; absent = the pair has never tripped the
+// guard (or the guard has never run for it).
+export interface BotLoopPairRow {
+  window_start: number
+  count: number
+  cooldown_until: number | null
+  last_notice_at: number | null
+}
+
+export function getBotLoopPairState(pairKey: string): BotLoopPairRow | null {
+  const row = db.prepare('SELECT window_start, count, cooldown_until, last_notice_at FROM bot_loop_pairs WHERE pair_key = ?').get(pairKey) as BotLoopPairRow | undefined
+  return row ?? null
+}
+
+export function setBotLoopPairState(pairKey: string, state: BotLoopPairRow): void {
+  db.prepare(
+    `INSERT INTO bot_loop_pairs (pair_key, window_start, count, cooldown_until, last_notice_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(pair_key) DO UPDATE SET window_start = excluded.window_start, count = excluded.count,
+       cooldown_until = excluded.cooldown_until, last_notice_at = excluded.last_notice_at`,
+  ).run(pairKey, state.window_start, state.count, state.cooldown_until, state.last_notice_at)
 }
 
 // Card ad771121 (K3): the high rows one sender got accepted for one recipient since `sinceSec`. Keyed
