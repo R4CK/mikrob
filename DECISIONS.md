@@ -46318,3 +46318,33 @@ kliens), f1e33cfb (Overview csempe); `web/app-llm-chain.js`, `web/app-overview.j
 `web/lang/fork-en.js`, `web/lang/fork-hu.js`, `src/__tests__/llm-chain-module.test.ts`,
 `src/__tests__/overview-llm-today-tile.test.ts`,
 `src/__tests__/fixtures/lang-overlay-pilot-snapshot-{en,hu}.json`.
+
+## 2026-12-09 -- Kártya 5a12a502 utólagos javítás: az első éles nappali tick blokkolt volt -- a `--kartya` a budget-sentinelt kapta, nem valódi kártya-id-t
+
+**Döntés:** MikroB élő ellenőrzése (Kesz-ha #3, komment 43955) az első valódi nappali ticket
+(2026-12-09 07:19:19) `reason=blocked`-dal, a `gemini-agy-call.sh` 9 ms alatti, hálózati hívás
+előtti exit 3-ával találta. Gyökérok (sp-systematic-debugging): a fenti kártya `daytime` módú
+drótozása a `--kartya` paraméternek a `ORDERING_BUDGET_CARD_ID` ('n/a (ordering-sweep)') budget-
+könyvelési kulcsot adta át, nem egy valódi kártya-id-t -- a `gemini-agy-call.sh` viszont 8
+hexa-karakteres kártya-id-t követel (N3, kártya 09117e0a) és mindenre máshogy elutasít, mielőtt
+bármit elküldene. A hiba a saját commit-om regressziója: a local-LLM-re-váltás ELŐTTI kód (commit
+`2efbf1f2c`) a rangsorolásra jogosult kártyák közül az ELSŐ valódi id-jét használta ugyanerre a
+célra -- a nappali mód drótozása ezt figyelmen kívül hagyta.
+
+**Javítás:** `src/gemini-orchestrator.ts` `runGeminiOrchestratorSweep`-je a `daytime` ágban most a
+ténylegesen jogosult (`isEligibleForGeminiOrdering`) kártyák közül az elsőnek a saját id-jét adja
+át `--kartya`-ként, a `2efbf1f2c` mintáját visszaállítva. A `gemini-agy-call.sh` maga NEM változott
+(a hexa-validáció helyes, biztonsági okból szigorú -- kártya 09117e0a).
+
+**Ellenőrzés:** új regressziós teszt a `--kartya` argv-érték tényleges tartalmára (nem csak arra,
+hogy a script meghívódott) -- piros a fix előtt (`expected 'n/a (ordering-sweep)' to be 'only1'`),
+zöld utána. `npx vitest run src/__tests__/gemini-orchestrator.test.ts` -> 99/99 zöld. `npx tsc
+--noEmit -p .` és `npx eslint src/gemini-orchestrator.ts src/__tests__/gemini-orchestrator.test.ts`
+tiszta.
+
+**Ki döntött:** backend2 (gyökérok-vizsgálat, fix, teszt); MikroB (43955, az élő ellenőrzés és a
+visszanyitás).
+
+**Hivatkozás:** kártya 5a12a502; MikroB komment 43955 a kártyán; commit `2efbf1f2c` (az eredeti,
+helyes minta); `src/gemini-orchestrator.ts`; `src/__tests__/gemini-orchestrator.test.ts`;
+`store/gemini-agy-call.sh` (nem módosult, csak hivatkozott).

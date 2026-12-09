@@ -395,13 +395,27 @@ export async function runGeminiOrchestratorSweep(
     return
   }
 
+  const cards = loadCards()
+
+  // Card 5a12a502 fix (comment 43955, Kesz-ha #3 live check): --kartya must be a real, eligible
+  // card id -- gemini-agy-call.sh validates it as an 8-hex-char card id (N3, card 09117e0a) and
+  // refuses (exit 3, before any network call) on anything else, including the budget-ledger's own
+  // ORDERING_BUDGET_CARD_ID sentinel this used to pass. Mirrors the pre-local-LLM-move code
+  // (commit 2efbf1f2c), which picked the first eligible card's own id for exactly this reason.
   if (invocationMode === 'daytime' && callGemini === callLocalLlmForGhost) {
-    callGemini = (opts: GeminiCallOptions) => callGeminiViaAgy(opts.prompt, ORDERING_BUDGET_CARD_ID)
-    reserveSlot = reserveGhostCallSlot
-    releaseSlot = releaseGhostCallSlot
+    const firstEligible = cards.find(
+      (c) => (c.status === 'planned' || c.status === 'in_progress') && isEligibleForGeminiOrdering(c),
+    )
+    if (firstEligible) {
+      const ayCardId = firstEligible.id
+      callGemini = (opts: GeminiCallOptions) => callGeminiViaAgy(opts.prompt, ayCardId)
+      reserveSlot = reserveGhostCallSlot
+      releaseSlot = releaseGhostCallSlot
+    }
+    // no eligible cards: callGemini stays at its default: decideGeminiOrder returns
+    // no_eligible_cards before ever invoking it, so this is never actually called.
   }
 
-  const cards = loadCards()
   const recordDetail = callGemini === callLocalLlmForGhost ? recordLocalGhostCallDetail : recordGhostCallDetail
   const modelName = callGemini === callLocalLlmForGhost ? GHOST_LOCAL_MODEL : DEFAULT_GEMINI_MODEL
 
