@@ -1,6 +1,8 @@
-// SKILLAPPROVALOFF1101 (owner, Slack 2026-11-01 22:35): the skill quarantine is a switch, OFF by default. OFF, a
-// queued skill goes live at once on the approval's own path (scanned, bound to the scanned hash, audited); what the
-// scan cannot show in full stays pending. ON, today's hold. Turning it OFF over the API takes the owner's session.
+// SKILLAPPROVALOFF1101 (upstream owner, Slack 2026-11-01 22:35): the skill quarantine is a switch. Upstream ships
+// it OFF by default; this fork keeps it ON by default (CYBERED NO-GO 44199, card e30b6a0a -- see the "the default"
+// describe block below). OFF, a queued skill goes live at once on the approval's own path (scanned, bound to the
+// scanned hash, audited); what the scan cannot show in full stays pending. ON, today's hold. Turning it OFF over
+// the API takes the owner's session.
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
