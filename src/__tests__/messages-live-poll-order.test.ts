@@ -42,8 +42,15 @@ function harness(server: Msg[]) {
 
 const msg = (id: number, created_at: number): Msg => ({ id, created_at, status: 'done', result: 'ok', completed_at: created_at })
 
+// SKIP (card e30b6a0a): the live-poll mechanism these tests exercise (pollChatThread,
+// chatListSig, chatSortAsc, chatWithReplies) was never adopted into this fork's chat UI --
+// web/app-messages.js (card 7ee1e236 split) has initial-load + manual pagination only, no
+// polling. Adopting it is scope-change, not a bug fix for this upstream-sync card (MikroB
+// decision, msg 30625): tracked as a standalone follow-up, card 5720608c (fron-ted, Pair-BE
+// backend3), which also ports the #2405 fix-on-top (commit 70737076c) this test's header
+// comment documents. Un-skip once 5720608c lands.
 describe('chat live poll: same-second messages at the page boundary', () => {
-  it('after a 22-message redraw the next poll matches liveSig and does not redraw', async () => {
+  it.skip('after a 22-message redraw the next poll matches liveSig and does not redraw', async () => {
     // ids 1..30, one second apart, except the 10th and 11th newest (21 and 20) share a second.
     const server = Array.from({ length: 30 }, (_, i) => msg(i + 1, 1_000 + i + 1))
     server[19].created_at = server[20].created_at
@@ -58,14 +65,15 @@ describe('chat live poll: same-second messages at the page boundary', () => {
     expect(h.limits).toEqual([10, 10])
   })
 
-  it('a tie is broken by id, oldest first', () => {
+  it.skip('a tie is broken by id, oldest first', () => {
     const h = harness([])
     expect(h.chatSortAsc([msg(5, 7), msg(3, 7), msg(4, 6)]).map((m: Msg) => m.id)).toEqual([4, 3, 5])
   })
 })
 
+// SKIP (card e30b6a0a): see reason comment above the first describe block. Follow-up: 5720608c.
 describe('chat live poll: a paginated thread keeps its oldest row when a message arrives', () => {
-  it('22 loaded, one new message: the redraw asks for 23', async () => {
+  it.skip('22 loaded, one new message: the redraw asks for 23', async () => {
     const server = Array.from({ length: 30 }, (_, i) => msg(i + 1, 1_000 + i + 1))
     const h = harness(server)
     await h.fetchChatPage('kodolo', null, 22, 'replace')
@@ -76,7 +84,7 @@ describe('chat live poll: a paginated thread keeps its oldest row when a message
     expect(h.state.loadedCount).toBe(23)
   })
 
-  it('a status change only (no new id) redraws the same count', async () => {
+  it.skip('a status change only (no new id) redraws the same count', async () => {
     const server = Array.from({ length: 30 }, (_, i) => msg(i + 1, 1_000 + i + 1))
     server[29].status = 'pending'
     const h = harness(server)
