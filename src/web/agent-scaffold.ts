@@ -6411,11 +6411,12 @@ export function buildApiHelperBody(name: string): string {
 }
 
 export function ensureApiHelperSection(name: string): void {
-  // The main agent too (Samu 65192, Marveen 65196): ONLY as this marker block in the root CLAUDE.md, like its other
-  // generated sections; the owner's body text around it is never touched.
-  const claudeMdPath = name === MAIN_AGENT_ID
-    ? join(PROJECT_ROOT, 'CLAUDE.md')
-    : join(agentDir(name), 'CLAUDE.md')
+  // Card 2dd28b5d/99fccbcf regression class, re-applied here: a runtime write to the git-tracked
+  // root CLAUDE.md fights the --ff-only pull that keeps the live checkout current. The main agent
+  // has no curl-recipe body to replace (that is a sub-agent creation-prompt pattern), so this is a
+  // hard no-op for MAIN_AGENT_ID, same contract as ensureDailyLogSection and its siblings.
+  if (name === MAIN_AGENT_ID) return
+  const claudeMdPath = join(agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return
 
   let existing: string
