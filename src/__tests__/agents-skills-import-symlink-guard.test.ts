@@ -9,7 +9,7 @@
 // builds a real .zip whose only entry is that same skill name with different content, imports it
 // through the real route handler, and asserts the shared global copy is untouched -- only the
 // agent-local copy changed.
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import {
   mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, lstatSync, symlinkSync, existsSync, readdirSync,
@@ -21,6 +21,15 @@ import { tryHandleAgentsSkills, validateStagingTree, moveStagingIntoSkillsDir } 
 import { agentDir } from '../web/agent-config.js'
 import { scaffoldAgentDir } from '../web/agent-scaffold.js'
 import type { RouteContext } from '../web/routes/types.js'
+
+// This file tests the import route's traversal/symlink handling, not the SKILL_QUARANTINE policy
+// (card e30b6a0a: this fork's registry default is ON, so an unmocked import would stay pending
+// instead of landing in skillsDir at once). Force OFF for every test here, matching what every
+// assertion below already assumed before that default changed.
+vi.mock('../settings-store.js', async (orig) => {
+  const actual = await orig<typeof import('../settings-store.js')>()
+  return { ...actual, getEffectiveSettingValue: (k: string) => (k === 'SKILL_QUARANTINE' ? '0' : actual.getEffectiveSettingValue(k)) }
+})
 
 const AGENT = 'skillimporttest-d2d47a92'
 
