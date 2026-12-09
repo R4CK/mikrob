@@ -6,7 +6,7 @@
 // sub-agent list names; the copy gate lets a plain Bash read through.
 import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, copyFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -117,8 +117,12 @@ describe('the harness: the hard email-send-gate on a worker (real run, disposabl
   it('send refused (Bash and email tool), draft always allowed regardless of recipient, a read passes', () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'worker-sendgate-')))
     try {
-      const dir = join(base, 'scripts'); mkdirSync(dir, { recursive: true }); mkdirSync(join(base, 'store'))
-      copyFileSync(join(SCRIPTS, 'email-send-gate.mjs'), join(dir, 'email-send-gate.mjs'))
+      // email-send-gate.mjs imports sibling scripts (hook-lib.mjs, self-pace-gate.mjs and its own
+      // further imports) that a single copyFileSync used to leave behind, so the real gate crashed
+      // on module resolution and the harness read that as "no deny" (empty stdout). Symlinking the
+      // whole scripts dir (copy-gate-install.ts's pattern) resolves every current and future sibling
+      // import without enumerating them.
+      const dir = join(base, 'scripts'); symlinkSync(SCRIPTS, dir); mkdirSync(join(base, 'store'))
       const run = (payload: unknown) => spawnSync(process.execPath, [join(dir, 'email-send-gate.mjs')], {
         input: JSON.stringify({ ...(payload as object), cwd: join(homedir(), '.marveen-worker') }), encoding: 'utf-8', timeout: 15000,
         env: { ...process.env, CLAUDE_PROJECT_DIR: join(homedir(), '.marveen-worker') },
