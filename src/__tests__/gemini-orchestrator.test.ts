@@ -16,6 +16,12 @@ let forcedSpawnResult: { status: number | null; stdout?: string; error?: Error; 
 // all (QA2 27856, Kesz-ha #4 fix): forcing a non-42 exit on --check-blocked would make every
 // card ineligible before the branch is ever entered.
 let forcedAgySpawnResult: { status: number | null; stdout?: string; error?: Error } | null = null
+// Card 5a12a502 (Peti 15453, daytime mode): reserveGhostCallSlot/releaseGhostCallSlot/
+// recordGhostCallDetail all shell out to `flock ... python3 -I - <seged-hivo.py path> ...` --
+// distinct from the --check-blocked call (which needs the sentinel exit 42, not 0, to mean
+// "allowed"), so a test can force the real Gemini budget's own result without disturbing
+// eligibility checks or the agy network call above.
+let forcedBudgetSpawnResult: { status: number | null; stdout?: string; error?: Error } | null = null
 // Card 0291283d: forces the LOCAL model's execFileSync call (gemini-ghost-local.ts's
 // callLocalLlmForGhost) independently of the spawnSync forcing above -- a string means "resolve
 // with this stdout", an object with `status` means "throw like execFileSync does on a non-zero
@@ -36,6 +42,8 @@ vi.mock('node:child_process', async (orig) => {
       if (argv.some((a) => String(a).includes('llm-ledger-append.py'))) {
         return { status: 0, stdout: '' } as ReturnType<typeof real.spawnSync>
       }
+      const isBudgetCall = argv.some((a) => String(a).includes('seged-hivo.py'))
+      if (isBudgetCall && forcedBudgetSpawnResult) return forcedBudgetSpawnResult as ReturnType<typeof real.spawnSync>
       if (forcedSpawnResult) return forcedSpawnResult as ReturnType<typeof real.spawnSync>
       return real.spawnSync(...args)
     }),
@@ -117,6 +125,7 @@ beforeEach(() => {
   writtenQueue = null
   forcedSpawnResult = null
   forcedAgySpawnResult = null
+  forcedBudgetSpawnResult = null
   forcedLocalLlmResult = null
   vi.restoreAllMocks()
 })
@@ -759,5 +768,75 @@ describe('runGeminiOrchestratorSweep default route uses the local LLM, never Gem
       (c[1] as string[] | undefined)?.some((a) => String(a).includes('seged-hivo.py')),
     )
     expect(segedHivoCall, 'scripts/seged-hivo.py must NOT be called for a local Ghost call').toBeUndefined()
+  })
+})
+
+// Card 5a12a502 (Peti 15453): the daytime tick (store/gemini-day-draft-tick.sh) must call REAL
+// Gemini even while route=claude -- Claude being healthy is the normal daytime state, not an
+// outage, unlike the quota-bridge Ghost runner this sweep otherwise serves. The quota-bridge path
+// (invocationMode='quota-bridge', the default) keeps exactly its current behaviour: route-gated,
+// local model by default (card 0291283d, untouched by this card).
+describe('runGeminiOrchestratorSweep invocationMode (card 5a12a502, daytime vs quota-bridge)', () => {
+  it('quota-bridge mode (the default) + route=claude: still no-op, same as before this card', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    const loadCards = vi.fn(() => [card()])
+    await runGeminiOrchestratorSweep(loadCards, undefined, undefined, undefined, 'quota-bridge')
+    expect(loadCards).not.toHaveBeenCalled()
+    expect(writtenQueue).toBeNull()
+  })
+
+  it('daytime mode + route=claude + a mocked client: runs anyway and reserves a budget slot (Kesz-ha #1)', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    const loadCards = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+    const callGemini = vi.fn(async (): Promise<GeminiResult> => ({ ok: true, text: '["only1"]' }))
+    const reserveSlot = vi.fn(() => true)
+    await runGeminiOrchestratorSweep(loadCards, callGemini, reserveSlot, () => true, 'daytime')
+    expect(callGemini, 'Gemini call must happen even though route=claude').toHaveBeenCalledTimes(1)
+    expect(reserveSlot, 'a budget slot must be reserved').toHaveBeenCalled()
+    expect(writtenQueue).toMatchObject({ order: ['only1'] })
+  })
+
+  it('daytime mode + route=claude + budget exhausted (6th call): fail-closed, no queue write (Kesz-ha #2)', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    let callsGranted = 0
+    const reserveSlot = vi.fn(() => {
+      callsGranted += 1
+      return callsGranted <= 5
+    })
+    const callGemini = vi.fn(async (): Promise<GeminiResult> => ({ ok: true, text: '["only1"]' }))
+    for (let i = 1; i <= 5; i++) {
+      writtenQueue = null
+      const loadCards = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+      await runGeminiOrchestratorSweep(loadCards, callGemini, reserveSlot, () => true, 'daytime')
+      expect(writtenQueue, `call ${i} should be granted`).toMatchObject({ order: ['only1'] })
+    }
+    writtenQueue = null
+    const loadCards6 = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+    await runGeminiOrchestratorSweep(loadCards6, callGemini, reserveSlot, () => true, 'daytime')
+    expect(writtenQueue, 'the 6th call must be refused by the existing hourly budget').toBeNull()
+    expect(callGemini).toHaveBeenCalledTimes(5)
+  })
+
+  it('daytime mode, no override at all: picks the real agy path, never the local model (default-wiring)', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    forcedSpawnResult = { status: 42, stdout: '' } // --check-blocked: allowed
+    forcedAgySpawnResult = { status: 0, stdout: '["only1"]\n' }
+    forcedBudgetSpawnResult = { status: 0, stdout: 'OK' }
+    const loadCards = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+
+    await runGeminiOrchestratorSweep(loadCards, undefined, undefined, undefined, 'daytime')
+
+    const { spawnSync, execFileSync } = await import('node:child_process')
+    const agyCall = vi.mocked(spawnSync).mock.calls.find((c) =>
+      (c[1] as string[] | undefined)?.some((a) => String(a).includes('gemini-agy-call.sh')),
+    )
+    expect(agyCall, 'gemini-agy-call.sh (real Gemini) should have been called').toBeDefined()
+    const localCall = vi.mocked(execFileSync).mock.calls.find((c) => String(c[0]).includes('local-llm.sh'))
+    expect(localCall, 'local-llm.sh must NOT be called in daytime mode').toBeUndefined()
+    expect(writtenQueue).toMatchObject({ order: ['only1'] })
   })
 })

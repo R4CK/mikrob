@@ -24,20 +24,41 @@
 # (store/gemini-ghost-runner.lock) for the duration of a tick -- this script does not need a
 # second lock of its own, because both drivers (this script's --once call, and quota-bridge.py's
 # continuous loop) go through that single shared choke point.
+#
+# THE 60%-UTIL GATE WAS NOT REAL FOR THIS CALLER (card 5a12a502, MikroB comment 43880, measured
+# 2026-12-08 in store/gemini-day-draft-tick.log): the 21:55:12 tick logged "ADMIT ok ... util=99%".
+# vram-guard-check.sh's own entry hysteresis (util_hold_entry_seconds, default 5s) only confirms a
+# HOLD once the SAME elevated reading is seen on a SECOND call at least that many seconds after the
+# first -- callers that poll every few seconds (offload-dispatch.sh, local-llm.sh, ...) get that
+# second call for free from their own cadence. This tick fires at most 5 times/hour: a GPU spike
+# shorter than the gap between ticks is read exactly once, which can never confirm the hysteresis,
+# so the tick ADMITs on a spike the gate was supposed to catch. Re-checking once more after the
+# confirmation window closes this gap: a genuinely sustained spike IS now caught (the second read's
+# own hysteresis update sees the first read's pending candidate old enough to confirm) before
+# dispatching; a momentary spike (which the guard is designed to ignore) still admits on the second
+# read, same as it always did. CONFIRM_DELAY_S must exceed vram-guard-check.sh's own
+# util_hold_entry_seconds (config default 5s) with margin.
 set -euo pipefail
 ROOT="${MARVEEN_ROOT:-/home/neon/marveen}"
 STORE="$ROOT/store"
 LOG="$STORE/gemini-day-draft-tick.log"
 VRAM_GUARD="${GEMINI_DAY_DRAFT_VRAM_GUARD:-$STORE/vram-guard-check.sh}"
 GHOST_RUNNER="${GEMINI_DAY_DRAFT_GHOST_RUNNER:-$STORE/gemini-ghost-runner.sh}"
+CONFIRM_DELAY_S="${GEMINI_DAY_DRAFT_CONFIRM_DELAY_S:-6}"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >>"$LOG"; }
 
 run_tick() {
   local guard_out
   if guard_out="$(bash "$VRAM_GUARD" 2>&1)"; then
-    log "ADMIT ($guard_out) -- dispatching gemini-ghost-runner.sh --once"
-    bash "$GHOST_RUNNER" --once >>"$LOG" 2>&1 || log "gemini-ghost-runner.sh --once exited non-zero (see above)"
+    sleep "$CONFIRM_DELAY_S"
+    local confirm_out
+    if confirm_out="$(bash "$VRAM_GUARD" 2>&1)"; then
+      log "ADMIT ($guard_out; confirm: $confirm_out) -- dispatching gemini-ghost-runner.sh --once"
+      bash "$GHOST_RUNNER" --once >>"$LOG" 2>&1 || log "gemini-ghost-runner.sh --once exited non-zero (see above)"
+    else
+      log "skipped: GPU hold confirmed on re-check ($confirm_out; first read: $guard_out)"
+    fi
   else
     log "skipped: GPU hold ($guard_out)"
   fi
