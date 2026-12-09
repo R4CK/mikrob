@@ -55,6 +55,7 @@ fi
 
 compared=0
 drifted_files=""
+ndrift=0
 orphans=0
 
 for f in "$HOOKS_HOME"/*; do
@@ -71,6 +72,7 @@ for f in "$HOOKS_HOME"/*; do
     say "SAME:   $name"
   else
     drifted_files="${drifted_files:+$drifted_files,}$name"
+    ndrift=$((ndrift + 1))
     say "DRIFT:  $name ($(wc -c < "$f")B global vs $(wc -c < "$repo_f")B repo)"
   fi
 done
@@ -81,7 +83,6 @@ if [ "$compared" -eq 0 ]; then
 fi
 
 if [ -n "$drifted_files" ]; then
-  ndrift=$(( $(printf '%s' "$drifted_files" | tr ',' '\n' | wc -l) ))
   echo "DRIFT:yes compared=$compared drifted=$ndrift orphans=$orphans files=$drifted_files"
   exit 1
 fi

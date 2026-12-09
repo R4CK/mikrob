@@ -45,7 +45,30 @@ if [ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q '^DRIFT:yes' && printf '%s' "
 else
   bad "diverged copy not caught: rc=$RC out='$OUT'"
 fi
+# QA FAIL 44005 / QA2 FAIL 44003: the printed drifted= count must be the EXACT number of drifted
+# files, not off by one (the original bug derived it from a comma-joined string via
+# `tr ',' '\n' | wc -l`, which undercounts by 1 because the last segment has no trailing newline).
+if printf '%s' "$OUT" | grep -q 'drifted=1\b'; then
+  ok "one diverged copy -> drifted=1 exactly (not off by one)"
+else
+  bad "drifted= count wrong for 1 drifted file: out='$OUT'"
+fi
 printf 'same content A' > "$FAKE_HOME/hook-a.sh"   # restore for the next case
+
+# --- Case 2b: TWO files diverge -- the off-by-one bug would have printed drifted=1 here ---------
+printf 'STALE A' > "$FAKE_HOME/hook-a.sh"
+printf 'STALE B' > "$FAKE_HOME/hook-b.py"
+set +e
+OUT=$(MARVEEN_MAIN="$FAKE_MAIN" HOOKS_HOME="$FAKE_HOME" "$TOOL" --quiet 2>&1); RC=$?
+set -e
+if [ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q '^DRIFT:yes' && printf '%s' "$OUT" | grep -q 'drifted=2\b' \
+   && printf '%s' "$OUT" | grep -q 'hook-a.sh' && printf '%s' "$OUT" | grep -q 'hook-b.py'; then
+  ok "two diverged copies -> drifted=2 exactly, both named"
+else
+  bad "two diverged copies: rc=$RC out='$OUT'"
+fi
+printf 'same content A' > "$FAKE_HOME/hook-a.sh"   # restore for the next case
+printf 'same content B' > "$FAKE_HOME/hook-b.py"
 
 # --- Case 3: an orphan global hook (no repo counterpart) must NOT count as drift ----------------
 printf 'standalone, not tracked in repo' > "$FAKE_HOME/hook-c.py"

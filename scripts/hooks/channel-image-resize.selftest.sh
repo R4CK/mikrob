@@ -79,7 +79,24 @@ else
   bad "filename containing literal '..' was wrongly rejected: rc=$RC out_empty=$([ -z "$OUT" ] && echo yes || echo no) -- $(cat /tmp/channel-image-resize-selftest-dotty.err)"
 fi
 
-rm -f /tmp/channel-image-resize-selftest-legit.err /tmp/channel-image-resize-selftest-escape.err /tmp/channel-image-resize-selftest-dotty.err
+# --- Case 4: a DEEPER directory between channels/ and inbox/ must be rejected (cybersec2 LOW-1, --
+# -- komment 44016): a case-glob `*/channels/*/inbox` also matches x/channels/a/b/inbox/deep.png,
+# -- an extra directory level the pattern was never meant to allow.
+mkdir -p "$WORKDIR/channels/acme/extra/inbox"
+DEEP="$WORKDIR/channels/acme/extra/inbox/deep.jpg"
+cp "$BIG_IMG" "$DEEP"
+DEEP_BEFORE=$(sha256sum "$DEEP" | cut -d' ' -f1)
+set +e
+OUT=$(run_hook "$DEEP" 2>/tmp/channel-image-resize-selftest-deep.err); RC=$?
+set -e
+DEEP_AFTER=$(sha256sum "$DEEP" | cut -d' ' -f1)
+if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "$DEEP_BEFORE" = "$DEEP_AFTER" ]; then
+  ok "extra directory between channels/ and inbox/ (.../acme/extra/inbox/) rejected"
+else
+  bad "deeper-nested inbox NOT rejected: rc=$RC out='$OUT' hash_before=$DEEP_BEFORE hash_after=$DEEP_AFTER"
+fi
+
+rm -f /tmp/channel-image-resize-selftest-legit.err /tmp/channel-image-resize-selftest-escape.err /tmp/channel-image-resize-selftest-dotty.err /tmp/channel-image-resize-selftest-deep.err
 
 echo "---"
 echo "PASS=$PASS FAIL=$FAIL"

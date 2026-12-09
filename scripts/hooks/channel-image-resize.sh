@@ -137,10 +137,16 @@ esac
 # komment 20569). A realpath -e fail-closed, ha a fajl nem letezik; innentol
 # MINDEN a kanonikus utat hasznalja, nem az eredetit.
 REAL_FILE_PATH=$(realpath -e "$FILE_PATH" 2>/dev/null) || exit 0
-case "$(dirname "$REAL_FILE_PATH")" in
-  */channels/*/inbox) ;;
-  *) exit 0 ;;
-esac
+# Per-component check, not a `*/channels/*/inbox` glob (cybersec2 LOW-1, komment 44016): a `*`
+# in a case-glob crosses `/` too, so that pattern also matched a DEEPER path like
+# x/channels/a/b/inbox/deep.png (an extra directory between channels/ and inbox/). basename()
+# cannot contain a `/`, so comparing it component-by-component cannot be fooled the same way.
+REAL_INBOX_DIR="$(dirname "$REAL_FILE_PATH")"
+REAL_PROVIDER_DIR="$(dirname "$REAL_INBOX_DIR")"
+REAL_CHANNELS_DIR="$(dirname "$REAL_PROVIDER_DIR")"
+if [ "$(basename "$REAL_INBOX_DIR")" != "inbox" ] || [ "$(basename "$REAL_CHANNELS_DIR")" != "channels" ]; then
+  exit 0
+fi
 FILE_PATH="$REAL_FILE_PATH"
 
 # Meret-check: csak ha >500KB
