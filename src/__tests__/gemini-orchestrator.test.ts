@@ -839,4 +839,35 @@ describe('runGeminiOrchestratorSweep invocationMode (card 5a12a502, daytime vs q
     expect(localCall, 'local-llm.sh must NOT be called in daytime mode').toBeUndefined()
     expect(writtenQueue).toMatchObject({ order: ['only1'] })
   })
+
+  // Regression (MikroB Kesz-ha #3 live check, comment 43955): the first real daytime tick after
+  // landing got "fail-closed, no action (reason=blocked)" with the agy wrapper exiting 3 in 9ms --
+  // before any network call. Root cause: --kartya was wired to ORDERING_BUDGET_CARD_ID ('n/a
+  // (ordering-sweep)'), the budget-ledger's own synthetic key, which gemini-agy-call.sh's
+  // 8-hex-char --kartya validation (N3, card 09117e0a) rejects fail-closed before it ever reaches
+  // the category check or the network. The pre-local-LLM-move code (commit 2efbf1f2c) used a real
+  // eligible card's own id for this; this test pins that it still does.
+  it('daytime mode passes a real eligible card id as --kartya, never the budget-ledger sentinel (regression, comment 43955)', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    forcedSpawnResult = { status: 42, stdout: '' } // --check-blocked: allowed
+    forcedAgySpawnResult = { status: 0, stdout: '["only1"]\n' }
+    forcedBudgetSpawnResult = { status: 0, stdout: 'OK' }
+    const loadCards = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+
+    await runGeminiOrchestratorSweep(loadCards, undefined, undefined, undefined, 'daytime')
+
+    const { spawnSync } = await import('node:child_process')
+    const agyCall = vi.mocked(spawnSync).mock.calls.find((c) =>
+      (c[1] as string[] | undefined)?.some((a) => String(a).includes('gemini-agy-call.sh')),
+    )
+    expect(agyCall, 'gemini-agy-call.sh should have been called').toBeDefined()
+    const argv = (agyCall![1] as string[])
+    const kartyaIdx = argv.indexOf('--kartya')
+    expect(kartyaIdx, '--kartya flag must be present').toBeGreaterThanOrEqual(0)
+    expect(
+      argv[kartyaIdx + 1],
+      '--kartya must be a real eligible card id (8-hex-char in production), not the budget-ledger sentinel string',
+    ).toBe('only1')
+  })
 })
