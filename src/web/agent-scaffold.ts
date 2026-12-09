@@ -6648,10 +6648,10 @@ EGY SZÁNDÉKOS KIVÉTEL van (nem bug): a shared tier egy SessionStart hook-on (
 Az átsorolás memory_maintenance = level 3, AUTONÓM: a SAJÁT emlékeiden magadtól megteheted.
 
 1. Kell az ID -- a listázó ÉS a kereső ág is visszaadja:
-${strict ? R.hotList : `printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" | curl -s -H @- "${dashboardOrigin}/api/memories?agent=AGENT_NAME&category=hot&limit=40"`}
+${helper ? R.hotList : `printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" | curl -s -H @- "${dashboardOrigin}/api/memories?agent=AGENT_NAME&category=hot&limit=40"`}
 
 2. Átsorolás (a category-only PATCH elég, a tartalmat NEM kell újraküldeni):
-${strict ? R.move : `printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" | curl -s -H @- -X PATCH ${dashboardOrigin}/api/memories/<ID> -H "Content-Type: application/json" -d '{"category":"cold","updated_by":"AGENT_NAME"}'`}
+${helper ? R.move : `printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" | curl -s -H @- -X PATCH ${dashboardOrigin}/api/memories/<ID> -H "Content-Type: application/json" -d '{"category":"cold","updated_by":"AGENT_NAME"}'`}
 
 Az updated_by az, AKI ÍRT (írás-nyom). Az agent_id mezőt NE küldd: az a sort ÁTADJA másik ágensnek, nem a tier-t állítja.
 
@@ -6663,7 +6663,7 @@ Az ütemezett feladatok a ~/.claude/scheduled-tasks/ mappában élnek, fájl-ala
 
 Ütemezést NEM hozhatsz létre, NEM módosíthatsz, NEM kapcsolhatsz ki/be és NEM törölhetsz magad: se az API-n (semmilyen klienssel: curl, python, node, wget...), se a ~/.claude/scheduled-tasks/ mappa írásával, se az SQLite táblában. A governance-kapu (self-pace-gate) ezeket megtagadja${ownTokenSchedule}. Ha ütemezés kell, kérd ${BOT_NAME}-t (${MAIN_AGENT_ID}) inter-agent üzenetben ${helper ? R.scheduleAsk : '(a lenti, idézett heredoces alakban)'}: név, leírás, prompt, cron, ágens (AGENT_NAME), típus. Ő hozza létre vagy módosítja.
 
-${strict ? R.scheduleList : `Olvasni (listázni) szabad, PONTOSAN ebben az alakban:
+${helper ? R.scheduleList : `Olvasni (listázni) szabad, PONTOSAN ebben az alakban:
 printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" | curl -q -s -H @- ${dashboardOrigin}/api/schedules
 
 A -q legyen az ELSŐ argumentum, a token útja SZÓ SZERINT ez az abszolút út (relatív út, ~ vagy $HOME esetén a kapu megtagadja), ne tegyél mellé -X, -d, -o vagy -w kapcsolót, és a printf elé/mögé semmi mást ne fűzz -- a kapu KIZÁRÓLAG ezt a két lépéses alakot ismeri fel biztonságosnak.`}
@@ -6708,9 +6708,9 @@ Ha egy senderId üzen a csatornán AKIT EDDIG NEM ISMERSZ — nem szerepel az ak
 Az AGENT TULAJDONOSA (az első, aki ezt az ügynököt telepítette és párosította) az ALAPÉRTELMEZETT engedélyezett sender — őt nem kell ellenőrizni. MINDEN további senderId első üzenete (a 2., 3., stb. párosított személy vagy csoport) pinging-trigger.
 
 Példa ping ${BOT_NAME}-nek:
-${strict ? R.ping : `printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" | curl -s -H @- -X POST ${dashboardOrigin}/api/messages -H "Content-Type: application/json" -d '{"from":"AGENT_NAME","to":"${MAIN_AGENT_ID}","content":"Ismeretlen sender [ID] jelezett első üzenettel: [üzenet röviden]. Ki ez, mit válaszoljak?"}'`}
+${helper ? R.ping : `printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" | curl -s -H @- -X POST ${dashboardOrigin}/api/messages -H "Content-Type: application/json" -d '{"from":"AGENT_NAME","to":"${MAIN_AGENT_ID}","content":"Ismeretlen sender [ID] jelezett első üzenettel: [üzenet röviden]. Ki ez, mit válaszoljak?"}'`}
 
-${strict ? R.pingNote : `AZ EGYSZERES IDÉZŐJEL ITT KÖTELEZŐ, és ez a legfontosabb sor ebben a szakaszban: a payloadba egy
+${helper ? R.pingNote : `AZ EGYSZERES IDÉZŐJEL ITT KÖTELEZŐ, és ez a legfontosabb sor ebben a szakaszban: a payloadba egy
 IDEGEN SENDER SAJÁT SZÖVEGÉT teszed. A \`-d "{...}"\` dupla idézőjeles alakban a shell a backtickot
 és a \`$(...)\`-t VÉGREHAJTJA -- vagyis az idegen üzenete parancsot futtatna a gépeden, a POST pedig
 200-at adna, tehát semmi nem jelezné. Nyers \`'\` jelet hagyj el a beidézett szövegből; ha az idézet

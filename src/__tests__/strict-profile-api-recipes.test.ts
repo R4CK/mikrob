@@ -167,17 +167,21 @@ describe('a strict agent gets no recipe its dontAsk mode denies', () => {
       expect(text).not.toContain('Authorization: Bearer')
       expect(text.split('\n').filter((l) => l.trimStart().startsWith('curl '))).toEqual([])
     }
-    // hot list, move, stranger ping -- memory-save/daily-log/memory-search moved out of the
-    // one-time creation prompt (card 1535f7f9 develop-sync, card 52114c2f upstream): they now
-    // come from the idempotent per-start generators (ensureMemorySaveSection, ensureDailyLogSection,
+    // hot list, move, schedule list, skill proposal, stranger ping -- memory-save/daily-log/memory-search
+    // moved out of the one-time creation prompt (card 1535f7f9 develop-sync, card 52114c2f upstream): they
+    // now come from the idempotent per-start generators (ensureMemorySaveSection, ensureDailyLogSection,
     // ensureMemorySearchLabelSection), which ARE strict-aware on their own and run on every start,
     // not just creation -- see startBlocks() above, and strict-api's own disclaimer that it
     // overrides any curl recipe elsewhere in the file.
     // skill-propose joined this list with the upstream-sync merge (card a9417631): the Öntanulás
     // es Skill section is not one of the idempotent per-start generators named above, it is
     // rendered directly into the creation prompt too (buildSkillSection -> strictSkillProposeRecipe).
+    // schedules-list joined it with upstream's PR-B (aab3b35be): a merge-resolution regression had
+    // left this one ternary (and hotList/move/ping below it) gated on `strict` instead of `helper`,
+    // which made no observable difference for a strict agent (strict implies helper) but silently
+    // kept a non-strict helper-enabled agent on the curl form -- fixed in agent-scaffold.ts.
     expect(helperLines(prompt).map((l) => l.split(' ')[2])).toEqual(
-      ['memory-list', 'memory-move', 'skill-propose', 'message'],
+      ['memory-list', 'memory-move', 'schedules-list', 'skill-propose', 'message'],
     )
     expect(prompt).not.toContain('Listázni sem tudsz')
   })
@@ -235,7 +239,11 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     const file = startBlocks('plain-b')
     const own = join(tmpRoot, 'agents', 'plain-b')
     const files = [...new Set([...file.matchAll(/\S+\.txt\b/g)].map((m) => m[0]))].sort()
-    expect(files).toEqual(['api-eredmeny', 'api-jovahagyas', 'api-memoria', 'api-naplo', 'api-uzenet'].map((k) => join(own, `${k}.txt`)))
+    // No 'api-eredmeny.txt' here: this fork's message-close (acknowledged-conflicts.ts, the
+    // agent-message-close.sh wrapper-script decision) never adopted upstream's apiPayloadPath
+    // mechanism for its --result-file -- the caller picks a free-form <path> instead, so
+    // 'eredmeny' stays declared in ApiPayloadKind but unused by any generated block.
+    expect(files).toEqual(['api-jovahagyas', 'api-memoria', 'api-naplo', 'api-uzenet'].map((k) => join(own, `${k}.txt`)))
   })
 
   // Dani 65347, Samu 65350: every recipe kind names ITS OWN file, everywhere the recipes are generated (the creation
@@ -250,10 +258,9 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     for (const [name, profile] of [['plain-k', null], ['strict-k', 'developer-junior']] as const) {
       stageAgent(name, profile)
       const text = [(await creation(name)).prompt, startBlocks(name)].join('\n')
-      // message-close names its result file in the sentence next to it
-      const results = [...text.matchAll(/--result-file (\S+?)`/g)].map((m) => m[1]!)
-      expect(results.length, name).toBeGreaterThan(0)
-      for (const r of results) expect(r, name).toMatch(/\/api-eredmeny\.txt$/)
+      // message-close's --result-file is NOT checked here: this fork's wrapper-script design
+      // (acknowledged-conflicts.ts) gives it a caller-chosen <path>, never a fixed api-eredmeny.txt
+      // -- see the dedicated payload-files test above for that decision.
       for (const line of helperLines(text)) {
         const verb = line.slice(HELPER_CMD.length + 1).split(' ')[0]!
         const files = [...line.matchAll(/api-([a-z]+)\.txt/g)].map((m) => m[1])
@@ -271,7 +278,9 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     stageAgent('plain-o', null)
     const file = startBlocks('plain-o')
     const parts = file.split('<!-- BEGIN GENERATED: ').slice(1).filter((p) => /api-[a-z]+\.txt/.test(p))
-    expect(parts.length).toBe(4) // autonomy (message + approval), message-close, agent-id, api-helper (PR-A2)
+    // message-close is NOT one of these: its --result-file is a caller-chosen <path>, not a fixed
+    // api-eredmeny.txt (this fork's wrapper-script decision, see the payload-files test above).
+    expect(parts.length).toBe(3) // autonomy (message + approval), agent-id, api-helper (PR-A2)
     for (const p of parts) expect(p, p.slice(0, 40)).toContain(S.ONE_FILE_ONE_SEND)
     const autonomy = parts.find((p) => p.startsWith('autonomy-wiring'))!
     expect(autonomy.split(S.ONE_FILE_ONE_SEND).length - 1).toBe(2)
@@ -283,7 +292,10 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     S.ensureMessageCloseSection('agent-a')
     const file = readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')
     expect(file).toContain(`${HELPER_CMD} message agent-a agent-a ${join(tmpRoot, 'api-uzenet.txt')}`)
-    expect(file).toContain(`--result-file ${join(tmpRoot, 'api-eredmeny.txt')}`)
+    // message-close keeps its own wrapper-script recipe (store/agent-message-close.sh) with a
+    // caller-chosen <path>, not a fixed api-eredmeny.txt -- this fork's acknowledged-conflicts.ts
+    // decision, never adopted upstream's apiPayloadPath('eredmeny') mechanism for it.
+    expect(file).toContain(`${join(tmpRoot, 'store', 'agent-message-close.sh')} agent-a <id> --notify true --result-file <path>`)
     expect(file).not.toContain('$(cat')
     expect(readFileSync(join(REPO, '.gitignore'), 'utf-8').split('\n')).toContain('/api-*.txt')
   })
@@ -323,16 +335,19 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
   it('the creation prompt: every recipe through the helper, the schedules read too (PR-B)', async () => {
     stageAgent('plain-b', null)
     const { prompt } = await creation('plain-b')
-    expect(prompt).not.toContain('marveen-api.sh')
-    // hot list, move, schedule listing, stranger ping, plus the generic token-path explainer --
-    // memory save/daily log/search dropped out of this count (card 1535f7f9 develop-sync, see
-    // the strict-prompt test above): measured at 5 on the current creation prompt, down from the
-    // 8 measured before that move. Not re-derived item-by-item, just measured and pinned.
-    // +1 (card a9417631, upstream-sync merge, F-2 fix): the skill-propose recipe now reads its
-    // header the same safe way as every other recipe here (printf ... "$(cat <token>)" | curl -H
-    // @-, never inline in curl's own -H argv) -- one more `$(cat ` text occurrence, still zero
-    // argv leaks (see the loop above, which asserts that property directly).
-    expect(prompt.split('$(cat ').length - 1).toBe(6)
+    // RE-DECIDED after root-causing this assertion (card e30b6a0a): a merge-conflict-resolution
+    // regression left the hotList/move/scheduleList/ping/pingNote ternaries in generateClaudeMd
+    // gated on `strict` instead of `helper` (upstream's PR-A2 aaef76705 and PR-B aab3b35be changed
+    // ALL of them; only scheduleAsk and skill-propose survived the merge correctly). For a strict
+    // agent this was invisible (strict implies helper), but a non-strict, helper-enabled agent's
+    // creation prompt kept the curl form -- the opposite of VOICETOKENLEAK1101's own invariant
+    // ("every agent whose settings allow the helper gets the helper recipes"). Fixed in
+    // src/web/agent-scaffold.ts: all five ternaries now read `helper ? ... : ...`.
+    expect(helperLines(prompt).map((l) => l.split(' ')[2])).toEqual(
+      ['memory-list', 'memory-move', 'schedules-list', 'skill-propose', 'message'],
+    )
+    expect(prompt).toContain('marveen-api.sh')
+    expect(prompt.split('$(cat ').length - 1).toBe(0)
   })
 
   it('ensureStrictApiSection does not touch a non-strict file at all', () => {
@@ -397,14 +412,20 @@ describe('the api-helper block (VOICETOKENLEAK1101 PR-A2): an existing agent bod
   // inter-agent message, so an agent could follow the body's curl for a message to its lead (or the "task done" ping).
   it('the override sentence names every kind of body recipe, the inter-agent message to any recipient too', async () => {
     stageAgent('plain-n', null)
-    const prompt = (await creation('plain-n')).prompt
-    const block = S.buildApiHelperBody('plain-n').replace(/\s+/g, ' ')
+    const rawBlock = S.buildApiHelperBody('plain-n')
+    const block = rawBlock.replace(/\s+/g, ' ')
     const sentence = block.slice(block.indexOf('Ha ennek a fájlnak egy MÁSIK része'), block.indexOf('Helyette ezeket használd'))
     const NAMED: Record<string, string> = {
       'memory-save': 'memória mentés', 'memory-search': 'keresés', 'memory-list': 'hot-lista', 'memory-move': 'átsorolás',
       'daily-log': 'napi napló', message: 'inter-agent üzenet BÁRMELY címzettnek', 'schedules-list': 'ütemezések listája',
     }
-    const bodyVerbs = helperLines(prompt).map((l) => l.split(' ')[2]!).filter((v) => v !== 'skill-propose')
+    // RE-DECIDED after root-causing this assertion (card e30b6a0a): bodyVerbs must come from the
+    // api-helper block's OWN recipe list (helperBodyRecipeLines, via buildApiHelperBody), not from
+    // the creation prompt -- the prompt never carries memory-save/memory-search/daily-log at all in
+    // this fork (card 1535f7f9 develop-sync moved those to idempotent per-start generators), so it
+    // can never reach 7 helper verbs; scanning the collapsed `block` string (no newlines left)
+    // always returned zero lines, which is why this assertion needed the raw, un-collapsed text.
+    const bodyVerbs = helperLines(rawBlock).map((l) => l.split(' ')[2]!).filter((v) => v !== 'skill-propose')
     expect(bodyVerbs.length).toBeGreaterThanOrEqual(7)
     for (const v of bodyVerbs) {
       expect(NAMED[v], `body verb without a name in the test: ${v}`).toBeDefined()
