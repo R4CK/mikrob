@@ -26,8 +26,10 @@ HOLDER=""
 cleanup() { [ -n "$HOLDER" ] && kill -9 "$HOLDER" 2>/dev/null; rm -rf "$TMP"; }
 trap cleanup EXIT
 
-# A throwaway "main clone" with one commit, so rev-parse --short resolves.
+# A throwaway "main clone" with one commit, so rev-parse --short resolves. A node_modules dir is
+# required (card 45016da5): the script now refuses to link from a MAIN that has none at all.
 git init -q "$TMP/main" 2>/dev/null
+mkdir -p "$TMP/main/node_modules"
 git -C "$TMP/main" -c user.email=t@t -c user.name=t commit -q --allow-empty -m seed 2>/dev/null
 SHA="$(git -C "$TMP/main" rev-parse HEAD)"
 SHORT="$(git -C "$TMP/main" rev-parse --short HEAD)"
@@ -165,6 +167,62 @@ rm -f "$tree/.cc-gate-owner"
 run --agent testagent "$made" "$SHA" >/dev/null 2>&1
 [ "$(cat "$tree/.cc-gate-owner" 2>/dev/null)" = "testagent" ] \
   && ok "an idempotent top-up restores the owner marker" || bad "top-up did not write the marker"
+
+# --- 11. MAIN resolution has NO hardcoded fallback (card 45016da5) ------------------------------
+# qa2's report (msg 28487): with neither env var set, the script used to fall back to a hardcoded
+# path belonging to an unrelated project and silently link node_modules from the wrong repo.
+run_noenv_in() { # $1 = cwd to run from, then the script's own args
+  local dir="$1"; shift
+  ( cd "$dir" && env -u MOPSION_MAIN -u CLEANCORE_MAIN CC_GATE_ROOT="$TMP/gates" bash "$RUN" "$@" ) 2>&1
+}
+
+# 11a. Neither env var set, and $PWD is not inside a git repo -> refuse, naming the fix. No silent
+# fallback to any path, hardcoded or otherwise.
+out="$(run_noenv_in "$TMP" --agent noenv --path cardnoenv "$SHA")"; rc=$?
+if [[ $rc -eq 2 ]] && echo "$out" | grep -q 'cannot determine MAIN'; then
+  ok "no env var + not in a repo -> refuses instead of a hardcoded fallback"
+else
+  bad "missing MAIN was not refused as expected (rc=$rc)" "$out"
+fi
+
+# 11b. Neither env var set, but $PWD IS inside the (node_modules-having) repo -> MAIN resolves via
+# --show-toplevel and a real worktree gets a full link, same as the explicit-env path (req 1: the
+# invoking clone's own toplevel is a legitimate MAIN source, not just "a default to disallow").
+out="$(run_noenv_in "$TMP/main" --agent cwdagent cwdcard "$SHA")"; rc=$?
+cwdtree="$TMP/gates/cc-gate-cwdcard-cwdagent-$SHORT"
+if [[ $rc -eq 0 ]] && [ -e "$cwdtree/.git" ]; then
+  ok "no env var, cwd inside the repo -> cwd-derived MAIN creates the worktree"
+else
+  bad "cwd-derived MAIN did not create the worktree (rc=$rc)" "$out"
+fi
+
+# --- 12. MAIN with no node_modules at all is refused, not silently linked near-empty ------------
+empty_main="$TMP/empty-main"
+git init -q "$empty_main" 2>/dev/null
+git -C "$empty_main" -c user.email=t@t -c user.name=t commit -q --allow-empty -m seed 2>/dev/null
+empty_sha="$(git -C "$empty_main" rev-parse HEAD)"
+out="$(CLEANCORE_MAIN="$empty_main" CC_GATE_ROOT="$TMP/gates" bash "$RUN" --agent qa emptycard "$empty_sha" 2>&1)"; rc=$?
+if [[ $rc -eq 3 ]] && echo "$out" | grep -q 'no node_modules found'; then
+  ok "MAIN with no node_modules anywhere is refused before linking"
+else
+  bad "a node_modules-less MAIN was not refused (rc=$rc)" "$out"
+fi
+
+# --- 13. a TOP-UP refuses if MAIN's identity has drifted since creation (no shared root commit) --
+# Simulates qa2's actual incident (msg 28487): the worktree was fine, only a LATER top-up run
+# resolved a different MAIN and would have relinked node_modules from the wrong repository.
+echo "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" >"$tree/.cc-gate-main-root"
+out="$(run --agent testagent "$made" "$SHA" 2>&1)"; rc=$?
+if [[ $rc -eq 3 ]] && echo "$out" | grep -q 'no longer matches the repository'; then
+  ok "a drifted MAIN-root marker refuses the top-up instead of relinking"
+else
+  bad "a drifted MAIN-root marker was not refused (rc=$rc)" "$out"
+fi
+# ...and the control: the correct, unchanged root commit still tops up cleanly.
+git -C "$TMP/main" rev-list --max-parents=0 HEAD | tail -n1 >"$tree/.cc-gate-main-root"
+out="$(run --agent testagent "$made" "$SHA" 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && ok "control: a matching MAIN-root marker tops up without complaint" \
+  || bad "control: a correct marker was wrongly refused (rc=$rc)" "$out"
 
 echo
 echo "cc-gate-worktree.selftest: $pass passed, $fail failed"
