@@ -129,8 +129,19 @@ case "$FILE_PATH" in
   *) exit 0 ;;
 esac
 
-# File leteznie kell
-[ -f "$FILE_PATH" ] || exit 0
+# File leteznie kell, ES a kanonikus (symlink/.. feloldott) utja TOVABBRA IS
+# egy literal .../channels/<provider>/inbox/ mappaban kell landoljon. A fenti
+# glob-minta `*`-ja ".."-t is illeszt, tehat egy
+# .../channels/x/inbox/../../../etc/passwd.jpg ut athalad a mintan, de a
+# canonikus feloldas utan mar NEM az inbox-ban van (WhiteHat lelet, msg 13178,
+# komment 20569). A realpath -e fail-closed, ha a fajl nem letezik; innentol
+# MINDEN a kanonikus utat hasznalja, nem az eredetit.
+REAL_FILE_PATH=$(realpath -e "$FILE_PATH" 2>/dev/null) || exit 0
+case "$(dirname "$REAL_FILE_PATH")" in
+  */channels/*/inbox) ;;
+  *) exit 0 ;;
+esac
+FILE_PATH="$REAL_FILE_PATH"
 
 # Meret-check: csak ha >500KB
 SIZE=$(stat -c%s "$FILE_PATH" 2>/dev/null || stat -f%z "$FILE_PATH" 2>/dev/null || echo 0)
