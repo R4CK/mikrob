@@ -47777,3 +47777,30 @@ hatókörben, nem blokkoló, külön kártyára nem bontva -- csak itt rögzítv
 
 **Hivatkozás:** kártya 21d81109, komment 43994 (az eredeti élő módosítás), 43995 (decisions-guard WARN),
 44016 (CYBERSEC GO + MEDIUM-1/LOW-1/LOW-2), 44017 (MikroB fix-round instrukció).
+
+## 2026-12-09 -- db-write-gate: bare tainted $VAR expanding to git --output bypassed the protected-path deny (kártya 8883261b, late finding cybersec2 msg 30512, CYBERSEC NO-GO 44201)
+
+**Mi történt:** cybersec2 (gateDecision direkt hívással, három fán) talált egy maradék rést a round 6
+(kártya 29206a91) után: a `F=--output=<védett fájl>; git log $F` alak (a jelzőt egy korábban
+beállított shell-változó mögé rejtve) átment a kapun, 4 a 12 próbált git-alakból. A round 6 fix
+csak a parancs-behelyettesítésbe ($(...)) csomagolt alakot zárta le ("3f2" teszt-blokk); a MEZTELEN,
+behelyettesítés nélküli alak (sima top-level parancsként) nem volt lefedve.
+
+**Gyökér-ok:** `scripts/hooks/db-write-gate.mjs` `installFileDeny` szegmens-ciklusában a
+`name === 'git' && gitIsRead(words)` ág csak a szavak SZÓ SZERINTI szövegét nézi a
+--output/--ext-diff/--textconv mintára; egy korábban taint-elt változó ($F) sosem illeszkedik erre a
+mintára, így a szegmens biztonságos olvasásnak minősül, függetlenül attól, mire oldódik fel futásidőben.
+
+**Döntés/javítás:** a `gitIsRead`-re hagyott döntést `!usesTainted`-hez kötöttük (ugyanaz a feltétel,
+amit az `isExecOf` és az ancestor-only rövidzár alatta már használt) -- egy korábban beállított
+változót használó git log/diff/show/... szegmens most a konzervatív alapértelmezésre (deny) esik,
+nem az olvasás-rövidzárra.
+
+**Ellenőrzés:** `src/__tests__/db-write-gate.test.ts` új "3f3" blokk, 9 repro-sor (mind PIROS a javítás
+előtt, ZÖLD utána) + egy kontroll (egy ártalmatlan, taint nélküli `git log -n 1` továbbra is átmegy).
+Teljes `db-write-gate.test.ts` suite: 548/548 zöld, semmilyen meglévő deny nem gyengült.
+
+**Ki döntött:** backend (önellenőrzés + a card saját "Kész, ha:" kritériuma; gate: QA + CYBERSEC).
+
+**Hivatkozás:** kártya 8883261b, cybersec2 msg 30512 / CYBERSEC NO-GO 44201 (eredeti lelet),
+kártya 29206a91 round 6 (a korábbi, csak-behelyettesítéses fix).
