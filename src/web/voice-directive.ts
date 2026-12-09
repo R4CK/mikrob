@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { STORE_DIR, WEB_PORT } from '../config.js'
@@ -63,6 +63,9 @@ export function buildTtsDirective(opts: {
     // transcript, and /proc/<pid>/cmdline of the curl it then ran (card 2834e7f3, Cybered NO-GO).
     // The snippet now reads the file itself, at the moment it runs.
     if (!existsSync(tokenPath)) return null
+    // The content is read ONLY to check it is non-empty, never embedded below (see the comment
+    // above -- the directive still has the shell read it fresh at run time).
+    if (!readFileSync(tokenPath, 'utf-8').trim()) return null
     const { chatId, stateDir, voiceModel } = opts
     // Escape stateDir for embedding in a jq string argument
     const escapedStateDir = stateDir.replace(/'/g, "'\\''")
