@@ -47777,3 +47777,47 @@ hatókörben, nem blokkoló, külön kártyára nem bontva -- csak itt rögzítv
 
 **Hivatkozás:** kártya 21d81109, komment 43994 (az eredeti élő módosítás), 43995 (decisions-guard WARN),
 44016 (CYBERSEC GO + MEDIUM-1/LOW-1/LOW-2), 44017 (MikroB fix-round instrukció).
+
+## 2026-12-09 -- Inter-agent bot-loop guard, held-not-dropped (kártya 95b9cdb7, sha 3dcbf301d)
+
+**Mi történt:** `POST /api/messages`-re egy per-(from,to)-páros, bidirekcionális, csúszó-ablakos
+budget-őr került (alap: 20 üzenet / 60 mp / páros, 60 mp cooldown túllépés után), az OpenClaw
+bot-loop-protection saját stack-re újraírt ötlete (nincs kód vagy plugin átvéve, csak a forma:
+ablak + cooldown, páros kétirányú kulcsa). Alapból KI van kapcsolva (`BOT_LOOP_GUARD_ENABLED`
+pontosan `'true'` kell hozzá), bekapcsolva se dob el üzenetet: a kiváltó és a cooldown alatti
+összes üzenet `agent_messages`-be íródik, csak egy új `held_until` oszloppal visszatartva --
+`getPendingMessages` (az összes kézbesítési út egyetlen csomópontja) kizárja a sorból, amíg
+`held_until > now`, utána magától újra megjelenik, nincs külön sweep-job.
+
+**Gyökér-ok / döntési pont:** az `agent_messages.status` CHECK kényszere
+(`'pending'|'delivered'|'done'|'failed'`) SQLite-ban nem bővíthető ALTER TABLE-lel új érték
+nélkül teljes táblaújraépítés nélkül -- ezért nem új státusz, hanem egy opcionális oszlop a
+döntés, a sor `status` marad `'pending'`.
+
+**Mért replay (a kártya saját elfogadási kritériuma: "a replay az utolsó 7 nap üzenettáblájából
+megmutatja, hányszor és mely párosoknál lépett volna a guard"):** élő `store/claudeclaw.db`
+`agent_messages` tábla, `created_at >= now - 7*24*3600` (2026-12-02T16:19:39Z óta), olvasás-only
+SQLite-kapcsolat, a `decideBotLoopEvent` tiszta logikájának másolatával lejátszva alap configgal
+(20/60s, cooldown 60s):
+- 2774 sor az ablakban.
+- 2017 sor kimentve a kivétel miatt (system / system-directive / mikrob a páros egyik oldalán).
+- A maradék 757 nem-kivétel eseményből 0 lépte túl a budgetet -- 0 tartott (held) üzenet, 0
+  cooldown-nyitás, bármely párosra.
+- Mérés forrása: `/tmp/claude-1000/s/290750237514/scratchpad/bot-loop-replay-95b9cdb7.mjs`
+  (session-scratchpad, nem commitolt, nem tartós).
+
+**Értelmezés:** a mért 0 trip NEM azt jelenti, hogy a guard vacuous vagy nem tesztelt -- a
+`decideBotLoopEvent` saját unit-tesztjei (16 teszt, `src/__tests__/bot-loop-guard.test.ts`)
+mutáció-ellenőrzött módon lefedik a trip/cooldown/notify ágakat kis szintetikus adaton; a 7-napos
+replay azt méri, hogy a VALÓS flotta-forgalomban (egy valós bot-loop incidens nélküli hétben) a
+választott alap-küszöb nem tüzelt volna hamisan, tehát bekapcsolva nem zavarná a mai normál
+forgalmat.
+
+**Ellenőrzés:** `store/fleet-test.sh --ref 3dcbf301d1e4ef95228ba0c3d11c20dfb932f65b` (teljes
+suite): 58466 teszt zöld, 1 piros (`redispatch-guard-selftest.test.ts`, megerősítve elő-létező,
+a bot-loop-guard változástól független flake -- izoláltan lefuttatva 2/2 zöld), 163 skip,
+`lint-ratchet.sh` nem romlott (276 lelet, baseline tartja).
+
+**Ki döntött:** backend (a replay méréssel és a tervvel), gate (QA + CYBERSEC) hátra van.
+
+**Hivatkozás:** kártya 95b9cdb7, sha `12ba8529c` (feature), `3dcbf301d` (lint-ratchet fix).
