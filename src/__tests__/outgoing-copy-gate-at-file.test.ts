@@ -22,6 +22,11 @@ import { tmpdir } from 'node:os'
 // Card acceptance: (a) homoglyph in an @file JSON payload BLOCKS, for its
 // content; (b) a clean one PASSES; (c) an unreadable @path gives a "cannot
 // see" reason, not a silent empty.
+//
+// UPDATE (TOCTOU924, card 14256aac): the above is still exactly the outgoing-copy-gate.py
+// ("gate" below) behavior. email_extract.py's separate collect_bash_body copy ("extract" below,
+// used for the level-2 approval anchor) was later hardened to refuse ANY file-body form outright
+// -- see the TOCTOU924_REFUSAL comment below for why.
 
 const ROOT = join(__dirname, '..', '..')
 const GATE = join(ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py')
@@ -31,6 +36,14 @@ const EXTRACT = join(ROOT, 'scripts', 'hooks', 'email_extract.py')
 const CYR_A = String.fromCodePoint(0x430)
 const CLEAN = 'Szia, küldöm a számlát, kérlek nézd meg, köszönöm.'
 const HOMO = `Szia, küldöm a számlát, kérlek nézd meg, köszönöm, k${CYR_A}pcsolat.`
+
+// TOCTOU924 (card 14256aac, Cybersec NO-GO): email_extract.py's collect_bash_body (the "extract"
+// helper below) refuses to read ANY file-body form -- readable or not, JSON or not -- because this
+// gate ANCHORS an approval on what it reads, and the actual send (a separate process) reads the
+// same path again later; a file swapped in between would get an approved anchor for a different
+// letter. outgoing-copy-gate.py's own, separate collect_bash_body copy (the "gate" helper below)
+// still reads and audits these forms: it only audits at call time, it never anchors an approval.
+const TOCTOU924_REFUSAL = /fajl-torzset ez a kapu nem horgonyoz/
 
 let dir: string
 beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'gatebinvak-')) })
@@ -82,21 +95,24 @@ describe('copy gate reads a curl @file payload (GATEBINVAK916)', () => {
     expect(gate(resend(`--data-binary @${p}`)).code).toBe(0)
   })
 
-  it('(c) an unreadable @path is a "cannot see" reason, never a silent empty', () => {
+  it('(c) extract() refuses ANY @path (TOCTOU924, unreadable or not); gate() still tells missing from present', () => {
     const missing = join(dir, 'nincs-ilyen.json')
     const [text, reason] = extract(resend(`--data-binary @${missing}`))
     expect(text).toBe('')
-    expect(reason).toMatch(/nem olvashato/)
+    expect(reason).toMatch(TOCTOU924_REFUSAL)
     expect(reason).toContain(missing)
     const r = gate(resend(`--data-binary @${missing}`))
     expect(r.code).toBe(2)
     expect(r.err).toContain('nem olvashato')
   })
 
-  it('every curl data flag that reads a file is recognised, in every spelling', () => {
+  it('every curl data flag that reads a file is refused by extract() (TOCTOU924), in every spelling, but still read by gate()', () => {
     const p = file('plain.txt', CLEAN)
     for (const shape of [`-d @${p}`, `-d@${p}`, `--data @${p}`, `--data-binary=@${p}`, `--json @${p}`, `--data-ascii @${p}`, `--data-urlencode @${p}`, `--data-binary '@${p}'`, `--data-binary "@${p}"`]) {
-      expect(extract(resend(shape)), shape).toEqual([CLEAN, null])
+      const [text, reason] = extract(resend(shape))
+      expect(text, shape).toBe('')
+      expect(reason, shape).toMatch(TOCTOU924_REFUSAL)
+      expect(gate(resend(shape)).code, shape).toBe(0)
     }
   })
 
@@ -109,9 +125,10 @@ describe('copy gate reads a curl @file payload (GATEBINVAK916)', () => {
     expect(extract(`curl -s https://api.resend.com/emails --to a@b.hu -H 'X: y@z'`)).toEqual(['', null])
   })
 
-  it('a shell-expanded @path is unreadable (fail-closed), like the < branch', () => {
+  it('a shell-expanded @path gets the same TOCTOU924 refusal as any other @path', () => {
     const [, reason] = extract(resend('--data-binary @$HOME/$LETTER.json'))
-    expect(reason).toMatch(/fel nem oldhato utvonal.*@\$HOME/)
+    expect(reason).toMatch(TOCTOU924_REFUSAL)
+    expect(reason).toContain('$HOME')
   })
 
   it('@- without a heredoc is unreadable; @- WITH a heredoc reads the heredoc', () => {
@@ -119,16 +136,16 @@ describe('copy gate reads a curl @file payload (GATEBINVAK916)', () => {
     expect(extract(`${resend('--data-binary @-')} <<'JSON'\n${CLEAN}\nJSON`)).toEqual([CLEAN, null])
   })
 
-  it('a JSON payload with no prose field is unreadable, not silently empty', () => {
-    const p = file('noprose.json', JSON.stringify({ to: 'c@d.hu', template_id: 42 }))
-    expect(extract(resend(`--data-binary @${p}`))[1]).toMatch(/nincs ismert szoveg-mezo/)
+  it('extract() refuses a @file body the same way regardless of its content shape (JSON object, array, or plain text) -- gate() still reads the raw bytes', () => {
+    const noprose = file('noprose.json', JSON.stringify({ to: 'c@d.hu', template_id: 42 }))
     const arr = file('arr.json', JSON.stringify([CLEAN]))
-    expect(extract(resend(`--data-binary @${arr}`))[1]).toMatch(/nem objektum/)
-  })
-
-  it('a non-JSON @file is the text itself', () => {
-    const p = file('letter.txt', CLEAN)
-    expect(extract(resend(`--data-binary @${p}`))).toEqual([CLEAN, null])
+    const plain = file('letter.txt', CLEAN)
+    for (const p of [noprose, arr, plain]) {
+      const [text, reason] = extract(resend(`--data-binary @${p}`))
+      expect(text, p).toBe('')
+      expect(reason, p).toMatch(TOCTOU924_REFUSAL)
+    }
+    expect(gate(resend(`--data-binary @${plain}`)).code).toBe(0)
   })
 
   // Marveen's #1507 review: five more shapes send a FILE as the body. Before
@@ -144,11 +161,13 @@ describe('copy gate reads a curl @file payload (GATEBINVAK916)', () => {
     ['curl --upload-file', resend(`--upload-file ${p}`)],
   ]
 
-  it('the five further file-body shapes are READ: clean passes, homoglyph blocks for its content', () => {
+  it('the five further file-body shapes are READ by gate() (clean passes, homoglyph blocks), but refused by extract() (TOCTOU924)', () => {
     const clean = file('five-clean.txt', CLEAN)
     const homo = file('five-homo.txt', HOMO)
     for (const [label, cmd] of FIVE(clean)) {
-      expect(extract(cmd), label).toEqual([CLEAN, null])
+      const [text, reason] = extract(cmd)
+      expect(text, label).toBe('')
+      expect(reason, label).toMatch(TOCTOU924_REFUSAL)
       expect(gate(cmd).code, label).toBe(0)
     }
     for (const [label, cmd] of FIVE(homo)) {
@@ -158,21 +177,23 @@ describe('copy gate reads a curl @file payload (GATEBINVAK916)', () => {
     }
   })
 
-  it('an unreadable file in any of them gets a NAMED reason, never the generic one', () => {
+  it('an unreadable file in any of them gets the TOCTOU924 refusal from extract(), a NAMED reason from gate()', () => {
     const missing = join(dir, 'five-missing.txt')
     for (const [label, cmd] of FIVE(missing)) {
       const [text, reason] = extract(cmd)
       expect(text, label).toBe('')
-      expect(reason, label).toMatch(/nem olvashato/)
+      expect(reason, label).toMatch(TOCTOU924_REFUSAL)
       const r = gate(cmd)
       expect(r.code, label).toBe(2)
       expect(r.err, label).not.toContain('nem talalt vizsgalhato szoveget')
     }
   })
 
-  it('an UNQUOTED -F name=<file (a shell redirect too) is read once, not twice', () => {
+  it('an UNQUOTED -F name=<file (a shell redirect too) is refused once by extract(), not twice', () => {
     const p = file('once.txt', CLEAN)
-    expect(extract(resend(`-F text=<${p}`))).toEqual([CLEAN, null])
+    const [text, reason] = extract(resend(`-F text=<${p}`))
+    expect(text).toBe('')
+    expect(reason).toMatch(TOCTOU924_REFUSAL)
   })
 
   it('--form-string stays a literal (no file is read)', () => {
