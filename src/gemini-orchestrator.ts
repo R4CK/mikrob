@@ -124,6 +124,23 @@ export async function callGeminiViaAgy(prompt: string, cardId: string): Promise<
     if (result.status === 4) return { ok: false, reason: 'network' }
     // exit 3 is the wrapper's own gate/category refusal (blocked), not a credential failure.
     if (result.status === 3) return { ok: false, reason: 'blocked' }
+    // Card 5a12a502 (fix4): exit 2 means bad CLI usage -- either gemini-agy-call.sh's own argument
+    // validation, or (MikroB's natural tick 2026-12-09 10:52:24) seged-hivo.py's own argparse
+    // rejecting an argv the wrapper built (that exact case: --hivo mikrob, which has no agents/
+    // folder -- fixed at scripts/seged-hivo.py's --hivo allowlist). Either way this is a
+    // caller/contract bug, never a network condition, so it gets its own reason instead of falling
+    // into the generic catch-all below and being mislabelled 'network' again. The argparse
+    // "error:" line sits at the END of the usage block (measured: 592 chars for the --hivo case),
+    // past the first-400-chars cut the catch-all below uses -- log the TAIL of stderr instead, so
+    // the one line that actually names the bad argument is visible, not just the usage banner.
+    if (result.status === 2) {
+      const tail = (s: string | undefined) => redactLogMessage(redactKey(s ?? '')).slice(-400)
+      console.error(
+        `[gemini-orchestrator] agy call: CLI usage error (exit 2, bad argv -- never network). ` +
+        `stderr tail: ${JSON.stringify(tail(result.stderr))}`,
+      )
+      return { ok: false, reason: 'cli_usage', detail: `agy exit 2: ${tail(result.stderr)}` }
+    }
     // Card 5a12a502 (fix3, diagnostic-only): this catch-all was labelling every UNRECOGNISED exit
     // code as reason='network', with zero stderr/stdout anywhere persistent -- MikroB's live check
     // (2026-12-09 08:32:40/08:39:33) hit exactly this branch, and investigation (no raw per-call log

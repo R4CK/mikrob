@@ -507,6 +507,13 @@ def quota_selftest():
         case('name normalized: " Teszt-A" counts with teszt-a', (5, 'kvota'), sent(5), caller=' Teszt-A\u200b')
         case('unknown agent name refused', (2, None), (), caller='teszt-x', agents=('teszt-a', 'teszt-b'))
         case('known agent name goes (control)', (0, None), (), caller='Teszt-B', agents=('teszt-a', 'teszt-b'))
+        # card 5a12a502 (fix4): mikrob (the main orchestrator) has no agents/mikrob folder and must
+        # still be accepted -- unlike any other name absent from the known list (control above).
+        # Real exploit path this pins: src/gemini-orchestrator.ts callGeminiViaAgy's daytime-tick
+        # call hardcodes --hivo mikrob; before this fix the real argparse here rejected it with
+        # exit 2 (MikroB's natural tick 2026-12-09 10:52:24), mislabelled upstream as reason=network.
+        case('mikrob is accepted despite having no agents/mikrob folder (fix4)', (0, None), (),
+             caller='mikrob', agents=('teszt-a', 'teszt-b'))
         case('started + final row = one call (control)', (0, None), pairs(4))
         case('started row alone counts', (5, 'kvota'), sent(4) + sent(1, st='started'))
         case('call killed mid-run still counts', (5, 'kvota'), sent(4), holder='kill')
@@ -1377,7 +1384,13 @@ def main():
     agents = ROOT / 'agents'
     if agents.is_dir():
         known = sorted(d.name for d in agents.iterdir() if d.is_dir() and not d.name.startswith(('_', '.')))
-        if a.hivo not in known:
+        # card 5a12a502 (fix4): "mikrob" is the main orchestrator, not a fleet sub-agent, so it has
+        # no agents/mikrob folder to be listed in -- same documented exception as
+        # store/agent-auth-header.sh's hardcoded "mikrob" resolution. Before this, the daytime
+        # Gemini tick's real --hivo mikrob call (src/gemini-orchestrator.ts callGeminiViaAgy) was
+        # rejected here with exit 2 before ever reaching the engine, mislabelled upstream as a
+        # network failure (MikroB's natural tick 2026-12-09 10:52:24).
+        if a.hivo != 'mikrob' and a.hivo not in known:
             ap.error(f'--hivo {a.hivo!r} is not an agent folder under {agents}: {" ".join(known)}')
     prompt_text = prompt.read_text()
     now = datetime.now().astimezone()

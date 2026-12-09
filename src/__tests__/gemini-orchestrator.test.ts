@@ -625,6 +625,43 @@ describe('callGeminiViaAgy (card b768770a)', () => {
     const result = await callGeminiViaAgy('order', 'a1b2c3d4')
     expect(result).toEqual({ ok: false, reason: 'blocked' })
   })
+  // Card 5a12a502 (fix4): MikroB's natural tick 2026-12-09 10:52:24 found a real exit 2
+  // (seged-hivo.py's own argparse rejecting --hivo mikrob) mislabelled reason='network' by the
+  // old catch-all. Exit 2 now gets its own reason and its own diagnostic (stderr TAIL, since the
+  // argparse "error:" line sits past the first-400-chars window the fix3 catch-all logs).
+  describe('exit 2: CLI usage error, never network (fix4)', () => {
+    let errSpy: ReturnType<typeof vi.spyOn>
+    beforeEach(() => { errSpy = vi.spyOn(console, 'error').mockImplementation(() => {}) })
+    afterEach(() => { errSpy.mockRestore() })
+
+    it('agy exits 2 (bad CLI usage): returns ok:false reason:cli_usage, never network', async () => {
+      forcedSpawnResult = { status: 2, stdout: '', stderr: 'usage: seged-hivo.py ...\nerror: bad arg' }
+      const result = await callGeminiViaAgy('order', 'a1b2c3d4')
+      expect(result.ok).toBe(false)
+      expect(result.reason).toBe('cli_usage')
+      expect(result.reason).not.toBe('network')
+    })
+
+    it('logs the TAIL of stderr, so an argparse error line past 400 chars is still visible', async () => {
+      // Mirrors the real shape MikroB's tick hit: a long usage banner (> 400 chars) followed by
+      // the one line that actually names the bad argument.
+      const usageBanner = 'usage: seged-hivo.py '.padEnd(450, 'x')
+      const errorLine = "seged-hivo.py: error: --hivo 'mikrob' is not an agent folder under /agents: "
+      forcedSpawnResult = { status: 2, stdout: '', stderr: `${usageBanner}\n${errorLine}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).toContain(errorLine)
+    })
+
+    it('redacts the stderr tail before logging (same safe order as the fix3 catch-all)', async () => {
+      const fakeToken = 'f'.repeat(40)
+      const padding = 'x'.repeat(380)
+      forcedSpawnResult = { status: 2, stdout: '', stderr: `${padding} Bearer ${fakeToken}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeToken)
+    })
+  })
   it('agy times out (status null, has a pid): kills the whole process group, not just bash', async () => {
     // WhiteHat M1 (b768770a comment 27860): spawnSync's built-in timeout only signals the bash pid;
     // detached:true makes it the leader of its own group, so a null status with a pid must trigger
