@@ -47777,3 +47777,26 @@ hatókörben, nem blokkoló, külön kártyára nem bontva -- csak itt rögzítv
 
 **Hivatkozás:** kártya 21d81109, komment 43994 (az eredeti élő módosítás), 43995 (decisions-guard WARN),
 44016 (CYBERSEC GO + MEDIUM-1/LOW-1/LOW-2), 44017 (MikroB fix-round instrukció).
+
+## Chat live-poll refresh ported into web/app-messages.js (card 5720608c)
+
+Ported upstream's live-poll chat mechanism (base feature `e59cdae0f` #2391, fix-on-top `70737076c`
+#2405) into `web/app-messages.js`, not `web/app.js` -- this fork split messages logic out of
+`app.js` in card 7ee1e236, so the port target moved. The card's own text named `c9c9baa00` as the
+base commit; that sha resolves in this repo to an unrelated commit (#1507, copy-gate fix), so
+`e59cdae0f` was used instead after verifying via `git show`.
+
+Added: `chatThreadState.liveSig/loadedCount`, `chatWithReplies()`, `chatListSig()`,
+`chatSortAsc()` (tie-break by id, matching the API's `(created_at DESC, id DESC)` paging order so
+same-second message boundaries don't desync client/server state), `CHAT_LIVE_POLL_MS`,
+`CHAT_LIVE_REDRAW_MAX`, `startChatLivePoll()`/`stopChatLivePoll()`/`pollChatThread()`. The #2405
+fix is included: a live redraw keeps a paginated thread's already-loaded older pages instead of
+collapsing to one page.
+
+No new HTML sink (reuses the existing `buildBubbleHtml` template; allowlist fixture unchanged).
+`src/__tests__/messages-live-poll-order.test.ts` (adopted from card e30b6a0a's branch, retargeted
+to `app-messages.js`) un-skipped, all 4 tests green.
+
+**Ki döntött:** fron-ted (card owner, Gate: QA + CYBERSEC pending).
+
+**Hivatkozás:** kártya 5720608c, REVIEW komment 44307.
