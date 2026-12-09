@@ -98,29 +98,34 @@ describe('the harness: the outgoing-copy gate lets a worker\'s plain Bash read t
 })
 
 // Samu 67900 (Dani 67895): the sub-agents' HARD email-send-gate on the worker, not the approval gate. The harness runs
-// the REAL gate on a disposable copy of its two files with its own ledger (the repo's store is never touched): a send
-// is refused from Bash and from an email tool, a draft is held to the ledger (a known address passes, an unknown one
-// does not), a read passes. The 7 measured runAgent prompts send no letter, so no legitimate worker run is caught.
-describe('the harness: the hard email-send-gate on a worker (real run, disposable copy and ledger)', () => {
+// the REAL gate on a disposable copy of the file (the repo's store is never touched): a send is refused from Bash and
+// from an email tool, a draft is always allowed regardless of recipient, a read passes. The 7 measured runAgent
+// prompts send no letter, so no legitimate worker run is caught.
+// DECISIONS.md 2026-11-29 (card 251ba892, commit 28416a05e): upstream's recipient-ledger.mjs
+// lets an agent self-certify a recipient address, which would bypass this fork's owner-approval
+// default-deny -- NOT ADOPTED, "a net security regression for this fork, not an improvement".
+// email-send-gate.mjs's gateDecision carries no ledger/per-recipient check at all any more: a
+// send is always denied regardless of the recipient, and a draft is always allowed regardless of
+// the recipient (the actual send is what the gate exists to stop; drafting stays open so the
+// owner can review and send it themselves). This sub-test used to spin up a disposable
+// recipient-ledger.mjs copy to exercise the removed known/unknown split -- rewritten against the
+// gate's real (ledger-free) behavior.
+describe('the harness: the hard email-send-gate on a worker (real run, disposable copy)', () => {
   const SCRIPTS = join(__dirname, '..', '..', 'scripts')
-  const KNOWN = 'known@example.com'
-  const UNKNOWN = 'nobody@example.invalid'
+  const RECIPIENT = 'anyone@example.com'
   const denied = (stdout: string) => !!stdout && JSON.parse(stdout).hookSpecificOutput?.permissionDecision === 'deny'
-  it('send refused (Bash and email tool), draft per the ledger, a read passes', () => {
+  it('send refused (Bash and email tool), draft always allowed regardless of recipient, a read passes', () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'worker-sendgate-')))
     try {
       const dir = join(base, 'scripts'); mkdirSync(dir, { recursive: true }); mkdirSync(join(base, 'store'))
-      for (const f of ['email-send-gate.mjs', 'recipient-ledger.mjs']) copyFileSync(join(SCRIPTS, f), join(dir, f))
-      const add = spawnSync(process.execPath, [join(dir, 'recipient-ledger.mjs'), 'add', KNOWN, '--source', 'owner', '--note', 'worker-gates test'], { encoding: 'utf-8', timeout: 15000 })
-      expect(add.status).toBe(0)
+      copyFileSync(join(SCRIPTS, 'email-send-gate.mjs'), join(dir, 'email-send-gate.mjs'))
       const run = (payload: unknown) => spawnSync(process.execPath, [join(dir, 'email-send-gate.mjs')], {
         input: JSON.stringify({ ...(payload as object), cwd: join(homedir(), '.marveen-worker') }), encoding: 'utf-8', timeout: 15000,
         env: { ...process.env, CLAUDE_PROJECT_DIR: join(homedir(), '.marveen-worker') },
       })
-      expect(denied(run({ tool_name: 'mcp__server-gmail-autoauth-mcp__send_email', tool_input: { to: [KNOWN], subject: 's', body: 'b' } }).stdout)).toBe(true)
-      expect(denied(run({ tool_name: 'Bash', tool_input: { command: `sendmail ${KNOWN}` } }).stdout)).toBe(true)
-      expect(denied(run({ tool_name: 'mcp__server-gmail-autoauth-mcp__draft_email', tool_input: { to: [KNOWN], subject: 's', body: 'b' } }).stdout)).toBe(false)
-      expect(denied(run({ tool_name: 'mcp__server-gmail-autoauth-mcp__draft_email', tool_input: { to: [UNKNOWN], subject: 's', body: 'b' } }).stdout)).toBe(true)
+      expect(denied(run({ tool_name: 'mcp__server-gmail-autoauth-mcp__send_email', tool_input: { to: [RECIPIENT], subject: 's', body: 'b' } }).stdout)).toBe(true)
+      expect(denied(run({ tool_name: 'Bash', tool_input: { command: `sendmail ${RECIPIENT}` } }).stdout)).toBe(true)
+      expect(denied(run({ tool_name: 'mcp__server-gmail-autoauth-mcp__draft_email', tool_input: { to: [RECIPIENT], subject: 's', body: 'b' } }).stdout)).toBe(false)
       expect(denied(run({ tool_name: 'Bash', tool_input: { command: 'ls -la' } }).stdout)).toBe(false)
     } finally {
       rmSync(base, { recursive: true, force: true })

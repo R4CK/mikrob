@@ -40,7 +40,7 @@ async function move(id: string, body: Record<string, unknown>) {
 describe('the template names the fields the done answer really carries', () => {
   beforeEach(() => {
     initDatabase(':memory:')
-    createKanbanCard({ id: 'c1', title: 'Work' })
+    createKanbanCard({ id: 'c1', title: 'Work', assignee: MAIN_AGENT_ID })
     moveKanbanCard('c1', 'in_progress', 0, MAIN_AGENT_ID)
   })
 
