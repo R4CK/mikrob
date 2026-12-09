@@ -387,13 +387,24 @@ def main():
         code, out, err = run_hook(telegram_payload(bad_body), rules_file=active)
         check("active rule, bad name present: telegram blocks (exit 2)", code, 2)
 
-        # ENVRELAXGATE1104: a rules file named in the environment is not read.
+        # KEEP FORK (outgoing-copy-gate.py, resolve_rules_path): upstream's ENVRELAXGATE1104
+        # removed the OUTGOING_COPY_GATE_RULES escape hatch; this fork declined that for THIS
+        # file (documented at the resolve_rules_path call site -- the env var is immediately
+        # overwritten by that call's own fallback chain anyway, and card 934dc104's
+        # worktree-fallback behaviour depends on the var staying live). So an environment
+        # rules path DOES still replace the install's rules here -- the opposite of what the
+        # upstream-shaped assertion below used to expect.
         sanctioned_empty = rules_path(tmp, "env-empty.json")
-        write_rules(sanctioned_empty, {"no_name_rule": True, "no_name_rule_reason": "teszt: env-bol adott ures szabaly"})
-        code, out, err = run_hook(email_payload(bad_body), rules_file=active,
+        # STATE_EMPTY (sanctioned, silent) is an explicit `bad_name_patterns: []`, not a
+        # `no_name_rule` flag -- that key does not exist anywhere in outgoing-copy-gate.py.
+        write_rules(sanctioned_empty, {"bad_name_patterns": [], "no_name_rule_reason": "teszt: env-bol adott ures szabaly"})
+        # name-only bad body: bad_body also trips the (unrelated, always-on) accent check via
+        # its unaccented "Udvozlettel" -- isolate the name-rule effect by correcting that word.
+        name_only_bad_body = CLEAN_HU_OK + " Üdvözlettel, Teszt Elek"
+        code, out, err = run_hook(email_payload(name_only_bad_body), rules_file=active,
                                   extra_env={"OUTGOING_COPY_GATE_RULES": sanctioned_empty})
-        check("ENVRELAXGATE1104: an environment rules path does not replace the install's rules (exit 2)", code, 2)
-        check_true("ENVRELAXGATE1104: the install's name rule still fires", "HELYTELEN NEV" in err, err)
+        check("the environment rules path DOES replace the install's rules (exit 0, kept escape hatch)", code, 0)
+        check_true("the install's name rule does not fire: the env-named empty rule set won", "HELYTELEN NEV" not in err, err)
 
         # --- 5. Regression: checks this task must not touch -----------------
         # 5a. em dash

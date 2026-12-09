@@ -295,12 +295,15 @@ with tempfile.TemporaryDirectory() as td:
     # regresses, this FAILS FAST with a clear message instead of silently
     # eating the wrapper's 120s budget.
     def run_gate_fast(store, payload, timeout_s=3):
-        env = dict(os.environ, EMAIL_APPROVAL_GATE_STORE=store,
-                   EMAIL_APPROVAL_WINDOW_S=str(WINDOW),
-                   OUTGOING_COPY_GATE_RULES=os.path.join(store, "no-rules.json"))
+        # ENVRELAXGATE1104: EMAIL_APPROVAL_GATE_STORE/EMAIL_APPROVAL_WINDOW_S are no longer
+        # read (see gate_for()'s docstring above) -- isolate through the same tmp-install
+        # symlink run_gate() uses instead of a dead env var. WINDOW already equals the
+        # hook's now-hardcoded APPROVAL_WINDOW_S, so dropping the override changes nothing.
+        gate = gate_for(store, GATE)
+        env = dict(os.environ, OUTGOING_COPY_GATE_RULES=os.path.join(store, "no-rules.json"))
         t0 = time.monotonic()
         try:
-            proc = subprocess.run([sys.executable, GATE], input=json.dumps(payload).encode(),
+            proc = subprocess.run([sys.executable, gate], input=json.dumps(payload).encode(),
                                   capture_output=True, env=env, timeout=timeout_s)
         except subprocess.TimeoutExpired:
             return (None, time.monotonic() - t0, "", "")
