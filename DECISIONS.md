@@ -46084,3 +46084,34 @@ pin-törlésére: mind piros a megfelelő új teszttel, majd zöld a visszaáll�
 **Hivatkozás:** kártya 4f47f8bb; szülő-lelet kártya 03d48dab (Gate-SHA db0064ba); install-linux.sh; install-macos.sh;
 scripts/github-pr-monitor.sh; store/skill-dispatch-hint.sh; store/skill-dispatch-hint.selftest.sh;
 src/__tests__/token-export-attribute-guard.test.ts.
+
+## 2026-12-09 -- Kártya 8f42d1b7: Gemini calls "ismeretlen" sor unrated-száma eltért a két összesítő táblán
+
+**Döntés:** a hiba a FE-ben volt, nem a backend bucketing-ben. `src/web/routes/gemini-calls.ts` buildSummary()
+helyesen köti az üres/hiányzó `model`/`taskType` mezőt az `'ismeretlen'` bucket-kulcshoz
+(`coerceString(c.model) || 'ismeretlen'`), és a `calls`/`ok`/`error`/`blocked` számok ezen a bucketen
+helyesek voltak mindkét táblán. A `web/app-gemini-calls.js` `geminiSummaryEntries()` viszont az
+`unrated`/`avgScore` értéket NEM a backend bucketből veszi (szándékosan, hogy a táblák sose térjenek el a
+hívás-logtól), hanem a `calls` tömbből szűri `c[field] === key` egyezéssel -- és ott `c.model`/`c.taskType`
+a nyers, NEM normalizált érték (`''`, nem `'ismeretlen'`), ezért a szűrés sosem talált egyezést az
+`'ismeretlen'` kulcsra. A per-feladattípus táblán a 154 sor `feladattipus` mezője `'kod'` volt (nem hiányzott),
+ezért ott a hiba nem volt látható -- csak a per-modell táblán, ahol a mező valóban hiányzott.
+
+**Javítás:** egyetlen `bucketKey(value) => value || 'ismeretlen'` helper a `geminiSummaryEntries()`-en belül,
+mindkét szűrés (`rated`, `unrated`) ezt hívja a nyers mezőérték helyett -- pontosan ugyanaz a normalizáció,
+mint a backend buildSummary()-jében, egy helyen tartva.
+
+**Ellenőrzés:** új regressziós teszt (`src/__tests__/gemini-calls-widget.test.ts`, "ismeretlen" bucket
+leírás) hiányzó `model`/`taskType` mezős sorokra rögzíti, hogy az unrated szám egyezik a sorok számával
+mindkét táblán, és egy harmadik teszt azt, hogy egy VALÓDI `'ismeretlen'` string modell is helyesen
+illeszkedik a saját bucketjére (nem csak az üres mező fallback-je). Teljes suite: store/fleet-test.sh
+(lásd a kártya REVIEW kommentjét a sha-val).
+
+**Nincs benne:** a log-formátum és a régi, modell nélküli sorok nem változtak (azok visszamenőlegesen
+nem helyreállíthatók, a kártya szerint kívül esik a scope-on).
+
+**Ki döntött:** fron-ted (gyökérok-vizsgálat + fix + regressziós teszt); MikroB (dispatch, eredeti
+megfigyelés Peti 15441/15444 alapján).
+
+**Hivatkozás:** kártya 8f42d1b7; src/web/routes/gemini-calls.ts; web/app-gemini-calls.js;
+src/__tests__/gemini-calls-widget.test.ts.

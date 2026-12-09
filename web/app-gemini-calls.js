@@ -73,10 +73,19 @@ function geminiRatingHtml(rating) {
 function geminiSummaryEntries(bucket, calls, field) {
   if (!bucket || typeof bucket !== 'object') return []
   const callList = Array.isArray(calls) ? calls : []
+  // Mirrors the backend's own bucketing (src/web/routes/gemini-calls.ts buildSummary:
+  // coerceString(c.model) || 'ismeretlen') -- a missing/empty model or taskType joins the
+  // 'ismeretlen' bucket there, so matching a call back to a bucket key here must normalize
+  // the same way. Card 8f42d1b7: without this, the filters below compared the raw '' field
+  // against the key 'ismeretlen' and never matched, so the per-model table always showed 0
+  // unrated for that bucket while the per-task-type table (whose field happened to be
+  // non-empty on the same rows) showed the real count. Single helper, used at both call
+  // sites below, so there is never a second copy of this normalization to drift out of sync.
+  const bucketKey = (value) => value || 'ismeretlen'
   return Object.keys(bucket).map((key) => {
     const b = bucket[key] || {}
-    const rated = callList.filter((c) => c[field] === key && c.rating)
-    const unrated = callList.filter((c) => c[field] === key && !c.rating).length
+    const rated = callList.filter((c) => bucketKey(c[field]) === key && c.rating)
+    const unrated = callList.filter((c) => bucketKey(c[field]) === key && !c.rating).length
     // WhiteHat2 F3 (same root as F1): a rating object can carry a non-numeric score (ledger is a
     // plain JSONL file, not an enforced schema) -- summing it unchecked turns avgScore into a
     // STRING (via JS `+` concatenation), and the later `.toFixed()` call throws, taking down the
