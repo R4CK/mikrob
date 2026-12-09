@@ -44,13 +44,21 @@ let n = 0
 function run(answer: Buffer | null, opts: { strict?: boolean; rc?: number; timeout?: 'pass' | 'expire' } = {}): { code: number; out: string } {
   const bin = join(dir, `bin${n++}`)
   mkdirSync(bin)
+  const stub = join(bin, 'wsl.exe')
   if (answer !== null) {
     const payload = join(bin, 'answer.bin')
     writeFileSync(payload, answer)
-    const stub = join(bin, 'wsl.exe')
     writeFileSync(stub, `#!/bin/bash\n[ "$1" = "--version" ] || exit 9\ncat '${payload}'\nexit ${opts.rc ?? 0}\n`)
-    chmodSync(stub, 0o755)
+  } else {
+    // "No wsl.exe at all" has to shadow PATH with a stub that always fails, not merely omit one:
+    // on a real WSL host (this one included) install-linux.sh ALSO falls back to the hardcoded
+    // /mnt/c/Windows/System32/wsl.exe when `command -v` finds nothing, and that path genuinely
+    // exists and answers here -- a bare "no stub" leaves the test non-hermetic. `bin` is first on
+    // PATH, so `command -v wsl.exe` resolves to this always-failing stub before the script ever
+    // reaches the /mnt/c fallback, which is the host-independent equivalent of no WSL binary at all.
+    writeFileSync(stub, `#!/bin/bash\nexit 9\n`)
   }
+  chmodSync(stub, 0o755)
   if (opts.timeout) {
     // A stand-in for coreutils timeout: records its limit, then either runs the
     // command or behaves like an expired limit (no output, rc 124).
