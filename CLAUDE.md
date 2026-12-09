@@ -29,7 +29,7 @@ A linkek repó-gyökér-abszolút, sima útvonalak (nem `@file` import). A gyako
 |---|---|---|
 | Kártyát bontasz, tervezel, grillingelsz, függőséget rögzítesz | munka 1, 1b-1e, 2, 5 | `/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md` |
 | Beragadtál, idle vagy, átadnál, parkolnál | munka 3, 3a, 6, 6a, 6b, 7, 11, 21 | `/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md` |
-| REVIEW-t vagy gate-verdiktet írsz, verdiktre reagálsz | munka 4, 4a-4g, 22d, 22e | `/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md` |
+| REVIEW-t vagy gate-verdiktet írsz, verdiktre reagálsz | munka 4, 4a-4h, 22d, 22e | `/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md` |
 | User-facing funkciót építesz (FE-párosítás, flow, hibaüzenet, reszponzív) | munka 8, 8a, 8b, 9, 12, 13 | `/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md` |
 | Mielőtt újat írsz; zajos parancs; `cd ... &&`; helyi LLM; suite; subagent | munka 10, 14-18 | `/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md` |
 | A feladat célja nem tiszta (`BLOKKOLT-tisztázás`); skillt választasz | munka 19, 20 | `/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md` |
