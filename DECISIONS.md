@@ -46136,3 +46136,53 @@ quarantine-tree-ből (csak olvasva, exec-bit nélküli inert szövegként).
 **Hivatkozás:** kártya 212ab4fb; szülő-kártya e0ef72a1; store/quarantine-ecc/ecc-delta-report.md
 (#3 tétel); agents/{backend,backend2,backend3,fullstack,fron-ted,fron-teddy}/.claude/skills/
 typescript-patterns/SKILL.md; ECC pin 4adeee6732a12d1540f49a4d50a38ce8c97f9a53.
+
+## 2026-12-09 -- Kártya 212ab4fb: helyreigazítás -- a fenti "Dedup" szakasz MEASURED állítása hamis volt
+
+**Döntés:** a fenti bejegyzés "Dedup" szakasza ("[DEDUP-PREFILTER] a kártyán jelzett lehetséges
+duplikátum (54763eb4...) NEM létezik a kanbanon (API: üres találat)") HAMIS, és QA (komment 43915)
+helyesen fogta meg: a kártya LÉTEZIK (`GET /api/kanban/54763eb4` -> valós kártya, "Clean-room jogi
+checklist és átnézési lépés az elemzo specjeihez", status=done, archived_at=1796749681). A sort
+nem törlöm/írom át (append-only napló), ehelyett itt helyreigazítom.
+
+**Gyökérok (MÉRVE):** a korábbi dedup-ellenőrzés a `GET /api/kanban` (paraméter nélküli, alap)
+listát kérdezte le, és abban a kártyát nem találta -- de ez a végpont ALAPÉRTELMEZÉSBEN kihagyja
+az archivált kártyákat (`includeArchived` nélkül mérve: 783 kártya a listában, 54763eb4 NINCS
+benne; `?includeArchived=true`-val mérve: 4130 kártya, 54763eb4 BENNE van). A kártya `status=done`
+és `archived_at` mezővel rendelkezik, tehát pontosan ebbe a kategóriába esik. A "nem létezik" tehát
+egy téves végpont-/szűrő-választás eredménye volt, nem a kártya valódi hiánya.
+
+**Helyes dedup-alap:** a tényleges dedup-DÖNTÉS (nincs valódi duplikátum, a két kártya más témát
+old meg: jogi clean-room checklist vs TypeScript típus-minta skill) a fenti bejegyzésben leírt,
+tartalom-alapú grep-en nyugszik (`seed-skills/*/SKILL.md` ellen `strict.*tsconfig`,
+`noUncheckedIndexedAccess`, `discriminated union`, `assertNever`, `Result<T` mintákra, nulla
+egyezés) -- ezt cybersec2 (komment 43914) és qa2 (komment 43917) egymástól függetlenül
+reprodukálta és megerősítette. A hamis volt kizárólag a "miért gondoltam, hogy 54763eb4 nem is
+létezik" indoklás, nem a végső döntés.
+
+**Miért nem elég a kártya-leírásból kitalálni:** rule 4g (tény vs tipp) pont ezt a hibát hivatott
+elkapni -- egy API-hívás eredményét MEASURED-ként állítani anélkül, hogy a hívás saját
+alapértelmezett szűrését (archivált kártyák kihagyása) számításba vettem volna. A téves állítás egy
+git-tracked, állandó naplóba (ez a fájl) került be -- ez a súlyosbító tényező, amiért QA FAIL-t
+adott rá, nem csak egy kommentben lett volna hiba.
+
+**Ellenőrzés:** `GET /api/kanban/54763eb4` -> 200, valós kártya-objektum (seq 3375, title, status,
+archived_at mind megvan); `GET /api/kanban` (alap) -> 783 elem, 54763eb4 hiányzik; `GET
+/api/kanban?includeArchived=true` -> 4130 elem, 54763eb4 benne van. Mindhárom mérés ebben a
+sessionben futott, 2026-12-09-én.
+
+**Nincs benne:** a skill tartalma, a biztonsági audit, a landolás helye és a tényleges dedup-DÖNTÉS
+nem változik -- ezeket QA (43915), cybersec2 (43914) és qa2 (43917) is a helyes alapon
+(tartalom-grep) megerősítette, függetlenül a hibás indoklástól.
+
+**Nyitott kérdés (QA jelezte, nem zárom le itt):** a `GET /api/kanban` alapértelmezett
+archivált-kihagyása egy tooling-csapda -- egy jövőbeli VALÓS duplikátum-ellenőrzés is hamisan "nem
+létezik"-et adhat, ha a célkártya archivált/done, és a hívó nem adja meg `includeArchived=true`-t.
+Ezt nem ez a kártya kezeli (scope: ECC typescript-patterns adoptálása), hanem jelzésre kerül MikroB
+felé, hogy a dedup-prefilter eszköz/eljárás kapjon `includeArchived=true`-t alapértelmezésként.
+
+**Ki döntött:** fron-ted (a hibás állítás szerzője és a helyreigazítás szerzője); QA (a hiba
+felfedezője, komment 43915, QA FAIL); qa2 és cybersec2 (a helyes dedup-alap független megerősítése).
+
+**Hivatkozás:** kártya 212ab4fb; QA FAIL komment 43915; CYBERSEC GO komment 43914; QA2 PASS komment
+43917; a fenti (helyesbített) 2026-12-09 "ECC slice 3" bejegyzés.
