@@ -42,7 +42,9 @@ const KNOWN = new Map([
   ['write_file', { file: ['path'], required: true }],
   ['edit_file', { file: ['path'], required: true }],
   ['create_directory', { file: ['path'], required: true }],
-  ['move_file', { file: ['source', 'destination'], required: true, mover: true }],
+  // requireAll: a mover needs BOTH ends present to be judged -- a missing destination means the gate
+  // cannot see where the file lands, so it must fail closed rather than judge the source end alone.
+  ['move_file', { file: ['source', 'destination'], required: true, requireAll: true, mover: true }],
   // the Gmail server: savePath defaults to its own cwd, filename to the attachment's own name (the sender chose it)
   ['download_attachment', { dir: ['savePath'], name: ['filename'], required: true }],
   // the Drive server: localPath is a file OR a directory (the name then comes from Drive)
@@ -162,7 +164,10 @@ export function mcpFileTargets(toolName, toolInput) {
       for (const n of names) add(`${d.replace(/\/+$/, '')}/${n}`, false)
     }
     for (const f of known.dirOf ? pick(toolInput, known.dirOf) : []) add(posixDirname(f), true)
-    if (known.required && files.length === 0 && dirs.length === 0) missingPath = true
+    if (known.required) {
+      if (known.requireAll && known.file) missingPath = known.file.some((k) => pick(toolInput, [k]).length === 0)
+      else if (files.length === 0 && dirs.length === 0) missingPath = true
+    }
   }
   // ...and every path-looking leaf, whatever its key (known or not): nothing a renamed key carries is skipped
   const { values, truncated } = leaves(toolInput)
