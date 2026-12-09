@@ -33,8 +33,12 @@ export interface GeminiResult {
   text?: string
   /** Machine-readable failure class -- what the caller branches on.
    *  'gpu_busy' (card 0291283d): the local-LLM GPU flock is held by another call -- the caller
-   *  should wait/skip, never treat this as a reason to fall back to a different provider. */
-  reason?: 'no_key' | 'auth' | 'quota' | 'model_missing' | 'network' | 'bad_response' | 'http' | 'blocked' | 'gpu_busy'
+   *  should wait/skip, never treat this as a reason to fall back to a different provider.
+   *  'cli_usage' (card 5a12a502 fix4): the agy/seged-hivo.py CLI itself rejected the argv (exit 2,
+   *  argparse usage text) before any network call was attempted -- a caller/contract bug, never a
+   *  network condition, so it must not collapse into 'network' (which previously hid this exact
+   *  case: MikroB's live tick 2026-12-09 10:52:24). */
+  reason?: 'no_key' | 'auth' | 'quota' | 'model_missing' | 'network' | 'bad_response' | 'http' | 'blocked' | 'gpu_busy' | 'cli_usage'
   /** Human-readable detail, ALWAYS key-redacted. */
   detail?: string
   httpStatus?: number
