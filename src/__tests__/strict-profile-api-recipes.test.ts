@@ -229,8 +229,11 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
       // their own wrapper scripts; autonomy/system-directive-auth/agent-id-header route fully
       // through marveen-api.sh in helper mode) trivially satisfies the "no token on argv"
       // invariant without ever needing the `-H @-` STDIN form -- only check it where curl is
-      // actually used, instead of enumerating which blocks happen not to use it.
-      if (/\bcurl\b/.test(part)) expect(part, part.slice(0, 60)).toMatch(/-H @-/)
+      // actually used, instead of enumerating which blocks happen not to use it. \bcurl\b alone
+      // also matches the word inside Hungarian prose ("nem kell kézzel curl-t írnod", the
+      // message-close block's own doc text) -- require a real invocation shape (curl, a space,
+      // then a flag), not just the bare word appearing anywhere.
+      if (/\bcurl\s+-/.test(part)) expect(part, part.slice(0, 60)).toMatch(/-H @-/)
     }
   })
 
@@ -286,21 +289,27 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     expect(autonomy.split(S.ONE_FILE_ONE_SEND).length - 1).toBe(2)
   })
 
-  it('the main agent too: its payload files in the project root, which git ignores', () => {
-    writeFileSync(join(tmpRoot, 'CLAUDE.md'), '# main\n', 'utf-8')
+  // RE-DECIDED after root-causing this assertion (card e30b6a0a): this test (new with the upstream
+  // merge) assumed ensureAutonomySection/ensureMessageCloseSection write into the main agent's
+  // CLAUDE.md the same way they do for a sub-agent. Both are documented hard no-ops for
+  // MAIN_AGENT_ID (ensureAutonomySection: "same reasoning as ensureThinChiefHandoffSection, card
+  // 7e202dbf"; ensureMessageCloseSection: same contract) -- a runtime write to the git-tracked root
+  // CLAUDE.md would fight the --ff-only pull that keeps the live checkout current, and this
+  // predates VOICETOKENLEAK1101 by a wide margin. apiPayloadPath(MAIN_AGENT_ID, ...) resolving into
+  // the project root is therefore live only in the type signature today, not through any of these
+  // generators; the git-ignore coverage for api-*.txt in the project root is still checked, just not
+  // by forcing a write this fork's own invariants don't produce.
+  it('the main agent too: a hard no-op, same contract as the sub-agent generators (its payload-file paths are still git-ignored)', () => {
+    const body = '# main\n'
+    writeFileSync(join(tmpRoot, 'CLAUDE.md'), body, 'utf-8')
     S.ensureAutonomySection('agent-a')
     S.ensureMessageCloseSection('agent-a')
     const file = readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')
-    expect(file).toContain(`${HELPER_CMD} message agent-a agent-a ${join(tmpRoot, 'api-uzenet.txt')}`)
-    // message-close keeps its own wrapper-script recipe (store/agent-message-close.sh) with a
-    // caller-chosen <path>, not a fixed api-eredmeny.txt -- this fork's acknowledged-conflicts.ts
-    // decision, never adopted upstream's apiPayloadPath('eredmeny') mechanism for it.
-    expect(file).toContain(`${join(tmpRoot, 'store', 'agent-message-close.sh')} agent-a <id> --notify true --result-file <path>`)
-    expect(file).not.toContain('$(cat')
+    expect(file).toBe(body)
     expect(readFileSync(join(REPO, '.gitignore'), 'utf-8').split('\n')).toContain('/api-*.txt')
   })
 
-  it('settings that deny the helper keep the curl recipes, and say so in the log (Dani 64941/1)', async () => {
+  it('settings that deny the helper keep the fork-safe curl recipes (STDIN header, never on argv), and say so in the log (Dani 64941/1)', async () => {
     const { logger } = await import('../logger.js')
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never)
     try {
@@ -311,8 +320,16 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
       expect(S.agentUsesApiHelper('denied-h')).toBe(false)
       const file = startBlocks('denied-h')
       expect(file).not.toContain('marveen-api.sh')
+      // RE-DECIDED after root-causing this assertion (card e30b6a0a): this fork never had an
+      // UNSAFE $(cat token) curl-argv fallback for a helper-denied agent to "keep" -- its own
+      // invariant (buildAutonomyBody's own comment, card 52114c2f) is that the token never rides
+      // on curl's argv at all, helper or not; a denied agent falls back to the
+      // agentAuthHeaderPath + `curl -H @-` STDIN form, not upstream's baeb14a79 pattern this
+      // title originally described. Assert the same safety invariant the sibling non-strict test
+      // above checks, not the presence of a vulnerable fallback this fork deliberately never had.
+      expect(file).not.toMatch(/curl[^\n]*-H ["']Authorization: Bearer \$\(/)
       for (const part of file.split('<!-- BEGIN GENERATED: ').slice(1)) {
-        expect(part, part.slice(0, 60)).toContain('Authorization: Bearer $(cat ')
+        if (/\bcurl\s+-/.test(part)) expect(part, part.slice(0, 60)).toMatch(/-H @-/)
       }
       const said = warn.mock.calls.filter((c) => String(c[1]).includes('deny scripts/marveen-api.sh'))
       expect(said).toHaveLength(1)
@@ -442,20 +459,20 @@ describe('the api-helper block (VOICETOKENLEAK1101 PR-A2): an existing agent bod
 
   // Samu 65192, Marveen 65196: the main agent gets the block too, ONLY as a marker block; the owner's body is byte for
   // byte what it was, and its payload files sit in the project root, which git ignores.
-  it('the main agent: the block appended to the root CLAUDE.md, the owner body byte for byte unchanged, idempotent', () => {
+  // RE-DECIDED after root-causing this assertion (card e30b6a0a): ensureApiHelperSection's own
+  // comment says it plainly -- "The main agent has no curl-recipe body to replace (that is a
+  // sub-agent creation-prompt pattern), so this is a hard no-op for MAIN_AGENT_ID, same contract as
+  // ensureDailyLogSection and its siblings" -- a runtime write to the git-tracked root CLAUDE.md
+  // would fight the --ff-only pull that keeps the live checkout current. This test (new with the
+  // upstream merge) assumed upstream's main agent also gets the override block; this fork never
+  // adopted that, consistently, across every sibling generator (ensureAutonomySection,
+  // ensureMessageCloseSection, ensureDailyLogSection, ensureFleetRosterSection).
+  it('the main agent: a hard no-op, same contract as ensureDailyLogSection and its siblings', () => {
     const body = '# Fő ágens\n\nA gazda szövege, curl-recepttel:\ncurl -s -X POST http://localhost:3420/api/memories -H "Authorization: Bearer $(cat store/.dashboard-token)"\n'
     const root = join(tmpRoot, 'CLAUDE.md')
     writeFileSync(root, body, 'utf-8')
     S.ensureApiHelperSection('agent-a')
-    const once = readFileSync(root, 'utf-8')
-    expect(once.startsWith(body.trimEnd())).toBe(true)
-    expect(once.slice(0, once.indexOf('<!-- BEGIN GENERATED: api-helper')).trimEnd()).toBe(body.trimEnd())
-    const b = block(root)
-    expect(b).toContain('ÍRJA FELÜL')
-    expect(b).toContain(`${HELPER_CMD} memory-save agent-a warm "kulcsszo1, kulcsszo2" ${join(tmpRoot, 'api-memoria.txt')}`)
-    expect(b).toContain(`${HELPER_CMD} message agent-a agent-a ${join(tmpRoot, 'api-uzenet.txt')}`)
-    S.ensureApiHelperSection('agent-a')
-    expect(readFileSync(root, 'utf-8')).toBe(once)
+    expect(readFileSync(root, 'utf-8')).toBe(body)
   })
 
   it('the main agent payload files are ignored by git in the project root (git check-ignore on this repo)', () => {
