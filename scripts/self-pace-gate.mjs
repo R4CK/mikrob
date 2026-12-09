@@ -5874,7 +5874,11 @@ function mcpDirDeny(raw, base, opts) {
 function mcpDecide(name, toolInput, opts) {
   const m = mcpFileTargets(name, toolInput)
   if (!m) return { deny: false }
-  if (m.cls !== 'other' && (m.missingPath || m.truncated)) return { deny: true, reason: 'mcp-path' }
+  // 'other' class (read, send, search...) writes nothing to the schedule store this gate guards, so it is never
+  // denied here (same split as db-write-gate.mjs's mcpDecision: that gate still judges 'other' for a sub-agent's
+  // DB-exfil risk, but this gate has no equivalent concern -- it only blocks self-scheduling WRITES).
+  if (m.cls === 'other') return { deny: false }
+  if (m.missingPath || m.truncated) return { deny: true, reason: 'mcp-path' }
   const cwd = opts.cwd ? resolve(String(opts.cwd)) : process.cwd()
   const bases = [...new Set([cwd, opts.projectDir ? resolve(String(opts.projectDir)) : null].filter(Boolean))]
   for (const t of m.targets) {
