@@ -32,7 +32,13 @@
 #       this, `decide` only if its caller passes it. Env, not CLI flags, so a caller never has to
 #       shell-quote free-text card content.
 #   gate-dispatch-check.sh selftest         -> offline self-test, no API calls, no side effects
+#   gate-dispatch-check.sh round-check <cardId> <agent>  -> rule 4h round cap (card 98cd429e):
+#       -> "ROUND:<n>" / "PREV-BLOCKING:<n>" (+ one "  BLOKKOLO: ..." line per finding) /
+#          "PREV-ADVISORY:<n>" (+ one "  JAVASLAT: ..." line per finding) / "ESCALATE:yes|no"
+#       exit 9 when ESCALATE:yes (this would be the agent's 4th verdict on this card), else 0.
+#   gate-dispatch-check.sh round-decide <agent>  -> same, comments JSON on STDIN, no API call
 #
+
 # THE ONE THING AN AUTHOR CAN DO TO MAKE THIS EXACT (card f910eabd): put a line
 #
 #     Gate-SHA: <sha>[, <sha>...]
@@ -633,6 +639,105 @@ print("ALLOW:stale-verdict")
 '
 }
 
+# ROUND CAP (rule 4h, card 98cd429e, F3 of d3ed36a4): round N = the Nth time THIS agent posts a
+# verdict (PASS/FAIL/GO/NO-GO, line-anchored like pass_rx/fail_rx below) on THIS card. Answers two
+# questions for the caller about to dispatch agent next verdict: (1) what did the PREVIOUS round
+# label BLOKKOLO (must stand) vs JAVASLAT (advisory), so rounds 2-3 only re-verify that list plus
+# regressions from the new diff -- the cap itself does not decide pass/fail, a gate agent still
+# does; (2) is the upcoming round the 4th, which the rule says must auto-escalate to MikroB instead
+# of running a blind 4th round.
+#
+# FAIL-SAFE DEFAULT (rule 4h, second bullet): an unlabeled finding counts as BLOKKOLO. At the
+# per-finding granularity this script can see (an author must write the BLOKKOLO:/JAVASLAT: label
+# per line, the same declared-field convention as Gate-SHA/INFO-ONLY elsewhere in this file -- see
+# the long comment block above _decide for why a declared field beats guessing at free prose), the
+# only case this function can detect for "unlabeled" is: a FAIL/NO-GO verdict that declares ZERO
+# labeled findings at all. That whole body then counts as ONE unlabeled, therefore BLOCKING,
+# finding -- a PASS/GO verdict with no labels has nothing to escalate, so it stays at zero. A
+# FAIL/NO-GO that labels SOME findings but leaves a stray unlabeled sentence mixed into the same
+# paragraph is NOT separable from that paragraph without guessing where one finding ends and the
+# next begins -- stated gap, not silently widened (same stance the file takes elsewhere: a stated
+# gap beats a pattern that overreaches into prose it cannot actually parse).
+#
+# NOT WIDENED to the QA2-covered-by-QA / cybersec2-covered-by-cybersec relationship _decide applies
+# (lines ~462-471 above): round-counting is about how many times THIS NAMED agent has run on this
+# card, and a capacity-twin own round history is a different question the rule text does not
+# address. Stated gap, same reasoning.
+#
+# Contract: _round_decide <agent>, comments JSON (same shape _decide takes) on stdin -> stdout:
+#   ROUND:<n>
+#   PREV-BLOCKING:<count>
+#     BLOKKOLO: <text>      (one line per previous-round blocking finding, count lines)
+#   PREV-ADVISORY:<count>
+#     JAVASLAT: <text>      (one line per previous-round advisory finding, count lines)
+#   ESCALATE:yes|no         (yes iff this would be the agent 4th verdict on this card)
+# FAIL-OPEN BY DESIGN, same stance as _decide: unparseable stdin prints ROUND:1 (treat as the
+# first round rather than block/escalate on a parse failure the caller cannot act on).
+_round_decide() { # $1 = agent, stdin = comments JSON array (same shape _decide takes)
+  AGENT="$1" python3 -c '
+import json, re, sys, os
+agent = os.environ["AGENT"].lower()
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("ROUND:1"); print("PREV-BLOCKING:0"); print("PREV-ADVISORY:0"); print("ESCALATE:no")
+    sys.exit(0)
+cs = d if isinstance(d, list) else d.get("comments", [])
+if not isinstance(cs, list):
+    print("ROUND:1"); print("PREV-BLOCKING:0"); print("PREV-ADVISORY:0"); print("ESCALATE:no")
+    sys.exit(0)
+
+def ts(c):
+    v = c.get("created_at")
+    return v if isinstance(v, (int, float)) else 0
+
+fence_rx = re.compile(r"(```|~~~).*?(\1|\Z)", re.S)
+# Line-anchored verdict words, same protocol tokens CLAUDE.md fixes (rule: never translate/rewrite
+# these). Matched against the first NON-EMPTY line only, same reasoning as info_only_rx above:
+# a verdict word mentioned later in the body (quoting, recap) is not a verdict declaration.
+pass_rx = re.compile(r"^(?:QA\s+PASS|CYBERSEC\s+GO|CYBERED\s+GO)\b", re.I)
+fail_rx = re.compile(r"^(?:QA\s+FAIL|CYBERSEC\s+NO-GO|CYBERED\s+NO-GO)\b", re.I)
+blocking_rx = re.compile(r"^(?:[-*#]+[ \t]*)?BLOKKOL(?:O|Ó):[ \t]*(.+)$", re.M | re.I)
+advisory_rx = re.compile(r"^(?:[-*#]+[ \t]*)?JAVASLAT:[ \t]*(.+)$", re.M | re.I)
+
+def leading_line(text):
+    for line in (text or "").split("\n"):
+        if line.strip():
+            return line.strip()
+    return ""
+
+def is_verdict(c):
+    if (c.get("author") or "").lower() != agent:
+        return False
+    head = leading_line(fence_rx.sub("", c.get("content") or ""))
+    return bool(pass_rx.match(head) or fail_rx.match(head))
+
+verdicts = sorted([c for c in cs if is_verdict(c)], key=ts)
+round_number = len(verdicts) + 1
+
+blocking, advisory = [], []
+if verdicts:
+    latest = verdicts[-1]
+    text = fence_rx.sub("", latest.get("content") or "")
+    blocking = [m.group(1).strip() for m in blocking_rx.finditer(text)]
+    advisory = [m.group(1).strip() for m in advisory_rx.finditer(text)]
+    if not blocking and not advisory and fail_rx.match(leading_line(text)):
+        body = "\n".join(l for l in text.split("\n")[1:] if l.strip())
+        if body.strip():
+            blocking = [body.strip()]
+
+print(f"ROUND:{round_number}")
+print(f"PREV-BLOCKING:{len(blocking)}")
+for b in blocking:
+    print(f"  BLOKKOLO: {b}")
+print(f"PREV-ADVISORY:{len(advisory)}")
+for a in advisory:
+    print(f"  JAVASLAT: {a}")
+escalate = "yes" if round_number >= 4 else "no"
+print(f"ESCALATE:{escalate}")
+'
+}
+
 # Extracts a card's own kanban labels, comma-joined, from a bulk /api/kanban JSON array on stdin.
 # Kept as its own function (mirroring _decide) so selftest can exercise the SAME code the live
 # `check` path uses.
@@ -737,6 +842,30 @@ print(",".join(c.get("id") or "" for c in cards if isinstance(c, dict)))
     verdict="$(_decide "$AGENT" || echo ALLOW)"
     echo "$verdict"
     [[ "$verdict" == ADVISE-SKIP:* ]] && exit 8 || exit 0
+    ;;
+
+  round-decide)
+    # Offline variant of round-check, same relationship decide has to check: comments JSON on
+    # stdin, no API call -- this is what the selftest exercises, and what a caller already holding
+    # a card's comments (the fleet nudger, a gate dispatcher looping over many cards) should use
+    # instead of round-check's own per-call fetch.
+    AGENT="${2:-}"
+    [[ -n "$AGENT" ]] || { echo "usage: $0 round-decide <agent>  (comments JSON on stdin)" >&2; exit 2; }
+    out="$(_round_decide "$AGENT")"
+    echo "$out"
+    echo "$out" | grep -q '^ESCALATE:yes$' && exit 9 || exit 0
+    ;;
+
+  round-check)
+    # Rule 4h / card 98cd429e: live entry point -- fetches the card's own comments, same call
+    # `check` makes, then runs the SAME _round_decide code round-decide exercises offline.
+    CARD="${2:-}"; AGENT="${3:-}"
+    [[ -n "$CARD" && -n "$AGENT" ]] || { echo "usage: $0 round-check <cardId> <agent>" >&2; exit 2; }
+    body="$(_curl_get "/api/kanban/${CARD}/comments" || true)"
+    [[ -n "$body" ]] || { echo "ROUND:1"; echo "PREV-BLOCKING:0"; echo "PREV-ADVISORY:0"; echo "ESCALATE:no"; exit 0; }  # fail OPEN, same stance as check
+    out="$(printf '%s' "$body" | _round_decide "$AGENT")"
+    echo "$out"
+    echo "$out" | grep -q '^ESCALATE:yes$' && exit 9 || exit 0
     ;;
 
   extract-gate-line)
@@ -1344,9 +1473,56 @@ STUBEOF
     es "a waiting card reports status, no archived flag" "waiting" "" c1 <<< '[{"id":"c1","status":"waiting"}]'
     es "card id not found in the array -> both empty (fail-open)" "" "" c2 <<< '[{"id":"c1","status":"done"}]'
 
+    # --- ROUND CAP, _round_decide (rule 4h, card 98cd429e, F3 of d3ed36a4) -------------------
+    rline() { printf '%s\n' "$1" | grep -m1 "^$2:" | cut -d: -f2-; }  # $1=full output $2=key
+    r() { # $1=label $2=agent $3=ROUND $4=PREV-BLOCKING $5=PREV-ADVISORY $6=ESCALATE, stdin=comments json
+      local out got_round got_blk got_adv got_esc
+      out="$(_round_decide "$2")"
+      got_round="$(rline "$out" ROUND)"; got_blk="$(rline "$out" PREV-BLOCKING)"
+      got_adv="$(rline "$out" PREV-ADVISORY)"; got_esc="$(rline "$out" ESCALATE)"
+      if [[ "$got_round" == "$3" && "$got_blk" == "$4" && "$got_adv" == "$5" && "$got_esc" == "$6" ]]; then
+        echo "  ok   $1 -> round=$got_round blocking=$got_blk advisory=$got_adv escalate=$got_esc"
+      else
+        echo "  FAIL $1 -> got round=$got_round blocking=$got_blk advisory=$got_adv escalate=$got_esc, expected round=$3 blocking=$4 advisory=$5 escalate=$6"; fail=1
+      fi
+    }
+    r "no prior verdict at all -> round 1, nothing to carry" cybersec 1 0 0 no <<< '[]'
+    r "a REVIEW (not a verdict) does not count as a round" cybersec 1 0 0 no <<< '[{"author":"backend","created_at":100,"content":"REVIEW -- kesz"}]'
+    r "a verdict by ANOTHER agent does not count toward this agent round" cybersec 1 0 0 no <<< '[{"author":"qa","created_at":100,"content":"QA PASS"}]'
+    r "one prior verdict -> round 2, a clean GO carries nothing" cybersec 2 0 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC GO"}]'
+    r "labeled BLOKKOLO + JAVASLAT both extracted from the latest NO-GO" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nBLOKKOLO: injekcio lehetoseg a login mezoben\nJAVASLAT: logoljuk a sikertelen probalkozast is"}]'
+    # FAIL-SAFE DEFAULT (rule 4h): a NO-GO/FAIL that labels NOTHING still names a problem -- the
+    # whole body counts as one unlabeled, therefore BLOCKING, finding.
+    r "unlabeled NO-GO -> fail-safe: whole body is ONE blocking finding" cybersec 2 1 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nvan egy nem jelolt sql injekcio a login vegponton"}]'
+    r "unlabeled GO -> nothing to escalate (no problem named)" cybersec 2 0 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC GO\nmindent lattam, tiszta."}]'
+    # Each paired with a JAVASLAT line (advisory>0) so the fail-safe branch (zero labels at all)
+    # cannot vacuously produce the same blocking=1 count -- blocking_rx itself must match the label.
+    r "accented BLOKKOLO (O-acute) recognized" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nBLOKKOLÓ: ekezetes jeloles is mukodik\nJAVASLAT: a masik lelet csak javaslat"}]'
+    r "non-accented ascii BLOKKOLO recognized too" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nBLOKKOLO: ekezet nelkuli jeloles is mukodik\nJAVASLAT: a masik lelet csak javaslat"}]'
+    r "a list-marker prefix on the label still counts" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n- BLOKKOLO: listajel is szamit\nJAVASLAT: a masik lelet csak javaslat"}]'
+    # Only the LATEST verdict feeds PREV-BLOCKING/PREV-ADVISORY -- an older round's list is not
+    # re-carried forward by this function (the caller, per the rule text, only re-verifies the
+    # immediately preceding round's list, not every round ever posted).
+    r "only the LATEST verdict's labels are reported, not an older one" cybersec 3 0 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nBLOKKOLO: regi lelet, mar nem a legfrissebb kor"},{"author":"cybersec","created_at":200,"content":"CYBERSEC NO-GO\nJAVASLAT: csak ez az uj kor szamit"}]'
+    r "fenced BLOKKOLO inside own verdict is stripped before counting" cybersec 2 0 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC GO\nPelda a konvenciora:\n```\nBLOKKOLO: ez csak pelda a szoveg kozepen\n```"}]'
+    r "three prior verdicts on this card -> the 4th run must escalate" cybersec 4 0 0 yes <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nBLOKKOLO: elso kor"},{"author":"cybersec","created_at":200,"content":"CYBERSEC NO-GO\nBLOKKOLO: masodik kor"},{"author":"cybersec","created_at":300,"content":"CYBERSEC GO"}]'
+    r "unparseable stdin fails open to round 1, no escalation" cybersec 1 0 0 no <<< 'not json at all'
+
+    # SUBCOMMAND WIRING (same reasoning as ecmd above): exercise the real round-decide CLI path,
+    # not just _round_decide called in-process, so a mistake in the case-statement branch itself
+    # (wrong exit code, swallowed stdin) is caught here too.
+    rdcmd() { # $1=label $2=agent $3=expected exit code, stdin=comments json
+      local rc
+      bash "$0" round-decide "$2" > /dev/null && rc=0 || rc=$?
+      if [[ "$rc" == "$3" ]]; then echo "  ok   $1 -> exit $rc"
+      else echo "  FAIL $1 -> exit $rc, expected $3"; fail=1; fi
+    }
+    rdcmd "round-decide subcommand: ESCALATE:no exits 0" cybersec 0 <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC GO"}]'
+    rdcmd "round-decide subcommand: ESCALATE:yes exits 9" cybersec 9 <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO"},{"author":"cybersec","created_at":200,"content":"CYBERSEC NO-GO"},{"author":"cybersec","created_at":300,"content":"CYBERSEC NO-GO"}]'
+
     [[ $fail -eq 0 ]] && { echo "selftest: PASS"; exit 0; } || { echo "selftest: FAIL"; exit 1; }
     ;;
 
   *)
-    echo "usage: $0 {check <cardId> <agent>|decide <agent>|extract-gate-line <cardId>|selftest}" >&2; exit 2 ;;
+    echo "usage: $0 {check <cardId> <agent>|decide <agent>|round-check <cardId> <agent>|round-decide <agent>|extract-gate-line <cardId>|selftest}" >&2; exit 2 ;;
 esac
