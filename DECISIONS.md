@@ -47777,3 +47777,36 @@ hatókörben, nem blokkoló, külön kártyára nem bontva -- csak itt rögzítv
 
 **Hivatkozás:** kártya 21d81109, komment 43994 (az eredeti élő módosítás), 43995 (decisions-guard WARN),
 44016 (CYBERSEC GO + MEDIUM-1/LOW-1/LOW-2), 44017 (MikroB fix-round instrukció).
+
+## 2026-12-09 -- Kártya 45016da5: gate-worktree MAIN-feloldás, hardcoded idegen-projekt fallback kivezetve
+
+**Mi:** `store/mopsion-gate-worktree.sh` (a `cc-gate-worktree.sh` szimlinken át hívva) MAIN-feloldása
+megváltozik: nincs többé hardcoded alapértelmezett útvonal (`/mnt/h/LM_Studio_Workdir/mopsion`).
+
+**Miért:** qa2 jelentése (msg 28487, 4d2ad3ad gatelése közben): ha sem a `MOPSION_MAIN` sem a
+`CLEANCORE_MAIN` env var nincs beállítva, a script egy erre a hoszton elavult, a gatelt repóhoz
+nem kapcsolódó checkoutra esett vissza, és onnan linkelt node_modules-t -- hamis "missing
+better-sqlite3" tesztfutás-hibát okozva.
+
+**Mit csinál helyette:** MAIN forrása env var, egyébként a hívó klón saját `git rev-parse
+--show-toplevel`-je; ha se ez, se az nem ad értéket, a script elutasít (fail closed) helyette, hogy
+hallgatna egy rossz útvonalat feltételezve. Elutasít akkor is, ha a feloldott MAIN nem létezik, nem
+git repó, vagy nincs alatta sehol node_modules. A létrehozáskor rögzített repó-azonosító
+(root commit) minden idempotens top-up futásnál összevetésre kerül: ha a MAIN közben MÁS repóra
+oldódik fel, mint ami a worktree-t létrehozta, a script elutasít a relinkelés helyett -- ez pontosan
+a qa2 által mért incidens mechanizmusa (a worktree maga jó volt, csak egy KÉSŐBBI top-up futás
+linkelt rossz forrásból).
+
+**Hogyan ellenőrizve:** 6 új selftest-eset, ebből 3 kézi mutációs teszttel bizonyítva (hardcoded
+fallback visszaállítása, root-commit-marker-ellenőrzés kivétele, node_modules-ellenőrzés kivétele --
+mindhárom pirosra fordítja a megfelelő esetet). 6 releváns TS teszt-fájl (agent-worktree-deps,
+store-selftests-all-run, store-shell-scripts-syntax-sweep és társaik) 666/667 zöld (1 előzetes
+skip), regresszió nélkül.
+
+**Nincs benne:** a `store/mopsi-gate-worktree.sh` (külön, Mopsi-specifikus wrapper) nem érintett --
+mindig explicit env-et exportál a hívás előtt, sosem támaszkodik a most kivezetett fallbackre.
+
+**Ki döntött:** fullstack (self-advance, rule 11, nincs aktív munka, legmagasabb-prio nem-blokkolt
+saját kártya).
+
+**Hivatkozás:** kártya 45016da5, qa2 msg 28487 (eredeti jelentés, 4d2ad3ad gatelés közben).
