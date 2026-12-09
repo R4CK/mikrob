@@ -2838,7 +2838,7 @@
   "overview.llmToday.gpu_line": "GPU: {label} ({util}) · VRAM {vram}",
   "overview.llmToday.no_gpu": "No GPU detected",
   "overview.llmToday.calls_today": "{n} local call(s) today",
-  "overview.llmToday.chain_calls": "{local} local / {online} online today",
+  "overview.llmToday.chain_calls": "{local} local ({localOk} ok, {localErr} err) · {freellm} freeLLM ({freellmOk} ok, {freellmErr} err) · {online} paid API ({onlineOk} ok, {onlineErr} err) today",
   "overview.llmToday.error": "Could not load.",
   "llmRoute.nav_label": "LLM route",
   "llmRoute.page_title": "LLM route",

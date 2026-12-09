@@ -264,17 +264,25 @@ async function loadLlmTodayTile() {
       gpuEl.textContent = t('overview.llmToday.gpu_line', { label, util, vram })
     }
     // Card 133a9ec2, item 5: once /api/llm/chain (954a6a93) is live, this tile shows the chain's
-    // LOCAL/ONLINE split instead of the local-only count -- the same real backend data, just the
-    // richer number. Falls back to the existing local-only line (still real data, not a demo
-    // fallback) when the endpoint is not live yet or returns nothing usable.
+    // split instead of the local-only count -- the same real backend data, just the richer
+    // number. Falls back to the existing local-only line (still real data, not a demo fallback)
+    // when the endpoint is not live yet or returns nothing usable.
+    // Card 9aeac76f: the split is local/freellm/online (three separate numbers, each with its own
+    // ok/error count), not the old two-bucket local-vs-online -- freellm calls were being counted
+    // as "local" and shown that way, hiding that FreeLLM (not the GPU) served them.
     let usedChain = false
     try {
       const chainRes = await llmChainFetch('24h')
       if (chainRes.ok) {
         const chainData = await chainRes.json()
-        const { local, online } = llmChainTotals(chainData.stages)
-        if (local + online > 0) {
-          callsEl.textContent = t('overview.llmToday.chain_calls', { local, online })
+        const bySource = llmChainBySource(chainData.stages)
+        const total = bySource.local.calls + bySource.freellm.calls + bySource.online.calls
+        if (total > 0) {
+          callsEl.textContent = t('overview.llmToday.chain_calls', {
+            local: bySource.local.calls, localOk: bySource.local.ok, localErr: bySource.local.error,
+            freellm: bySource.freellm.calls, freellmOk: bySource.freellm.ok, freellmErr: bySource.freellm.error,
+            online: bySource.online.calls, onlineOk: bySource.online.ok, onlineErr: bySource.online.error,
+          })
           usedChain = true
         }
       }

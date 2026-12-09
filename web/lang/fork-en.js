@@ -769,7 +769,7 @@ Object.assign(window._i18n.en, {
   'overview.llmToday.gpu_line': 'GPU: {label} ({util}) · VRAM {vram}',
   'overview.llmToday.no_gpu': 'No GPU detected',
   'overview.llmToday.calls_today': '{n} local call(s) today',
-  'overview.llmToday.chain_calls': '{local} local / {online} online today',
+  'overview.llmToday.chain_calls': '{local} local ({localOk} ok, {localErr} err) · {freellm} freeLLM ({freellmOk} ok, {freellmErr} err) · {online} paid API ({onlineOk} ok, {onlineErr} err) today',
   'overview.llmToday.error': 'Could not load.',
 
   // --- LLM route page (card 133a9ec2 item 3): chain local->freellm->online breakdown from

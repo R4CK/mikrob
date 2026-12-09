@@ -46084,3 +46084,43 @@ pin-törlésére: mind piros a megfelelő új teszttel, majd zöld a visszaáll�
 **Hivatkozás:** kártya 4f47f8bb; szülő-lelet kártya 03d48dab (Gate-SHA db0064ba); install-linux.sh; install-macos.sh;
 scripts/github-pr-monitor.sh; store/skill-dispatch-hint.sh; store/skill-dispatch-hint.selftest.sh;
 src/__tests__/token-export-attribute-guard.test.ts.
+
+## 2026-12-09 -- Kártya 9aeac76f: Dashboard "LLM today" csempe local/freellm/online szétválasztása
+
+**Döntés:** a `web/app-llm-chain.js`-ben lévő `llmChainTotals(stages)` a 'local' és 'freellm' szakaszt
+egyetlen "local" vödörbe összegzi (ez a slider-összefoglalóhoz jó, ott a döntés tényleg csak
+helyi-vs-fizetett), de a Dashboard Overview "LLM today" csempéje (`web/app-overview.js`,
+`loadLlmTodayTile`) ugyanezt a függvényt hívta, és a `overview.llmToday.chain_calls` i18n-kulcs
+"{local} helyi / {online} online" szöveggel jelenítette meg -- a FreeLLM-hívásokat "helyi"-ként
+mutatta, elrejtve, hogy nem a GPU szolgálta ki őket. Új, tisztán funkcionális segédfüggvény
+(`llmChainBySource(stages)`) a meglévő `llmChainTotals` MELLETT (nem helyette, mert a slider-
+összefoglaló és a költség-csempe kontraktusa a 2-vödrös alakra van pinelve a
+`llm-chain-module.test.ts`-ben): minden szakaszt (`local`, `freellm`, `online`) név szerint olvas ki,
+hiányzó szakaszra `{calls:0, ok:0, error:0}`-t ad (soha nem hibát), és `error = max(0, calls - ok)`.
+A csempe most ezt hívja, három külön számmal (`local`, `freellm`, `online`), mindegyikhez `ok`/`err`
+számmal, az i18n szöveg (en/hu `fork-*.js`) ennek megfelelően bővült.
+
+**Miért nem a meglévő `llmChainTotals` módosítása:** azt a slider-összefoglaló (`loadLlmOffloadChainSummary`)
+és a költség-csempe (`loadLlmLedgerCostEstimate`, indirekt, csak `data.cost`-ot néz) is hívja, és a
+`llm-chain-module.test.ts` a 2-vödrös `{local, online}` visszatérési alakot kontraktusként rögzíti --
+ennek megváltoztatása más, nem e kártya által kért felületet tört volna el kérdés nélkül (kódminőségi 5.
+elv).
+
+**Ellenőrzés:** `llm-chain-module.test.ts` (új `llmChainBySource` leírás-blokk, 5 teszt: szétválasztás,
+hiányzó szakasz, nem-tömb/NaN bemenet, negatív hibaszám tiltása), `overview-llm-today-tile.test.ts`
+(új teszt: a csempe a `llmChainBySource`-t hívja, NEM a `llmChainTotals`-t), `llm-chain.test.ts`
+(backend route, érintetlen, 13/13 zöld) -- mind 40/40 zöld; `lang-overlay-pilot-zero-drift.test.ts`
+fixture-jei (`lang-overlay-pilot-snapshot-{en,hu}.json`) frissítve az új `chain_calls` szöveggel,
+különben a pre-split snapshot-pin hamis diffet jelzett volna; `tsc --noEmit` tiszta.
+
+**Nincs benne:** a backend `/api/llm/chain` válasz-alakja nem módosult (a `stages[].ok`/`calls` mező
+már eddig is létezett, `src/web/routes/llm-chain.ts`); a slider-összefoglaló és a költség-csempe
+szövege/viselkedése nem változott.
+
+**Ki döntött:** MikroB (kártya-szöveg, Peti 15444 nyomán); fron-ted (gyökérok + fix + teszt).
+
+**Hivatkozás:** kártya 9aeac76f; kapcsolódó kártyák 954a6a93 (BE `/api/llm/chain`), 133a9ec2 (FE
+kliens), f1e33cfb (Overview csempe); `web/app-llm-chain.js`, `web/app-overview.js`,
+`web/lang/fork-en.js`, `web/lang/fork-hu.js`, `src/__tests__/llm-chain-module.test.ts`,
+`src/__tests__/overview-llm-today-tile.test.ts`,
+`src/__tests__/fixtures/lang-overlay-pilot-snapshot-{en,hu}.json`.
