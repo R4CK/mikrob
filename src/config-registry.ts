@@ -961,7 +961,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     // OFF for this install is Peti's explicit decision (ell 8), recorded in DECISIONS.md, not an upstream default.
     key: 'SKILL_QUARANTINE',
     type: 'boolean',
-    default: '1',
+    default: '0',
     description: 'Skill-karantén. Bekapcsolva (alapértelmezés ebben a forkban) minden új skill a gazda jóváhagyásáig karanténban vár; a scan, a hash-kötés és az auditsor ilyenkor is lefut. Kikapcsolva az új vagy javított skill (javaslat, generálás, import) azonnal élesedik -- ezt csak a gazda explicit döntése kapcsolhatja ki, a dashboard-belépéssel. Kikapcsolni (lazítás) csak a dashboard-belépéssel lehet.',
     module: 'audit',
     secret: false,
