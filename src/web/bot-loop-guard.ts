@@ -1,11 +1,19 @@
-// Card 95b9cdb7 (OpenClaw S1/1): a per-(from,to)-pair sliding-window budget on the inter-agent
+// Card 95b9cdb7 (OpenClaw S1/1): a per-(from,to)-pair FIXED-window budget on the inter-agent
 // message create path (POST /api/messages). Today only completion receipts are kept from
 // ping-ponging (shouldNotifyDelegator in routes/messages.ts); two agents can still bounce
 // ordinary messages without limit. Design re-implemented from OpenClaw's own bot-loop-protection
 // (docs/channels/bot-loop-protection.md in the read-only reference clone,
 // /home/neon/.local/opt/openclaw @3ef594ce) on our own stack -- no code vendored, no plugin
-// installed, just the shape of the idea: track the pair bidirectionally, sliding-window count,
+// installed, just the shape of the idea: track the pair bidirectionally, windowed count,
 // cooldown once the budget is exceeded.
+//
+// CYBERSEC NO-GO 44233 (B2): the card and the first REVIEW called this "sliding-window", but the
+// window RESETS rather than slides (decideBotLoopEvent below) -- measured: a sender can get up to
+// 2x maxEventsPerWindow through in quick succession by straddling a window boundary (1 event just
+// before the reset, a full new budget's worth just after). Renamed here, in the tests and in
+// DECISIONS.md rather than switched to a real sliding count: this is a loop BRAKE, not a hard
+// cap, and a bounded 2x worst case is an accepted, documented property, pinned by a boundary test
+// in bot-loop-guard.test.ts.
 //
 // Additive only, default OFF (BOT_LOOP_GUARD_ENABLED unset/false): with the flag off this module
 // is never called from the route at all, so behaviour is pinned identical to today (see the
@@ -87,7 +95,7 @@ export interface BotLoopDecision {
 
 /** Pure decision: given the pair's CURRENT state (or null if it has none yet), what happens to
  *  the event arriving at `nowSec`, and what the pair's state becomes afterwards. Exported
- *  separately from the DB-backed wrapper below so the sliding-window/cooldown arithmetic is
+ *  separately from the DB-backed wrapper below so the fixed-window/cooldown arithmetic is
  *  testable without a database. */
 export function decideBotLoopEvent(state: BotLoopPairRow | null, nowSec: number, cfg: BotLoopConfig): { decision: BotLoopDecision; nextState: BotLoopPairRow } {
   // Already in cooldown: hold, and notify at most once per window while the cooldown lasts.

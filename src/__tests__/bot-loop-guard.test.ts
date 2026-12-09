@@ -1,9 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, rmSync } from 'node:fs'
 import { agentDir } from '../web/agent-config.js'
 import { initDatabase, getDb, getPendingMessages, type BotLoopPairRow } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
+import { logger } from '../logger.js'
+import { BOT_LOOP_PAIRS_DDL } from '../schema/agent-messages-ddl.js'
 import { SYSTEM_DIRECTIVE_SENDER, LEGACY_SYSTEM_SENDER } from '../web/system-directive-id.js'
 import {
   botLoopGuardEnabled,
@@ -15,14 +17,24 @@ import {
 import { tryHandleMessages } from '../web/routes/messages.js'
 import type { RouteContext } from '../web/routes/types.js'
 
-// Card 95b9cdb7 (OpenClaw S1/1): per-(from,to)-pair sliding-window budget on the message create
-// path. Today only completion receipts are kept from ping-ponging (shouldNotifyDelegator); two
-// agents can still bounce ordinary messages without limit. These tests cover:
+// Card 95b9cdb7 (OpenClaw S1/1): per-(from,to)-pair FIXED-window budget on the message create
+// path (CYBERSEC NO-GO 44233, B2: measured as a fixed window, not sliding -- renamed here and in
+// the code comments; a boundary test below pins the documented worst case: up to 2x the budget
+// can cross a window boundary in quick succession). Today only completion receipts are kept from
+// ping-ponging (shouldNotifyDelegator); two agents can still bounce ordinary messages without
+// limit. These tests cover:
 //   - the PURE decision (decideBotLoopEvent): boundary at the budget, cooldown entry, one notice
-//     per window while in cooldown;
+//     per window while in cooldown, and the fixed-window boundary-burst property;
 //   - the real route + real SQLite: a selftest driving two agents past the budget shows the hold
 //     (excluded from getPendingMessages) plus exactly one main-agent notice per window;
-//   - FLAG OFF: identical behaviour to today, pinned -- no row is ever held, no DB state created.
+//   - FLAG OFF: identical behaviour to today, pinned -- no row is ever held, no DB state created;
+//   - B1 (CYBERSEC NO-GO 44233): the route must key the guard, the exemption check and the
+//     notice text off the SANITIZED sender id (the same value isKnownAgent already validated),
+//     not the raw `from` string -- otherwise punctuation variants of one agent id each get their
+//     own budget, and the exemption/notice checks split from the auth check;
+//   - B3 (CYBERSEC NO-GO 44233): a guard store error (e.g. bot_loop_pairs missing) must fail
+//     OPEN -- deliver the message unheld and log a warning -- since this is an additive loop
+//     brake, not an authorization control.
 
 const CFG = { maxEventsPerWindow: 3, windowSeconds: 60, cooldownSeconds: 60 }
 
@@ -88,6 +100,29 @@ describe('decideBotLoopEvent (pure)', () => {
     expect(decision.hold).toBe(false)
     expect(decision.notify).toBe(false)
     expect(decision.heldUntil).toBeNull()
+  })
+
+  it('B2 (CYBERSEC NO-GO 44233, FIXED window, not sliding -- documented): 1 event at t0, 19 more ' +
+    'at t0+59 (same window, reaches the budget exactly), then 20 more at t0+60 (window has reset) ' +
+    '-- none held, pinning the up-to-2x-budget boundary burst', () => {
+    const cfg = { maxEventsPerWindow: 20, windowSeconds: 60, cooldownSeconds: 60 }
+    let state: BotLoopPairRow | null = null
+    const held: boolean[] = []
+    const t0 = 1000
+    held.push(decideBotLoopEvent(state, t0, cfg).decision.hold)
+    state = decideBotLoopEvent(state, t0, cfg).nextState
+    for (let i = 0; i < 19; i++) {
+      const r = decideBotLoopEvent(state, t0 + 59, cfg)
+      held.push(r.decision.hold)
+      state = r.nextState
+    }
+    for (let i = 0; i < 20; i++) {
+      const r = decideBotLoopEvent(state, t0 + 60, cfg)
+      held.push(r.decision.hold)
+      state = r.nextState
+    }
+    expect(held).toHaveLength(40)
+    expect(held.every((h) => h === false)).toBe(true)
   })
 })
 
@@ -219,6 +254,67 @@ describe('SELFTEST: real route + real SQLite, enabled', () => {
       expect(r.json.held_until).toBeFalsy()
     }
     expect(getPendingMessages(AGENT_B)).toHaveLength(4)
+  })
+})
+
+describe('B1 FIX (CYBERSEC NO-GO 44233): the guard keys off the sanitized sender id', () => {
+  it('12 punctuation-suffixed variants of one agent id share ONE bot_loop_pairs row and trip at the budget', async () => {
+    process.env.BOT_LOOP_GUARD_ENABLED = 'true'
+    process.env.BOT_LOOP_MAX_EVENTS_PER_WINDOW = '3'
+    const suffixes = ['', '.', '!', '?', ';', ':', ',', '#', '%', '^', '&', '*']
+    expect(suffixes).toHaveLength(12)
+    let heldCount = 0
+    for (const suffix of suffixes) {
+      const r = await post({ from: `${AGENT_A}${suffix}`, to: AGENT_B, content: `variant ${suffix}` })
+      expect(r.statusCode).toBe(200)
+      if (r.json.held_until) heldCount++
+    }
+    expect(heldCount).toBe(suffixes.length - 3) // budget 3: the first 3 variants pass, the rest are held
+    const pairRows = getDb().prepare('SELECT COUNT(*) AS n FROM bot_loop_pairs').get() as { n: number }
+    expect(pairRows.n).toBe(1) // one shared pair row despite 12 distinct raw `from` strings
+  })
+
+  it('the main-agent notice text is built from the sanitized ids only, never the raw from string', async () => {
+    process.env.BOT_LOOP_GUARD_ENABLED = 'true'
+    process.env.BOT_LOOP_MAX_EVENTS_PER_WINDOW = '1'
+    await post({ from: AGENT_A, to: AGENT_B, content: 'event 0' })
+    const raw = `${AGENT_A}‮!`
+    const tripped = await post({ from: raw, to: AGENT_B, content: 'event 1 (over budget, raw from carries control chars)' })
+    expect(tripped.json.held_until).toBeTruthy()
+    const notice = getDb().prepare(
+      "SELECT content FROM agent_messages WHERE to_agent = ? AND from_agent = 'system' AND content LIKE '[bot-loop-guard]%' ORDER BY id DESC LIMIT 1",
+    ).get(MAIN_AGENT_ID) as { content: string }
+    expect(notice.content).toBeTruthy()
+    expect(notice.content).not.toContain('‮')
+    expect(notice.content).toContain(`pair ${AGENT_A} <-> ${AGENT_B}`)
+  })
+
+  it('a punctuation-suffixed variant of the main agent id is exempt, like the main agent itself', async () => {
+    process.env.BOT_LOOP_GUARD_ENABLED = 'true'
+    process.env.BOT_LOOP_MAX_EVENTS_PER_WINDOW = '1'
+    for (let i = 0; i < 4; i++) {
+      const r = await post({ from: `${MAIN_AGENT_ID}.`, to: AGENT_B, content: `escalation ${i}` })
+      expect(r.json.held_until).toBeFalsy()
+    }
+  })
+})
+
+describe('B3 FIX (CYBERSEC NO-GO 44233): a guard store error fails OPEN', () => {
+  it('bot_loop_pairs missing -- the message is still stored, unheld, and a warning is logged', async () => {
+    process.env.BOT_LOOP_GUARD_ENABLED = 'true'
+    getDb().exec('DROP TABLE bot_loop_pairs')
+    const warnSpy = vi.spyOn(logger, 'warn')
+    try {
+      const r = await post({ from: AGENT_A, to: AGENT_B, content: 'event during guard outage' })
+      expect(r.statusCode).toBe(200)
+      expect(r.json.held_until).toBeFalsy()
+      expect(getPendingMessages(AGENT_B).map((m) => m.id)).toEqual([r.json.id])
+      const call = warnSpy.mock.calls.find((c) => JSON.stringify(c).includes('bot-loop'))
+      expect(call).toBeTruthy()
+    } finally {
+      warnSpy.mockRestore()
+      for (const stmt of BOT_LOOP_PAIRS_DDL) getDb().exec(stmt)
+    }
   })
 })
 
