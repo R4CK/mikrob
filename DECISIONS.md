@@ -46084,3 +46084,55 @@ pin-törlésére: mind piros a megfelelő új teszttel, majd zöld a visszaáll�
 **Hivatkozás:** kártya 4f47f8bb; szülő-lelet kártya 03d48dab (Gate-SHA db0064ba); install-linux.sh; install-macos.sh;
 scripts/github-pr-monitor.sh; store/skill-dispatch-hint.sh; store/skill-dispatch-hint.selftest.sh;
 src/__tests__/token-export-attribute-guard.test.ts.
+
+## 2026-12-09 -- Kártya 212ab4fb: ECC slice 3, typescript-patterns skill adoptálva (SKILL.md, no code)
+
+**Döntés:** az ECC `skills/typescript-patterns/SKILL.md`-t (23.6 KB, pin `4adeee6732a12d1540f49a4d50a38ce8c97f9a53`,
+MIT (c) Affaan Mustafa) a store/quarantine-ecc/ecc-delta-report.md #3 tétele (ADAPT, "compare with
+engineering-standards first") szerint diffeltem a fleet `engineering-standards` és
+`kodminosegi-alapelvek` szabályai ellen. MÉRVE: egyik sem fed le TypeScript-specifikus
+típusrendszer-mintát (strict tsconfig, narrowing, discriminated union, generikusok, Result-típus,
+modulhatár-irány) -- az engineering-standards 10 kategóriája architektúra/security/infra/QA/
+adat/reziliencia/titkok/observability/kódhigiénia szintű, nem nyelv-specifikus; a
+kodminosegi-alapelvek 15 pontja folyamat-/fegyelem-szabály, nem típus-minta. Ezért a tartalom
+majdnem szó szerint átvéve, csak a frontmatter (hooks/permissions nem volt az eredetiben, nincs
+mit lecsupaszítani) és a "Related Skills" szakasz igazítva a flotta saját skilljeire
+(`karpathycoder`, `hexagonal-architecture`, `module-spec-design`, `engineering-standards` --
+az eredeti `nestjs-patterns`/`frontend-patterns`/`prisma-patterns` hivatkozás nálunk nem létezik).
+
+**Dedup:** [DEDUP-PREFILTER] a kártyán jelzett lehetséges duplikátum (54763eb4, "Clean-room jogi
+checklist") NEM létezik a kanbanon (API: üres találat) -- hamis pozitív, eltérő téma is lett
+volna (jogi checklist vs TS típus-minta). Saját grep a seed-skills/*/SKILL.md és a globális
+skillek ellen (`strict.*tsconfig`, `noUncheckedIndexedAccess`, `discriminated union`,
+`assertNever`, `Result<T`): nulla egyezés -- nincs meglévő flotta-skill ugyanerről a témáról,
+tehát új skill, nem egy meglévőbe olvasztás.
+
+**Biztonsági audit (skill-security-auditor):** PASS. `command grep -rnEia` a teljes needle-
+készlettel (curl/wget/nc/eval/exec/child_process/subprocess/rm -rf/chmod/settings.json/
+.credentials/BEARER/api-key/token/password/ssh/mnt-c/claude -p/unpinned npx@/blob-main) --
+az összes egyezés a `nc ` minta hamis pozitívja volt az "async" szón belül (a,s,y,n,c,szóköz
+tartalmazza az "nc " alsztringet), nincs valós hálózati hívás, hitelesítő-adat-olvasás,
+fájlrendszer-határsértés vagy obfuszkáció. Nincs `.gitignore`/`.ignore`/`.rgignore` a staging
+mappában. A dokumentált `npx tsc/vitest/eslint/prettier` parancsok a projekt SAJÁT, már telepített
+devDependency-jét futtatják (nincs verzió-pinelés egy már telepített lokális binárison, nem
+regisztry-telepítés) -- a delta-report #3 tétele ezt már informatívan jelezte, nem tiltásként.
+
+**Landolás helye (FONTOS, eltér a szokásos marveen-land.sh-tól):** az adoptált ECC-skillek
+(lásd a már korábban landolt `hexagonal-architecture` precedense) KÖZVETLENÜL az egyes
+ügynökök SAJÁT, git-ignorolt `.claude/skills/` mappájába kerülnek (`.gitignore:167 /agents/`),
+NEM a repóba commitolt `seed-skills/`-be -- ezért ennek a kártyának nincs git Gate-SHA-ja a
+skill-fájlra, csak ehhez a DECISIONS.md bejegyzéshez (ami a tracked repóban van, saját
+`card/212ab4fb` worktree-ben). Hat cél-ügynök, pontosan a hexagonal-architecture mintájával
+egyezően: backend, backend2, backend3, fullstack (backend szerepek) + fron-ted, fron-teddy
+(a kártya "fron-ted/fron-teddy" kérése). Mind a hat helyen azonos tartalom, 595 sor.
+
+**Nincs benne:** semmilyen kód/script a skillben (csak dokumentáció-minta, `references/*.md`
+fájl nem kellett, a teljes tartalom elfér egy SKILL.md-ben); nem futott semmi az ECC
+quarantine-tree-ből (csak olvasva, exec-bit nélküli inert szövegként).
+
+**Ki döntött:** fron-ted (diff + audit + adoptálás); Peti (eredeti jóváhagyás, Telegram 15350,
+'Mehet' a 15349 terven); MikroB (dispatch, delta-report szerzője).
+
+**Hivatkozás:** kártya 212ab4fb; szülő-kártya e0ef72a1; store/quarantine-ecc/ecc-delta-report.md
+(#3 tétel); agents/{backend,backend2,backend3,fullstack,fron-ted,fron-teddy}/.claude/skills/
+typescript-patterns/SKILL.md; ECC pin 4adeee6732a12d1540f49a4d50a38ce8c97f9a53.
