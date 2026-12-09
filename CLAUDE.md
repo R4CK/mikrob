@@ -144,9 +144,9 @@ benne (saját stub git-repó vagy git nélküli telepítés). A saját, csak rá
 tartozó emlék helye ettől függetlenül a dashboard API (`POST /api/memories`,
 `agent_id`-vel).
 
-A globális skill-javaslatokra a `SKILL_QUARANTINE` kapcsoló vonatkozik: kikapcsolva
-(alapértelmezés) a javaslat azonnal élesedik; bekapcsolva a gazda jóváhagyásáig
-karanténban vár, mielőtt `live` lesz.
+A globális skill-javaslatokra a `SKILL_QUARANTINE` kapcsoló vonatkozik: bekapcsolva
+(alapértelmezés ebben a forkban) a gazda jóváhagyásáig karanténban vár, mielőtt `live`
+lesz; kikapcsolva a javaslat azonnal élesedik.
 <!-- END GENERATED: skills-path-trap -->
 
 <!-- BEGIN GENERATED: system-directive-auth (auto-generated, do not edit by hand) -->
