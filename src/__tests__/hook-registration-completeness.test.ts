@@ -58,6 +58,10 @@ const REGISTRATION_SURFACES = [...SEEDING_SURFACES, ...CHECKOUT_SURFACES]
 const EXEMPT: Record<string, string> = {
   'ledger_lib.py':
     'shared library imported by the ledger hooks; not itself a hook',
+  'secret_redact_lib.py':
+    'shared library (card c1dee01d): the single canonical SECRET_PATTERNS list imported by ' +
+    'activity_memory_capture.py and bash-egress-guard.py so both redactors stay in sync by ' +
+    'construction (identity, not a copy); not itself a hook',
   'hook_errlog.py':
     'shared library (SILENTOLLAMA926): the one "report a hook failure visibly" helper, imported by hooks that want a loud log line without raising; not itself a hook (its own module docstring says so)',
   'command_prompt.py':

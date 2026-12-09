@@ -31,6 +31,13 @@ import sys
 import json
 import time
 import urllib.request
+from pathlib import Path as _Path
+
+# Card c1dee01d (Beacon redaction-corpus diff, delta round): the pattern LIST now lives in
+# secret_redact_lib.py, shared with bash-egress-guard.py, so the two cannot drift apart (CYBERED
+# NO-GO 43854 F-2). Same directory, so no sys.path surgery beyond what this file already needs.
+sys.path.insert(0, str(_Path(__file__).resolve().parent))
+import secret_redact_lib  # type: ignore
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -78,189 +85,28 @@ def _agent_id_from_cwd(cwd: str) -> str:
 # Secret redaction -- fail-closed means: if this raises, we skip the entry
 # ---------------------------------------------------------------------------
 
-_SECRET_PATTERNS = [
-    # Authorization: Bearer <token>
-    re.compile(r'(?i)(bearer\s+)[A-Za-z0-9+/=_\-\.]{8,}'),
-    # key=value / key: value secret-shaped pairs (WhiteHat F3 follow-up on card 35dc6dbe added
-    # `passwd`/`pwd`: the original list named only the full word `password`, so the common
-    # abbreviations leaked in full).
-    #
-    # Card 7e01b349 (RedHat F3b on fcd8b794/14102): `access_token`/`client_secret`/`refresh_token`/
-    # `id_token`/`secret_key` (and therefore `AWS_SECRET_ACCESS_KEY`, `MY_SECRET_KEY`) were not
-    # matched because the ORIGINAL bare-value branch required `{6,}` chars from a class that
-    # EXCLUDES quote characters -- a quoted value (`password="x"`, `password='x'`) starts with a
-    # character the class rejects, so the whole alternative fails to match and the value survives
-    # whole. Fixed by trying a quoted-string shape FIRST (with backslash-escape support, so an
-    # escaped quote inside a JSON string value does not end the match early), falling back to the
-    # original bare shape.
-    re.compile(
-        r'(?i)((?:token|secret|password|passwd|pwd|pass|api[_\-]?key|apikey|auth|credential|'
-        r'private[_\-]?key|access[_\-]?token|refresh[_\-]?token|id[_\-]?token|client[_\-]?secret|'
-        r'secret[_\-]?key|cookie|signature|aws[_\-]?secret[_\-]?access[_\-]?key)\s*[=:]\s*)'
-        r'(?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[^\s,;&]{6,})'
-    ),
-    # JSON-QUOTED key/value pairs (WhiteHat F3, card 35dc6dbe): the pattern above requires `=`/`:`
-    # directly after the key name, but a JSON key is wrapped in its own quotes --
-    # `"password": "value"` has a `"` sitting between the key and the colon, so the pattern above
-    # never matches at all and the value survives in full. `[^"]*` (a negated class, not `.*`) keeps
-    # this linear in the input length -- no nested/overlapping quantifiers, so no quadratic
-    # worst case (WhiteHat F6 follow-up: the whole point of this pattern is to not BECOME one).
-    #
-    # Card 7e01b349 (RedHat F3b): `access_token`/`client_secret`/`refresh_token`/`id_token` are
-    # compound key NAMES, not a prefix+suffix of a bare word -- this pattern requires the quoted
-    # key to be EXACTLY one alternative, so they need their own entries, not a substring trick.
-    re.compile(
-        r'(?i)("(?:token|secret|password|passwd|pwd|api[_\-]?key|apikey|auth|credential|'
-        r'private[_\-]?key|access[_\-]?token|refresh[_\-]?token|id[_\-]?token|client[_\-]?secret)'
-        r'"\s*:\s*")[^"]*(?=")'
-    ),
-    # Card 89ccf629 (RedHat R2 follow-up on 7e01b349, comment 15353): the SAME gap, but
-    # SINGLE-quoted -- `{'password': 'value'}`, the common Python dict-repr/log shape, not strict
-    # JSON (which requires double quotes), but just as real a leak: the pattern above only matches
-    # a double-quoted key, so a single-quoted one sailed through whole. Mirrors the double-quoted
-    # pattern exactly, single-quote for single-quote -- same bounded `[^']*` (not `.*`), same
-    # linear-time reasoning.
-    re.compile(
-        r"(?i)('(?:token|secret|password|passwd|pwd|api[_\-]?key|apikey|auth|credential|"
-        r"private[_\-]?key|access[_\-]?token|refresh[_\-]?token|id[_\-]?token|client[_\-]?secret)"
-        r"'\s*:\s*')[^']*(?=')"
-    ),
-    # Authorization HEADER LINES and curl CREDENTIAL FLAGS, by POSITION rather than by scheme name
-    # (WhiteHat F3 follow-up: `Token`/`ApiKey` schemes leaked, because the only prior pattern in
-    # this file matched the literal word `bearer`). WhiteHat F5 flagged the naive alternative --
-    # keying a pattern on the literal word `Basic` with a lenient base64-charset value -- as a false
-    # positive risk: "Basic knowledge is important" is all alnum, 9+ chars, and would match. This
-    # pattern sidesteps that trap entirely: it never tests a scheme NAME, only the fixed
-    # `Authorization:` prefix (which does not occur in ordinary prose) and three curl flag spellings
-    # that always carry a credential as their very next token. Mirrors
-    # scripts/hooks/bash-egress-guard.py's own `_REDACT_RX`, same shape, same reasoning.
-    #
-    # Card 7e01b349 (RedHat F3b): two gaps fixed in place. (1) `--password "quoted secret value"`
-    # only had its FIRST word redacted -- the value-capture was a bare `\S+`, so a quoted multi-word
-    # value leaked everything after the first space. Now tries a quoted-string shape first, same
-    # escape handling as the key=value pattern above. (2) `-uadmin:pw` (glued, no space) was not
-    # matched at all -- `-u\s+` requires a separating space. Added as its own zero-width-lookahead
-    # alternative so the whole glued `user:pass` collapses to one redaction.
-    #
-    # Card 89ccf629 (RedHat R2 follow-up on 7e01b349, comment 15353): three more flag shapes named
-    # in that follow-up. (3) `wget --http-password VALUE` -- a wget-specific spelling the flag list
-    # never had, added as its own `[= ]` alternative, same shape as `--password[= ]`. (4)
-    # `mysql -pVALUE` (glued, no separator) -- mysql's own canonical short flag for the password,
-    # not covered by `-u(?=\S)`'s glued-username handling. `-p(?=\S)` mirrors it, with a
-    # `(?<![\w-])` guard the existing `-u(?=\S)` alternative does NOT have: without it, this
-    # matched the "-p" inside ordinary prose glued to a preceding letter -- measured regression,
-    # "the gh-pages branch needs a rebuild" redacted to "the gh-p[REDACTED] branch needs a
-    # rebuild" (the selftest's own prose-not-falsely-redacted fixture caught this immediately).
-    # The guard requires the `-` not be preceded by a word character or another `-`, so it only
-    # fires at an actual flag position (start of string, or after whitespace/a shell operator),
-    # never mid-word. KNOWN, ACCEPTED TRADEOFF beyond that: `-p` is also a common short flag for
-    # unrelated things in other tools (a port number, a parallelism count, a glob pattern) when it
-    # DOES sit at a real flag position -- a glued `-p5432`/`-p4` would still be redacted there, same
-    # "fail-safe over-redaction, not a leak" posture this file already accepts for `-u`'s glued
-    # form and the `--gpu-util` false-positive noted in 7e01b349's own gate. (5) `cmd --pass VALUE`
-    # -- `--password[= ]` was covered, the shorter `--pass[= ]` spelling was not.
-    re.compile(
-        r'(-u\s+|-u(?=\S)|(?<![\w-])-p(?=\S)|--user[= ]|--password[= ]|--pass[= ]|--http-password[= ]|'
-        r'--oauth2-bearer[= ]|[Aa]uthorization:\s*\S+\s+)'
-        r'(?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|\S+)'
-    ),
-    # Bare `Authorization: <value>` with NO scheme word (RedHat F3b): the pattern above requires a
-    # scheme word (`Bearer`/`Token`/...) plus a SECOND token to redact -- it structurally cannot
-    # match a header carrying just one bare value after the colon, because its own prefix branch
-    # for `Authorization:` consumes a `\S+\s+` (scheme + separator) before the captured group even
-    # starts. This is therefore a SEPARATE pattern, not a tweak to the one above: it requires the
-    # value to be 8+ chars of an auth-token-shaped alphabet, so it does not fire on short, clearly
-    # non-secret text sitting after a stray "authorization:" in prose.
-    re.compile(r'(?i)(authorization:\s*)[A-Za-z0-9+/=_\-\.]{8,}'),
-    # GitHub / Anthropic / OpenAI / Slack style prefixed tokens.
-    #
-    # Card 2102fe6a (Cybersec, follow-up to d47455bf's DB-URI fix, same file/control): the leading
-    # `\b` used to require a word/non-word transition immediately before the prefix. When a 40+ char
-    # run of the SAME character class (alnum) sits directly against the prefix with no separator --
-    # the identical "glued" shape d47455bf fixed for DB-URI passwords -- there is no such transition
-    # (`\w` next to `\w`), so this pattern never matches at all. The blob patterns below then run and
-    # find a base64/hex-alphabet run, but `_`/`-` are outside the base64/hex charset, so a blob match
-    # stops right at the prefix's OWN separator (e.g. the `_` in `ghp_`) -- redacting only the first
-    # few letters of the prefix and leaving the ENTIRE secret body plaintext (WORSE than the DB-URI
-    # case: there the leaked span was zero characters of the password; here it is effectively the
-    # whole key, minus a well-known 3-9-char public prefix an attacker can just enumerate). Fixed the
-    # same way d47455bf fixed the DB-URI case in spirit, but the mechanism here is different: that
-    # fix was an ORDERING problem (anchored pattern needed to run before the blob patterns); this is
-    # the `\b` ITSELF being the broken condition, so dropping it (not reordering, this pattern is
-    # already first) lets the prefix match regardless of what precedes it, redacting prefix+secret as
-    # ONE span before any blob pattern gets a turn -- the leftover glue run (still 40+ chars on its
-    # own) is then caught by the blob pattern in its own right, exactly as intended.
-    # Card 7e01b349 (RedHat F3b): `glpat-` (GitLab PAT) and `xoxs-` (Slack) were missing from the
-    # prefix list alongside the GitHub/Anthropic/OpenAI/Slack ones already here.
-    re.compile(r'(ghp_|ghc_|gho_|ghu_|ghs_|sk-|sk-ant-|xoxb-|xoxp-|xoxs-|glpat-)[A-Za-z0-9_\-]{10,}'),
-    # AWS access key ID: fixed `AKIA` prefix + 16 upper-alnum chars, always 20 chars total, no
-    # separator to anchor on (unlike the underscore/hyphen-prefixed tokens above) -- RedHat F3b.
-    re.compile(r'\bAKIA[0-9A-Z]{16}\b'),
-    # JWT-shaped triple-dot strings (header.payload.signature). Same fix, same reason: a leading
-    # `\b` failed to match when glued to a preceding 40+ char run, and here NEITHER blob pattern
-    # rescues any part of it (JWT segments use the base64URL alphabet -- `_`/`-`, not `+`/`/` -- so
-    # the base64 blob pattern's charset does not match a JWT segment at all, and a real segment is
-    # essentially never all-hex) -- worse than the token-prefix case, where the blob pattern at
-    # least caught the glue run itself. The trailing `\b` is dropped too, for the mirror case (a
-    # JWT glued to a FOLLOWING word-character run).
-    re.compile(r'ey[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}'),
-    # DB connection string URI passwords: postgres://user:PASSWORD@host, mysql://, mongodb://, redis://
-    # Capture group 1 = the URI prefix up to and including ':', group 2 = password (replaced).
-    #
-    # Card 5472cfa9: this pattern was WRITTEN by card 0c5423fc and landed in the sibling copy that
-    # nothing executes, so the live hook -- which runs on EVERY tool call and writes to the memories
-    # table -- did not redact connection-string passwords until now. The fixture in
-    # activity-memory-capture.selftest.py is what makes that impossible to repeat: the original
-    # change shipped with no test asserting the redaction it added, so nothing noticed it was
-    # unreachable.
-    # NO LENGTH FLOOR, unlike the heuristic patterns above (Cybersec, card 5472cfa9). Those guess
-    # ("a random 6+ char run is probably a secret"), so a floor is a sensible noise filter there.
-    # This one is POSITIONAL: whatever sits between `scheme://user:` and `@` is a password by
-    # definition, however short. `{6,}` made a 5-character password pass through in full.
-    #
-    # Card d47455bf (Cybersec finding 5472cfa9 GO, follow-up): this pattern MUST run BEFORE the
-    # hex/base64 blob patterns below, not after. Both blob patterns are unanchored and greedy: a
-    # 40+ char run of the same character class sitting immediately before this URI with no
-    # separator merges with the scheme keyword itself (e.g. "postgres" is all base64-alphabet
-    # chars) into one combined match, which the blob pattern then redacts whole -- deleting the
-    # literal "postgres"/"mysql"/... keyword this pattern anchors on. With the keyword gone, this
-    # pattern can no longer match at all, and the password that follows survives in full. Running
-    # this pattern first redacts the password while the keyword is still intact; the blob patterns
-    # then see already-redacted text and have nothing left to swallow.
-    # Card 7e01b349 (RedHat F3b): two gaps fixed in place. (1) the scheme alternation named only
-    # postgres/mysql/mongodb/redis, so any OTHER scheme's embedded URI password (https://, ftp://,
-    # ldap://, amqp://, ...) leaked -- generalised to any URI-scheme-shaped word, bounded to 16
-    # chars so this stays a fixed-cost check, not a new quadratic surface. (2) `[^:@\s]+` required
-    # at least one username character, so an EMPTY username (`redis://:pass@host`, a real and common
-    # shape -- Redis has no username concept) never matched at all; changed to `*`.
-    #
-    # Known remaining gap, deliberately NOT fixed here (documented, not silently dropped): a password
-    # that itself contains a literal, unencoded `@` (`postgres://user:pass@word@host`) still only
-    # redacts up to the FIRST `@`, because the lookahead has no way to tell "the `@` inside the
-    # password" from "the `@` that starts the host" without a real URI parser. Positional regex
-    # redaction cannot resolve this ambiguity; a correct fix needs `urllib.parse.urlsplit` on a
-    # candidate substring, which is a larger change than this card's LOW-severity scope.
-    re.compile(r'(?i)([a-z][a-z0-9+.\-]{1,15}://[^:@\s]*:)([^@\s]+)(?=@)'),
-    # Long hex blobs >= 40 chars (SHA-family hashes, raw tokens)
-    re.compile(r'\b[0-9a-fA-F]{40,}\b'),
-    # Long base64-only blobs >= 40 chars
-    re.compile(r'(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])'),
-]
+# Card c1dee01d (Beacon redaction-corpus diff, delta round): the list itself now lives in
+# secret_redact_lib.py (shared with bash-egress-guard.py). See that module for the per-pattern
+# rationale -- it carries the SAME history this block used to (PEM, Bearer, key=value, JSON/
+# single-quoted key=value, flag/scheme rules, Digest/Hawk/AWS4, vendor prefixes, AKIA/ASIA, JWT,
+# DB-URI password, hex/base64 blobs), plus the delta-round fixes (CYBERED NO-GO 43854): bare
+# `-p`/`-u` anchored to the commands that actually use them that way, `--proxy-user`/`-U`,
+# case-insensitive `AUTHORIZATION:`, bounded PEM/Digest-Hawk-AWS4 captures, anchored npm_/hf_,
+# expanded `xox[abeposr]-`.
+# Card c1dee01d delta round 8 (CYBERSEC 43969 B-1c): the plain pattern-list loop moved into
+# secret_redact_lib.redact() itself, because the Digest/Hawk/AWS4 auth-param-list step needs
+# shell-quote-state tracking a flat regex list cannot express -- see that module. Keeping a
+# second, independent loop here would have had to duplicate that step (or omit it), reopening
+# the exact drift risk this module exists to close (CYBERED 43854 F-2).
+# Round 12 (MIKROB-DONTES 44041): the generic key=value rule now intentionally differs from
+# bash-egress-guard.py's on one point (see secret_redact_lib.py's own comment) -- this hook's
+# pattern list and redact() call both use the 'capture' variant explicitly (develop parity).
+_SECRET_PATTERNS = secret_redact_lib.SECRET_PATTERNS_CAPTURE
 
 
 def _redact(text: str) -> str:
     """Deterministic secret redaction. Raises on non-string input (fail-closed guard)."""
-    if not isinstance(text, str):
-        raise TypeError(f'expected str, got {type(text)}')
-    for pat in _SECRET_PATTERNS:
-        if pat.groups:
-            text = pat.sub(
-                lambda m: (m.group(1) if m.lastindex and m.lastindex >= 1 else '') + '[REDACTED]',
-                text,
-            )
-        else:
-            text = pat.sub('[REDACTED]', text)
-    return text
+    return secret_redact_lib.redact(text, '[REDACTED]', 'capture')
 
 
 def _tool_input_carries_secret(tool_input: dict) -> bool:

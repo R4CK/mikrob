@@ -133,6 +133,17 @@ export const SECRET_PATTERNS: { name: string; pattern: RegExp }[] = [
   // tetel ott van, megnyugtatobb, mint egy ures lista -- ezert kerult ide, kozvetlenul
   // a masik Supabase-minta melle.
   { name: 'Supabase personal access token', pattern: /\bsbp_[0-9a-f]{40}\b/ },
+  // Card c1dee01d (Beacon redaction-corpus diff, delta round): CYBERED NO-GO 43854 F-2 measured
+  // that store.ts's findSecretShape REUSES this list (store.ts:175-181), but hvs./whsec_/npm_/hf_/
+  // xapp- were never added here, so a bare occurrence of any of these five shapes was written to
+  // the KG unrejected even though the brief named them. Adding them here fixes both the commit
+  // gate AND the KG scan in one place -- the same reasoning as secret_redact_lib.py for the two
+  // Python hooks: one shared list, not three independently hand-maintained copies.
+  { name: 'HashiCorp Vault token', pattern: /\bhv[sbr]\.[A-Za-z0-9]{20,}/ },
+  { name: 'Stripe webhook signing secret', pattern: /\bwhsec_[A-Za-z0-9]{32,}/ },
+  { name: 'npm token', pattern: /(?<![0-9A-Za-z_])npm_[A-Za-z0-9]{36}(?![0-9A-Za-z])/ },
+  { name: 'Hugging Face token', pattern: /(?<![0-9A-Za-z_])hf_[A-Za-z0-9]{34,36}(?![0-9A-Za-z])/ },
+  { name: 'Slack app-level token', pattern: /\bxapp-[0-9]-[A-Za-z0-9-]{10,}/ },
 ];
 
 /**
@@ -173,6 +184,7 @@ export const ALLOWLISTED_PATHS: { path: string; reason: string }[] = [
   { path: 'scripts/__tests__/conversation-ledger.test.sh', reason: 'ledger test: synthetic wrapper frames with sample ids' },
   { path: 'src/__tests__/agent-terminal-mask-keys.test.ts', reason: 'terminal masking test: a hand-written sk-ant- shaped fixture IS the input under test -- the assertion is that no fragment of it reaches the audit line, so a different shape would stop measuring the thing' },
   { path: 'scripts/muszertar/titok-kapu.py', reason: 'card 64788453 (seged-hivo ADOPT, unmodified upstream): a secret scanner carries its own self-test fixtures (POZITIV/NEGATIV lists, each marked TITOK-KAPU-KIVETEL in the file) -- fake credential SHAPES are the subject under test, never real secrets.' },
+  { path: 'scripts/hooks/bash-egress-guard.selftest.py', reason: 'card c1dee01d (Beacon redaction-corpus diff): the Beacon-sourced vendor-prefix fixture block (Stripe/GitHub/npm/HF/Vault/Google shaped synthetic tokens) IS the input under test for this file\'s own _redact coverage -- same reasoning as activity-memory-capture.selftest.py, already allowlisted below.' },
   // Card da47b612: a VENDORED upstream skill (mukul975/Anthropic-Cybersecurity-Skills @ 54a79883),
   // copied verbatim per agent. Its BOLA example carries two JWT-shaped PLACEHOLDERS: decoded they are a
   // bare {"alg":"RS256","typ":"JWT"} header followed by "..." -- documentation, not a credential. The

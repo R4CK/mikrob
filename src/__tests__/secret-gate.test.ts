@@ -89,6 +89,31 @@ describe('detector 2: content', () => {
     expect(r.findings[0].detector).toBe('content');
   });
 
+  // Card c1dee01d delta round 3 (CYBERSEC 43912 F-3): the five SECRET_PATTERNS entries added for
+  // the KG-side gap (CYBERED 43854 F-2) had no dedicated test of their own -- deleting all five at
+  // once left secret-gate (this file), secret-shape-scan, kg-secret-shape-scan, kg-store and
+  // activity-hook-redaction fully green (154 tests), so the fix was unpinned. One case per entry,
+  // each built so deleting ITS OWN entry (not a neighbour) is what turns it red.
+  const VAULT_FIXTURE = 'hvs.' + 'FAKEabcdefghijklmnopqrstuvwx';
+  const STRIPE_WEBHOOK_FIXTURE = 'whsec_' + 'FAKEabcdefghijklmnopqrstuvwxyz123456';
+  const NPM_TOKEN_FIXTURE = 'npm_' + 'FAKE1234567890abcdefghijklmnopqrstuv';
+  const HF_TOKEN_FIXTURE = 'hf_' + 'FAKE1234567890abcdefghijklmnopqrst';
+  const SLACK_APP_FIXTURE = 'xapp-1-' + 'FAKE1234567890abcdefghij';
+  it.each([
+    ['HashiCorp Vault token', `VAULT_TOKEN=${VAULT_FIXTURE}`],
+    ['Stripe webhook signing secret', `const secret = "${STRIPE_WEBHOOK_FIXTURE}";`],
+    ['npm token', `//registry.npmjs.org/:_authToken=${NPM_TOKEN_FIXTURE}`],
+    ['Hugging Face token', `HF_TOKEN=${HF_TOKEN_FIXTURE}`],
+    ['Slack app-level token', `SLACK_APP_TOKEN=${SLACK_APP_FIXTURE}`],
+  ])(
+    'blocks a %s in an ordinary file (CYBERSEC 43912 F-3: unpinned before this test)',
+    (_name, body) => {
+      const r = runGate([f('docs/notes.md', body)]);
+      expect(r.ok).toBe(false);
+      expect(r.findings[0].detector).toBe('content');
+    },
+  );
+
   it('catches BOTH separators and does not assume a length (Boni traps, EVIDLEAK818)', () => {
     // (a) Boni's first detector looked for `sk-` and returned ZERO on a key that
     //     used `sk_`. Zero looks reassuring, which is what makes it dangerous.
