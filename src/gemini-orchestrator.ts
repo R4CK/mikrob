@@ -38,7 +38,7 @@ import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process'
-import { geminiGenerate, DEFAULT_GEMINI_MODEL, type GeminiCallOptions, type GeminiResult } from './gemini-client.js'
+import { geminiGenerate, DEFAULT_GEMINI_MODEL, redactKey, type GeminiCallOptions, type GeminiResult } from './gemini-client.js'
 import { reserveGhostCallSlot, releaseGhostCallSlot, recordGhostCallDetail, randomHivasId } from './gemini-ghost-budget.js'
 import { callLocalLlmForGhost, alwaysAvailableSlot, recordLocalGhostCallDetail, GHOST_LOCAL_MODEL } from './gemini-ghost-local.js'
 import { initDatabase, listKanbanCards, getLabelsForAllCards } from './db.js'
@@ -123,6 +123,22 @@ export async function callGeminiViaAgy(prompt: string, cardId: string): Promise<
     if (result.status === 4) return { ok: false, reason: 'network' }
     // exit 3 is the wrapper's own gate/category refusal (blocked), not a credential failure.
     if (result.status === 3) return { ok: false, reason: 'blocked' }
+    // Card 5a12a502 (fix3, diagnostic-only): this catch-all was labelling every UNRECOGNISED exit
+    // code as reason='network', with zero stderr/stdout anywhere persistent -- MikroB's live check
+    // (2026-12-09 08:32:40/08:39:33) hit exactly this branch, and investigation (no raw per-call log
+    // under store/seged-hivo/, zero hivo="mikrob" rows ever in seged-hivo-naplo.jsonl) found the real
+    // seged-hivo.py engine call is never even reached: the failure is somewhere in gemini-agy-call.sh's
+    // OWN pre-engine gates (dashboard-reachability curl, category-check, or the hourly-count heredoc),
+    // not a real network/DNS/egress problem despite the label. Surface the actual exit code/signal and
+    // a redacted, truncated stderr/stdout tail here so the NEXT natural tick (never forced) pins the
+    // exact failing step instead of guessing again. Logged via console.error, which run_tick already
+    // redirects into gemini-ghost-runner.log.
+    const diagTail = (s: string | undefined) => redactKey(s ?? '').slice(0, 400)
+    console.error(
+      `[gemini-orchestrator] agy call: unrecognised exit (status=${result.status ?? 'null'}, ` +
+      `signal=${result.signal ?? 'null'}). stderr tail: ${JSON.stringify(diagTail(result.stderr))} ` +
+      `stdout tail: ${JSON.stringify(diagTail(result.stdout))}`,
+    )
     return { ok: false, reason: 'network', detail: `agy exit ${result.status ?? 'null'}` }
   } finally {
     try { rmSync(mappaDir, { recursive: true, force: true }) } catch {}

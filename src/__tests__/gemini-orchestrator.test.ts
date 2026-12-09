@@ -1,13 +1,13 @@
 // Card 23a14c4b (Gemini-orch 1/4): the sequencing-only decision layer. Pins the seven
 // plan-grilling conditions from cf757409 comment 17552 as behavioral tests, not prose.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GeminiResult } from '../gemini-client.js'
 
 let killSwitchJson: string | null = null
 let fallbackStateJson: string | null = null
 let restFallbackPresent = false
 let writtenQueue: unknown = null
-let forcedSpawnResult: { status: number | null; stdout?: string; error?: Error; pid?: number } | null = null
+let forcedSpawnResult: { status: number | null; stdout?: string; stderr?: string; error?: Error; pid?: number } | null = null
 // Scoped override for ONLY the agy-script call (gemini-agy-call.sh), distinct from
 // forcedSpawnResult above. forcedSpawnResult (unchanged) still forces ANY spawnSync call when
 // set -- the existing isEligibleForGeminiOrdering tests rely on that to control the
@@ -640,6 +640,45 @@ describe('callGeminiViaAgy (card b768770a)', () => {
     forcedSpawnResult = { status: 1, stdout: '' }
     const result = await callGeminiViaAgy('order', 'a1b2c3d4')
     expect(result.ok).toBe(false)
+  })
+  // Card 5a12a502 (fix3, diagnostic-only): MikroB's live check hit an unrecognised exit code
+  // mapped to reason='network' with no stderr/stdout anywhere persistent. callGeminiViaAgy now
+  // surfaces the actual status/signal/stderr/stdout tail via console.error on exactly this
+  // catch-all path (never for the already-understood 0/3/4/5 codes), redacted and truncated.
+  describe('unrecognised-exit diagnostic logging (fix3)', () => {
+    let errSpy: ReturnType<typeof vi.spyOn>
+    beforeEach(() => { errSpy = vi.spyOn(console, 'error').mockImplementation(() => {}) })
+    afterEach(() => { errSpy.mockRestore() })
+
+    it('logs status, stderr and stdout tail for an unrecognised exit code', async () => {
+      forcedSpawnResult = { status: 1, stdout: 'partial out', stderr: 'boom: something failed' }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).toMatch(/status=1/)
+      expect(logged).toContain('boom: something failed')
+      expect(logged).toContain('partial out')
+    })
+
+    it('redacts an API-key-shaped token in the logged stderr', async () => {
+      // A placeholder that matches redactKey's AIza-prefixed detection regex by shape (prefix +
+      // 20+ chars from its charset) without being a real-looking credential -- a repeated-char
+      // string trips the shape check but not a real secret-material scanner.
+      const fakeKeyShape = 'AIza' + 'A'.repeat(24)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `auth failed for ${fakeKeyShape}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeKeyShape)
+      expect(logged).toContain('REDACTED')
+    })
+
+    it('does NOT log for the already-understood exit codes 0/3/4/5', async () => {
+      for (const status of [0, 3, 4, 5]) {
+        errSpy.mockClear()
+        forcedSpawnResult = { status, stdout: status === 0 ? 'ok text' : '' }
+        await callGeminiViaAgy('order', 'a1b2c3d4')
+        expect(errSpy).not.toHaveBeenCalled()
+      }
+    })
   })
   it('agy exits null (crashed/killed): returns ok:false', async () => {
     forcedSpawnResult = { status: null, stdout: '' }
