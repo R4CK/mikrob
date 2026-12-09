@@ -248,8 +248,11 @@ describe('watchdog-replay.py: the injection path now leaves a record (MSGSZIVARG
     const data = join(stage, 'msgs.json')
     writeFileSync(data, JSON.stringify(msgs))
     const logTarget = join(stage, 'store', 'dashboard.log')
+    // Card eac1aef6 F-1: install_dir points at the REAL repo root (not the
+    // staged tmp tree) so the neutralizer CLI it shells out to can resolve
+    // node_modules/tsx -- the staged tree deliberately carries no node_modules.
     const r = spawnSync('python3', [join(stage, 'scripts', 'watchdog-replay.py'),
-      'agent-testbot', 'testbot', '0', data, logTarget], {
+      'agent-testbot', 'testbot', '0', data, logTarget, ROOT], {
       env: {
         PATH: `${bin}:/usr/bin:/bin`,
         TMUX_ARGV_LOG: join(stage, 'tmux-argv.log'),
@@ -282,6 +285,23 @@ describe('watchdog-replay.py: the injection path now leaves a record (MSGSZIVARG
     expect(existsSync(logTarget)).toBe(false)
     expect(existsSync(tmuxLog)).toBe(false)
   })
+  // Card eac1aef6 F-1 (cybersec2 44043): a replayed message holding an
+  // at-sign + absolute path must reach tmux already neutralised -- the same
+  // token the live wrap-function path already fixed, closed on the one path
+  // that bypassed it (a restart before the first delivery finished).
+  it('F-1: a replayed message with an at-sign + absolute path arrives neutralised', () => {
+    const { r, logTarget, tmuxLog } = runReplay([
+      { id: 777, to_agent: 'testbot', status: 'delivered', completed_at: null, created_at: 5,
+        content: 'see @/etc/passwd for proof' },
+    ])
+    expect(r.status).toBe(0)
+    const argv = readFileSync(tmuxLog, 'utf-8')
+    expect(argv).not.toContain('@/etc/passwd')
+    expect(argv).toContain('@ /etc/passwd')
+    // The marker still records the replay -- neutralising is not skipping.
+    const marker = JSON.parse(readFileSync(logTarget, 'utf-8').trim())
+    expect(marker.id).toBe(777)
+  }, 65_000)
 })
 
 describe('stuck-modal-guard.sh: static conversion checks (live run needs a stuck session)', () => {

@@ -59,7 +59,17 @@ const STRIPPED_SENTINEL = `[[SECURITY_TAG_REMOVED_${randomBytes(4).toString('hex
 // it as a file mention, while leaving a plain '@agent' mention (no slash) and
 // the federation '@system/agent' address form untouched (neither has '/' or
 // '~' directly after the '@').
-const AT_PATH_MENTION_RX = /@([/~])/g
+//
+// Card eac1aef6 F-2 (cybersec2 44043, MIKROB-DONTES 44044): './x' and '../x'
+// forms are in scope too -- they resolve against the RECEIVER's own working
+// directory (agents/<name>), where its own key file and, via '../..', the
+// store are reachable, and there is no legitimate inter-agent use of that
+// form. A BARE relative form ('@word/word', no leading dot) stays untouched
+// on purpose: it collides with npm scope packages and the federation
+// '@system/agent' address form. Whether a bare relative form with a dot-file
+// segment attaches on the live binary is measured in a follow-up card, not
+// decided here.
+const AT_PATH_MENTION_RX = /@(\.{1,2}\/|[/~])/g
 
 export function neutralizeAtPathMentions(raw: string): string {
   return String(raw ?? '').replace(AT_PATH_MENTION_RX, '@ $1')

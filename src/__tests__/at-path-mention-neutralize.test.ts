@@ -39,6 +39,47 @@ describe('neutralizeAtPathMentions', () => {
   it('neutralises every occurrence, not just the first', () => {
     expect(neutralizeAtPathMentions('@/a and @~/b and @/c')).toBe('@ /a and @ ~/b and @ /c')
   })
+
+  // Card eac1aef6 F-2 (cybersec2 44043, MIKROB-DONTES 44044): './x' and '../x'
+  // forms resolve against the RECEIVER's own working directory (agents/<name>),
+  // where its own key file and, via '../..', the store are reachable -- in
+  // scope, unlike a bare relative form (which collides with npm scopes and the
+  // federation address form and stays untouched).
+  it('inserts a space between @ and a dot-slash relative path', () => {
+    expect(neutralizeAtPathMentions('see @./secret.txt here')).toBe('see @ ./secret.txt here')
+  })
+
+  it('inserts a space between @ and a dot-dot-slash relative path', () => {
+    expect(neutralizeAtPathMentions('see @../../store/x here')).toBe('see @ ../../store/x here')
+  })
+
+  it('leaves a bare relative mention (word/word, no leading dot) unchanged', () => {
+    expect(neutralizeAtPathMentions('see @store/foo.txt here')).toBe('see @store/foo.txt here')
+  })
+
+  it('leaves a bare dot-file mention (no slash after the dot) unchanged', () => {
+    expect(neutralizeAtPathMentions('see @CLAUDE.md here')).toBe('see @CLAUDE.md here')
+  })
+
+  it('leaves an npm-scope-shaped mention unchanged', () => {
+    expect(neutralizeAtPathMentions('import from @types/node')).toBe('import from @types/node')
+  })
+
+  // Card eac1aef6 F-4 (cybersec2 44043 test-gap list): cybersec2's own manual
+  // probe (outside the test file) found these untouched -- pin them as real
+  // tests so a future regex change can't silently start mangling them.
+  it('leaves an e-mail address unchanged', () => {
+    expect(neutralizeAtPathMentions('contact dpeti@example.com please')).toBe('contact dpeti@example.com please')
+  })
+
+  it('leaves a decorator-style mention unchanged', () => {
+    expect(neutralizeAtPathMentions('class X { @Component() foo() {} }')).toBe('class X { @Component() foo() {} }')
+  })
+
+  it('leaves a Gate-SHA protocol-token line unchanged (no at-sign in it to begin with)', () => {
+    const line = 'Gate-SHA: 608c7fc50d7e3ed366418f090b9f41f5b95262c9'
+    expect(neutralizeAtPathMentions(line)).toBe(line)
+  })
 })
 
 describe('@-path neutralisation inside delivery wrappers', () => {

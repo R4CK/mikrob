@@ -46403,3 +46403,58 @@ annak transzkriptjében nincs csatolt fájl) a kártya "Kész, ha" sora szerint 
 **Hivatkozás:** kártya eac1aef6; cybered üzenet 30210; kártya c1dee01d (a backend ügynök
 független megfigyelése); `src/prompt-safety.ts`; `src/web/agent-message-wrap.ts`;
 `src/__tests__/at-path-mention-neutralize.test.ts`.
+
+## 2026-12-09 -- Kártya eac1aef6 (delta kör): CYBERSEC NO-GO lezárása -- replay-út bekötve, relatív útvonal-formák szűkítve
+
+**Döntés:** cybersec2 NO-GO-t adott (komment 44043, Gate-SHA 608c7fc50) az első körre, mert a
+`scripts/watchdog-replay.py` (session-restart utáni újraküldés) a tárolt sor NYERS tartalmát írta
+be tmux-ba, a semlegesítő függvényt teljesen megkerülve (F-1, blokkoló). MikroB döntése (komment
+44044) ezt hatáskörnek minősítette, és a relatív útvonal-formák (F-2) közül a pont-perjel és a
+kettőspont-pont-perjel alakot ("./x", "../x") szintúgy hatáskörbe vette -- a bare relatív alak
+(szó/szó, pont nélkül) viszont KIMARAD, mert az npm-scope csomagnevekkel és a föderációs
+rendszer/ügynök cím-formával ütközne; ennek méréses eldöntése külön kártyára megy.
+
+**Javítás:** a `src/prompt-safety.ts`-beli `neutralizeAtPathMentions()` regexe kiegészült a
+pont-perjel/kettőspont-pont-perjel alakkal (`/@(\.{1,2}\/|[/~])/g`), a bare relatív és a
+föderációs cím-forma érintetlen marad. A replay-útra (`scripts/watchdog-replay.py`) a JAVÍTÁS NEM
+egy második, önálló regex: egy új vékony CLI-wrapper (`scripts/neutralize-at-path-mentions.ts`,
+futtatva `npx --no-install tsx`-szel) stdin-ről olvassa a tartalmat, a VALÓS
+`neutralizeAtPathMentions()`-t hívja, és stdout-ra írja a semlegesített szöveget -- a python script
+ezt subprocess-ként hívja minden replay-elt üzenet tartalmára, mielőtt a tmux-ba beírná. Fail-closed:
+ha a semlegesítő-hívás bármiért elhasal (hiányzó node_modules, timeout, nem-nulla kilépőkód), az
+adott üzenetet NEM küldi ki nyersen -- kihagyja (a következő watchdog-körre marad), és erről stderr-
+re ír. A `scripts/watchdog.sh` mostantól átadja a telepítési gyökér útját (`$INSTALL_DIR`) hatodik
+argumentumként a replay-scriptnek, hogy az tudja, honnan futtassa a CLI-wrappert; a paraméter
+visszafelé kompatibilis (ha hiányzik, a script saját fájl-helyéből számolja ki, ahogy korábban).
+
+cybersec2 LOW-besorolású F-3/F-4 leletei (TS alias a kódrészletekben, teszt-hiányok): az alias-
+átírást MikroB elfogadhatónak ítélte (csak olvashatósági kérdés, dokumentálva itt, kód NEM
+módosult); a teszt-hiányokat (replay-út, e-mail, npm-scope, decorator, Gate-SHA-sor) pótoltam, mivel
+olcsón ment.
+
+**Ellenőrzés:** `src/__tests__/at-path-mention-neutralize.test.ts` -> 23/23 zöld (8 új teszt: 2 a
+pont-perjel/kettőspont-pont-perjel alakra, 2 negatív kontroll a bare-relatív/dot-fájl alakra, 3 az
+F-4 hiány-listára -- e-mail, decorator, Gate-SHA-sor -- plusz az npm-scope már meglévő negatív
+kontroll kiegészítve). `src/__tests__/send-honesty-round2.test.ts` -> 16/16 zöld, benne egy új teszt
+(F-1: egy replay-elt, at-sign+abszolút-útvonal tartalmú üzenet a tmux-naplóban már semlegesítve
+érkezik). Mutáció-teszt (saját, TDD-fegyelem): a `safe_content = neutralize(content)` sort
+ideiglenesen `safe_content = content`-re cserélve az F-1 teszt PIROSRA váltott (a nyers at-sign+
+`/etc/passwd` megjelent a tmux-naplóban) -- visszaállítva, újra ZÖLD. Teljes kapcsolódó szvit (15
+fájl, 207 teszt) -> 207/207 zöld. `npx tsc --noEmit -p .` tiszta. `npx eslint` a módosított
+TS-fájlokon tiszta (a `scripts/*.ts` fájlokat az eslint-konfiguráció eleve kihagyja -- ez
+előzetesen is így volt, pl. `scripts/secret-gate.ts`-nél ellenőrizve, nem ebben a körben
+keletkezett rés). `bash -n scripts/watchdog.sh` és a python `ast.parse` a replay-scripten tiszta.
+
+Nyitott, nem ebben a körben zárt rések (nem elhallgatva): a cybersec2 által észlelt IDÉZETT
+abszolút-útvonal alak (at-sign+idézőjel+`/etc/passwd`) MikroB döntésében nem szerepelt explicit
+hatáskörként, ezért NEM lett lezárva; a bare relatív alak élő binárison mért döntése külön
+követő-kártyára megy; a `CLAUDE_CODE_DISABLE_FILE_MENTIONS` env-opció ugyanúgy nem lett bevezetve
+(Peti jóváhagyása kéne, a döntés szerint).
+
+**Ki döntött:** cybersec2 (NO-GO + F-1/F-2/F-3/F-4 leletek, komment 44043); MikroB (ítélet +
+hatáskör-bontás, komment 44044); backend2 (replay-út bekötése, regex-bővítés, tesztek).
+
+**Hivatkozás:** kártya eac1aef6; kommentek 44043 (cybersec2 NO-GO), 44044 (MikroB-döntés);
+`src/prompt-safety.ts`; `scripts/watchdog-replay.py`; `scripts/watchdog.sh`;
+`scripts/neutralize-at-path-mentions.ts`; `src/__tests__/at-path-mention-neutralize.test.ts`;
+`src/__tests__/send-honesty-round2.test.ts`.
