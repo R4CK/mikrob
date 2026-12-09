@@ -46348,3 +46348,58 @@ visszanyitás).
 **Hivatkozás:** kártya 5a12a502; MikroB komment 43955 a kártyán; commit `2efbf1f2c` (az eredeti,
 helyes minta); `src/gemini-orchestrator.ts`; `src/__tests__/gemini-orchestrator.test.ts`;
 `store/gemini-agy-call.sh` (nem módosult, csak hivatkozott).
+
+## 2026-12-09 -- Kártya eac1aef6: inter-agent kézbesítés -- '@' + abszolút/home útvonal token semlegesítése
+
+**Döntés:** cybered mérése (üzenet 30210, MEGFIGYELES a saját session-transzkriptjéből) szerint a
+Claude Code harness egy bejövő, user-turn szövegként kézbesített inter-agent üzenetben szó szerint
+szereplő, az at-sign-t egy abszolút útvonal elejével (`/etc/passwd`) összeillesztő tokent (egy
+redakciós repró idézeteként egy dispatchben) @-fájl-említésként kezel, és a fájl tartalmát a FOGADÓ
+ügynök kontextusához és transzkriptjéhez csatolja. Két előfordulás mérve: 2026-12-08T21:02:52Z és
+2026-12-09T04:53:35Z (UTC); a backend ügynök függetlenül, egy megmagyarázatlan "Read /etc/passwd"
+tool-eredményként jelentette ugyanezt a c1dee01d kártya 7. körében. Kockázat: bármely üzenet, ami
+egy at-sign-t egy olvasható útvonallal összeillesztve idéz (pl. egy kulcsfájl a home-mappa `.ssh`
+alatt, vagy egy token-fájl a `store/`-ban), bemásolja azt a fájlt egy másik ügynök kontextusába és
+jsonl-transzkriptjébe -- egy társ vagy egy injektált szöveg ezt ki tudja váltani. (Ez a sor is
+szándékosan szóközzel bontja a tokent -- lásd a javítás elve lent.)
+
+**Javítás:** `src/prompt-safety.ts`-ben új `neutralizeAtPathMentions()` -- egy látható szóközt szúr
+az at-sign és az utána közvetlenül álló `/` vagy `~` közé (at-sign+`/etc/passwd` -> at-sign+szóköz+
+`/etc/passwd`), a sima at-sign+ügynöknév említést és a föderációs at-sign+`rendszer/ügynök`
+cím-formát érintetlenül hagyva (azok az at-sign után nem `/` -- illetve nem `~` -- karakterrel
+kezdődnek). Alkalmazva mind az ÖT wrap-függvényben (`wrapUntrusted`, `wrapUntrustedFetch`,
+`wrapTrustedPeer`, `wrapScheduledTask`, `wrapChannelInbound`), amelyek a tárolt-sortól független
+SINGLE SOURCE-ot jelentik minden saját kézbesítési útra (tmux-inject router, a főügynök
+drain-inbox pull endpointja, a fleet-nudger relays -- ezek is a `/api/messages`-en keresztül, nem
+saját wrap-pel --, és az ütemezett-feladat szöveg). Egy MÁSODIK, önálló előfordulást is talált a
+vizsgálat: a `src/web/agent-message-wrap.ts` `wrapAgentMessageForDelivery` a feladó-sor
+PREFIXÉBE (a wrap-en KÍVÜLRE) a nyers `fromAgent` mezőt teszi be, közvetlenül egy sablon-literál
+at-sign karakter UTÁN -- és a `POST /api/messages` a `from` mezőre a nem-üres követelményen túl
+semmilyen karakterkészlet-megkötést nem tesz (`classifyAgentMessage` csak a `/`-t különbözteti meg,
+azt a föderációs ágra irányítva, ami itt `safeFrom`-ot használ, nem a nyers stringet). Egy
+`~evil` feladó-id (nincs benne `/`, tehát nem föderációs) emiatt a sorban az at-sign után
+közvetlenül a `~evil`-t renderelte volna -- pontosan a home-útvonal-említés alakot, a trusted-peer
+keretező szövegben. Javítva: a megjelenítendő feladó-nevet az at-sign+fromAgent PÁR egységes
+semlegesítésével építi fel (`neutralizeAtPathMentions` az összeillesztett sztringre, majd az első
+karakter levágásával), ami a feladó-id ELEJÉN és KÖZEPÉN lévő mintát is elkapja, nem csak az
+elejét. A stored `agent_messages` sor NEM módosul -- csak a kézbesítéskor épülő prefix/wrap
+szöveg.
+
+**Ellenőrzés:** új `src/__tests__/at-path-mention-neutralize.test.ts` -- RED a fix előtt (11/15
+teszt elbukott: `neutralizeAtPathMentions is not a function`, illetve a wrap-ek nem semlegesítettek),
+GREEN utána (15/15). Regressziómentesség: a kapcsolódó meglévő szviteken (`prompt-safety.test.ts`,
+`channel-inbound-framing.test.ts`, `urgent-wrap-label.test.ts`, `area-agent-sender-label.test.ts`,
+`origin-note-sanitize.test.ts`, `federation-classify.test.ts`, `message-injection-flag.test.ts`,
+`message-freshness-suffix.test.ts`, `message-freshness-wiring.test.ts`, `router-batch-inject.test.ts`,
+`message-batch-inject.test.ts`, `router-urgent-delivery.test.ts`) `npx vitest run` -> 172/172 zöld.
+`npx tsc --noEmit -p .` és `npx eslint src/prompt-safety.ts src/web/agent-message-wrap.ts
+src/__tests__/at-path-mention-neutralize.test.ts` tiszta. A tényleges élő-kézbesítési próbát (egy,
+az at-sign-t egy olvasható útvonallal összeillesztő tokent tartalmazó üzenet egy teszt-ügynöknek,
+annak transzkriptjében nincs csatolt fájl) a kártya "Kész, ha" sora szerint MikroB végzi el.
+
+**Ki döntött:** cybered (gyökér-mérés, üzenet 30210); MikroB (dispatch, kártya eac1aef6); backend2
+(a két delivery-pont azonosítása, fix, teszt).
+
+**Hivatkozás:** kártya eac1aef6; cybered üzenet 30210; kártya c1dee01d (a backend ügynök
+független megfigyelése); `src/prompt-safety.ts`; `src/web/agent-message-wrap.ts`;
+`src/__tests__/at-path-mention-neutralize.test.ts`.
