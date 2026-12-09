@@ -2463,6 +2463,24 @@ def _safe_read_text(path: str):
                 pass
 
 
+def _json_unescape_if_json(text: str) -> str:
+    """GATEBINVAK916 (card e30b6a0a): a file-body payload built as ensure_ascii JSON (the
+    common default, e.g. Python's json.dumps) carries its non-ASCII and homoglyph characters
+    as literal \\uXXXX escapes -- plain ASCII text, invisible to every character-level check
+    below (homoglyph, accent, em dash). Re-serializing a successfully-parsed JSON body with
+    ensure_ascii=False restores the real characters while keeping the exact same structure
+    (every key, every field) so nothing drops out of the audit -- unlike extracting only a few
+    named text fields (_http_channel_text's approach above, wrong here: a resend payload's
+    `subject` is not in _HTTP_TEXT_FIELDS and would silently lose coverage). Not valid JSON:
+    returned unchanged, same as before this fix.
+    """
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return text
+    return json.dumps(obj, ensure_ascii=False)
+
+
 def collect_bash_body(cmd: str):
     """Return (text, unreadable_reason). text is '' when nothing was recovered."""
     parts = []
@@ -2496,7 +2514,15 @@ def collect_bash_body(cmd: str):
     # shapes went from exit 2 to exit 0. The `-F` double-match this guarded
     # against is harmless (both branches read the same file and append the
     # same text to `parts`), so the lookbehind is reverted to the original.
-    redirect = re.search(r"(?<!<)<(?!<)\s*([^\s|;&<>]+)", cmd)
+    # GATEBINVAK916 (card e30b6a0a): the capture excluded `|;&<>` but not the
+    # quote chars, so a QUOTED shape like `-F "text=<path"` captured the path
+    # WITH the closing quote attached ("...path\""), _safe_read_text then
+    # failed (no such file), and the gate blocked a clean send instead of
+    # falling through to the correctly-quote-stripping _FILE_BODY_FORMS entry
+    # below -- the early return on an unreadable path never gave it the
+    # chance. Measured: `curl ... -F "text=<$DIR/five-clean.txt"` captured
+    # path `$DIR/five-clean.txt"` before this fix.
+    redirect = re.search(r"(?<!<)<(?!<)\s*([^\s'\"|;&<>]+)", cmd)
     if redirect:
         raw = redirect.group(1)
         path = os.path.expandvars(os.path.expanduser(raw))
@@ -2536,7 +2562,7 @@ def collect_bash_body(cmd: str):
         parts.append(text)
     if not parts and re.search(r"\|\s*(python3?|node|tsx)?[^|]*send", cmd):
         return ("", "a torzs egy pipe-bol jon, a hook nem latja")
-    return ("\n".join(parts), None)
+    return (_json_unescape_if_json("\n".join(parts)), None)
 
 
 # GATEBINVAK916: the file-body shapes. Each flag must stand alone (leading
