@@ -21,6 +21,14 @@ as a second regex) before it is typed. Fail-closed: if the neutraliser cannot
 run, that message is skipped (left pending for the next watchdog cycle)
 rather than typed raw.
 
+Card eac1aef6 fix round (QA FAIL 44062 + CYBERED GO 44063 A-2): the fail-closed
+branch itself now has test coverage (missing install dir, non-zero exit,
+timeout all drive it). On a timeout, the WHOLE process group spawned for the
+neutraliser call is killed, not just the immediate npx process -- a plain
+subprocess.run(timeout=...) only kills that one process, leaving any node/tsx
+child it forked still running (measured by cybered: 5 survivors). start_new_session=True
+puts the call in its own process group so os.killpg() reaches every descendant.
+
 argv: session_name agent_id cutoff_epoch data_file log_target [install_dir]
 install_dir defaults to the repo root two levels above this file -- a test
 harness that stages this script into an isolated tmp tree passes the real
@@ -29,6 +37,7 @@ resolves.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -38,6 +47,9 @@ session_name, agent_id, cutoff_str, data_file, log_target = args[:5]
 install_dir = args[5] if len(args) > 5 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NEUTRALIZE_SCRIPT = os.path.join(install_dir, 'scripts', 'neutralize-at-path-mentions.ts')
 cutoff = int(cutoff_str)
+# Test-only override (default matches the production value) -- lets a test
+# force the timeout branch in well under a second instead of 15s.
+NEUTRALIZE_TIMEOUT = float(os.environ.get('WATCHDOG_NEUTRALIZE_TIMEOUT', '15'))
 
 
 def neutralize(text: str):
@@ -45,17 +57,31 @@ def neutralize(text: str):
     tsx CLI wrapper. Returns the neutralised text, or None on any failure
     (fail-closed -- the caller must not fall back to the raw content)."""
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             ['npx', '--no-install', 'tsx', NEUTRALIZE_SCRIPT],
-            input=text, capture_output=True, text=True, timeout=15, cwd=install_dir,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, cwd=install_dir, start_new_session=True,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"[watchdog] neutraliser invocation failed: {exc}", file=sys.stderr, flush=True)
         return None
-    if proc.returncode != 0:
-        print(f"[watchdog] neutraliser exited {proc.returncode}: {proc.stderr.strip()}", file=sys.stderr, flush=True)
+    try:
+        stdout, stderr = proc.communicate(input=text, timeout=NEUTRALIZE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        print("[watchdog] neutraliser timed out, process group killed", file=sys.stderr, flush=True)
         return None
-    return proc.stdout
+    except Exception as exc:  # noqa: BLE001
+        print(f"[watchdog] neutraliser invocation failed: {exc}", file=sys.stderr, flush=True)
+        return None
+    if proc.returncode != 0:
+        print(f"[watchdog] neutraliser exited {proc.returncode}: {stderr.strip()}", file=sys.stderr, flush=True)
+        return None
+    return stdout
 
 with open(data_file) as f:
     msgs = json.load(f)
