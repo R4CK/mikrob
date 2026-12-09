@@ -520,6 +520,66 @@ function roughCommands(cmd) {
 
 const ASSIGN_RX = /^([A-Za-z_]\w*)=/
 
+// Round 3 (CYBERSEC NO-GO 44225): the round-2 taint model enumerated binding FORMS (plain
+// assign, read, set --) and missed every form it did not list (here-string read, for-in,
+// printf -v, mapfile/readarray, +=) -- each a fresh bypass of the same three-line decision.
+// Fix-Direction: stop enumerating forms, invert to a structural rule over the WHOLE command
+// text: a name is TRUSTED only if EVERY whole-word occurrence of it is a bare reference
+// ($NAME / ${NAME} / ${!NAME}) or a plain NAME=<literal> assignment whose literal is
+// non-empty, does not start with '-', and contains no $/backtick/the collapsed-substitution
+// marker. Any other whole-word occurrence (read NAME, for NAME in, printf -v NAME,
+// mapfile/readarray NAME, NAME+=, or a second, unsafe assignment) taints it. Computed once
+// over the whole command, up front -- conservative/fail-closed by design: a bad occurrence
+// anywhere taints the name even where it is referenced earlier in the text, same trade-off
+// already accepted for LOW-1/LOW-2.
+function structurallyTaintedNames(cmdText) {
+  const candidates = new Set()
+  for (const m of cmdText.matchAll(/\$\{?!?([A-Za-z_]\w*)\}?/g)) candidates.add(m[1])
+  for (const m of cmdText.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)=/g)) candidates.add(m[1])
+  const tainted = new Set()
+  for (const name of candidates) {
+    const occRx = new RegExp(`(?<!\\w)${name}(?!\\w)`, 'g')
+    let m
+    let bad = false
+    while ((m = occRx.exec(cmdText))) {
+      const i = m.index
+      const before2 = cmdText.slice(Math.max(0, i - 2), i)
+      if (before2.endsWith('$')) continue // $NAME
+      if (before2.endsWith('{') && cmdText[i - 2] === '$') {
+        if (cmdText[i + name.length] === '}') continue // ${NAME}
+        bad = true
+        continue
+      }
+      if (before2.endsWith('!') && cmdText[i - 2] === '{' && cmdText[i - 3] === '$' && cmdText[i + name.length] === '}') continue // ${!NAME}
+      if (cmdText[i + name.length] === '=' && cmdText[i + name.length + 1] !== '=') {
+        // a plain NAME=<literal> assignment: trusted only if the literal itself is safe
+        const rest = cmdText.slice(i + name.length + 1)
+        const rhsMatch = rest.match(/^[^\s;&|)]*/)
+        const rhs = rhsMatch ? rhsMatch[0] : ''
+        if (rhs === '' || rhs.startsWith('-') || /[$`\u0000]/.test(rhs)) bad = true
+        continue
+      }
+      bad = true // read NAME, for NAME in, printf -v NAME, mapfile/readarray NAME, NAME+=, declare -n NAME, ...
+    }
+    if (bad) tainted.add(name)
+  }
+  return tainted
+}
+
+// Round 3 (CYBERSEC NO-GO 44225), the second half of the Fix-Direction: a git word shaped
+// like a flag that embeds a run-time expansion is refused regardless of what any variable
+// holds -- the gate cannot resolve the expansion, so it cannot vouch for the word's eventual
+// value either way (C1: a literal flag with the path split over literal variables; N1-N4:
+// the flag text itself built from literal pieces and an expansion). A parameter expansion
+// that carries an operator (default/alternate/trim -- not a bare $NAME/${NAME}/${!NAME}
+// reference) can inject flag text directly into the command line without even touching a
+// tainted name (N10). An ANSI-C-quoted word (N16) is denied the same way regardless of its
+// parsed text -- shellWords (self-pace-gate.mjs readWord) does not resolve \xNN hex escapes
+// the way a real shell does, so its own `ansi` flag on the word, not a text match, is the
+// only thing this gate can trust for that shape.
+const DASH_WORD_WITH_EXPANSION_RX = /^-[^\s]*\$/
+const COMPLEX_EXPANSION_RX = /\$\{[A-Za-z_]\w*[:#%+-]/
+
 // A segment's subshell parentheses: the "(" that open one before its command (after a control word too) and the ")"
 // that close one after it, counted, and the command between. The word reader cannot split a parenthesis, and a
 // segment it could not split passed unjudged: `(git reset --hard)` went through (Bence 57071). A ")" that is not a
@@ -728,6 +788,10 @@ export function installFileDeny(command, opts = {}) {
   if (narrowScript === 'allow') return false
   if (narrowScript === 'deny') return true
   const tainted = new Set()
+  // Round 3 (CYBERSEC NO-GO 44225): pre-populate from the whole-command structural scan
+  // (see structurallyTaintedNames above) before any per-segment, in-order taint logic runs --
+  // this is the inverted allowlist, not an addition to the round-2 enumeration below.
+  for (const n of structurallyTaintedNames(cmd)) tainted.add(n)
   // Card 8883261b CYBERSEC NO-GO 44211 (F-1 fix-direction): varValues resolves a plain
   // NAME=OTHERNAME assignment (no `$`) so an indirect `${!N}` expansion can be traced back to a
   // tainted name even though N itself holds only a literal identifier string, never a path or a
@@ -797,9 +861,15 @@ export function installFileDeny(command, opts = {}) {
     if (words && words.length) {
       const isAssignSeg = words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)
       if (isAssignSeg) {
+        // Round 3 (CYBERSEC NO-GO 44225, C2d): `declare -n NAME=OTHER` textually looks like
+        // a plain, safe NAME=<literal-identifier> assignment to the structural scan above --
+        // but it declares NAME a nameref, so $NAME dereferences OTHER's value at run time.
+        // Tainted unconditionally, regardless of the RHS text.
+        const isNameref = words.some((w) => w.value === '-n')
         for (const w of words) {
           const m = ASSIGN_RX.exec(w.value)
           if (!m) continue
+          if (isNameref) { tainted.add(m[1]); continue }
           const rhs = w.value.slice(m[0].length)
           if (rhs === '' || rhs.startsWith('-') || /[$`\u0000]/.test(rhs)) tainted.add(m[1])
           else if (/^[A-Za-z_]\w*$/.test(rhs)) varValues.set(m[1], rhs)
@@ -815,6 +885,10 @@ export function installFileDeny(command, opts = {}) {
     }
     const git = words && gitWords(words)
     if (git) {
+      // Round 3 (CYBERSEC NO-GO 44225): refused BEFORE the rawHits/usesTainted skip below,
+      // whatever any variable holds (see DASH_WORD_WITH_EXPANSION_RX / COMPLEX_EXPANSION_RX
+      // comment above) -- C1, N1-N4, N10, N16.
+      if (git.some((w) => w.ansi || DASH_WORD_WITH_EXPANSION_RX.test(w.value) || COMPLEX_EXPANSION_RX.test(w.value))) return 'git'
       const g = gitDecision(git, ctx)
       if (g === 'deny') return 'git'
       if (g === 'allow') continue

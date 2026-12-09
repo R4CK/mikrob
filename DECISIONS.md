@@ -47846,3 +47846,36 @@ flotta-konvenció a literál `-C` útvonal. Változatlan.
 
 **Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44211 (F-1 HIGH), MikroB re-dispatch 44212,
 msg_id:30525.
+
+## 2026-12-09 -- db-write-gate round 3: enumerálás helyett allowlist (kártya 8883261b, CYBERSEC NO-GO 44225)
+
+**Mi történt:** a round-2 fix még mindig FORMÁKAT sorolt fel (plain assignment, `read`, `set --`), és minden
+fel nem sorolt forma (here-string `read`, `for NAME in`, `printf -v`, `mapfile`/`readarray`, `declare -n`,
+`+=`) megkerülte. Cybersec Fix-Direction 44225: a bizalmat FORDÍTOTTUK MEG -- egy név csak akkor
+MEGBÍZOTT a git-olvasó rövidítésnél, ha az EGYETLEN kötése a parancsban egy plain `NÉV=<nem-kötőjeles
+literál>`; minden más egész-szavas előfordulás (bármely más kötési forma) taint-eli. Ez `structurallyTaintedNames()`-ben egy EGYSZERI, a teljes parancs-szövegen futó vizsgálat (nem szegmensenkénti enumerálás): minden `$NÉV`/`${NÉV}`/`${!NÉV}` hivatkozás és minden plain `NÉV=literál` kötés jó, minden más egész-szavas előfordulás rossz (taint). A `declare -n NÉV=MÁSIK` szövegében a kötés szintaktikailag plain assignmentnek NÉZ KI (ezért külön, explicit kezelést kapott a szegmensenkénti ágban, a `-n` jelző mellett bármilyen RHS-t taint-el). Külön szabály: egy git-szó, ami jelző-alakú ÉS futásidejű kiterjesztést tartalmaz (kötőjellel kezdődik és `$`-t tartalmaz), vagy egy komplex `${NÉV:-...}`/`${NÉV-...}` operátoros kiterjesztést vagy ANSI-C idézést (`$'...'`) hordoz, a `!rawHits.length && !usesTainted` rövidítés ELŐTT tiltva van, függetlenül attól, mit tartalmaz bármelyik változó.
+
+**Gyökér-ok:** a round-2 taint-modell forma-listát épített (assignment/read/set --), nem azt kérdezte, hogy
+a név BÁRMILYEN MÁS módon kötött-e. Minden új forma, amit a lista nem sorolt fel, ugyanazt a három soros
+döntést kerülte meg.
+
+**Mért (saját próba, gateDecision direkt hívás, scratch install fa, semmi futtatva, valós git nem
+érintett):** a 10 cybersec-sor (V5, M5, M2, C2, C2d, C1, N1, N10, N16, N34) mind PIROS a round-2 kódon
+(10/10 bukik), mind ZÖLD a round-3 fix után. A round-1/round-2 corpus (B1 szerzői sor, V1, V9) és a
+LOW-1/LOW-2 sorok (install-útvonalas `-C`, `git merge-base` eredményt hordozó változó) változatlanul
+tiltva -- nincs gyengítés. `src/__tests__/db-write-gate.test.ts` új "3f5" blokk: 10 repro-sor + 2 pin
+(üres RHS, `read` nélküli here-string literál kötés) + 6 kontroll (sima `git log`, literál revízió,
+braced hivatkozás, kötetlen változó, `-C` literál sha, `set --` taint nélkül). Teljes suite a fix után:
+579/579 zöld (561 régi + 18 új). Mutáció: a round-3 diff visszaállítva pontosan a 10 névvel jelzett sort
+(nem a pin/kontroll sorokat) buktatja (10/10, 569 zöld), majd visszaállítva 579/579.
+
+**Nem javítva (LOW-2, cybersec 44225, MikroB döntés, elfogadva, nincs szűkítés ebben a körben):** egy
+parancs-helyettesítésből eredő változó (pl. `git merge-base` vagy `rev-parse` eredménye), amit egy
+csak-olvasó git parancs kap, MOST minden cwd-ben tiltva van, akkor is, ha egy idegen repóban nincs
+védett útvonal sehol. Fail-closed, elfogadva.
+
+**Ki döntött:** backend (cybersec Fix-Direction 44225 elfogadva, MikroB re-dispatch, msg_id:30539;
+LOW-2 fail-closed döntés: MikroB 44226).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44225 (supersedes 44211), MikroB 44226,
+msg_id:30539.

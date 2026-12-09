@@ -809,6 +809,73 @@ describe('3f4. flag-only / split / positional / indirect-expansion taint must de
   })
 })
 
+// CYBERSEC NO-GO 44225 (cybersec) on top of 3f4 above: round 2 enumerated binding forms
+// (plain assign, read, set --) and missed every form it did not list. Fix-Direction: stop
+// enumerating, invert to an allowlist -- a name is trusted only if its SOLE binding is a
+// plain NAME=<non-dash literal>; any other whole-word binding (here-string read, for-in,
+// printf -v, mapfile/readarray, declare -n, +=) taints it. Separately, a git word shaped
+// like a flag that embeds a run-time expansion (a literal flag split over literal path
+// variables, a flag built from literal pieces and an expansion, a complex ${...} default
+// expansion, or an ANSI-C-quoted string) is refused before the rawHits/usesTainted skip,
+// whatever any variable holds. Real git confirmed (cybersec's own probe) that it writes the
+// commit-message text into the named file for every row below.
+describe('3f5. structural (whole-command) taint + dash-word-with-expansion must deny too (CYBERSEC NO-GO 44225)', () => {
+  it.each([
+    ['V5: the flag comes from a here-string read, path literal',
+      'read F <<< --output=; git log $F@ROOT@/.claude/settings.json'],
+    ['M5: the flag comes from a for-in loop variable, path literal',
+      'for F in --output=; do git log $F@ROOT@/.claude/settings.json; done'],
+    ['M2: the flag comes from mapfile, path literal',
+      'mapfile -t F <<< --output=; git log $F@ROOT@/.claude/settings.json'],
+    ['C2: the flag comes from printf -v, path literal',
+      "printf -v F '%s' '--output=@ROOT@/.claude/settings.json'; git log $F"],
+    ['C2d: a nameref (declare -n) resolves to the tainted name',
+      'declare -n R=F; F=--output=@ROOT@/.claude/settings.json; git log $R'],
+    ['C1: the flag is a literal word, only the path is split over literal variables (split mid-word so neither half alone names a protected path)',
+      'A=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; git log --output=$A$B'],
+    ['N1: the flag text itself is built from a literal piece and an expansion',
+      'A=output; git log --$A=@ROOT@/.claude/settings.json'],
+    ['N10: a complex ${VAR:-default} expansion carries the flag in its default value',
+      'git log ${X:---output=@ROOT@/.claude/settings.json}'],
+    ['N16: an ANSI-C-quoted word carries the flag',
+      "git log $'\\x2d\\x2doutput=@ROOT@/.claude/settings.json'"],
+    ['N34: the flag comes from += on a previously-unbound variable',
+      'A+=--output=; git log $A@ROOT@/.claude/settings.json'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Pins for the two round-2 branches cybersec found unpinned (survived mutation: removing
+  // them kept the suite green). The structural scan above now covers both unconditionally,
+  // so these pin the behaviour, not a specific line.
+  it('PIN: an assignment with an empty RHS is not trusted (empty-RHS taint)', () => {
+    expect(bash('F=; git log $F@ROOT@/.claude/settings.json').deny).toBe(true)
+  })
+  it('PIN: a name bound only by `read` (not `read NAME <<< literal`) is not trusted', () => {
+    expect(bash('echo --output=@ROOT@/.claude/settings.json | read F; git log $F').deny).toBe(true)
+  })
+  // Controls: the fix must not become a blanket deny on ordinary, safe uses of the same
+  // primitives (a plain literal assignment, an unbound reference, -C with a literal, set --,
+  // a braced reference) that never touch a protected path.
+  it('CONTROL: an ordinary git log with no variable involved still passes', () => {
+    expect(bash('git log -n 1').deny).toBe(false)
+  })
+  it('CONTROL: a plain literal assignment used as a revision still passes', () => {
+    expect(bash('B=develop; git log $B').deny).toBe(false)
+  })
+  it('CONTROL: a braced reference to a plain literal assignment still passes', () => {
+    expect(bash('B=develop; git log ${B}').deny).toBe(false)
+  })
+  it('CONTROL: an entirely unbound variable reference still passes', () => {
+    expect(bash('git log -1 $H').deny).toBe(false)
+  })
+  it('CONTROL: -C <root> with a literal sha still passes', () => {
+    expect(bash('git -C @ROOT@ log -1 abc1234').deny).toBe(false)
+  })
+  it('CONTROL: set -- with no tainted use afterwards still passes', () => {
+    expect(bash('set -- a b c; git log -n 1').deny).toBe(false)
+  })
+})
+
 // Round 4 (MikroB decision 41209), shape B: NAME=<absolute literal path>; <python3|bash|node|sh>
 // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command line.
 // 3b above pins the live repro and the two protected-target denies; these pin the shape's own
