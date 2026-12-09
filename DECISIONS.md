@@ -46436,3 +46436,148 @@ nincs seed fájlja; a prompty saját promptját nem a prompty szerkeszti.
 **Visszaállítás:** a commit revertje.
 
 **Ki döntött:** MikroB (msg 30361), kivitelezés: prompty.
+
+## 2026-12-09 -- Kártya eac1aef6: inter-agent kézbesítés -- '@' + abszolút/home útvonal token semlegesítése
+
+**Döntés:** cybered mérése (üzenet 30210, MEGFIGYELES a saját session-transzkriptjéből) szerint a
+Claude Code harness egy bejövő, user-turn szövegként kézbesített inter-agent üzenetben szó szerint
+szereplő, az at-sign-t egy abszolút útvonal elejével (`/etc/passwd`) összeillesztő tokent (egy
+redakciós repró idézeteként egy dispatchben) @-fájl-említésként kezel, és a fájl tartalmát a FOGADÓ
+ügynök kontextusához és transzkriptjéhez csatolja. Két előfordulás mérve: 2026-12-08T21:02:52Z és
+2026-12-09T04:53:35Z (UTC); a backend ügynök függetlenül, egy megmagyarázatlan "Read /etc/passwd"
+tool-eredményként jelentette ugyanezt a c1dee01d kártya 7. körében. Kockázat: bármely üzenet, ami
+egy at-sign-t egy olvasható útvonallal összeillesztve idéz (pl. egy kulcsfájl a home-mappa `.ssh`
+alatt, vagy egy token-fájl a `store/`-ban), bemásolja azt a fájlt egy másik ügynök kontextusába és
+jsonl-transzkriptjébe -- egy társ vagy egy injektált szöveg ezt ki tudja váltani. (Ez a sor is
+szándékosan szóközzel bontja a tokent -- lásd a javítás elve lent.)
+
+**Javítás:** `src/prompt-safety.ts`-ben új `neutralizeAtPathMentions()` -- egy látható szóközt szúr
+az at-sign és az utána közvetlenül álló `/` vagy `~` közé (at-sign+`/etc/passwd` -> at-sign+szóköz+
+`/etc/passwd`), a sima at-sign+ügynöknév említést és a föderációs at-sign+`rendszer/ügynök`
+cím-formát érintetlenül hagyva (azok az at-sign után nem `/` -- illetve nem `~` -- karakterrel
+kezdődnek). Alkalmazva mind az ÖT wrap-függvényben (`wrapUntrusted`, `wrapUntrustedFetch`,
+`wrapTrustedPeer`, `wrapScheduledTask`, `wrapChannelInbound`), amelyek a tárolt-sortól független
+SINGLE SOURCE-ot jelentik minden saját kézbesítési útra (tmux-inject router, a főügynök
+drain-inbox pull endpointja, a fleet-nudger relays -- ezek is a `/api/messages`-en keresztül, nem
+saját wrap-pel --, és az ütemezett-feladat szöveg). Egy MÁSODIK, önálló előfordulást is talált a
+vizsgálat: a `src/web/agent-message-wrap.ts` `wrapAgentMessageForDelivery` a feladó-sor
+PREFIXÉBE (a wrap-en KÍVÜLRE) a nyers `fromAgent` mezőt teszi be, közvetlenül egy sablon-literál
+at-sign karakter UTÁN -- és a `POST /api/messages` a `from` mezőre a nem-üres követelményen túl
+semmilyen karakterkészlet-megkötést nem tesz (`classifyAgentMessage` csak a `/`-t különbözteti meg,
+azt a föderációs ágra irányítva, ami itt `safeFrom`-ot használ, nem a nyers stringet). Egy
+`~evil` feladó-id (nincs benne `/`, tehát nem föderációs) emiatt a sorban az at-sign után
+közvetlenül a `~evil`-t renderelte volna -- pontosan a home-útvonal-említés alakot, a trusted-peer
+keretező szövegben. Javítva: a megjelenítendő feladó-nevet az at-sign+fromAgent PÁR egységes
+semlegesítésével építi fel (`neutralizeAtPathMentions` az összeillesztett sztringre, majd az első
+karakter levágásával), ami a feladó-id ELEJÉN és KÖZEPÉN lévő mintát is elkapja, nem csak az
+elejét. A stored `agent_messages` sor NEM módosul -- csak a kézbesítéskor épülő prefix/wrap
+szöveg.
+
+**Ellenőrzés:** új `src/__tests__/at-path-mention-neutralize.test.ts` -- RED a fix előtt (11/15
+teszt elbukott: `neutralizeAtPathMentions is not a function`, illetve a wrap-ek nem semlegesítettek),
+GREEN utána (15/15). Regressziómentesség: a kapcsolódó meglévő szviteken (`prompt-safety.test.ts`,
+`channel-inbound-framing.test.ts`, `urgent-wrap-label.test.ts`, `area-agent-sender-label.test.ts`,
+`origin-note-sanitize.test.ts`, `federation-classify.test.ts`, `message-injection-flag.test.ts`,
+`message-freshness-suffix.test.ts`, `message-freshness-wiring.test.ts`, `router-batch-inject.test.ts`,
+`message-batch-inject.test.ts`, `router-urgent-delivery.test.ts`) `npx vitest run` -> 172/172 zöld.
+`npx tsc --noEmit -p .` és `npx eslint src/prompt-safety.ts src/web/agent-message-wrap.ts
+src/__tests__/at-path-mention-neutralize.test.ts` tiszta. A tényleges élő-kézbesítési próbát (egy,
+az at-sign-t egy olvasható útvonallal összeillesztő tokent tartalmazó üzenet egy teszt-ügynöknek,
+annak transzkriptjében nincs csatolt fájl) a kártya "Kész, ha" sora szerint MikroB végzi el.
+
+**Ki döntött:** cybered (gyökér-mérés, üzenet 30210); MikroB (dispatch, kártya eac1aef6); backend2
+(a két delivery-pont azonosítása, fix, teszt).
+
+**Hivatkozás:** kártya eac1aef6; cybered üzenet 30210; kártya c1dee01d (a backend ügynök
+független megfigyelése); `src/prompt-safety.ts`; `src/web/agent-message-wrap.ts`;
+`src/__tests__/at-path-mention-neutralize.test.ts`.
+
+## 2026-12-09 -- Kártya eac1aef6 (delta kör): CYBERSEC NO-GO lezárása -- replay-út bekötve, relatív útvonal-formák szűkítve
+
+**Döntés:** cybersec2 NO-GO-t adott (komment 44043, Gate-SHA 608c7fc50) az első körre, mert a
+`scripts/watchdog-replay.py` (session-restart utáni újraküldés) a tárolt sor NYERS tartalmát írta
+be tmux-ba, a semlegesítő függvényt teljesen megkerülve (F-1, blokkoló). MikroB döntése (komment
+44044) ezt hatáskörnek minősítette, és a relatív útvonal-formák (F-2) közül a pont-perjel és a
+kettőspont-pont-perjel alakot ("./x", "../x") szintúgy hatáskörbe vette -- a bare relatív alak
+(szó/szó, pont nélkül) viszont KIMARAD, mert az npm-scope csomagnevekkel és a föderációs
+rendszer/ügynök cím-formával ütközne; ennek méréses eldöntése külön kártyára megy.
+
+**Javítás:** a `src/prompt-safety.ts`-beli `neutralizeAtPathMentions()` regexe kiegészült a
+pont-perjel/kettőspont-pont-perjel alakkal (`/@(\.{1,2}\/|[/~])/g`), a bare relatív és a
+föderációs cím-forma érintetlen marad. A replay-útra (`scripts/watchdog-replay.py`) a JAVÍTÁS NEM
+egy második, önálló regex: egy új vékony CLI-wrapper (`scripts/neutralize-at-path-mentions.ts`,
+futtatva `npx --no-install tsx`-szel) stdin-ről olvassa a tartalmat, a VALÓS
+`neutralizeAtPathMentions()`-t hívja, és stdout-ra írja a semlegesített szöveget -- a python script
+ezt subprocess-ként hívja minden replay-elt üzenet tartalmára, mielőtt a tmux-ba beírná. Fail-closed:
+ha a semlegesítő-hívás bármiért elhasal (hiányzó node_modules, timeout, nem-nulla kilépőkód), az
+adott üzenetet NEM küldi ki nyersen -- kihagyja (a következő watchdog-körre marad), és erről stderr-
+re ír. A `scripts/watchdog.sh` mostantól átadja a telepítési gyökér útját (`$INSTALL_DIR`) hatodik
+argumentumként a replay-scriptnek, hogy az tudja, honnan futtassa a CLI-wrappert; a paraméter
+visszafelé kompatibilis (ha hiányzik, a script saját fájl-helyéből számolja ki, ahogy korábban).
+
+cybersec2 LOW-besorolású F-3/F-4 leletei (TS alias a kódrészletekben, teszt-hiányok): az alias-
+átírást MikroB elfogadhatónak ítélte (csak olvashatósági kérdés, dokumentálva itt, kód NEM
+módosult); a teszt-hiányokat (replay-út, e-mail, npm-scope, decorator, Gate-SHA-sor) pótoltam, mivel
+olcsón ment.
+
+**Ellenőrzés:** `src/__tests__/at-path-mention-neutralize.test.ts` -> 23/23 zöld (8 új teszt: 2 a
+pont-perjel/kettőspont-pont-perjel alakra, 2 negatív kontroll a bare-relatív/dot-fájl alakra, 3 az
+F-4 hiány-listára -- e-mail, decorator, Gate-SHA-sor -- plusz az npm-scope már meglévő negatív
+kontroll kiegészítve). `src/__tests__/send-honesty-round2.test.ts` -> 16/16 zöld, benne egy új teszt
+(F-1: egy replay-elt, at-sign+abszolút-útvonal tartalmú üzenet a tmux-naplóban már semlegesítve
+érkezik). Mutáció-teszt (saját, TDD-fegyelem): a `safe_content = neutralize(content)` sort
+ideiglenesen `safe_content = content`-re cserélve az F-1 teszt PIROSRA váltott (a nyers at-sign+
+`/etc/passwd` megjelent a tmux-naplóban) -- visszaállítva, újra ZÖLD. Teljes kapcsolódó szvit (15
+fájl, 207 teszt) -> 207/207 zöld. `npx tsc --noEmit -p .` tiszta. `npx eslint` a módosított
+TS-fájlokon tiszta (a `scripts/*.ts` fájlokat az eslint-konfiguráció eleve kihagyja -- ez
+előzetesen is így volt, pl. `scripts/secret-gate.ts`-nél ellenőrizve, nem ebben a körben
+keletkezett rés). `bash -n scripts/watchdog.sh` és a python `ast.parse` a replay-scripten tiszta.
+
+Nyitott, nem ebben a körben zárt rések (nem elhallgatva): a cybersec2 által észlelt IDÉZETT
+abszolút-útvonal alak (at-sign+idézőjel+`/etc/passwd`) MikroB döntésében nem szerepelt explicit
+hatáskörként, ezért NEM lett lezárva; a bare relatív alak élő binárison mért döntése külön
+követő-kártyára megy; a `CLAUDE_CODE_DISABLE_FILE_MENTIONS` env-opció ugyanúgy nem lett bevezetve
+(Peti jóváhagyása kéne, a döntés szerint).
+
+**Ki döntött:** cybersec2 (NO-GO + F-1/F-2/F-3/F-4 leletek, komment 44043); MikroB (ítélet +
+hatáskör-bontás, komment 44044); backend2 (replay-út bekötése, regex-bővítés, tesztek).
+
+**Hivatkozás:** kártya eac1aef6; kommentek 44043 (cybersec2 NO-GO), 44044 (MikroB-döntés);
+`src/prompt-safety.ts`; `scripts/watchdog-replay.py`; `scripts/watchdog.sh`;
+`scripts/neutralize-at-path-mentions.ts`; `src/__tests__/at-path-mention-neutralize.test.ts`;
+`src/__tests__/send-honesty-round2.test.ts`.
+
+## 2026-12-09 -- Kártya eac1aef6 (2. delta kör): az idézett útvonal-forma is hatáskörbe került
+
+**Döntés:** MikroB (komment 44055) az előző kör REVIEW-jára (44054, c5c4e78b) reagálva az idézett
+alakot ("at-sign + idézőjel + abszolút/home/pont-perjel/kettőspont-pont-perjel útvonal", dupla ÉS
+egyes idézőjellel) hatáskörbe vette -- ugyanaz a támadás, mint az idézetlen forma, mert a harness
+elfogad idézett említést a szóközt tartalmazó útvonalakhoz, tehát nyitva hagyva a megkerülés
+életben marad. A bare relatív forma továbbra is a követő-kártyán marad.
+
+**Javítás:** `src/prompt-safety.ts` -- `AT_PATH_MENTION_RX` egy opcionális idézőjel-csoporttal
+bővült az at-sign és az útvonal-kezdő karakter (perjel/tilde/pont-perjel/kettőspont-pont-perjel)
+közé (`/@(["']?)(\.{1,2}\/|[/~])/g`), a csere pedig a szóközt az idézőjel ELÉ szúrja be
+(`'@ $1$2'`), nem mögé -- így az idézőjel látható marad, csak az at-sign és a teljes (idézőjel+
+útvonal) blokk közé kerül szóköz. Idézett bare relatív ("@'types/node'") és idézett sima említés
+("@\"backend2\"") érintetlen marad, mert az idézőjel UTÁN nem útvonal-kezdő karakter áll.
+
+**Ellenőrzés:** `src/__tests__/at-path-mention-neutralize.test.ts` -> 31/31 zöld (8 új teszt: 6
+pozitív -- dq/sq abszolút, dq/sq home, dq pont-perjel, sq kettőspont-pont-perjel -- és 2 negatív
+kontroll -- idézett bare-relatív, idézett sima említés). RED-BEFORE megerősítve: mind a 6 pozitív
+teszt a fix előtt elbukott, a 2 negatív kontroll már akkor is zöld volt (helyesen, mert azokon a
+régi regex sem változtatott volna). Mutáció-teszt (saját): a regexet ideiglenesen visszaállítva az
+idézőjel-csoport NÉLKÜLI alakra, a 6 pozitív teszt PIROSRA váltott, a 2 negatív kontroll ZÖLD
+maradt -- pontosan a két csoport, aminek változnia/nem változnia kellett. Visszaállítva, `git diff`
+tiszta (nincs mutáns-maradvány), újra 31/31 zöld. Teljes kapcsolódó szvit (15 fájl) -> 215/215
+zöld. `npx tsc --noEmit -p .` és `npx eslint src/prompt-safety.ts
+src/__tests__/at-path-mention-neutralize.test.ts` tiszta.
+
+A `scripts/neutralize-at-path-mentions.ts` CLI-wrapper és a `scripts/watchdog-replay.py` replay-út
+VÁLTOZATLAN -- mindkettő a `neutralizeAtPathMentions()`-t hívja, tehát a bővített regex rajtuk
+keresztül is automatikusan érvényes, nincs második hely, amit módosítani kellene.
+
+**Ki döntött:** MikroB (ítélet, komment 44055); backend2 (regex-bővítés, tesztek, mutáció-ellenőrzés).
+
+**Hivatkozás:** kártya eac1aef6; komment 44055 (MikroB-döntés); `src/prompt-safety.ts`;
+`src/__tests__/at-path-mention-neutralize.test.ts`.

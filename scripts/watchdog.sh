@@ -460,7 +460,7 @@ replay_unfinished_messages() {
   # instrument built against silence would have gone blind silently.
   python3 "$INSTALL_DIR/scripts/watchdog-replay.py" \
     "$SESSION_NAME" "$AGENT_ID" "$CUTOFF" "$TMPDATA" \
-    "$INSTALL_DIR/store/dashboard.log" 2>>"$LOG"
+    "$INSTALL_DIR/store/dashboard.log" "$INSTALL_DIR" 2>>"$LOG"
 
   rm -f "$TMPDATA"
 }
