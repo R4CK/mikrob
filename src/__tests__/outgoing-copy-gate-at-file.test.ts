@@ -46,7 +46,15 @@ const HOMO = `Szia, küldöm a számlát, kérlek nézd meg, köszönöm, k${CYR
 const TOCTOU924_REFUSAL = /fajl-torzset ez a kapu nem horgonyoz/
 
 let dir: string
-beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'gatebinvak-')) })
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'gatebinvak-'))
+  // gate()'s default rules path (dir/rules.json) must exist and be a valid object with the
+  // bad_name_patterns key, or the gate fails closed on EVERY resend send ("a nev-ellenorzes nem
+  // tud lefutni" -- deliberate fail-closed design, outgoing-copy-gate.py). An empty array is the
+  // explicit "no patterns to run" shape (sibling pattern: outgoing-copy-gate-name-mask.test.ts),
+  // which is all this file's content-based tests ((a) homoglyph, (b) clean, the FIVE shapes) need.
+  writeFileSync(join(dir, 'rules.json'), JSON.stringify({ bad_name_patterns: [] }))
+})
 afterAll(() => { rmSync(dir, { recursive: true, force: true }) })
 
 function file(name: string, content: string): string {
