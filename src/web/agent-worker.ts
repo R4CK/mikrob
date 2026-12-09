@@ -983,12 +983,10 @@ function buildWorkerLaunchCommand(ctx: WorkerCtx, workerModel: string): string {
     // ROOTRESPAWN1001: IS_SANDBOX=1 on a root host (see root-sandbox-env.ts).
     `${ROOT_SANDBOX_ENV}; ` +
     `cd ${shArg(ctx.home)} && ` +
-    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
-    (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '') +
-    // WORKERMCPSEND1104 part 2: only the servers in the worker's own MCP config, nothing from any
-    // other source. Folded into this shared builder (not just the sync caller) so neither launch
-    // path can drift and lose it -- the same reason this function exists at all (CYBERSEC NO-GO 43593 F-1).
-    ` --strict-mcp-config --mcp-config ${shArg(workerMcpConfigPath(ctx))}`
+    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)} ` +
+    // WORKERMCPSEND1104 part 2: only the servers in the worker's own MCP config, nothing from any other source.
+    `--strict-mcp-config --mcp-config ${shArg(workerMcpConfigPath(ctx))}` +
+    (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '')
   )
 }
 
