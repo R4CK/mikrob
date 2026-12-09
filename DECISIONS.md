@@ -46347,3 +46347,31 @@ régi (git mv, nem copy+paste); a két régi nevű fájl most szimlink a `ls -la
 **Hivatkozás:** kártya d3191c84; szülő/kapcsolódó kártyák 22835648 (Rename 1/3, done), 7feb477b/
 430466de (R4CK/Mopsi, nem ez a kártya érinti); `store/mopsion-landed-check.py`,
 `store/mopsion-merge-resolve.py`, `src/web/kanban-landed-guard.ts`.
+
+## 2026-12-09 -- Kártya 82a42796 (F2, szülő d3ed36a4): gate-kör plafon szabály-szövege
+
+**Mi:** új 4h. szabály a `docs/rules/munkavegzesi-szabalyok.md`-ben (4g után, 5. előtt) + a
+root `CLAUDE.md` router-tábla sorának frissítése (`munka 4, 4a-4g` -> `4a-4h`).
+
+**Miért:** Peti jóváhagyás (Telegram 15138, 2026-12-03) a `store/onfejlesztes/2026-12-03.md`
+javaslat 4-re: a `b13ff4f8` kártya 6+ gate-körben lett kész, az `a9417631` egy pusztán
+mechanikus DECISIONS.md-ütközés miatt kapott NO-GO-t. A vak, körönként-újra-mindent-átnéző
+gate-minta drága, és gyakran saját magának termel okot a következő körre.
+
+**Mit rögzít a szabály:** 1. kör minden blokkoló leletet felsorol BLOKKOLÓ/JAVASLAT jelöléssel;
+jelöletlen lelet fail-safe BLOKKOLÓ; 2-3. kör KIZÁRÓLAG az előző lista ellenőrzését + az ÚJ
+diffből eredő regressziót hozhatja (egy új, nem-a-diffből-eredő lelet, ide értve egy korábbi
+JAVASLAT blokkolóra felminősítését is, külön kártyára megy, nem állítja meg ismét a jelen
+kártyát); 4. kör kérése automatikus eszkaláció MikroB-hoz, nem vak 4. kör.
+
+**Nincs benne (külön kártyák):** a verdikt-parser (`store/gate-dispatch-check.sh`)
+BLOKKOLÓ/JAVASLAT-felismerése és a 4. kör automatikus eszkalációs mechanizmusa -- kártya
+98cd429e (F3), saját gate-kör a flotta-szeles blast radius miatt. A gate-ügynök promptok
+(qa-engineer, cybersecurity-redteam, cybered) szöveg-frissítése prompty feladata, nem e
+kártyáé. Az 1 hónapos visszamérés (56fdc5ba F1-alapmérés óta) csak idő múlásával végezhető el.
+
+**Grilling:** kártya d3ed36a4, komment 44004 (GO-WITH-CHANGES, szétbontás F2/F3-ra).
+
+**Ki döntött:** fullstack (self-advance, rule 11, F2 a d3ed36a4 FÁZIS alatt).
+
+**Hivatkozás:** kártya 82a42796 (F2), szülő d3ed36a4, testvér 98cd429e (F3).
