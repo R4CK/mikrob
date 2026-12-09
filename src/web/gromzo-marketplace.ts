@@ -15,7 +15,7 @@
 // It never overwrites: an existing gromzo-local pointing elsewhere is the owner's own setup
 // ('other_path'), an unreadable file is left alone ('failed'). Writes are atomic and keep every
 // other key and the file's mode.
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const GROMZO_MARKETPLACE = 'gromzo-local'
@@ -62,6 +62,7 @@ function writeJsonAtomicKeepMode(path: string, value: unknown): void {
   const tmp = `${path}.tmp-${process.pid}`
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode })
   renameSync(tmp, path)
+  chmodSync(path, mode)
 }
 
 export function ensureGromzoMarketplace(o: GromzoMarketplaceOpts): GromzoMarketplaceResult {
