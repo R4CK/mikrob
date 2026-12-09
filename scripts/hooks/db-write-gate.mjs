@@ -520,6 +520,32 @@ function roughCommands(cmd) {
 
 const ASSIGN_RX = /^([A-Za-z_]\w*)=/
 
+// Round 5 (CYBERSEC NO-GO 44250 item 1, Peti decision 15518 via MikroB 44252, FINAL verify-only
+// round): the round-4 comment already stated the literal must have "no whitespace, parenthesis,
+// glob character or dash" (see below), but the RHS reader stopped at the first whitespace
+// character outright -- including one INSIDE a quote -- so a quoted multi-word literal
+// (A='HEAD --output') was only ever checked up to its first word ("'HEAD"), never the part that
+// actually makes it unsafe. Read the RHS as an actual shell word (quotes stripped, content kept
+// whole) before validating it.
+function readAssignmentRhs(rest) {
+  if (rest[0] === "'") {
+    const end = rest.indexOf("'", 1)
+    return end === -1 ? null : rest.slice(1, end) // unterminated quote: cannot vouch for it
+  }
+  if (rest[0] === '"') {
+    let out = ''
+    for (let i = 1; i < rest.length; i++) {
+      if (rest[i] === '\\' && i + 1 < rest.length) { out += rest[i + 1]; i++; continue }
+      if (rest[i] === '"') return out
+      out += rest[i]
+    }
+    return null // unterminated quote
+  }
+  const m = rest.match(/^[^\s;&|)]*/)
+  return m ? m[0] : ''
+}
+const UNSAFE_LITERAL_RX = /[$`\u0000\s()*?[\]]/
+
 // Round 3 (CYBERSEC NO-GO 44225): the round-2 taint model enumerated binding FORMS (plain
 // assign, read, set --) and missed every form it did not list (here-string read, for-in,
 // printf -v, mapfile/readarray, +=) -- each a fresh bypass of the same three-line decision.
@@ -554,9 +580,8 @@ function structurallyTaintedNames(cmdText) {
       if (cmdText[i + name.length] === '=' && cmdText[i + name.length + 1] !== '=') {
         // a plain NAME=<literal> assignment: trusted only if the literal itself is safe
         const rest = cmdText.slice(i + name.length + 1)
-        const rhsMatch = rest.match(/^[^\s;&|)]*/)
-        const rhs = rhsMatch ? rhsMatch[0] : ''
-        if (rhs === '' || rhs.startsWith('-') || /[$`\u0000]/.test(rhs)) bad = true
+        const rhs = readAssignmentRhs(rest)
+        if (rhs === null || rhs === '' || rhs.startsWith('-') || UNSAFE_LITERAL_RX.test(rhs)) bad = true
         continue
       }
       bad = true // read NAME, for NAME in, printf -v NAME, mapfile/readarray NAME, NAME+=, declare -n NAME, ...
@@ -618,7 +643,10 @@ const COMPLEX_EXPANSION_RX = /\$\{[A-Za-z_]\w*[:#%+-]/
 const GIT_WORD_REF_ONLY_RX = /^\$\{?([A-Za-z_]\w*)\}?$/
 const GIT_WORD_PREFIX_REF_RX = /^([^$]+)\$\{?([A-Za-z_]\w*)\}?$/
 const GIT_WORD_SPECIAL_DENY_NAMES = new Set(['REPLY', 'MAPFILE', '_'])
-const IFS_ASSIGNED_RX = /(?:^|[\s;&|(])IFS=/
+// Round 5 (CYBERSEC NO-GO 44250 item 1): IFS reassigned via `printf -v IFS ...` carries the same
+// word-splitting risk as a textual `IFS=` but does not match it textually -- the only variant
+// actually reproduced in 44250, so this is the only extra form added, not an open enumeration.
+const IFS_ASSIGNED_RX = /(?:^|[\s;&|(])IFS=|\bprintf\s+-v\s+IFS\b/
 
 // true = this word is NOT in either allowed shape, or its referenced name is not one the gate can
 // vouch for -- deny the git segment outright, same contract as DASH_WORD_WITH_EXPANSION_RX above.

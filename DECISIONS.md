@@ -47961,3 +47961,79 @@ eszkalálás előre rögzítve), backend (az (a) opció implementációja).
 
 **Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44235 (harmadik egymást követő NO-GO,
 supersedes 44225), MikroB bounding decision 44236, msg_id:30552.
+
+## 2026-12-09 -- db-write-gate 5. kör (végső, csak-ellenőrző): literál-whitespace/IFS szigorítás (kártya 8883261b, CYBERSEC NO-GO 44250 item 1, Peti döntés Telegram 15518 via MikroB 44252)
+
+**Mi történt:** a 4. kör (6c3f75d9 -> d77bd1db) után cybersec negyedik egymást követő NO-GO-t adott
+(44250): a pozitív szó-szintű szabály a 8 megnevezett alakot (U7, A1s, W1, W3, I1s, I3, F3, E1)
+lezárta, de a valódi git két további alakon keresztül továbbra is írt a célba. MikroB 44236 kötő
+döntése szerint ez nem egy 5. körhöz ment volna, hanem Petihez (opció (b)) -- MikroB eszkalálta
+(44251), Peti a Telegram 15518 válaszban opció A-t választott: csak az 1. item (a hiányzó
+whitespace-ellenőrzés) javítása, a 2. item (álcázott git-fejszó) ismert maradék kockázatként
+rögzítve, nem javítva.
+
+**Gyökér-ok (1. item, S1/S3/S8/S11):** a 3. kör (`structurallyTaintedNames`, 44225) kommentje
+már kimondta, hogy egy NAME=literál csak akkor "biztonságos", ha a literál "whitespace,
+zárójel, glob karakter vagy kötőjel" nélküli -- de a tényleges RHS-kiolvasó regex
+(`rest.match(/^[^\s;&|)]*/)`) az ELSŐ whitespace karakternél megállt, FÜGGETLENÜL attól, hogy az
+idézőjelen belül van-e. `A='HEAD --output'`-nál ez azt jelentette, hogy a kiolvasott `rhs` csak
+`"'HEAD"` volt (a space-ig), a tényleges, veszélyes `--output` szórészt a kód SOHA nem látta --
+ezért a név "biztonságosnak" tűnt, holott unquoted hivatkozáskor ($A, szóköz-szeparált, majd egy
+második literál szó "<P>" következik) a shell szó-szerint kettéosztja "HEAD" és "--output"
+argv-elemekre, és a `--output` a célfájl-útvonallal (<P>) egy külön argv-szóként egyesül --
+pontosan a `git log HEAD --output <célfájl>` alakot adva. S3 (dupla-idézőjeles ÉRTÉKADÁS, nem a
+hivatkozás idézése) ugyanezt a hibát hordozta, mert a kiolvasó egyáltalán nem kezelte a dupla
+idézőjelet sem. S8 (`printf -v IFS ,`) más csatorna: a literál magában whitespace-mentes
+("HEAD,--output"), de az IFS-t nem textuális `IFS=` formában állítja át, amit a meglévő
+`IFS_ASSIGNED_RX` nem ismert fel -- a vesszős szétszedés (W3 alakhoz hasonlóan) mégis
+megtörténik futásidőben. S11 (tabulátor a literálban, ANSI-C idézéssel, `$'HEAD\t--output'`) a
+mérés szerint VÉLETLENÜL már a 4. körön is DENY volt: a `$'...'` prefix `$` karaktere a meglévő
+"a literál nem tartalmazhat $-t" szabályon átesett, nem a whitespace-ellenőrzésen -- tehát ez
+nem volt valódi hiányosság, csak a 44250-es lelet túlbecsülte a hatókörét ennél az egy alaknál.
+
+**Döntés/javítás:** `readAssignmentRhs(rest)` -- a NAME=literál RHS-ét valódi shell-szóként
+olvassa (egyszeres idézés: a tartalom szó szerint, a lezáró idézőjelig; dupla idézés: backslash-
+escape-ekkel, a lezáró idézőjelig; idézetlen: a régi, elválasztóig tartó alak), lezáratlan
+idézésnél `null`-t ad vissza (nem vouchol érte). `UNSAFE_LITERAL_RX` a már meglévő
+$/backtick/NUL mellett most whitespace-t, zárójelet és glob-karaktereket (`*?[]`) is tilt -- a
+3. kör kommentjében már kimondott, de sosem implementált szabály most tényleg fut. Az IFS-
+csatornára (S8): `IFS_ASSIGNED_RX` bővítve `\bprintf\s+-v\s+IFS\b`-vel -- KIZÁRÓLAG ez az egy,
+44250-ben tényegesen reprodukált alak, nem egy nyitott felsorolás (`read IFS`, `declare IFS=`,
+`local IFS=` NEM lett hozzáadva, mert nincs rá mért próba, és Peti döntése is "csak az 1. item"
+hatókört szabta).
+
+**Ellenőrzés:** PIROS a 4. kör kódján, az új `3i` teszt-blokk hozzáadása után -- pontosan 3 bukás
+(S1, S3, S8), 598 zöld (a meglévő 593 + a 4 kontroll-sor, plusz az S11 sor, amely a fentiek
+szerint már eleve zöld volt). ZÖLD a javítással: 601/601. Mutáció: csak a `.mjs` fájl
+visszaállítva a 4. kör commit-jára (d77bd1db) -- pontosan ugyanaz a 3 bukás jön vissza (S1, S3,
+S8), a javítás visszaállítva ismét 601/601. `npx tsc --noEmit -p .` tiszta (exit 0), `npx eslint`
+a két változott fájlon exit 0. Valós git-próba (scratch repo, scratch target fájl, saját script):
+S1 és S8 alakra a VALÓDI `git log` tényleg beleírta a commit-log szöveget a célfájlba a kapu
+nélkül -- megerősítve, hogy ezek nem hamis pozitívok. A meglévő kontroll-sorok (L31, L32, L41,
+S9 plain textual IFS=) a javítás után is változatlanul a korábbi irányban maradtak.
+
+**Ismert maradék kockázat (2. item, NEM javítva, Peti Telegram 15518 döntése szerint hatókörön
+kívül):** a cybersec 44250-es NO-GO-ja egy MÁSIK, a kártya címétől független osztályt is mért --
+a git parancs-szó más írásmódjai (backslash-git, idézett "git"/'git', `exec`/`env`/`nice` előtag,
+egy nem-literál fejszó, egy alapérték-kiterjesztéses fejszó, egy parancs-helyettesítéses fejszó)
+és beágyazott héjak (`eval`, `source`, egy here-string `source`-ja, `bash -c`/`sh -c` a
+változókkal env-előtagként átadva) -- ezekre a kapu szó-szintű szabálya SOHA nem fut, mert a
+segment git-ként fel sem ismerődik. Ez a `develop` óta változatlan, ebbe a kártyába tartozó
+diff-en kívüli viselkedés (cybersec maga is "outside the card title, allowed on develop since
+before this card, unchanged"-nek mérte). Peti döntése (Telegram 15518): ez egy szöveg-alapú fék
+(nem OS-szintű határ) ISMERT maradék kockázata, a landolás után MikroB nyit rá egy követő
+kártyát az OS-szintű védett-fájl-zár tulajdonosának.
+
+**LOW-4 (nem blokkoló, fail-closed, a LOW-1..LOW-3 mellé rögzítve, Peti Telegram 15518):** a
+`git log $A..HEAD` alak (A egy revízió-literál, pl. `A=HEAD~3`), illetve `BR=develop; git log
+origin/$BR..HEAD` a 4. körön és a develop-on is engedélyezett volt, az 5. körön DENY -- a `..`
+szuffix a hivatkozás után a pozitív szabály "nincs semmi a hivatkozás után" alakjába nem fér be.
+A kerülő megoldás egy literál revízió-tartomány használata.
+
+**Ki döntött:** cybersec (CYBERSEC NO-GO 44250, negyedik egymást követő), MikroB (eszkalálás
+Petihez, 44251), Peti (Telegram 15518, opció A: csak az 1. item javítása, a 2. item ismert
+maradék kockázatként rögzítve), backend (az implementáció).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44250 (negyedik egymást követő NO-GO,
+supersedes 44235), MikroB 44251 (eszkalálás) és 44252 (Peti döntés rögzítése), msg_id:30587 /
+30593 (resume).

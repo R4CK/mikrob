@@ -933,6 +933,36 @@ describe('3h. round 4 (final), positive git-word-shape rule (CYBERSEC NO-GO 4423
   })
 })
 
+describe('3i. round 5 (final, verify-only), literal whitespace/IFS hardening '
+  + '(CYBERSEC NO-GO 44250 item 1, Peti decision 15518 via MikroB 44252)', () => {
+  it.each([
+    ['S1: single-quoted literal holds two words (flag text + nothing after), unquoted ref splits it',
+      "A='HEAD --output'; git log $A @ROOT@/.claude/settings.json"],
+    ['S3: same, double-quoted assignment',
+      'A="HEAD --output"; git log $A @ROOT@/.claude/settings.json'],
+    ['S8: comma-joined literal, no textual IFS=, but IFS reassigned via printf -v',
+      'A=HEAD,--output; printf -v IFS ,; git log $A @ROOT@/.claude/settings.json'],
+    ['S11: a tab character inside the literal',
+      'A=$\'HEAD\\t--output\'; git log $A @ROOT@/.claude/settings.json'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Controls: the already-closed round-4 rows and the round-3/round-1 pinned controls must not
+  // regress, and S9 (plain textual IFS=, already caught before this round) must stay denied.
+  it('CONTROL: S9, plain textual IFS= still denies (round 4 behaviour, unchanged)', () => {
+    expect(bash('A=HEAD,--output; IFS=,; git log $A @ROOT@/.claude/settings.json').deny).toBe(true)
+  })
+  it('CONTROL: L31 bound-literal revision still passes', () => {
+    expect(bash('H=abc1234; git log -1 $H').deny).toBe(false)
+  })
+  it('CONTROL: L32 bound-literal reference still passes', () => {
+    expect(bash('B=develop; git log $B').deny).toBe(false)
+  })
+  it('CONTROL: L41 entirely-unbound reference still passes', () => {
+    expect(bash('git log -1 $H').deny).toBe(false)
+  })
+})
+
 // Round 4 (MikroB decision 41209), shape B: NAME=<absolute literal path>; <python3|bash|node|sh>
 // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command line.
 // 3b above pins the live repro and the two protected-target denies; these pin the shape's own
