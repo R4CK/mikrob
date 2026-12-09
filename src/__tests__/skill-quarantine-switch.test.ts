@@ -166,7 +166,12 @@ describe('OFF: live at once, on the approval path, audited', () => {
     expect(existsSync(join(GLOBAL, 'gen-skill', 'SKILL.md'))).toBe(false)
   })
 
-  it('S5b: an import: each skill on its own; the clean one goes live, the one with a compiled program waits', async () => {
+  // KEEP FORK (src/web/routes/skills.ts:555-570, same note as S5 above): POST /api/skills/import
+  // is ALSO hard-refused, fail-closed, for every auth kind, until a non-forgeable approval channel
+  // ships (card 3fb0ef97/4f4cb0df CYBERED NO-GO B1) -- same broader, pre-existing gate, fires before
+  // the per-skill quarantine split (clean vs. compiled-program) this test otherwise exercises.
+  // Upstream's "each skill decided on its own merits" premise does not hold here either.
+  it('S5b: an import is hard-refused, fail-closed, the same as a generated skill (card 3fb0ef97)', async () => {
     const src = mkdtempSync(join(tmpRoot, 'zipsrc-'))
     mkdirSync(join(src, 'zz-clean'))
     writeFileSync(join(src, 'zz-clean', 'SKILL.md'), MD('zz-clean'))
@@ -182,15 +187,10 @@ describe('OFF: live at once, on the approval path, audited', () => {
       Buffer.from(`\r\n--${boundary}--\r\n`, 'binary'),
     ])
     const r = await call('POST', '/api/skills/import', body, TOKEN, tryHandleSkills, `multipart/form-data; boundary=${boundary}`)
-    expect(r.status).toBe(200)
-    expect(r.body.pending).toBe(true) // one of them waits
-    const by = Object.fromEntries(r.body.skills.map((s: any) => [s.name, s]))
-    expect(by['zz-clean']).toMatchObject({ live: true, pending: false })
-    expect(by['zz-elf']).toMatchObject({ live: false, pending: true })
-    expect(String(by['zz-elf'].held)).toContain('cannot be reviewed')
-    expect(existsSync(join(GLOBAL, 'zz-clean', 'SKILL.md'))).toBe(true)
+    expect(r.status).toBe(403)
+    expect(r.body.error).toContain('card 3fb0ef97')
+    expect(existsSync(join(GLOBAL, 'zz-clean', 'SKILL.md'))).toBe(false)
     expect(existsSync(join(GLOBAL, 'zz-elf'))).toBe(false)
-    expect(auditLines().map((l) => [l.name, l.event, l.source]).sort()).toEqual([['zz-clean', 'live_unquarantined', 'import'], ['zz-elf', 'held_unquarantined', 'import']])
   })
 
   it('S6: a replacement backs the old one up and goes live; the audit says it replaced', async () => {
