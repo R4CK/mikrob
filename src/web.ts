@@ -582,13 +582,13 @@ export function startWebServer(port = 3420): http.Server {
   // flock is ACTUALLY held right now (0 or 1), not the queue's `status='running'` row count, which
   // can sit above 1 under a parallel-dispatch burst (rows register before they acquire the lock, by
   // design -- card 5dcd9bc8). isGpuLockHeld() probes that same flock non-blocking.
-  const utilizationSamplerInterval = webOnly
+  const utilizationSamplerInterval = servicesOff
     ? undefined
     : startUtilizationSampler({
         readGpu: () => gpuInfo(),
         readActiveTasks: () => isGpuLockHeld().then((held) => (held ? 1 : 0)),
       })
-  if (!webOnly) logger.info('Local-LLM utilization sampler started (3s poll, 10min window)')
+  if (!servicesOff) logger.info('Local-LLM utilization sampler started (3s poll, 10min window)')
   // The pane-grep above only sees a channel that SAYS it failed. This one asks
   // Telegram whether anyone is still fetching the agent's updates, which is the
   // only signal a silently deaf poller leaves behind.
@@ -686,7 +686,7 @@ export function startWebServer(port = 3420): http.Server {
 
   // Card 965b0b2b: moves the kanban auto-archive sweep off the read path (listKanbanCards() used
   // to run it inline) onto this clock instead -- see kanban-archive-runner.ts for why.
-  const kanbanArchiveInterval = webOnly ? undefined : startKanbanArchiveRunner()
+  const kanbanArchiveInterval = servicesOff ? undefined : startKanbanArchiveRunner()
 
   // Collect token usage from JSONL transcripts every hour so the run-history
   // token estimates stay fresh without requiring a manual dashboard visit.
