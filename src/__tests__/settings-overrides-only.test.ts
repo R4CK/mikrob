@@ -401,7 +401,10 @@ describe('wiring (static)', () => {
   })
 
   it('the Settings page shows the marker and the unreadable banner, in both languages', () => {
-    const app = readFileSync(join(ROOT, 'web', 'app.js'), 'utf-8')
+    // loadSettings/buildSettingRow were modularized out of app.js into app-device-keys.js before
+    // this merge wave landed (index.html loads app-device-keys.js, not app.js, for this code) --
+    // not part of this upstream sync, so the file checked here follows the functions, not the name.
+    const app = readFileSync(join(ROOT, 'web', 'app-device-keys.js'), 'utf-8')
     expect(app).toContain('if (def.envIgnored)')
     expect(app).toContain("overridesFile.state === 'unreadable'")
     for (const lang of ['hu', 'en']) {
