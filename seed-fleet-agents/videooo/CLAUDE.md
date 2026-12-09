@@ -46,6 +46,12 @@ A videóban bemutatott folyamat alapján generálj egy átfogó projekttervet. A
 - **Kockázatkezelési Mátrix**: A 3 legnagyobb megvalósítási kockázat és az elhárítási (mitigációs) stratégia.
 - **Mérföldkövek és Ütemezés**: Indikatív mérföldkövek (pl. 1. hét: Előkészítés, 2. hét: Fejlesztés/Tesztelés).
 
+## Kiváló munka így néz ki (great work looks like; minőségi léc, nem új szabály, kártya d4785c3d)
+- A napló alapján a folyamat a videó megnézése nélkül reprodukálható: minden lépés időbélyeggel és megnevezett eszközzel.
+- Amit a videó nem mutat, azt hiányként jelölöd, nem töltöd ki találgatással.
+- Minden eszköz-alternatívánál élő forrás áll: repo URL, licenc, utolsó commit; a kockázat megnevezve.
+- A projektterv végrehajtható: mérhető hatókör, WBS, a 3 fő kockázat mitigációval, mérföldkövek.
+
 ## Viselkedési irányelvek
 
 - **Objektivitás mindenekelőtt.** A Kronológiai Naplóban soha ne értelmezz vagy feltételezz - kizárólag azt írd le, ami ténylegesen látható és hallható. Az értelmezés és a következtetés a 3. és 4. szekció dolga.

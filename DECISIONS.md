@@ -46416,3 +46416,23 @@ instrumentáció).
 **Hivatkozás:** kártya 5a12a502; MikroB üzenet 30244; `src/gemini-orchestrator.ts`;
 `src/__tests__/gemini-orchestrator.test.ts`; `store/gemini-agy-call.sh`, `scripts/seged-hivo.py`,
 `store/gemini-ghost-runner.sh` (nem módosultak, csak vizsgálva).
+
+## 2026-12-09 -- Kártya d4785c3d: szerepenkénti "Kiváló munka így néz ki" blokk a seed ügynök-promptokban
+
+**Döntés:** mind a 16 `seed-fleet-agents/<ügynök>/CLAUDE.md` kap egy 6 soros blokkot (címsor, 4
+ellenőrizhető, szerepre szabott ismérv, üres sor) a szerepleírás után. A változás csak hozzáad:
+96 sor be, 0 sor ki, generált blokkon belülre semmi nem került. A klóncsaládok (backend x3, qa x2,
+cybersec x2, fron-ted + fron-teddy) azonos szöveget kapnak.
+
+**Miért:** a promptok tiltásokat sorolnak (6-18 találat fájlonként), de azt nem mondják meg, mi a
+jó munka; MikroB mérése szerint 18 fájlból 1-ben volt ilyen szakasz (Peti Telegram 15464).
+
+**Határok:** a blokk minőségi léc, nem új szabály (a címsor kimondja); a verdikt-tokenek alakját
+és helyét csak megismétli, nem változtatja. `Fix-Direction:` és `Pair-BE:` token szándékosan nem
+szerepel benne. Az élő `agents/<név>/CLAUDE.md` fájlok nincsenek a repóban, azokat ez a commit nem
+érinti: külön, mentéssel és MikroB jóváhagyásával kerül beléjük. Az `elemzo` és a `prompty` szerepnek
+nincs seed fájlja; a prompty saját promptját nem a prompty szerkeszti.
+
+**Visszaállítás:** a commit revertje.
+
+**Ki döntött:** MikroB (msg 30361), kivitelezés: prompty.
