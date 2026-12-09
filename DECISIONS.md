@@ -47809,3 +47809,329 @@ feladata, a kártya leírása szerint sem része e kártyának.
 **Ki döntött:** fullstack (self-advance, rule 11, F3 a d3ed36a4 FÁZIS alatt, 82a42796/F2-től függően).
 
 **Hivatkozás:** kártya 98cd429e (F3), szülő d3ed36a4, testvér 82a42796 (F2), REVIEW komment 44255.
+
+## 2026-12-09 -- db-write-gate: bare tainted $VAR expanding to git --output bypassed the protected-path deny (kártya 8883261b, late finding cybersec2 msg 30512, CYBERSEC NO-GO 44201)
+
+**Mi történt:** cybersec2 (gateDecision direkt hívással, három fán) talált egy maradék rést a round 6
+(kártya 29206a91) után: a `F=--output=<védett fájl>; git log $F` alak (a jelzőt egy korábban
+beállított shell-változó mögé rejtve) átment a kapun, 4 a 12 próbált git-alakból. A round 6 fix
+csak a parancs-behelyettesítésbe ($(...)) csomagolt alakot zárta le ("3f2" teszt-blokk); a MEZTELEN,
+behelyettesítés nélküli alak (sima top-level parancsként) nem volt lefedve.
+
+**Gyökér-ok:** `scripts/hooks/db-write-gate.mjs` `installFileDeny` szegmens-ciklusában a
+`name === 'git' && gitIsRead(words)` ág csak a szavak SZÓ SZERINTI szövegét nézi a
+--output/--ext-diff/--textconv mintára; egy korábban taint-elt változó ($F) sosem illeszkedik erre a
+mintára, így a szegmens biztonságos olvasásnak minősül, függetlenül attól, mire oldódik fel futásidőben.
+
+**Döntés/javítás:** a `gitIsRead`-re hagyott döntést `!usesTainted`-hez kötöttük (ugyanaz a feltétel,
+amit az `isExecOf` és az ancestor-only rövidzár alatta már használt) -- egy korábban beállított
+változót használó git log/diff/show/... szegmens most a konzervatív alapértelmezésre (deny) esik,
+nem az olvasás-rövidzárra.
+
+**Ellenőrzés:** `src/__tests__/db-write-gate.test.ts` új "3f3" blokk, 9 repro-sor (mind PIROS a javítás
+előtt, ZÖLD utána) + egy kontroll (egy ártalmatlan, taint nélküli `git log -n 1` továbbra is átmegy).
+Teljes `db-write-gate.test.ts` suite: 548/548 zöld, semmilyen meglévő deny nem gyengült.
+
+**Ki döntött:** backend (önellenőrzés + a card saját "Kész, ha:" kritériuma; gate: QA + CYBERSEC).
+
+**Hivatkozás:** kártya 8883261b, cybersec2 msg 30512 / CYBERSEC NO-GO 44201 (eredeti lelet),
+kártya 29206a91 round 6 (a korábbi, csak-behelyettesítéses fix).
+
+## 2026-12-09 -- db-write-gate: flag-only / split / positional / indirect-expansion taint still bypassed the deny (kártya 8883261b round 2, CYBERSEC NO-GO 44211)
+
+**Mi történt:** a round-1 fix (lásd fentebb) csak azt a szegmens-ciklus-ágat kötötte `!usesTainted`-hez,
+amelyik a `gitIsRead` rövidzárat adta, de a `tainted` halmazt FELTÖLTŐ kód maga egy olyan blokkban élt,
+amit a `!rawHits.length && !usesTainted` korai `continue` elérhetetlenné tett, hacsak a taint-elő szegmens
+szövege maga nem nevezett meg egy védett útvonalat. cybersec (saját `gateDecision` próba + valós git futás
+egy scratch repóban) 9 valós írást mért: `A=--output=; git log $A<védett útvonal>` (a jelző külön
+változóban, az útvonal szó szerint a git-szegmensben), ugyanez diff/show/blame/ls-files/status/ls-tree-re,
+`set -- --output=; git log $1<útvonal>` (pozícionális paraméter), `F=$(echo --output=); git log $F<útvonal>`
+(parancs-helyettesítésből töltött jelző), `export F=--output=; git log $F<útvonal>`, és `F=...; N=F;
+git log ${!N}` (indirekt kiterjesztés).
+
+**Gyökér-ok:** a taint-elő ág (`words.every(ASSIGN_RX)` vagy `export/local/declare/...`) csak AZUTÁN futott,
+hogy a `rawHits.length === 0 && !usesTainted` eset már `continue`-zott -- egy `A=--output=` (csak jelző, se
+útvonal) szegmens sosem jutott el odáig, mert önmagában nem nevez meg védett útvonalat.
+
+**Döntés/javítás:** a taint-elő logikát FELTÉTLENÜL, a korai `continue` ELŐTT futtatjuk, és kibővítettük:
+(1) egy jelző-szerű (kötőjellel kezdődő) vagy nem-literál (tartalmaz `$`, backtick, vagy az összezárt
+parancs-helyettesítés `\u0000`-fenced NONCONTENT_MARKER-jét) jobb oldal taint-eli a nevet; (2) egy plain
+`NAME=MÁSIKNÉV` (literál, `$` nélkül) a MÁSIKNÉV sztringet egy `varValues` térképben jegyzi, hogy egy
+későbbi `${!NAME}` indirekt kiterjesztés visszakövethető legyen; (3) `read NÉV...` minden nevét feltétlenül
+taint-eli; (4) `set -- ...` egy `positionalTainted` zászlót állít, amitől a `usesTainted` minden
+`$1`.."$9"/`$@`/`$*` hivatkozást is taint-használatnak lát -- index-pontos követés nélkül, szándékosan
+konzervatívan (fail-closed).
+
+**Ellenőrzés:** `src/__tests__/db-write-gate.test.ts` új "3f4" blokk, 9 repro-sor (V1, V2 x2, V3, V4, V6, V7,
+V9, V43) -- mind PIROS a round-1 kódon (6 azonnal, 3 a helyes, útvonal-elválasztott alakra javítva, miutá a
+teszt első verziója a jelzőt ÉS az útvonalat is a taint-elő szegmensbe írta, ami a régi kóddal is átment),
+mind ZÖLD a round-2 fix után, plusz 4 kontroll (sima `git log`, literál revízió egy változóban, `-C` literál
+sha-val, `set --` taint nélkül). Teljes `db-write-gate.test.ts` suite a fix után: 561/561 zöld, a round-1
+548 sora változatlanul zöld marad.
+
+**Nem javítva (LOW-1, cybersec 44211, elfogadva, nem blokkoló):** 9 a 24 jogos olvasó sorból, ahol egy
+változó egy telepítési útvonalat (nem jelzőt) hordoz (`R=<root>; git -C $R log -1` és hasonlók), továbbra is
+tiltva marad -- fail-closed, mérve: 0 előfordulás a dokumentációban és a root/cybersec CLAUDE.md-ben; a
+flotta-konvenció a literál `-C` útvonal. Változatlan.
+
+**Ki döntött:** backend (cybersec Fix-Direction elfogadva, MikroB re-dispatch 44212; gate: QA + CYBERSEC).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44211 (F-1 HIGH), MikroB re-dispatch 44212,
+msg_id:30525.
+
+## 2026-12-09 -- db-write-gate round 3: enumerálás helyett allowlist (kártya 8883261b, CYBERSEC NO-GO 44225)
+
+**Mi történt:** a round-2 fix még mindig FORMÁKAT sorolt fel (plain assignment, `read`, `set --`), és minden
+fel nem sorolt forma (here-string `read`, `for NAME in`, `printf -v`, `mapfile`/`readarray`, `declare -n`,
+`+=`) megkerülte. Cybersec Fix-Direction 44225: a bizalmat FORDÍTOTTUK MEG -- egy név csak akkor
+MEGBÍZOTT a git-olvasó rövidítésnél, ha az EGYETLEN kötése a parancsban egy plain `NÉV=<nem-kötőjeles
+literál>`; minden más egész-szavas előfordulás (bármely más kötési forma) taint-eli. Ez `structurallyTaintedNames()`-ben egy EGYSZERI, a teljes parancs-szövegen futó vizsgálat (nem szegmensenkénti enumerálás): minden `$NÉV`/`${NÉV}`/`${!NÉV}` hivatkozás és minden plain `NÉV=literál` kötés jó, minden más egész-szavas előfordulás rossz (taint). A `declare -n NÉV=MÁSIK` szövegében a kötés szintaktikailag plain assignmentnek NÉZ KI (ezért külön, explicit kezelést kapott a szegmensenkénti ágban, a `-n` jelző mellett bármilyen RHS-t taint-el). Külön szabály: egy git-szó, ami jelző-alakú ÉS futásidejű kiterjesztést tartalmaz (kötőjellel kezdődik és `$`-t tartalmaz), vagy egy komplex `${NÉV:-...}`/`${NÉV-...}` operátoros kiterjesztést vagy ANSI-C idézést (`$'...'`) hordoz, a `!rawHits.length && !usesTainted` rövidítés ELŐTT tiltva van, függetlenül attól, mit tartalmaz bármelyik változó.
+
+**Gyökér-ok:** a round-2 taint-modell forma-listát épített (assignment/read/set --), nem azt kérdezte, hogy
+a név BÁRMILYEN MÁS módon kötött-e. Minden új forma, amit a lista nem sorolt fel, ugyanazt a három soros
+döntést kerülte meg.
+
+**Mért (saját próba, gateDecision direkt hívás, scratch install fa, semmi futtatva, valós git nem
+érintett):** a 10 cybersec-sor (V5, M5, M2, C2, C2d, C1, N1, N10, N16, N34) mind PIROS a round-2 kódon
+(10/10 bukik), mind ZÖLD a round-3 fix után. A round-1/round-2 corpus (B1 szerzői sor, V1, V9) és a
+LOW-1/LOW-2 sorok (install-útvonalas `-C`, `git merge-base` eredményt hordozó változó) változatlanul
+tiltva -- nincs gyengítés. `src/__tests__/db-write-gate.test.ts` új "3f5" blokk: 10 repro-sor + 2 pin
+(üres RHS, `read` nélküli here-string literál kötés) + 6 kontroll (sima `git log`, literál revízió,
+braced hivatkozás, kötetlen változó, `-C` literál sha, `set --` taint nélkül). Teljes suite a fix után:
+579/579 zöld (561 régi + 18 új). Mutáció: a round-3 diff visszaállítva pontosan a 10 névvel jelzett sort
+(nem a pin/kontroll sorokat) buktatja (10/10, 569 zöld), majd visszaállítva 579/579.
+
+**Nem javítva (LOW-2, cybersec 44225, MikroB döntés, elfogadva, nincs szűkítés ebben a körben):** egy
+parancs-helyettesítésből eredő változó (pl. `git merge-base` vagy `rev-parse` eredménye), amit egy
+csak-olvasó git parancs kap, MOST minden cwd-ben tiltva van, akkor is, ha egy idegen repóban nincs
+védett útvonal sehol. Fail-closed, elfogadva.
+
+**Ki döntött:** backend (cybersec Fix-Direction 44225 elfogadva, MikroB re-dispatch, msg_id:30539;
+LOW-2 fail-closed döntés: MikroB 44226).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44225 (supersedes 44211), MikroB 44226,
+msg_id:30539.
+
+## 2026-12-09 -- db-write-gate round 4 (végső): pozitív szó-szintű szabály (kártya 8883261b, CYBERSEC NO-GO 44235, MikroB bounding decision 44236)
+
+**Mi történt:** a 3. kör allowlistje a NEVEKRE invertálta a szabályt, de a SZAVAKRA nem -- egy git
+szó megbízhatósága továbbra is azon múlt, mit tud a benne hivatkozott NÉVRŐL a gate, nem a szó
+alakján. Ez a 3. harmadik, egymást követő CYBERSEC NO-GO volt ugyanezen kártyán (44211, 44225,
+44235) -- MikroB saját 44226-os szabálya szerint ez nem egy újabb kört kapott tőlem, hanem egy
+kötő döntést MikroB-tól (44236): az (a) opciót, egy VÉGSŐ kört egy pozitív szó-szintű szabállyal.
+
+**Gyökér-ok:** egy git szó, ami egy soha nem kötött nevet egy literál szuffixel egyenesen
+egymás után tartalmaz (U7: `$U--output=<P>`, U sosem kötött), egy tömb első elemét (A1s), egy
+futásidőben szóközre vagy egyéni IFS-re szétesõ literált (W1, W3), egy `read`/`mapfile`
+alapértelmezett nevét (REPLY/MAPFILE, I1s), a héj saját utolsó-argumentum speciális paraméterét
+(`$_`, I3), egy pozícionális paramétert (F3), vagy egy escapelés nélküli kapcsos zárójelet (E1,
+amely a szóelemzőt (readWord) teljesen megkerüli) -- mind olyan alak, amit a 3. kör szabálya
+sosem vizsgált, mert csupa NÉV-alapú volt.
+
+**Döntés/javítás (44235 opció (a), MikroB 44236 által kötve):** egy git szó, amely BÁRMILYEN
+behelyettesítést tartalmaz, csak akkor megbízható, ha PONTOSAN egy hivatkozás ($NAME/${NAME},
+idézve vagy nem) VAGY egy literál, nem kötőjellel kezdődő PREFIX közvetlenül egy ilyen
+hivatkozással, utána semmi. Minden más alak (U7, A1s, W1, W3, I1s, F3) eleve, a név tartalmától
+függetlenül tiltva van. Egy hivatkozott NÉV emellett csak akkor fogadható el, ha VAGY sosem
+kötött a parancsban (a már elfogadott, határolt LOW-1/LOW-2-szerű kockázat -- ez tartja zölden a
+3f5-ös "entirely unbound variable reference" kontrollt, L41), VAGY pontosan EGY sima
+NAME=literál köti, amelyben nincs szóköz, zárójel, glob-karakter vagy kötőjel (ez tartja zölden
+L31-et és L32-t). A REPLY, MAPFILE és `_` nevek a parancsban máshol álló kötéstől függetlenül
+tiltottak (I1s, I3); `$1`..`$9`/`$@`/`$*` már a szó-alak ellenőrzésen elesik (F3), mert nem
+illenek a `[A-Za-z_]\w*` azonosító-mintára. Az IFS bárhol a parancsban kötve van -> minden
+idézetlen hivatkozás tiltott (W3 másodlagos biztosítéka). A kapcsos zárójel (E1) a
+szóelemző-megkerülő (`!words`) ágban külön ellenőrzött, mert a readWord onnan a kapcsos zárójel
+miatt null-t ad vissza a teljes szegmensre.
+
+Kód: `scripts/hooks/db-write-gate.mjs` -- `GIT_WORD_REF_ONLY_RX`, `GIT_WORD_PREFIX_REF_RX`,
+`GIT_WORD_SPECIAL_DENY_NAMES`, `IFS_ASSIGNED_RX`, `gitWordFailsPositiveRule()` (a 3. kör
+`tainted` halmazát újrahasznosítja a "nem sima literál" eldöntésére, nem duplikálja). Három
+beillesztési pont: a fő, sikeresen elemzett per-szegmens git-ág (a 3. kör
+DASH_WORD_WITH_EXPANSION_RX/COMPLEX_EXPANSION_RX ellenőrzése mellett), a `!words` durva-olvasás
+ág (E1 kapcsos zárójel ÉS F3 pozícionális, mivel a függvénytest `{ }`-je miatt a git hívás csak
+itt érhető el).
+
+**Ellenőrzés:** 11 új sor (`3h` leíró blokk, `src/__tests__/db-write-gate.test.ts`): U7 (4 alak),
+A1s, W1, W3, I1s, I3, F3, E1 + 3 új kontroll (idézett hivatkozás, literál prefix + hivatkozás,
+IFS mellett egy idézett -- nem szétesõ -- hivatkozás). PIROS a 3. kör kódján (pontosan 11 bukás,
+582 zöld, a 3f5-ös kontrollok és a 10 harmadik-köri sor is zöld maradt) -> ZÖLD a javítással
+(593/593). Mutáció: csak a `.mjs` fájl visszaállítva a 3. kör commit-jára -- pontosan ugyanaz a
+11 bukás jön vissza, a javítás visszaállítva ismét 593/593. `npx tsc --noEmit -p .` tiszta, `npx
+eslint` a két változott fájlon 0 hiba. Valós git-próba (scratch repo, scratch target fájl): U7 és
+A1s alakra a VALÓDI `git log` tényleg beleírta a commit-szöveget a célfájlba a kapu nélkül --
+megerősítve, hogy ezek nem hamis pozitívok. Regressziós próba (`dwg-probe-r3-regress.mjs`
+újrafuttatva): LOW-1 (2 sor), LOW-2 (1 sor) és a 2-3. köri korpusz 3 mintasora (B1, V1, V9)
+változatlanul `deny:true` -- nincs gyengítés.
+
+**LOW-3 (nem blokkoló, MikroB 44236 szerint LOW-1/LOW-2 mellé rögzítve, fail-closed elfogadva):**
+a cybersec saját 44235-ös komment szerint ezek a korábban (develop és 2-3. kör is) engedélyezett,
+legitim, csak-olvasó git parancsok a 4. körön DENY-re váltak: `git log --max-count=$N`, `git log
+-n$N`, `git log --pretty=format:$F`, `git log --since=$D` (D kötött vagy kötetlen), `for f in a
+b; do git log -1 -- $f; done`, `for h in a b; do git show $h; done`. Ezek oka: a `-n$N` és
+`--max-count=$N` alakok egy literál, nem kötőjeles PREFIX ("-n", illetve "--max-count=") PLUSZ
+egy hivatkozás -- ez textuálisan illeszkedik a megengedett "prefix+hivatkozás" alakra, DE a
+prefix MAGA kötőjellel kezdődik, amit a szabály kifejezetten kizár (a dash-vezérelt alak
+biztonsági okból mindig tiltott, függetlenül attól, mit tart a név) -- ez a kollaterál a pozitív
+szabály explicit, szándékos ára, nem hiba. A `for f in a b; do ...; done` alak pedig magát `f`-et
+`for`-ciklus-kötéssel köti, amit a 3. kör strukturális vizsgálata (és ezáltal a `tainted` halmaz)
+már tiltott kötésnek (nem sima NAME=literál) tekint -- a 4. kör szabálya ezt örökli. Munkakörnyi
+narrowing NEM történt (MikroB 44236: "LOW-3 accepted as fail-closed collateral... record it in
+DECISIONS next to LOW-1/LOW-2"), a kerülő megoldás literál érték használata ($N/$F/$D helyén).
+LOW-1 és LOW-2 változatlanul elfogadva (44211, 44226).
+
+**Nem javítva / hatókörön kívül (változatlan a korábbi körökből):** a `git grep` pager-opciója, a
+process-environment-ből (sosem a parancs szövegéből) érkező változó kérdése (cybersec2 saját
+politikai döntése, nincs pin tőlem), a teljes fleet-test (delta gate: diff + próbák + mutáció +
+az egy tesztfájl), az élő hook (a landolt kód nem azonos az élővel). Ha ez a kör is nyitva
+hagyna egy olyan sort, ahol a valódi git tényleg ír a célba, az a MikroB 44236-os kötő döntése
+szerint NEM egy 5. körhöz megy, hanem Petihez (opció (b): egy szöveg-alapú fék ismert maradék
+kockázataként rögzítve, egy követő kártyán az OS-szintű védett-fájl-zár tulajdonosának).
+
+**Ki döntött:** cybersec (Fix-Direction javaslat 44235, option (a) és (b) között), MikroB (kötő
+döntés 44236, option (a) választva, LOW-3 fail-closed elfogadása, az 5. kör helyett Petihez
+eszkalálás előre rögzítve), backend (az (a) opció implementációja).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44235 (harmadik egymást követő NO-GO,
+supersedes 44225), MikroB bounding decision 44236, msg_id:30552.
+
+## 2026-12-09 -- db-write-gate 5. kör (végső, csak-ellenőrző): literál-whitespace/IFS szigorítás (kártya 8883261b, CYBERSEC NO-GO 44250 item 1, Peti döntés Telegram 15518 via MikroB 44252)
+
+**Mi történt:** a 4. kör (6c3f75d9 -> d77bd1db) után cybersec negyedik egymást követő NO-GO-t adott
+(44250): a pozitív szó-szintű szabály a 8 megnevezett alakot (U7, A1s, W1, W3, I1s, I3, F3, E1)
+lezárta, de a valódi git két további alakon keresztül továbbra is írt a célba. MikroB 44236 kötő
+döntése szerint ez nem egy 5. körhöz ment volna, hanem Petihez (opció (b)) -- MikroB eszkalálta
+(44251), Peti a Telegram 15518 válaszban opció A-t választott: csak az 1. item (a hiányzó
+whitespace-ellenőrzés) javítása, a 2. item (álcázott git-fejszó) ismert maradék kockázatként
+rögzítve, nem javítva.
+
+**Gyökér-ok (1. item, S1/S3/S8/S11):** a 3. kör (`structurallyTaintedNames`, 44225) kommentje
+már kimondta, hogy egy NAME=literál csak akkor "biztonságos", ha a literál "whitespace,
+zárójel, glob karakter vagy kötőjel" nélküli -- de a tényleges RHS-kiolvasó regex
+(`rest.match(/^[^\s;&|)]*/)`) az ELSŐ whitespace karakternél megállt, FÜGGETLENÜL attól, hogy az
+idézőjelen belül van-e. `A='HEAD --output'`-nál ez azt jelentette, hogy a kiolvasott `rhs` csak
+`"'HEAD"` volt (a space-ig), a tényleges, veszélyes `--output` szórészt a kód SOHA nem látta --
+ezért a név "biztonságosnak" tűnt, holott unquoted hivatkozáskor ($A, szóköz-szeparált, majd egy
+második literál szó "<P>" következik) a shell szó-szerint kettéosztja "HEAD" és "--output"
+argv-elemekre, és a `--output` a célfájl-útvonallal (<P>) egy külön argv-szóként egyesül --
+pontosan a `git log HEAD --output <célfájl>` alakot adva. S3 (dupla-idézőjeles ÉRTÉKADÁS, nem a
+hivatkozás idézése) ugyanezt a hibát hordozta, mert a kiolvasó egyáltalán nem kezelte a dupla
+idézőjelet sem. S8 (`printf -v IFS ,`) más csatorna: a literál magában whitespace-mentes
+("HEAD,--output"), de az IFS-t nem textuális `IFS=` formában állítja át, amit a meglévő
+`IFS_ASSIGNED_RX` nem ismert fel -- a vesszős szétszedés (W3 alakhoz hasonlóan) mégis
+megtörténik futásidőben. S11 (tabulátor a literálban, ANSI-C idézéssel, `$'HEAD\t--output'`) a
+mérés szerint VÉLETLENÜL már a 4. körön is DENY volt: a `$'...'` prefix `$` karaktere a meglévő
+"a literál nem tartalmazhat $-t" szabályon átesett, nem a whitespace-ellenőrzésen -- tehát ez
+nem volt valódi hiányosság, csak a 44250-es lelet túlbecsülte a hatókörét ennél az egy alaknál.
+
+**Döntés/javítás:** `readAssignmentRhs(rest)` -- a NAME=literál RHS-ét valódi shell-szóként
+olvassa (egyszeres idézés: a tartalom szó szerint, a lezáró idézőjelig; dupla idézés: backslash-
+escape-ekkel, a lezáró idézőjelig; idézetlen: a régi, elválasztóig tartó alak), lezáratlan
+idézésnél `null`-t ad vissza (nem vouchol érte). `UNSAFE_LITERAL_RX` a már meglévő
+$/backtick/NUL mellett most whitespace-t, zárójelet és glob-karaktereket (`*?[]`) is tilt -- a
+3. kör kommentjében már kimondott, de sosem implementált szabály most tényleg fut. Az IFS-
+csatornára (S8): `IFS_ASSIGNED_RX` bővítve `\bprintf\s+-v\s+IFS\b`-vel -- KIZÁRÓLAG ez az egy,
+44250-ben tényegesen reprodukált alak, nem egy nyitott felsorolás (`read IFS`, `declare IFS=`,
+`local IFS=` NEM lett hozzáadva, mert nincs rá mért próba, és Peti döntése is "csak az 1. item"
+hatókört szabta).
+
+**Ellenőrzés:** PIROS a 4. kör kódján, az új `3i` teszt-blokk hozzáadása után -- pontosan 3 bukás
+(S1, S3, S8), 598 zöld (a meglévő 593 + a 4 kontroll-sor, plusz az S11 sor, amely a fentiek
+szerint már eleve zöld volt). ZÖLD a javítással: 601/601. Mutáció: csak a `.mjs` fájl
+visszaállítva a 4. kör commit-jára (d77bd1db) -- pontosan ugyanaz a 3 bukás jön vissza (S1, S3,
+S8), a javítás visszaállítva ismét 601/601. `npx tsc --noEmit -p .` tiszta (exit 0), `npx eslint`
+a két változott fájlon exit 0. Valós git-próba (scratch repo, scratch target fájl, saját script):
+S1 és S8 alakra a VALÓDI `git log` tényleg beleírta a commit-log szöveget a célfájlba a kapu
+nélkül -- megerősítve, hogy ezek nem hamis pozitívok. A meglévő kontroll-sorok (L31, L32, L41,
+S9 plain textual IFS=) a javítás után is változatlanul a korábbi irányban maradtak.
+
+**Ismert maradék kockázat (2. item, NEM javítva, Peti Telegram 15518 döntése szerint hatókörön
+kívül):** a cybersec 44250-es NO-GO-ja egy MÁSIK, a kártya címétől független osztályt is mért --
+a git parancs-szó más írásmódjai (backslash-git, idézett "git"/'git', `exec`/`env`/`nice` előtag,
+egy nem-literál fejszó, egy alapérték-kiterjesztéses fejszó, egy parancs-helyettesítéses fejszó)
+és beágyazott héjak (`eval`, `source`, egy here-string `source`-ja, `bash -c`/`sh -c` a
+változókkal env-előtagként átadva) -- ezekre a kapu szó-szintű szabálya SOHA nem fut, mert a
+segment git-ként fel sem ismerődik. Ez a `develop` óta változatlan, ebbe a kártyába tartozó
+diff-en kívüli viselkedés (cybersec maga is "outside the card title, allowed on develop since
+before this card, unchanged"-nek mérte). Peti döntése (Telegram 15518): ez egy szöveg-alapú fék
+(nem OS-szintű határ) ISMERT maradék kockázata, a landolás után MikroB nyit rá egy követő
+kártyát az OS-szintű védett-fájl-zár tulajdonosának.
+
+**LOW-4 (nem blokkoló, fail-closed, a LOW-1..LOW-3 mellé rögzítve, Peti Telegram 15518):** a
+`git log $A..HEAD` alak (A egy revízió-literál, pl. `A=HEAD~3`), illetve `BR=develop; git log
+origin/$BR..HEAD` a 4. körön és a develop-on is engedélyezett volt, az 5. körön DENY -- a `..`
+szuffix a hivatkozás után a pozitív szabály "nincs semmi a hivatkozás után" alakjába nem fér be.
+A kerülő megoldás egy literál revízió-tartomány használata.
+
+**Ki döntött:** cybersec (CYBERSEC NO-GO 44250, negyedik egymást követő), MikroB (eszkalálás
+Petihez, 44251), Peti (Telegram 15518, opció A: csak az 1. item javítása, a 2. item ismert
+maradék kockázatként rögzítve), backend (az implementáció).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44250 (negyedik egymást követő NO-GO,
+supersedes 44235), MikroB 44251 (eszkalálás) és 44252 (Peti döntés rögzítése), msg_id:30587 /
+30593 (resume).
+
+## 2026-12-09 -- db-write-gate 6. kör (visszavonhatatlanul végső): a teljes shell-szó beolvasása (kártya 8883261b, CYBERSEC NO-GO 44268 F-1/F-2, Peti döntés Telegram 15534 via MikroB 44270)
+
+**Mi történt:** az 5. kör javítása (lásd fent) a `readAssignmentRhs` olvasót csak EGY szegmensig
+futtatta -- egy nyitó idézőpárig, vagy egy bare futásig az első szóközig -- és rögtön visszatért,
+amint AZ a szegmens lezárult. Ez megengedte, hogy egy, bash szerint TÖBB szegmensből összeálló
+szó csak az első szegmens-határig legyen ellenőrizve. cybersec ötödik egymást követő NO-GO-ja
+(44268) két leletet mért ugyanerre a gyökér-okra:
+- **F-1** (az 1. item hatókörén belül, a 44250/44252 javítása NEM teljes): hat idézés/backslash
+  írásmód, ahol a szóköz egy második szegmensben vagy egy escape-elt karakterben bújik el --
+  `A=HEAD" --output"` (bare + ráragasztott dupla-idézet), `A='HEAD'' --output'` (két egymás
+  mellett álló szimpla-idézet), `A=HEAD\ --output` (backslash-escapelt szóköz középen),
+  `A="HEAD"' --output'` (dupla majd szimpla idézet), `A=HEAD' '--output` (bare, szimpla-idézetes
+  szóköz, bare farok), `A=HEAD" "--output` (ugyanaz dupla idézettel). Mind a hat alakot az 5.
+  kör, a 4. kör és a develop is engedélyezte, és a valódi git tényleg beleírt a célfájlba
+  mindegyiken (negatív kontroll: `A='HEAD '--output` és `A="HEAD --output"x` már az 5. körön is
+  DENY volt -- a jel a readAssignmentRhs-hiányból jön, nem a próba-szkriptből).
+- **F-2** (regresszió az 5. kör diffjéhez képest a 4. körhöz mérve, de NEM regresszió a
+  develop-hoz képest, mert develop is engedte): `A='HEAD'$'\t--output'` (szimpla-idézet, majd egy
+  ANSI-C `$'...'` farok) és egy backtick/`$(...)` parancs-helyettesítéses farok -- a 4. kör
+  teljes-szavas olvasója látta a `$`/backtick karaktert a szón belül, az 5. kör idézett-ág
+  olvasója viszont a záró idézőjel után MINDENT elvetett.
+
+**Gyökér-ok (MEGFIGYELES, a kódot olvasva):** a `readAssignmentRhs` egyetlen `if (rest[0] ===
+"'")` / `if (rest[0] === '"')` / bare-regex ágat futtatott és azonnal visszatért -- sosem tért
+vissza a ciklus elejére, hogy a szegmens után következő karaktereket (egy újabb idézés, egy
+bare-futás, egy escape-elt karakter) is beolvassa. `A=HEAD\ --output` esetén a bare-regex
+(`/^[^\s;&|)]*/`) a backslash karaktert simán beillesztette, de a UTÁNA álló valódi szóköz
+karaktert a regex megállította -- a kinyert "HEAD\" szövegben nincs tényleges szóköz karakter,
+tehát a whitespace-ellenőrzés nem fogott rajta.
+
+**Döntés/javítás (Peti Telegram 15534, opció A, hatókör: EGY változás a readAssignmentRhs-ben):**
+a `readAssignmentRhs` teljes átírása egy ciklusos, szegmensenkénti szkennerré: bare-futás /
+szimpla-idézet / dupla-idézet (backslash-escapekkel) / önálló backslash-escape, mindegyik csak egy
+valódi top-level elválasztón (szóköz, `;`, `&`, `|`, `)`) vagy a sztring végén áll meg, a ciklus a
+szegmens lezárása UTÁN folytatódik, nem tér vissza. A dekódolt eredmény (backslash-escapek
+feloldva, idézések tartalma szó szerint összefűzve) megy a meglévő `UNSAFE_LITERAL_RX` elé --
+ennek a regexnek a whitespace-tagja már önmagában elkapja mind a hat F-1 alakot, a `$`/backtick
+tagja pedig az F-2 alakokat (az ANSI-C `$'...'` és a parancs-helyettesítés farkát a kód SOSEM
+dekódolja pontosan -- nem is kell, mert a puszta `$` vagy backtick karakter jelenléte a szón belül
+már önmagában tiltáshoz vezet a meglévő szabály szerint). `UNSAFE_LITERAL_RX` maga NEM változott.
+Szándékosan EGY változás, ahogy Peti kérte: az IFS-rebind család (read/declare/local IFS stb.) és
+az álcázott git-fejszó (2. item) a 44268-ban is explicit hatókörön kívül marad, nincs hozzájuk
+módosítás.
+
+**Ellenőrzés:** új `3j` leíró blokk 9 pirosra-váró sorral (B1, B2, B3, B4, B6, B6b, Q5, Q6, Q7) +
+2 negatív kontroll (B5, B6c, cybersec saját mérése szerint már az 5. körön is DENY) + a meglévő
+S9/L31/L32/L41 kontrollok. PIROS a javítás előtt (az 5. kör kódján): pontosan a 9 új sor bukott,
+607/616 zöld. ZÖLD a javítás után: 616/616. MUTÁCIÓ: a `.mjs`-t VISSZA az 5. kör tartalmára
+(`git show HEAD:...`), újrafuttatva: pontosan ugyanaz a 9 bukás jelent meg újra (607/616),
+visszaállítva a javítást: 616/616 ismét. `tsc --noEmit` mindkét változott fájlra tiszta (exit 0).
+`eslint` mindkét változott fájlra tiszta (exit 0). Valódi git-próba (scratch repo, scratch
+célfájl, saját script, a kapun kívül): B1, B3, B6, Q5, Q7 mindegyike TÉNYLEGESEN beleírta a
+commit-log szöveget a célfájlba -- megerősítve, hogy a bezárt írási út valódi, nem szintetikus.
+
+**Ismert maradék kockázat, VÁLTOZATLAN (a 2. item, az IFS-rebind család más alakjai és az
+álcázott git-fejszó): lásd a fenti, 5. köri bejegyzést -- ez a kör ezen nem változtatott, Peti
+döntése (Telegram 15534) szerint hatókörön kívül.**
+
+**Ki döntött:** cybersec (CYBERSEC NO-GO 44268, ötödik egymást követő NO-GO, supersedes 44250),
+MikroB (eszkalálás Petihez, 44269, A/B opció), Peti (Telegram 15534, opció A: egy minimális,
+teljes-szó-szkennelő javítás, delta-gate cybersec + qa2, ha ez bukik -- nincs 7. kör, az 5. kör
+landol az F-1/F-2 maradék kockázattal), backend (az implementáció).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44268 (ötödik egymást követő NO-GO,
+supersedes 44250), MikroB 44269 (eszkalálás) és 44270 (Peti döntés rögzítése), msg_id:30610.
