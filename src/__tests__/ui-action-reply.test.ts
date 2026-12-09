@@ -108,10 +108,16 @@ async function clickSchedule(action: 'toggle' | 'delete' | 'run', reply: Reply, 
 describe('#2424 schedule row actions show the server answer', () => {
   it('the snippets are found in their web/app-*.js slice', () => {
     for (const s of [HELPERS, SCHEDULE_ROW, SAVE_MEMORY, SEND_CHAT, RESOLVE_APPROVAL]) expect(s.length).toBeGreaterThan(50)
-    // the row and every helper it calls (DEVELOPRED1103: a missing helper threw at call time)
+    // the row and the not-firing logic it needs (DEVELOPRED1103: a missing helper threw at call
+    // time upstream). KEEP FORK: upstream (#2429, commit 4c0eef384) factors this into separate
+    // scheduleStatusBadge/scheduleNotFiringNote functions above makeScheduleRow; this fork's
+    // card e30b6a0a (commit 481f73e05) already ported #2429's behaviour inlined into
+    // makeScheduleRow instead (badge + title-tooltip, not a separate note line), verified
+    // against ui-schedule-not-firing.test.ts (18/18) -- so this checks the inlined markers,
+    // not the upstream function names.
     expect(SCHEDULE_ROW).toContain('function makeScheduleRow(task) {')
-    expect(SCHEDULE_ROW).toContain('function scheduleStatusBadge(task) {')
-    expect(SCHEDULE_ROW).toContain('function scheduleNotFiringNote(task) {')
+    expect(SCHEDULE_ROW).toContain('SCHEDULE_REGISTRY_REASONS')
+    expect(SCHEDULE_ROW).toContain("badge-not-firing")
   })
 
   it('pause accepted: the paused toast, list reloaded', async () => {
