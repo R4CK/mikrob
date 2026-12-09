@@ -5874,9 +5874,14 @@ function mcpDirDeny(raw, base, opts) {
 function mcpDecide(name, toolInput, opts) {
   const m = mcpFileTargets(name, toolInput)
   if (!m) return { deny: false }
-  // 'other' class (read, send, search...) writes nothing to the schedule store this gate guards, so it is never
-  // denied here (same split as db-write-gate.mjs's mcpDecision: that gate still judges 'other' for a sub-agent's
-  // DB-exfil risk, but this gate has no equivalent concern -- it only blocks self-scheduling WRITES).
+  // CYBERSEC NO-GO 44201 point 3: 'other' is NOT "every tool in it is read-only" -- toolClass puts
+  // write-capable names like upload_file, extract_archive and chmod in 'other' too, so this is
+  // narrower than it sounds: never denied HERE, mirroring db-write-gate.mjs's split (that gate
+  // still judges 'other' for a sub-agent's DB-exfil risk, this one has no equivalent concern, only
+  // self-scheduling writes into its own protected store). Today's exposure is bounded by a
+  // different layer -- the hook matcher this gate is wired to is the narrow
+  // SELF_PACE_GATE_MATCHER (agent-scaffold.ts), which never routes those 'other'-class tool names
+  // here at all -- not by this skip being a general "other never writes" guarantee.
   if (m.cls === 'other') return { deny: false }
   if (m.missingPath || m.truncated) return { deny: true, reason: 'mcp-path' }
   const cwd = opts.cwd ? resolve(String(opts.cwd)) : process.cwd()
