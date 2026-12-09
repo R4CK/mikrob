@@ -69,6 +69,11 @@ export function buildTtsDirective(opts: {
     const { chatId, stateDir, voiceModel } = opts
     // Escape stateDir for embedding in a jq string argument
     const escapedStateDir = stateDir.replace(/'/g, "'\\''")
+    // Escape tokenPath for embedding in a single-quoted shell word -- a bare `${tokenPath}`
+    // inside the command substitution below is a second, unquoted shell command of its own
+    // (`cat ${tokenPath}`), so a space or apostrophe in STORE_DIR would split the path or break
+    // the quoting outright, not just mis-render it.
+    const escapedTokenPath = tokenPath.replace(/'/g, "'\\''")
     // The header goes through a 0600 temp FILE rather than stdin: `-d @-` already owns stdin here
     // (jq pipes the body in), so `-H @-` / `-K -` are not available at this call site.
     return (
@@ -76,7 +81,7 @@ export function buildTtsDirective(opts: {
       `Amikor megvan a válaszod szövege, futtasd le ezt a parancsot (a szöveget JSON-escape-elve add meg a --arg-ban):\n` +
       `\`\`\`bash\n` +
       `hdr="$(mktemp)"; chmod 600 "$hdr"; trap 'rm -f "$hdr"' EXIT\n` +
-      `printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" > "$hdr"\n` +
+      `printf 'Authorization: Bearer %s\\n' "$(cat '${escapedTokenPath}')" > "$hdr"\n` +
       `jq -n --arg t "A_VÁLASZOD_SZÖVEGE" '{"text":$t,"chat_id":"${chatId}","state_dir":"${escapedStateDir}","voice_model":"${voiceModel}"}' | ` +
       `curl -s -X POST http://localhost:${WEB_PORT}/api/voice/tts -H "Content-Type: application/json" -H @"$hdr" -d @-\n` +
       `\`\`\`\n` +
