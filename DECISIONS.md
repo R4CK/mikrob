@@ -46084,3 +46084,64 @@ pin-törlésére: mind piros a megfelelő új teszttel, majd zöld a visszaáll�
 **Hivatkozás:** kártya 4f47f8bb; szülő-lelet kártya 03d48dab (Gate-SHA db0064ba); install-linux.sh; install-macos.sh;
 scripts/github-pr-monitor.sh; store/skill-dispatch-hint.sh; store/skill-dispatch-hint.selftest.sh;
 src/__tests__/token-export-attribute-guard.test.ts.
+
+## 2026-12-09 -- Kártya 5a12a502: Gemini nappali mód -- a Ghost tick route=claude mellett is valódi Gemini-t hív; a 60%-os GPU-util kapu gyakori-hívó hiánya fixelve
+
+**Döntés:** `gemini-orchestrator.ts`-ben új `invocationMode` paraméter (`'quota-bridge'` alap |
+`'daytime'`) a `runGeminiOrchestratorSweep`-en. `'daytime'` módban (1) a `route==='gemini'` kapu
+KIMARAD -- a nappali tick (store/gemini-day-draft-tick.sh) akkor is fusson, ha route=claude, mert
+az a NORMÁL napközbeni állapot, nem egy kiesés; (2) ha a hívó NEM adott át saját `callGemini`
+override-ot, a rangsoroló hívás a VALÓDI Gemini agy-útvonalra (`callGeminiViaAgy`) és a VALÓDI
+megosztott óránkénti/napi budgetre (`reserveGhostCallSlot`/`releaseGhostCallSlot`,
+`gemini-ghost-budget.ts`) vált a helyi modell helyett -- ugyanazt az 5/óra plafont costja, amit
+minden más valódi Gemini-hívás már megoszt. A quota-bridge útvonal (route=gemini kiesés-vezérlő,
+`gemini-ghost-runner.sh` folytonos ciklusa) ÉRINTETLEN marad: alapértelmezésben helyi modell (kártya
+0291283d), route-kapuzott -- Peti scope-mondata ("quota-bridge fallback path keeps its current
+behaviour unless you show it must change") szerint nem volt rá bizonyíték, hogy változnia kellene.
+
+**Kiterjedés (tudatosan szűk, mondd ki):** EZ A KÁRTYA KIZÁRÓLAG a rangsoroló lépést
+(`gemini-orchestrator.ts`, a Kesz-ha kritérium "exactly one Gemini call path is taken" tétele) kötötte
+a nappali módhoz. A drafting lépés (`gemini-orchestrator-draft.ts`) sosem hívott Gemini-t (szándékosan
+mindig helyi, decision B, kártya 21fbc293) -- ezen a módváltás nem érint semmit. A review lépés
+(`gemini-orchestrator-draft-review.ts`) ÉRINTETLEN maradt: még route=gemini-hez kötött, helyi modell
+alapértelmezéssel -- ha a nappali módban Gemini-alapú draft-review is kell, az külön kártya, mert a
+Kesz-ha kritérium és a hibareprodukció csak a rangsorolást nevezte meg.
+
+A kapcsolás menete: `gemini-ghost-runner.sh` `--once` hívásakor (EGYETLEN hívója
+`gemini-day-draft-tick.sh`; a `quota-bridge.py` sosem ad `--once`-t) exportálja
+`GEMINI_GHOST_INVOCATION_MODE=daytime`-ot a node-gyerekeknek; a folytonos ciklus alapértéke
+`quota-bridge` marad. `gemini-orchestrator.ts`'s `runAsEntryPoint()` ebből olvassa ki a módot
+(`resolveInvocationModeFromEnv`, fail-safe: bármi más mint a szó szerinti `"daytime"` ->
+`'quota-bridge'`).
+
+**Külön mért hiba, ugyanazon kártyán fixelve: a 60%-os GPU-util kapu nem volt valódi a nappali
+tick-re.** MikroB mérése (komment 43880, `store/gemini-day-draft-tick.log`): a 2026-12-08 21:55:12
+tick "ADMIT ok ... util=99%"-ot logolt, holott a kapu állítólag 60% felett tart. Gyökérok (kódból
+LEVEZETVE, nem találgatva): `vram-guard-check.sh` saját belépési hiszterézise
+(`util_hold_entry_seconds`, alap 5s) csak akkor erősíti meg a HOLD-ot, ha UGYANAZ a magas érték egy
+MÁSODIK híváson is megjelenik, legalább ennyi másodperccel később -- a gyakran hívó (pl.
+`offload-dispatch.sh`, `local-llm.sh`) ezt a második hívást "ingyen" megkapja a saját ütemezéséből,
+a legfeljebb óránkénti 5 tick-es nappali hívó NEM: egy, az órák közti szünetnél rövidebb GPU-csúcs
+pontosan egyszer látszik, ami a hiszterézist sosem erősíti meg. Fix: `gemini-day-draft-tick.sh`
+az első ADMIT után egy megerősítő újraolvasást végez (`CONFIRM_DELAY_S`, alap 6s, a guard saját
+`util_hold_entry_seconds` alapértéke felett), és csak akkor dispatchel, ha a megerősítés is ADMIT.
+
+**Ellenőrzés:** `src/__tests__/gemini-orchestrator.test.ts` 4 új teszt (daytime+route=claude fut,
+budget-slot foglalás, 6. hívás a budget-en elutasítva, override nélküli alapértelmezés a valódi
+agy-útvonalat választja) -- mind piros a fix előtt (TS2554, az 5. paraméter még nem létezett),
+zöld utána. `store/gemini-day-draft-tick.selftest.sh` 11/11 zöld (+5 új eset); mutáció-
+visszaállítás (a fix kivétele -> pontosan a 3 új eset piros; visszaállítás -> mind zöld,
+byte-azonos fájl). `store/gemini-ghost-runner.selftest.sh` 14/14 zöld (+2 új eset); ugyanaz a
+mutáció-kör (kivétel -> pontosan a 2 új eset piros; visszaállítás -> mind zöld, byte-azonos).
+`fleet-test.sh` a négy érintett gemini teszt-fájlon: 246/246 zöld.
+
+**Nincs benne:** `gemini-orchestrator-draft.ts` és `gemini-orchestrator-draft-review.ts` kódja nem
+módosult; a quota-bridge/route=gemini útvonal viselkedése nem változott.
+
+**Ki döntött:** backend2 (gyökérok-vizsgálat kódból, fix, mérés); Peti (15453, a nappali mód
+irányának eldöntése); MikroB (43880, a GPU-util kapu hibájának mérése).
+
+**Hivatkozás:** kártya 5a12a502; MikroB komment 43880 a kártyán; `src/gemini-orchestrator.ts`;
+`store/gemini-ghost-runner.sh`; `store/gemini-day-draft-tick.sh`; `store/vram-guard-check.sh`;
+`src/gemini-ghost-budget.ts`; `src/gemini-ghost-local.ts`; kártya 0291283d (helyi-modell alap,
+érintetlen); kártya 21fbc293 (draft lépés, mindig helyi).
