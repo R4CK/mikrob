@@ -47804,3 +47804,45 @@ Teljes `db-write-gate.test.ts` suite: 548/548 zöld, semmilyen meglévő deny ne
 
 **Hivatkozás:** kártya 8883261b, cybersec2 msg 30512 / CYBERSEC NO-GO 44201 (eredeti lelet),
 kártya 29206a91 round 6 (a korábbi, csak-behelyettesítéses fix).
+
+## 2026-12-09 -- db-write-gate: flag-only / split / positional / indirect-expansion taint still bypassed the deny (kártya 8883261b round 2, CYBERSEC NO-GO 44211)
+
+**Mi történt:** a round-1 fix (lásd fentebb) csak azt a szegmens-ciklus-ágat kötötte `!usesTainted`-hez,
+amelyik a `gitIsRead` rövidzárat adta, de a `tainted` halmazt FELTÖLTŐ kód maga egy olyan blokkban élt,
+amit a `!rawHits.length && !usesTainted` korai `continue` elérhetetlenné tett, hacsak a taint-elő szegmens
+szövege maga nem nevezett meg egy védett útvonalat. cybersec (saját `gateDecision` próba + valós git futás
+egy scratch repóban) 9 valós írást mért: `A=--output=; git log $A<védett útvonal>` (a jelző külön
+változóban, az útvonal szó szerint a git-szegmensben), ugyanez diff/show/blame/ls-files/status/ls-tree-re,
+`set -- --output=; git log $1<útvonal>` (pozícionális paraméter), `F=$(echo --output=); git log $F<útvonal>`
+(parancs-helyettesítésből töltött jelző), `export F=--output=; git log $F<útvonal>`, és `F=...; N=F;
+git log ${!N}` (indirekt kiterjesztés).
+
+**Gyökér-ok:** a taint-elő ág (`words.every(ASSIGN_RX)` vagy `export/local/declare/...`) csak AZUTÁN futott,
+hogy a `rawHits.length === 0 && !usesTainted` eset már `continue`-zott -- egy `A=--output=` (csak jelző, se
+útvonal) szegmens sosem jutott el odáig, mert önmagában nem nevez meg védett útvonalat.
+
+**Döntés/javítás:** a taint-elő logikát FELTÉTLENÜL, a korai `continue` ELŐTT futtatjuk, és kibővítettük:
+(1) egy jelző-szerű (kötőjellel kezdődő) vagy nem-literál (tartalmaz `$`, backtick, vagy az összezárt
+parancs-helyettesítés `\u0000`-fenced NONCONTENT_MARKER-jét) jobb oldal taint-eli a nevet; (2) egy plain
+`NAME=MÁSIKNÉV` (literál, `$` nélkül) a MÁSIKNÉV sztringet egy `varValues` térképben jegyzi, hogy egy
+későbbi `${!NAME}` indirekt kiterjesztés visszakövethető legyen; (3) `read NÉV...` minden nevét feltétlenül
+taint-eli; (4) `set -- ...` egy `positionalTainted` zászlót állít, amitől a `usesTainted` minden
+`$1`.."$9"/`$@`/`$*` hivatkozást is taint-használatnak lát -- index-pontos követés nélkül, szándékosan
+konzervatívan (fail-closed).
+
+**Ellenőrzés:** `src/__tests__/db-write-gate.test.ts` új "3f4" blokk, 9 repro-sor (V1, V2 x2, V3, V4, V6, V7,
+V9, V43) -- mind PIROS a round-1 kódon (6 azonnal, 3 a helyes, útvonal-elválasztott alakra javítva, miutá a
+teszt első verziója a jelzőt ÉS az útvonalat is a taint-elő szegmensbe írta, ami a régi kóddal is átment),
+mind ZÖLD a round-2 fix után, plusz 4 kontroll (sima `git log`, literál revízió egy változóban, `-C` literál
+sha-val, `set --` taint nélkül). Teljes `db-write-gate.test.ts` suite a fix után: 561/561 zöld, a round-1
+548 sora változatlanul zöld marad.
+
+**Nem javítva (LOW-1, cybersec 44211, elfogadva, nem blokkoló):** 9 a 24 jogos olvasó sorból, ahol egy
+változó egy telepítési útvonalat (nem jelzőt) hordoz (`R=<root>; git -C $R log -1` és hasonlók), továbbra is
+tiltva marad -- fail-closed, mérve: 0 előfordulás a dokumentációban és a root/cybersec CLAUDE.md-ben; a
+flotta-konvenció a literál `-C` útvonal. Változatlan.
+
+**Ki döntött:** backend (cybersec Fix-Direction elfogadva, MikroB re-dispatch 44212; gate: QA + CYBERSEC).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44211 (F-1 HIGH), MikroB re-dispatch 44212,
+msg_id:30525.

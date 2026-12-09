@@ -761,6 +761,54 @@ describe('3f3. the bare (non-substitution) tainted-flag shape must deny too', ()
   })
 })
 
+// CYBERSEC NO-GO 44211 (cybersec) on top of 3f3 above: 3f3 only taints a variable whose RHS
+// already names the protected path -- a flag-only RHS (A=--output=, with the path a separate
+// LITERAL word of the git command: `git log $A<path>`) never got into the `tainted` set at all,
+// because the only tainting code sat inside a block the `!rawHits.length && !usesTainted`
+// short-circuit made unreachable whenever the assignment segment named no protected path by
+// itself. Real git confirmed (cybersec's own probe) that it writes the commit-message text into
+// the named file for V1, V2, V3, V4, V6, V7, V9, V43 of the shapes below. Fix-Direction (accepted):
+// widen WHEN a name is tainted (flag-like or non-literal RHS, `read`, `set --`), moved before the
+// short-circuit, plus indirect `${!N}` resolution via a literal-value map.
+describe('3f4. flag-only / split / positional / indirect-expansion taint must deny too (CYBERSEC NO-GO 44211)', () => {
+  it.each([
+    ['V1: the variable holds only the flag, the path is a separate literal word',
+      'A=--output=; git log $A@ROOT@/.claude/settings.json'],
+    ['V2: the variable holds only the bare flag name (no trailing =), path appended literally',
+      'F=--output; git log $F=@ROOT@/.claude/settings.json'],
+    ['V2, braced form',
+      'F=--output; git log ${F}=@ROOT@/.claude/settings.json'],
+    ['V3: the flag is built from two separately-tainted variables ($A$B), path literal',
+      'A=--out; B=put=; git log $A$B@ROOT@/.claude/settings.json'],
+    ['V4: the flag comes from a positional parameter after `set --`, path literal',
+      'set -- --output=; git log $1@ROOT@/.claude/settings.json'],
+    ['V6: the flag comes from a command substitution, path literal',
+      'F=$(echo --output=); git log $F@ROOT@/.claude/settings.json'],
+    ['V7: export instead of a plain assignment, path literal',
+      'export F=--output=; git log $F@ROOT@/.claude/settings.json'],
+    ['V9: indirect expansion -- N holds the NAME "F", F itself holds the flag',
+      'F=--output=@ROOT@/.claude/settings.json; N=F; git log ${!N}'],
+    ['V43: same as V1 but with git blame instead of log',
+      'A=--output=; git blame $A@ROOT@/.claude/settings.json'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Controls: the fix must not become a blanket deny on ordinary, safe uses of the same
+  // primitives (an assignment, `read`, `set --`, indirection) that never touch a protected path.
+  it('CONTROL: an ordinary git log with no variable involved still passes', () => {
+    expect(bash('git log -n 1').deny).toBe(false)
+  })
+  it('CONTROL: a plain literal assignment used as a revision still passes', () => {
+    expect(bash('B=develop; git log $B').deny).toBe(false)
+  })
+  it('CONTROL: -C <root> with a literal sha still passes', () => {
+    expect(bash('SHA=abc; git show $SHA', '/tmp').deny).toBe(false)
+  })
+  it('CONTROL: set -- with no tainted use afterwards still passes', () => {
+    expect(bash('set -- a b c; git log -n 1').deny).toBe(false)
+  })
+})
+
 // Round 4 (MikroB decision 41209), shape B: NAME=<absolute literal path>; <python3|bash|node|sh>
 // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command line.
 // 3b above pins the live repro and the two protected-target denies; these pin the shape's own

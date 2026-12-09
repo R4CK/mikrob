@@ -728,6 +728,15 @@ export function installFileDeny(command, opts = {}) {
   if (narrowScript === 'allow') return false
   if (narrowScript === 'deny') return true
   const tainted = new Set()
+  // Card 8883261b CYBERSEC NO-GO 44211 (F-1 fix-direction): varValues resolves a plain
+  // NAME=OTHERNAME assignment (no `$`) so an indirect `${!N}` expansion can be traced back to a
+  // tainted name even though N itself holds only a literal identifier string, never a path or a
+  // flag. positionalTainted is a single flag, not per-index: `set -- ...` rewrites every
+  // positional parameter at once and this gate has no way to know which index later carries
+  // which value, so once it has been seen, EVERY `$1`.."$9"/`$@`/`$*` reference is treated as
+  // tainted for the rest of the command -- conservative (fail-closed), matching the Fix-Direction.
+  const varValues = new Map()
+  let positionalTainted = false
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
@@ -740,7 +749,17 @@ export function installFileDeny(command, opts = {}) {
     const view = { ...seg, own, text: [own, ...seg.bodies].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     const rawHits = hitsIn(view.text, ctx)
-    const usesTainted = [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
+    // Card 8883261b (F-1): beyond the direct name match, a tainted name reached through an
+    // indirect `${!N}` expansion (N itself a plain, untainted identifier whose STORED value names
+    // a tainted variable), or through any positional parameter once `set --` has been seen
+    // anywhere earlier in the command (positionalTainted), also counts as "uses tainted" --
+    // computed from the state as it stood BEFORE this segment's own assignments (added below),
+    // same ordering the plain name-match already relied on.
+    const indirectTainted = [...own.matchAll(/\$\{!([A-Za-z_]\w*)\}/g)]
+      .some((m) => { const target = varValues.get(m[1]); return target !== undefined && tainted.has(target) })
+    const usesTainted = indirectTainted
+      || (positionalTainted && /\$\{?[1-9@*](?!\w)/.test(own))
+      || [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
     const words = shellWords(own)
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
@@ -762,6 +781,38 @@ export function installFileDeny(command, opts = {}) {
       // on develop before round 4.
     }
     const name = words ? commandName(words) : ''
+    // Card 8883261b CYBERSEC NO-GO 44211 (F-1): widen WHEN a name gets tainted, unconditionally,
+    // BEFORE the `!rawHits.length && !usesTainted` short-circuit below -- the original gate only
+    // ever added to `tainted` inside a block that short-circuit made unreachable unless the
+    // segment's own text already named a protected path (F-1's root cause exactly: A=--output=
+    // never got tainted, because that assignment names no protected path by itself). Covers:
+    //   - a flag-like or non-literal RHS (starts with '-', or contains a `$`/backtick/the
+    //     \u0000-fenced NONCONTENT_MARKER a collapsed command substitution leaves behind) --
+    //     V1 (A=--output=), V2 (F=--output), V6 (F from an echo substitution), V7 (export F=...);
+    //   - `NAME=OTHERNAME` (no `$`): not tainted itself, but its literal VALUE is remembered
+    //     (varValues) so a later `${!NAME}` indirect expansion (V9) can be traced to OTHERNAME;
+    //   - `read NAME [NAME...]` (V5, a here-string or any other stdin): read's value is never a
+    //     literal this gate can see, so every named variable is tainted unconditionally;
+    //   - `set -- ...`: flips positionalTainted (V4), read by usesTainted above.
+    if (words && words.length) {
+      const isAssignSeg = words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)
+      if (isAssignSeg) {
+        for (const w of words) {
+          const m = ASSIGN_RX.exec(w.value)
+          if (!m) continue
+          const rhs = w.value.slice(m[0].length)
+          if (rhs === '' || rhs.startsWith('-') || /[$`\u0000]/.test(rhs)) tainted.add(m[1])
+          else if (/^[A-Za-z_]\w*$/.test(rhs)) varValues.set(m[1], rhs)
+        }
+      } else if (name === 'read') {
+        for (const w of words.slice(1)) {
+          if (w.value.startsWith('-')) continue
+          if (/^[A-Za-z_]\w*$/.test(w.value)) tainted.add(w.value)
+        }
+      } else if (name === 'set' && words.some((w) => w.value === '--')) {
+        positionalTainted = true
+      }
+    }
     const git = words && gitWords(words)
     if (git) {
       const g = gitDecision(git, ctx)
