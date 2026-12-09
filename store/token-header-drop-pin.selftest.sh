@@ -199,15 +199,14 @@ WEB_PORT=9
 $(sed -n '264p' "$REPO_ROOT/scripts/doctor.sh")
 " "Authorization: Bearer DOCFAKE1"
 
-# Line numbers below: upstream PR #2339 (#1642, commit f6de70218) inserted a
-# 143-line guarded-native-update block earlier in channels.sh, shifting both
-# trigger bodies down from 1403/1429 to 1536/1562 (a9417631).
+# Line numbers below: card e30b6a0a's upstream merge shrank channels.sh by ~38 lines (net), shifting
+# both trigger bodies up from 1536/1562 to 1481/1507.
 check_site "scripts/channels.sh trigger-1 guard alert" "
 INSTALL_DIR=\"$WORK/ch1\"; mkdir -p \"\$INSTALL_DIR/store\"
 printf '%s' 'CHFAKE1' > \"\$INSTALL_DIR/store/.dashboard-token\"
 MAIN_AGENT_ID=marveen
 $(sed -n '/^_guard_sender() {/,/^}/p' "$REPO_ROOT/scripts/channels.sh")
-$(sed -n '1536,1553p' "$REPO_ROOT/scripts/channels.sh")
+$(sed -n '1481,1498p' "$REPO_ROOT/scripts/channels.sh")
 " "Authorization: Bearer CHFAKE1"
 
 check_site "scripts/channels.sh trigger-2 guard alert" "
@@ -215,7 +214,7 @@ INSTALL_DIR=\"$WORK/ch2\"; mkdir -p \"\$INSTALL_DIR/store\"
 printf '%s' 'CHFAKE2' > \"\$INSTALL_DIR/store/.dashboard-token\"
 MAIN_AGENT_ID=marveen
 $(sed -n '/^_guard_sender() {/,/^}/p' "$REPO_ROOT/scripts/channels.sh")
-$(sed -n '1562,1577p' "$REPO_ROOT/scripts/channels.sh")
+$(sed -n '1507,1522p' "$REPO_ROOT/scripts/channels.sh")
 " "Authorization: Bearer CHFAKE2"
 
 check_site "store/git-object-integrity-monitor.sh corruption alert" "
