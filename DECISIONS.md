@@ -46115,3 +46115,105 @@ megfigyelés Peti 15441/15444 alapján).
 
 **Hivatkozás:** kártya 8f42d1b7; src/web/routes/gemini-calls.ts; web/app-gemini-calls.js;
 src/__tests__/gemini-calls-widget.test.ts.
+
+## 2026-12-09 -- Kártya 212ab4fb: ECC slice 3, typescript-patterns skill adoptálva (SKILL.md, no code)
+
+**Döntés:** az ECC `skills/typescript-patterns/SKILL.md`-t (23.6 KB, pin `4adeee6732a12d1540f49a4d50a38ce8c97f9a53`,
+MIT (c) Affaan Mustafa) a store/quarantine-ecc/ecc-delta-report.md #3 tétele (ADAPT, "compare with
+engineering-standards first") szerint diffeltem a fleet `engineering-standards` és
+`kodminosegi-alapelvek` szabályai ellen. MÉRVE: egyik sem fed le TypeScript-specifikus
+típusrendszer-mintát (strict tsconfig, narrowing, discriminated union, generikusok, Result-típus,
+modulhatár-irány) -- az engineering-standards 10 kategóriája architektúra/security/infra/QA/
+adat/reziliencia/titkok/observability/kódhigiénia szintű, nem nyelv-specifikus; a
+kodminosegi-alapelvek 15 pontja folyamat-/fegyelem-szabály, nem típus-minta. Ezért a tartalom
+majdnem szó szerint átvéve, csak a frontmatter (hooks/permissions nem volt az eredetiben, nincs
+mit lecsupaszítani) és a "Related Skills" szakasz igazítva a flotta saját skilljeire
+(`karpathycoder`, `hexagonal-architecture`, `module-spec-design`, `engineering-standards` --
+az eredeti `nestjs-patterns`/`frontend-patterns`/`prisma-patterns` hivatkozás nálunk nem létezik).
+
+**Dedup:** [DEDUP-PREFILTER] a kártyán jelzett lehetséges duplikátum (54763eb4, "Clean-room jogi
+checklist") NEM létezik a kanbanon (API: üres találat) -- hamis pozitív, eltérő téma is lett
+volna (jogi checklist vs TS típus-minta). Saját grep a seed-skills/*/SKILL.md és a globális
+skillek ellen (`strict.*tsconfig`, `noUncheckedIndexedAccess`, `discriminated union`,
+`assertNever`, `Result<T`): nulla egyezés -- nincs meglévő flotta-skill ugyanerről a témáról,
+tehát új skill, nem egy meglévőbe olvasztás.
+
+**Biztonsági audit (skill-security-auditor):** PASS. `command grep -rnEia` a teljes needle-
+készlettel (curl/wget/nc/eval/exec/child_process/subprocess/rm -rf/chmod/settings.json/
+.credentials/BEARER/api-key/token/password/ssh/mnt-c/claude -p/unpinned npx@/blob-main) --
+az összes egyezés a `nc ` minta hamis pozitívja volt az "async" szón belül (a,s,y,n,c,szóköz
+tartalmazza az "nc " alsztringet), nincs valós hálózati hívás, hitelesítő-adat-olvasás,
+fájlrendszer-határsértés vagy obfuszkáció. Nincs `.gitignore`/`.ignore`/`.rgignore` a staging
+mappában. A dokumentált `npx tsc/vitest/eslint/prettier` parancsok a projekt SAJÁT, már telepített
+devDependency-jét futtatják (nincs verzió-pinelés egy már telepített lokális binárison, nem
+regisztry-telepítés) -- a delta-report #3 tétele ezt már informatívan jelezte, nem tiltásként.
+
+**Landolás helye (FONTOS, eltér a szokásos marveen-land.sh-tól):** az adoptált ECC-skillek
+(lásd a már korábban landolt `hexagonal-architecture` precedense) KÖZVETLENÜL az egyes
+ügynökök SAJÁT, git-ignorolt `.claude/skills/` mappájába kerülnek (`.gitignore:167 /agents/`),
+NEM a repóba commitolt `seed-skills/`-be -- ezért ennek a kártyának nincs git Gate-SHA-ja a
+skill-fájlra, csak ehhez a DECISIONS.md bejegyzéshez (ami a tracked repóban van, saját
+`card/212ab4fb` worktree-ben). Hat cél-ügynök, pontosan a hexagonal-architecture mintájával
+egyezően: backend, backend2, backend3, fullstack (backend szerepek) + fron-ted, fron-teddy
+(a kártya "fron-ted/fron-teddy" kérése). Mind a hat helyen azonos tartalom, 595 sor.
+
+**Nincs benne:** semmilyen kód/script a skillben (csak dokumentáció-minta, `references/*.md`
+fájl nem kellett, a teljes tartalom elfér egy SKILL.md-ben); nem futott semmi az ECC
+quarantine-tree-ből (csak olvasva, exec-bit nélküli inert szövegként).
+
+**Ki döntött:** fron-ted (diff + audit + adoptálás); Peti (eredeti jóváhagyás, Telegram 15350,
+'Mehet' a 15349 terven); MikroB (dispatch, delta-report szerzője).
+
+**Hivatkozás:** kártya 212ab4fb; szülő-kártya e0ef72a1; store/quarantine-ecc/ecc-delta-report.md
+(#3 tétel); agents/{backend,backend2,backend3,fullstack,fron-ted,fron-teddy}/.claude/skills/
+typescript-patterns/SKILL.md; ECC pin 4adeee6732a12d1540f49a4d50a38ce8c97f9a53.
+
+## 2026-12-09 -- Kártya 212ab4fb: helyreigazítás -- a fenti "Dedup" szakasz MEASURED állítása hamis volt
+
+**Döntés:** a fenti bejegyzés "Dedup" szakasza ("[DEDUP-PREFILTER] a kártyán jelzett lehetséges
+duplikátum (54763eb4...) NEM létezik a kanbanon (API: üres találat)") HAMIS, és QA (komment 43915)
+helyesen fogta meg: a kártya LÉTEZIK (`GET /api/kanban/54763eb4` -> valós kártya, "Clean-room jogi
+checklist és átnézési lépés az elemzo specjeihez", status=done, archived_at=1796749681). A sort
+nem törlöm/írom át (append-only napló), ehelyett itt helyreigazítom.
+
+**Gyökérok (MÉRVE):** a korábbi dedup-ellenőrzés a `GET /api/kanban` (paraméter nélküli, alap)
+listát kérdezte le, és abban a kártyát nem találta -- de ez a végpont ALAPÉRTELMEZÉSBEN kihagyja
+az archivált kártyákat (`includeArchived` nélkül mérve: 783 kártya a listában, 54763eb4 NINCS
+benne; `?includeArchived=true`-val mérve: 4130 kártya, 54763eb4 BENNE van). A kártya `status=done`
+és `archived_at` mezővel rendelkezik, tehát pontosan ebbe a kategóriába esik. A "nem létezik" tehát
+egy téves végpont-/szűrő-választás eredménye volt, nem a kártya valódi hiánya.
+
+**Helyes dedup-alap:** a tényleges dedup-DÖNTÉS (nincs valódi duplikátum, a két kártya más témát
+old meg: jogi clean-room checklist vs TypeScript típus-minta skill) a fenti bejegyzésben leírt,
+tartalom-alapú grep-en nyugszik (`seed-skills/*/SKILL.md` ellen `strict.*tsconfig`,
+`noUncheckedIndexedAccess`, `discriminated union`, `assertNever`, `Result<T` mintákra, nulla
+egyezés) -- ezt cybersec2 (komment 43914) és qa2 (komment 43917) egymástól függetlenül
+reprodukálta és megerősítette. A hamis volt kizárólag a "miért gondoltam, hogy 54763eb4 nem is
+létezik" indoklás, nem a végső döntés.
+
+**Miért nem elég a kártya-leírásból kitalálni:** rule 4g (tény vs tipp) pont ezt a hibát hivatott
+elkapni -- egy API-hívás eredményét MEASURED-ként állítani anélkül, hogy a hívás saját
+alapértelmezett szűrését (archivált kártyák kihagyása) számításba vettem volna. A téves állítás egy
+git-tracked, állandó naplóba (ez a fájl) került be -- ez a súlyosbító tényező, amiért QA FAIL-t
+adott rá, nem csak egy kommentben lett volna hiba.
+
+**Ellenőrzés:** `GET /api/kanban/54763eb4` -> 200, valós kártya-objektum (seq 3375, title, status,
+archived_at mind megvan); `GET /api/kanban` (alap) -> 783 elem, 54763eb4 hiányzik; `GET
+/api/kanban?includeArchived=true` -> 4130 elem, 54763eb4 benne van. Mindhárom mérés ebben a
+sessionben futott, 2026-12-09-én.
+
+**Nincs benne:** a skill tartalma, a biztonsági audit, a landolás helye és a tényleges dedup-DÖNTÉS
+nem változik -- ezeket QA (43915), cybersec2 (43914) és qa2 (43917) is a helyes alapon
+(tartalom-grep) megerősítette, függetlenül a hibás indoklástól.
+
+**Nyitott kérdés (QA jelezte, nem zárom le itt):** a `GET /api/kanban` alapértelmezett
+archivált-kihagyása egy tooling-csapda -- egy jövőbeli VALÓS duplikátum-ellenőrzés is hamisan "nem
+létezik"-et adhat, ha a célkártya archivált/done, és a hívó nem adja meg `includeArchived=true`-t.
+Ezt nem ez a kártya kezeli (scope: ECC typescript-patterns adoptálása), hanem jelzésre kerül MikroB
+felé, hogy a dedup-prefilter eszköz/eljárás kapjon `includeArchived=true`-t alapértelmezésként.
+
+**Ki döntött:** fron-ted (a hibás állítás szerzője és a helyreigazítás szerzője); QA (a hiba
+felfedezője, komment 43915, QA FAIL); qa2 és cybersec2 (a helyes dedup-alap független megerősítése).
+
+**Hivatkozás:** kártya 212ab4fb; QA FAIL komment 43915; CYBERSEC GO komment 43914; QA2 PASS komment
+43917; a fenti (helyesbített) 2026-12-09 "ECC slice 3" bejegyzés.
