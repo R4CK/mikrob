@@ -43,6 +43,14 @@ A Marveen saját licensze: [LICENSE](./LICENSE) (MIT).
 - **Forrás**: https://youtu.be/dtAJ2dOd3ko
 - **Hol a Marveen-ben**: a "purpose" argumentum mint kötelező paraméter a `/fleet-handoff`-on, és a cross-agent portable design (hogy egy HANDOFF.md működjön Claude Code, Codex, Copilot CLI stb. között) Matt videós design-javaslataiból átvéve.
 
+### Agent Beacon -- redaction corpus (kártya c1dee01d, Beacon Phase 1/1)
+- **Forrás**: https://github.com/Asymptote-Labs/agent-beacon, `pkg/asymptoteobserve/privacy.go` @ `5fedb2dc716b64d0e0d48feb9a6e50f8a13e5875`
+- **Szerző**: Asymptote Labs
+- **Licensz**: MIT
+- **Hol a Marveen-ben**: nem kerül be kód vagy regex-szöveg a repóba -- a fájlt csak OLVASTUK, read-only referenciaként, egy ideiglenes klónból (sosem futtatva/importálva). A saját három redaktorunk (`scripts/hooks/activity_memory_capture.py`, `scripts/hooks/bash-egress-guard.py`, `src/kg/store.ts`) ÚJ, SAJÁT regexeit a Beacon forrásában felsorolt vendor-prefix LISTA (melyik szolgáltatónak milyen token-prefixe van -- `AIza`, `hvs.`/`hvb.`/`hvr.`, `whsec_`, `sk_live_`/`sk_test_`/`rk_live_`/`rk_test_`, `github_pat_`, `xapp-`, `npm_`, `hf_`, PEM-blokk) és a hozzá tartozó teszt-fixture ötletek (negatív kontroll prózára, Digest/Hawk/AWS4 auth-param-lista mint külön eset) alapján írtuk meg. Ez köztudott, a szolgáltatók saját dokumentációjában is publikus tényanyag (melyik cég milyen prefixet használ), nem szerzői jogi tartalom -- az attribúció a FORRÁS MEGNEVEZÉSÉÉRT van, nem licencfeloldásért.
+
+
+
 ---
 
 Ha hiányzó attribúciót észlelsz vagy korrekciót szeretnél, nyiss egy issue-t vagy PR-t: https://github.com/Szotasz/marveen.
