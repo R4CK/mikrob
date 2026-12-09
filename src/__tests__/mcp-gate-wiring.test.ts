@@ -32,10 +32,27 @@ afterEach(cleanup)
 const fires = (matcher: string, tool: string) => new RegExp(matcher).test(tool)
 
 describe('the matchers', () => {
-  it.each([[DB_WRITE_GATE_MATCHER], [SELF_PACE_GATE_MATCHER]])('%s fires on the file tools and every MCP tool', (m) => {
+  it('DB_WRITE_GATE_MATCHER fires on the file tools and every MCP tool', () => {
     for (const t of ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'mcp__Filesystem__write_file',
       'mcp__plugin_telegram_telegram__reply', 'mcp__server-gmail-autoauth-mcp__download_attachment']) {
-      expect(fires(m, t)).toBe(true)
+      expect(fires(DB_WRITE_GATE_MATCHER, t)).toBe(true)
+    }
+  })
+  // SELF_PACE_GATE_MATCHER is deliberately NOT a `mcp__.*` wildcard (MCPWRITEGATE1104, see the
+  // comment above its definition in agent-scaffold.ts): a wildcard would also fire the hook, and
+  // its latency, on every read-only or unrelated MCP tool call across the whole fleet, on every
+  // MCP server, not just the filesystem write surface this gate is for. governance-gates.test.ts
+  // pins the same thing one level down (mcp__filesystem__read_file un-matched at the decision
+  // level); this pins it at the hook-wiring level, for a tool on an unrelated server entirely.
+  it('SELF_PACE_GATE_MATCHER stays narrow: it does NOT fire on an unrelated MCP server\'s tool', () => {
+    for (const t of ['mcp__plugin_telegram_telegram__reply', 'mcp__server-gmail-autoauth-mcp__download_attachment']) {
+      expect(fires(SELF_PACE_GATE_MATCHER, t)).toBe(false)
+    }
+  })
+  it('SELF_PACE_GATE_MATCHER fires on the file tools and its own four filesystem write tools', () => {
+    for (const t of ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'mcp__filesystem__write_file',
+      'mcp__filesystem__edit_file', 'mcp__filesystem__create_directory', 'mcp__filesystem__move_file']) {
+      expect(fires(SELF_PACE_GATE_MATCHER, t)).toBe(true)
     }
   })
   it.each([[DB_WRITE_GATE_MATCHER], [SELF_PACE_GATE_MATCHER]])('%s is anchored: no TodoWrite, BashOutput, Read, a name merely containing mcp__', (m) => {
