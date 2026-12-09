@@ -46377,3 +46377,42 @@ régi (git mv, nem copy+paste); a két régi nevű fájl most szimlink a `ls -la
 **Hivatkozás:** kártya d3191c84; szülő/kapcsolódó kártyák 22835648 (Rename 1/3, done), 7feb477b/
 430466de (R4CK/Mopsi, nem ez a kártya érinti); `store/mopsion-landed-check.py`,
 `store/mopsion-merge-resolve.py`, `src/web/kanban-landed-guard.ts`.
+
+## 2026-12-09 -- Kártya 5a12a502 fix3: a "reason=network" diagnosztikai vakfolt -- a valódi agy-hívás sosem indult el
+
+**Döntés:** MikroB élő ellenőrzése (2026-12-09 08:32:40 és 08:39:33) szerint az előző javítás után
+az első valódi nappali tickek a wrapper hexa-kapuján már átmentek (nincs több `reason=blocked`),
+de `reason=network`-kel buktak, 0.137-0.223 s alatt. Vizsgálat (read-only, tick nem kényszerítve):
+`store/seged-hivo` alatt a mai napra NINCS per-hívás nyers log fájl (`ls -lat` -- csak egy,
+november 5-i fájl van ott), és a `seged-hivo-naplo.jsonl`-ben (178 sor) EGYETLEN sor sincs
+`hivo=mikrob`-bal. Ez azt jelenti: a valódi `scripts/seged-hivo.py` motor-hívás (a
+`gemini-agy-call.sh` 241. sora) soha nem indult el ezekre a ticekre -- a hiba a
+`gemini-agy-call.sh` SAJÁT, motor-hívás ELŐTTI kapuinak egyikében van (dashboard-elérhetőség
+curl, kategória-ellenőrzés python, vagy az óránkénti-keret heredoc), NEM egy valódi
+hálózati/DNS/egress problémában, a `reason=network` elnevezés ellenére -- az a
+`gemini-orchestrator.ts` saját, minden fel-nem-ismert kilépési kódot "network"-nek címkéző
+catch-all ága, aminek a `detail` mezője sosem öröklődik tovább sehova. Az óránkénti-keret heredoc
+logikáját önállóan, biztonságosan (kvótát nem fogyasztva) lefuttatva nem dobott hibát -- ez
+SZŰKÍTI, de nem zárja ki teljesen a gyanút. A dashboard maga most egészséges (200, 10 ms), de ez
+nem bizonyítja, mi volt a hívás pillanatában.
+
+**Javítás (diagnosztikai, NEM gyökér-ok javítás):** `src/gemini-orchestrator.ts`
+`callGeminiViaAgy()`-ja mostantól `console.error`-ral kiírja a tényleges exit-kódot, szignált és
+a (kulcs-redaktált, levágott) stderr/stdout-farkot, KIZÁRÓLAG a fel-nem-ismert (0/3/4/5-től
+eltérő) kilépési kódok ágán -- a már értett kódoknál (0 ok, 3 blokkolt, 4 timeout, 5 kvóta) nem
+logol semmit. A `gemini-ghost-runner.sh` `run_tick()`-je ezt már a `gemini-ghost-runner.log`-ba
+irányítja, tehát a KÖVETKEZŐ természetes tick (nincs kényszerítve) megadja a pontos hibát,
+találgatás helyett.
+
+**Ellenőrzés:** új tesztek a `gemini-orchestrator.test.ts`-ben: a log tartalmazza a status/stderr/
+stdout-ot fel-nem-ismert kódnál; egy kulcs-alakú token redaktálva van; a 0/3/4/5 kódoknál NINCS
+logolás. `npx vitest run src/__tests__/gemini-orchestrator.test.ts` -> 102/102 zöld. `npx tsc
+--noEmit -p .` és `npx eslint src/gemini-orchestrator.ts src/__tests__/gemini-orchestrator.test.ts`
+tiszta.
+
+**Ki döntött:** MikroB (élő ellenőrzés, a diagnosztikai feladat kiadása); backend2 (vizsgálat,
+instrumentáció).
+
+**Hivatkozás:** kártya 5a12a502; MikroB üzenet 30244; `src/gemini-orchestrator.ts`;
+`src/__tests__/gemini-orchestrator.test.ts`; `store/gemini-agy-call.sh`, `scripts/seged-hivo.py`,
+`store/gemini-ghost-runner.sh` (nem módosultak, csak vizsgálva).

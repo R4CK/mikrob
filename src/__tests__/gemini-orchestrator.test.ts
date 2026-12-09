@@ -1,13 +1,13 @@
 // Card 23a14c4b (Gemini-orch 1/4): the sequencing-only decision layer. Pins the seven
 // plan-grilling conditions from cf757409 comment 17552 as behavioral tests, not prose.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GeminiResult } from '../gemini-client.js'
 
 let killSwitchJson: string | null = null
 let fallbackStateJson: string | null = null
 let restFallbackPresent = false
 let writtenQueue: unknown = null
-let forcedSpawnResult: { status: number | null; stdout?: string; error?: Error; pid?: number } | null = null
+let forcedSpawnResult: { status: number | null; stdout?: string; stderr?: string; error?: Error; pid?: number } | null = null
 // Scoped override for ONLY the agy-script call (gemini-agy-call.sh), distinct from
 // forcedSpawnResult above. forcedSpawnResult (unchanged) still forces ANY spawnSync call when
 // set -- the existing isEligibleForGeminiOrdering tests rely on that to control the
@@ -640,6 +640,115 @@ describe('callGeminiViaAgy (card b768770a)', () => {
     forcedSpawnResult = { status: 1, stdout: '' }
     const result = await callGeminiViaAgy('order', 'a1b2c3d4')
     expect(result.ok).toBe(false)
+  })
+  // Card 5a12a502 (fix3, diagnostic-only): MikroB's live check hit an unrecognised exit code
+  // mapped to reason='network' with no stderr/stdout anywhere persistent. callGeminiViaAgy now
+  // surfaces the actual status/signal and the first 400 characters of stderr/stdout via
+  // console.error on exactly this catch-all path (never for the already-understood 0/3/4/5
+  // codes), redacted (redactKey composed with the fleet logger's redactLogMessage) then cut.
+  describe('unrecognised-exit diagnostic logging (fix3)', () => {
+    let errSpy: ReturnType<typeof vi.spyOn>
+    beforeEach(() => { errSpy = vi.spyOn(console, 'error').mockImplementation(() => {}) })
+    afterEach(() => { errSpy.mockRestore() })
+
+    it('logs status, stderr and stdout for an unrecognised exit code', async () => {
+      forcedSpawnResult = { status: 1, stdout: 'partial out', stderr: 'boom: something failed' }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).toMatch(/status=1/)
+      expect(logged).toContain('boom: something failed')
+      expect(logged).toContain('partial out')
+    })
+
+    it('redacts an API-key-shaped token in the logged stderr', async () => {
+      // A placeholder that matches redactKey's AIza-prefixed detection regex by shape (prefix +
+      // 20+ chars from its charset) without being a real-looking credential -- a repeated-char
+      // string trips the shape check but not a real secret-material scanner.
+      const fakeKeyShape = 'AIza' + 'A'.repeat(24)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `auth failed for ${fakeKeyShape}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeKeyShape)
+      expect(logged).toContain('REDACTED')
+    })
+
+    // cybered CYBERED GO 44036 F-1: redactKey alone only scrubs the Gemini AIza/AQ-dot key
+    // shapes -- compose it with the fleet logger's redactLogMessage (logger.ts) to also catch
+    // Bearer tokens, sk-ant keys and ghp_ GitHub tokens, and name=value secrets (password= etc).
+    // Pin 4 of F-1's rows (AKIA / PGPASSWORD= / user:password / a key preceded by a word
+    // character stay a known, documented gap -- not closed by this composition).
+    it('redacts a Bearer <hex-token> in the logged stderr (F-1 row 1)', async () => {
+      const fakeToken = 'f'.repeat(40)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `auth header: Bearer ${fakeToken}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeToken)
+      expect(logged).toContain('Bearer [REDACTED]')
+    })
+
+    it('redacts a Bearer sk-ant-... token in the logged stderr (F-1 row 2)', async () => {
+      const fakeToken = 'sk-ant-' + 'A'.repeat(20)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `auth header: Bearer ${fakeToken}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeToken)
+      expect(logged).toContain('REDACTED')
+    })
+
+    it('redacts a ghp_ GitHub token in the logged stdout (F-1 row 3)', async () => {
+      const fakeToken = 'ghp_' + 'A'.repeat(20)
+      forcedSpawnResult = { status: 1, stdout: `remote said: ${fakeToken}`, stderr: '' }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeToken)
+      expect(logged).toContain('REDACTED')
+    })
+
+    it('redacts a password=value name/value pair in the logged stderr (F-1 row 4)', async () => {
+      const fakeValue = 'sUp3rSecr3tV4lue'
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `login failed: password=${fakeValue}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeValue)
+      expect(logged).toContain('password=[REDACTED]')
+    })
+
+    it('pins the 400-character bound on the logged stderr', async () => {
+      const longText = 'z'.repeat(1000)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: longText }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      const match = logged.match(/stderr first 400 chars: "(z+)"/)
+      expect(match?.[1]).toHaveLength(400)
+    })
+
+    // cybered O3: redact-then-cut is the safe order. A straddling token (390 filler chars, then a
+    // 40-char Bearer token spanning positions 390-430) proves it: cutting at 400 FIRST would leave
+    // only the first 3 letters of the token (too short to match the Bearer regex), so a cut-first
+    // mutant leaks "fff" unredacted in the output. Redacting the FULL string first removes the
+    // whole token before the cut ever happens.
+    it('pins redact-then-cut order: a cut-first mutant would leak a token fragment (F-3)', async () => {
+      // Needs a non-word char right before 'Bearer' (the regex is \b-anchored) -- 'x '
+      // repeated keeps the same 390-char length while still giving that boundary.
+      const prefix = 'x '.repeat(195)
+      const fakeToken = 'f'.repeat(40)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `${prefix}Bearer ${fakeToken}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      // The redaction replaced the 40-char token before the cut ever ran, so the 400-char window
+      // lands mid-way through the (much shorter) "[REDACTED]" marker -- never on raw token chars.
+      expect(logged).not.toMatch(/f{3,}/)
+      expect(logged).toContain('[RE')
+    })
+
+    it('does NOT log for the already-understood exit codes 0/3/4/5', async () => {
+      for (const status of [0, 3, 4, 5]) {
+        errSpy.mockClear()
+        forcedSpawnResult = { status, stdout: status === 0 ? 'ok text' : '' }
+        await callGeminiViaAgy('order', 'a1b2c3d4')
+        expect(errSpy).not.toHaveBeenCalled()
+      }
+    })
   })
   it('agy exits null (crashed/killed): returns ok:false', async () => {
     forcedSpawnResult = { status: null, stdout: '' }
