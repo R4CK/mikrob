@@ -104,6 +104,26 @@ describe('newestDraftAt', () => {
     expect(newestDraftAt([draft(50), review(60), draft(70)])).toBe(70)
   })
 
+  // CYBERSEC NO-GO 43680 F-3 (card 7b200ed4): before this, only author "local-llm" was checked,
+  // so a store/freellm-handoff.sh draft carried NO Draft-Review obligation at all and could reach
+  // `waiting` unexamined -- exactly the hole this guard exists to close.
+  const freellmDraft = (at: number) => ({
+    author: 'freellm-handoff',
+    content: 'FREELLM DRAFT (model=freellmapi/auto, never auto-integrated -- review before use):\n\nsome text',
+    created_at: at,
+  })
+  it('a freellm-handoff draft also carries a Draft-Review obligation', () => {
+    expect(newestDraftAt([freellmDraft(30)])).toBe(30)
+  })
+  it('a freellm-handoff draft cannot self-satisfy its own Draft-Review (generated author excluded)', () => {
+    const selfReview = {
+      author: 'freellm-handoff',
+      content: 'Draft-Review: ELFOGADVA',
+      created_at: 40,
+    }
+    expect(hasDraftReview([freellmDraft(30), selfReview], 30)).toBe(false)
+  })
+
   // Card e50b311f (backend2's finding msg 2626): the exhaustion notice shares DRAFT_AUTHOR with a
   // real draft, but there is nothing to adjudicate -- it must not count as one.
   it('KNOWN-POSITIVE / NEGATIVE CONTROL: an exhaustion notice ALONE is null -- nothing to adjudicate', () => {

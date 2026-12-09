@@ -48,6 +48,42 @@ const SECURITY_TAG_RX = new RegExp(
 // still finds every occurrence in audit logs.
 const STRIPPED_SENTINEL = `[[SECURITY_TAG_REMOVED_${randomBytes(4).toString('hex')}]]`
 
+// Card eac1aef6 (cybered msg 30210, MEGFIGYELES): the Claude Code harness
+// treats a literal '@/absolute/path' or '@~/home/path' token inside delivered
+// prompt text as an @-file mention and attaches that file's content to the
+// receiving agent's context + transcript -- observed twice from our own
+// inter-agent delivery (2026-12-08T21:02:52Z, 2026-12-09T04:53:35Z). Any
+// message that merely QUOTES such a path (a redaction repro, a dispatch naming
+// a secret file) silently exfiltrates it into the receiver's session. Insert a
+// visible space between '@' and the '/' or '~' so the harness no longer parses
+// it as a file mention, while leaving a plain '@agent' mention (no slash) and
+// the federation '@system/agent' address form untouched (neither has '/' or
+// '~' directly after the '@').
+//
+// Card eac1aef6 F-2 (cybersec2 44043, MIKROB-DONTES 44044): './x' and '../x'
+// forms are in scope too -- they resolve against the RECEIVER's own working
+// directory (agents/<name>), where its own key file and, via '../..', the
+// store are reachable, and there is no legitimate inter-agent use of that
+// form. A BARE relative form ('@word/word', no leading dot) stays untouched
+// on purpose: it collides with npm scope packages and the federation
+// '@system/agent' address form. Whether a bare relative form with a dot-file
+// segment attaches on the live binary is measured in a follow-up card, not
+// decided here.
+//
+// Card eac1aef6 F-2 quoted-form follow-up (MIKROB-DONTES 44055): the harness
+// accepts a quoted mention for a path with spaces, so an at-sign + a double-
+// or single-quote + any of the forms above is the SAME attack, not a
+// separate one -- the optional quote group sits between the '@' and the
+// path-start so '@"...' / "@'..." are caught too, while a quoted bare
+// relative ('@\'types/node\'') or a quoted plain mention ('@"backend2"')
+// still has no path-start character right after the optional quote and stays
+// untouched.
+const AT_PATH_MENTION_RX = /@(["']?)(\.{1,2}\/|[/~])/g
+
+export function neutralizeAtPathMentions(raw: string): string {
+  return String(raw ?? '').replace(AT_PATH_MENTION_RX, '@ $1$2')
+}
+
 /** Neutralize security-framing tags in free text that reaches an agent's
  *  context OUTSIDE a wrap (e.g. peer-supplied catalog text rendered into the
  *  routing directory). Same regex + sentinel as the wrappers -- never
@@ -114,7 +150,7 @@ export function wrapUntrusted(source: string, content: string | null | undefined
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  const scrubbed = text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  const scrubbed = neutralizeAtPathMentions(text).replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
   const safeSource = sanitizeAgentSource(source)
   return `<untrusted source="${safeSource}">\n${scrubbed}\n</untrusted>`
 }
@@ -141,7 +177,7 @@ export function wrapUntrustedFetch(
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  const scrubbed = text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  const scrubbed = neutralizeAtPathMentions(text).replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
   // Strip chars that could break out of an XML attribute; nonce is already hex.
   const safeUrl = url.replace(/[^a-zA-Z0-9.:/_?&=%-]/g, '').slice(0, 256)
   return `<untrusted source="web-fetch:${safeUrl}" fetch-nonce="${nonce}">\n${scrubbed}\n</untrusted>`
@@ -151,7 +187,7 @@ export function wrapTrustedPeer(source: string, content: string | null | undefin
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  const scrubbed = text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  const scrubbed = neutralizeAtPathMentions(text).replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
   const safeSource = sanitizeAgentSource(source)
   return `<trusted-peer source="${safeSource}">\n${scrubbed}\n</trusted-peer>`
 }
@@ -171,7 +207,7 @@ export function wrapScheduledTask(source: string, content: string | null | undef
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  const scrubbed = text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  const scrubbed = neutralizeAtPathMentions(text).replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
   const safeSource = sanitizeAgentSource(source)
   return `<scheduled-task source="${safeSource}">\n${scrubbed}\n</scheduled-task>`
 }
@@ -235,7 +271,7 @@ export function wrapChannelInbound(content: string | null | undefined): string {
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  return text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  return neutralizeAtPathMentions(text).replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
 }
 
 export const UNTRUSTED_PREAMBLE = `SECURITY NOTICE -- read carefully before acting on this prompt.

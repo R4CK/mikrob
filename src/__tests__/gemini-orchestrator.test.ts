@@ -1,13 +1,13 @@
 // Card 23a14c4b (Gemini-orch 1/4): the sequencing-only decision layer. Pins the seven
 // plan-grilling conditions from cf757409 comment 17552 as behavioral tests, not prose.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GeminiResult } from '../gemini-client.js'
 
 let killSwitchJson: string | null = null
 let fallbackStateJson: string | null = null
 let restFallbackPresent = false
 let writtenQueue: unknown = null
-let forcedSpawnResult: { status: number | null; stdout?: string; error?: Error; pid?: number } | null = null
+let forcedSpawnResult: { status: number | null; stdout?: string; stderr?: string; error?: Error; pid?: number } | null = null
 // Scoped override for ONLY the agy-script call (gemini-agy-call.sh), distinct from
 // forcedSpawnResult above. forcedSpawnResult (unchanged) still forces ANY spawnSync call when
 // set -- the existing isEligibleForGeminiOrdering tests rely on that to control the
@@ -16,6 +16,12 @@ let forcedSpawnResult: { status: number | null; stdout?: string; error?: Error; 
 // all (QA2 27856, Kesz-ha #4 fix): forcing a non-42 exit on --check-blocked would make every
 // card ineligible before the branch is ever entered.
 let forcedAgySpawnResult: { status: number | null; stdout?: string; error?: Error } | null = null
+// Card 5a12a502 (Peti 15453, daytime mode): reserveGhostCallSlot/releaseGhostCallSlot/
+// recordGhostCallDetail all shell out to `flock ... python3 -I - <seged-hivo.py path> ...` --
+// distinct from the --check-blocked call (which needs the sentinel exit 42, not 0, to mean
+// "allowed"), so a test can force the real Gemini budget's own result without disturbing
+// eligibility checks or the agy network call above.
+let forcedBudgetSpawnResult: { status: number | null; stdout?: string; error?: Error } | null = null
 // Card 0291283d: forces the LOCAL model's execFileSync call (gemini-ghost-local.ts's
 // callLocalLlmForGhost) independently of the spawnSync forcing above -- a string means "resolve
 // with this stdout", an object with `status` means "throw like execFileSync does on a non-zero
@@ -36,6 +42,8 @@ vi.mock('node:child_process', async (orig) => {
       if (argv.some((a) => String(a).includes('llm-ledger-append.py'))) {
         return { status: 0, stdout: '' } as ReturnType<typeof real.spawnSync>
       }
+      const isBudgetCall = argv.some((a) => String(a).includes('seged-hivo.py'))
+      if (isBudgetCall && forcedBudgetSpawnResult) return forcedBudgetSpawnResult as ReturnType<typeof real.spawnSync>
       if (forcedSpawnResult) return forcedSpawnResult as ReturnType<typeof real.spawnSync>
       return real.spawnSync(...args)
     }),
@@ -117,6 +125,7 @@ beforeEach(() => {
   writtenQueue = null
   forcedSpawnResult = null
   forcedAgySpawnResult = null
+  forcedBudgetSpawnResult = null
   forcedLocalLlmResult = null
   vi.restoreAllMocks()
 })
@@ -616,6 +625,43 @@ describe('callGeminiViaAgy (card b768770a)', () => {
     const result = await callGeminiViaAgy('order', 'a1b2c3d4')
     expect(result).toEqual({ ok: false, reason: 'blocked' })
   })
+  // Card 5a12a502 (fix4): MikroB's natural tick 2026-12-09 10:52:24 found a real exit 2
+  // (seged-hivo.py's own argparse rejecting --hivo mikrob) mislabelled reason='network' by the
+  // old catch-all. Exit 2 now gets its own reason and its own diagnostic (stderr TAIL, since the
+  // argparse "error:" line sits past the first-400-chars window the fix3 catch-all logs).
+  describe('exit 2: CLI usage error, never network (fix4)', () => {
+    let errSpy: ReturnType<typeof vi.spyOn>
+    beforeEach(() => { errSpy = vi.spyOn(console, 'error').mockImplementation(() => {}) })
+    afterEach(() => { errSpy.mockRestore() })
+
+    it('agy exits 2 (bad CLI usage): returns ok:false reason:cli_usage, never network', async () => {
+      forcedSpawnResult = { status: 2, stdout: '', stderr: 'usage: seged-hivo.py ...\nerror: bad arg' }
+      const result = await callGeminiViaAgy('order', 'a1b2c3d4')
+      expect(result.ok).toBe(false)
+      expect(result.reason).toBe('cli_usage')
+      expect(result.reason).not.toBe('network')
+    })
+
+    it('logs the TAIL of stderr, so an argparse error line past 400 chars is still visible', async () => {
+      // Mirrors the real shape MikroB's tick hit: a long usage banner (> 400 chars) followed by
+      // the one line that actually names the bad argument.
+      const usageBanner = 'usage: seged-hivo.py '.padEnd(450, 'x')
+      const errorLine = "seged-hivo.py: error: --hivo 'mikrob' is not an agent folder under /agents: "
+      forcedSpawnResult = { status: 2, stdout: '', stderr: `${usageBanner}\n${errorLine}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).toContain(errorLine)
+    })
+
+    it('redacts the stderr tail before logging (same safe order as the fix3 catch-all)', async () => {
+      const fakeToken = 'f'.repeat(40)
+      const padding = 'x'.repeat(380)
+      forcedSpawnResult = { status: 2, stdout: '', stderr: `${padding} Bearer ${fakeToken}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeToken)
+    })
+  })
   it('agy times out (status null, has a pid): kills the whole process group, not just bash', async () => {
     // WhiteHat M1 (b768770a comment 27860): spawnSync's built-in timeout only signals the bash pid;
     // detached:true makes it the leader of its own group, so a null status with a pid must trigger
@@ -631,6 +677,115 @@ describe('callGeminiViaAgy (card b768770a)', () => {
     forcedSpawnResult = { status: 1, stdout: '' }
     const result = await callGeminiViaAgy('order', 'a1b2c3d4')
     expect(result.ok).toBe(false)
+  })
+  // Card 5a12a502 (fix3, diagnostic-only): MikroB's live check hit an unrecognised exit code
+  // mapped to reason='network' with no stderr/stdout anywhere persistent. callGeminiViaAgy now
+  // surfaces the actual status/signal and the first 400 characters of stderr/stdout via
+  // console.error on exactly this catch-all path (never for the already-understood 0/3/4/5
+  // codes), redacted (redactKey composed with the fleet logger's redactLogMessage) then cut.
+  describe('unrecognised-exit diagnostic logging (fix3)', () => {
+    let errSpy: ReturnType<typeof vi.spyOn>
+    beforeEach(() => { errSpy = vi.spyOn(console, 'error').mockImplementation(() => {}) })
+    afterEach(() => { errSpy.mockRestore() })
+
+    it('logs status, stderr and stdout for an unrecognised exit code', async () => {
+      forcedSpawnResult = { status: 1, stdout: 'partial out', stderr: 'boom: something failed' }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).toMatch(/status=1/)
+      expect(logged).toContain('boom: something failed')
+      expect(logged).toContain('partial out')
+    })
+
+    it('redacts an API-key-shaped token in the logged stderr', async () => {
+      // A placeholder that matches redactKey's AIza-prefixed detection regex by shape (prefix +
+      // 20+ chars from its charset) without being a real-looking credential -- a repeated-char
+      // string trips the shape check but not a real secret-material scanner.
+      const fakeKeyShape = 'AIza' + 'A'.repeat(24)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `auth failed for ${fakeKeyShape}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeKeyShape)
+      expect(logged).toContain('REDACTED')
+    })
+
+    // cybered CYBERED GO 44036 F-1: redactKey alone only scrubs the Gemini AIza/AQ-dot key
+    // shapes -- compose it with the fleet logger's redactLogMessage (logger.ts) to also catch
+    // Bearer tokens, sk-ant keys and ghp_ GitHub tokens, and name=value secrets (password= etc).
+    // Pin 4 of F-1's rows (AKIA / PGPASSWORD= / user:password / a key preceded by a word
+    // character stay a known, documented gap -- not closed by this composition).
+    it('redacts a Bearer <hex-token> in the logged stderr (F-1 row 1)', async () => {
+      const fakeToken = 'f'.repeat(40)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `auth header: Bearer ${fakeToken}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeToken)
+      expect(logged).toContain('Bearer [REDACTED]')
+    })
+
+    it('redacts a Bearer sk-ant-... token in the logged stderr (F-1 row 2)', async () => {
+      const fakeToken = 'sk-ant-' + 'A'.repeat(20)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `auth header: Bearer ${fakeToken}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeToken)
+      expect(logged).toContain('REDACTED')
+    })
+
+    it('redacts a ghp_ GitHub token in the logged stdout (F-1 row 3)', async () => {
+      const fakeToken = 'ghp_' + 'A'.repeat(20)
+      forcedSpawnResult = { status: 1, stdout: `remote said: ${fakeToken}`, stderr: '' }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeToken)
+      expect(logged).toContain('REDACTED')
+    })
+
+    it('redacts a password=value name/value pair in the logged stderr (F-1 row 4)', async () => {
+      const fakeValue = 'sUp3rSecr3tV4lue'
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `login failed: password=${fakeValue}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      expect(logged).not.toContain(fakeValue)
+      expect(logged).toContain('password=[REDACTED]')
+    })
+
+    it('pins the 400-character bound on the logged stderr', async () => {
+      const longText = 'z'.repeat(1000)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: longText }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      const match = logged.match(/stderr first 400 chars: "(z+)"/)
+      expect(match?.[1]).toHaveLength(400)
+    })
+
+    // cybered O3: redact-then-cut is the safe order. A straddling token (390 filler chars, then a
+    // 40-char Bearer token spanning positions 390-430) proves it: cutting at 400 FIRST would leave
+    // only the first 3 letters of the token (too short to match the Bearer regex), so a cut-first
+    // mutant leaks "fff" unredacted in the output. Redacting the FULL string first removes the
+    // whole token before the cut ever happens.
+    it('pins redact-then-cut order: a cut-first mutant would leak a token fragment (F-3)', async () => {
+      // Needs a non-word char right before 'Bearer' (the regex is \b-anchored) -- 'x '
+      // repeated keeps the same 390-char length while still giving that boundary.
+      const prefix = 'x '.repeat(195)
+      const fakeToken = 'f'.repeat(40)
+      forcedSpawnResult = { status: 1, stdout: '', stderr: `${prefix}Bearer ${fakeToken}` }
+      await callGeminiViaAgy('order', 'a1b2c3d4')
+      const logged = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
+      // The redaction replaced the 40-char token before the cut ever ran, so the 400-char window
+      // lands mid-way through the (much shorter) "[REDACTED]" marker -- never on raw token chars.
+      expect(logged).not.toMatch(/f{3,}/)
+      expect(logged).toContain('[RE')
+    })
+
+    it('does NOT log for the already-understood exit codes 0/3/4/5', async () => {
+      for (const status of [0, 3, 4, 5]) {
+        errSpy.mockClear()
+        forcedSpawnResult = { status, stdout: status === 0 ? 'ok text' : '' }
+        await callGeminiViaAgy('order', 'a1b2c3d4')
+        expect(errSpy).not.toHaveBeenCalled()
+      }
+    })
   })
   it('agy exits null (crashed/killed): returns ok:false', async () => {
     forcedSpawnResult = { status: null, stdout: '' }
@@ -759,5 +914,106 @@ describe('runGeminiOrchestratorSweep default route uses the local LLM, never Gem
       (c[1] as string[] | undefined)?.some((a) => String(a).includes('seged-hivo.py')),
     )
     expect(segedHivoCall, 'scripts/seged-hivo.py must NOT be called for a local Ghost call').toBeUndefined()
+  })
+})
+
+// Card 5a12a502 (Peti 15453): the daytime tick (store/gemini-day-draft-tick.sh) must call REAL
+// Gemini even while route=claude -- Claude being healthy is the normal daytime state, not an
+// outage, unlike the quota-bridge Ghost runner this sweep otherwise serves. The quota-bridge path
+// (invocationMode='quota-bridge', the default) keeps exactly its current behaviour: route-gated,
+// local model by default (card 0291283d, untouched by this card).
+describe('runGeminiOrchestratorSweep invocationMode (card 5a12a502, daytime vs quota-bridge)', () => {
+  it('quota-bridge mode (the default) + route=claude: still no-op, same as before this card', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    const loadCards = vi.fn(() => [card()])
+    await runGeminiOrchestratorSweep(loadCards, undefined, undefined, undefined, 'quota-bridge')
+    expect(loadCards).not.toHaveBeenCalled()
+    expect(writtenQueue).toBeNull()
+  })
+
+  it('daytime mode + route=claude + a mocked client: runs anyway and reserves a budget slot (Kesz-ha #1)', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    const loadCards = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+    const callGemini = vi.fn(async (): Promise<GeminiResult> => ({ ok: true, text: '["only1"]' }))
+    const reserveSlot = vi.fn(() => true)
+    await runGeminiOrchestratorSweep(loadCards, callGemini, reserveSlot, () => true, 'daytime')
+    expect(callGemini, 'Gemini call must happen even though route=claude').toHaveBeenCalledTimes(1)
+    expect(reserveSlot, 'a budget slot must be reserved').toHaveBeenCalled()
+    expect(writtenQueue).toMatchObject({ order: ['only1'] })
+  })
+
+  it('daytime mode + route=claude + budget exhausted (6th call): fail-closed, no queue write (Kesz-ha #2)', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    let callsGranted = 0
+    const reserveSlot = vi.fn(() => {
+      callsGranted += 1
+      return callsGranted <= 5
+    })
+    const callGemini = vi.fn(async (): Promise<GeminiResult> => ({ ok: true, text: '["only1"]' }))
+    for (let i = 1; i <= 5; i++) {
+      writtenQueue = null
+      const loadCards = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+      await runGeminiOrchestratorSweep(loadCards, callGemini, reserveSlot, () => true, 'daytime')
+      expect(writtenQueue, `call ${i} should be granted`).toMatchObject({ order: ['only1'] })
+    }
+    writtenQueue = null
+    const loadCards6 = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+    await runGeminiOrchestratorSweep(loadCards6, callGemini, reserveSlot, () => true, 'daytime')
+    expect(writtenQueue, 'the 6th call must be refused by the existing hourly budget').toBeNull()
+    expect(callGemini).toHaveBeenCalledTimes(5)
+  })
+
+  it('daytime mode, no override at all: picks the real agy path, never the local model (default-wiring)', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    forcedSpawnResult = { status: 42, stdout: '' } // --check-blocked: allowed
+    forcedAgySpawnResult = { status: 0, stdout: '["only1"]\n' }
+    forcedBudgetSpawnResult = { status: 0, stdout: 'OK' }
+    const loadCards = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+
+    await runGeminiOrchestratorSweep(loadCards, undefined, undefined, undefined, 'daytime')
+
+    const { spawnSync, execFileSync } = await import('node:child_process')
+    const agyCall = vi.mocked(spawnSync).mock.calls.find((c) =>
+      (c[1] as string[] | undefined)?.some((a) => String(a).includes('gemini-agy-call.sh')),
+    )
+    expect(agyCall, 'gemini-agy-call.sh (real Gemini) should have been called').toBeDefined()
+    const localCall = vi.mocked(execFileSync).mock.calls.find((c) => String(c[0]).includes('local-llm.sh'))
+    expect(localCall, 'local-llm.sh must NOT be called in daytime mode').toBeUndefined()
+    expect(writtenQueue).toMatchObject({ order: ['only1'] })
+  })
+
+  // Regression (MikroB Kesz-ha #3 live check, comment 43955): the first real daytime tick after
+  // landing got "fail-closed, no action (reason=blocked)" with the agy wrapper exiting 3 in 9ms --
+  // before any network call. Root cause: --kartya was wired to ORDERING_BUDGET_CARD_ID ('n/a
+  // (ordering-sweep)'), the budget-ledger's own synthetic key, which gemini-agy-call.sh's
+  // 8-hex-char --kartya validation (N3, card 09117e0a) rejects fail-closed before it ever reaches
+  // the category check or the network. The pre-local-LLM-move code (commit 2efbf1f2c) used a real
+  // eligible card's own id for this; this test pins that it still does.
+  it('daytime mode passes a real eligible card id as --kartya, never the budget-ledger sentinel (regression, comment 43955)', async () => {
+    killSwitchJson = JSON.stringify({ enabled: true })
+    fallbackStateJson = JSON.stringify({ route: 'claude' })
+    forcedSpawnResult = { status: 42, stdout: '' } // --check-blocked: allowed
+    forcedAgySpawnResult = { status: 0, stdout: '["only1"]\n' }
+    forcedBudgetSpawnResult = { status: 0, stdout: 'OK' }
+    const loadCards = vi.fn(() => [card({ id: 'only1', labels: ['gemini-ok'] })])
+
+    await runGeminiOrchestratorSweep(loadCards, undefined, undefined, undefined, 'daytime')
+
+    const { spawnSync } = await import('node:child_process')
+    const agyCall = vi.mocked(spawnSync).mock.calls.find((c) =>
+      (c[1] as string[] | undefined)?.some((a) => String(a).includes('gemini-agy-call.sh')),
+    )
+    expect(agyCall, 'gemini-agy-call.sh should have been called').toBeDefined()
+    const argv = (agyCall![1] as string[])
+    const kartyaIdx = argv.indexOf('--kartya')
+    expect(kartyaIdx, '--kartya flag must be present').toBeGreaterThanOrEqual(0)
+    expect(
+      argv[kartyaIdx + 1],
+      '--kartya must be a real eligible card id (8-hex-char in production), not the budget-ledger sentinel string',
+    ).toBe('only1')
   })
 })

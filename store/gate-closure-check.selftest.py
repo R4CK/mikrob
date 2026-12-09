@@ -324,6 +324,11 @@ case("F1: a GENERATED author's (local-llm) retraction line is ignored, same filt
 case("F1: a GENERATED author's (gate-pretriage) retraction line is ignored too",
      [c("fron-teddy", R % "aaaa1111"), c("fron-teddy", R % "bbbb2222"),
       c("gate-pretriage", "VISSZAVONVA: bbbb2222"), c("qa", V % "bbbb2222")], "AGREE")
+case("F1 (CYBERSEC NO-GO 43680 F-3, card 7b200ed4): a GENERATED author's (freellm-handoff) "
+     "retraction line is ignored too -- the card 7fccc700 live case (a fabricated 'QA PASS' + "
+     "fake Gate-SHA in a freellm-handoff draft) is the same class of unescaped-model-text risk",
+     [c("fron-teddy", R % "aaaa1111"), c("fron-teddy", R % "bbbb2222"),
+      c("freellm-handoff", "VISSZAVONVA: bbbb2222"), c("qa", V % "bbbb2222")], "AGREE")
 case("F1: mikrob MAY retract a REVIEW on the board's behalf, not only the review's own author",
      [c("fron-teddy", R % "aaaa1111"), c("fron-teddy", R % "bbbb2222"),
       c("mikrob", "VISSZAVONVA: bbbb2222"), c("qa", V % "aaaa1111")], "AGREE")

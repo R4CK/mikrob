@@ -27,7 +27,7 @@ from gate_author_role import author_role, canonical_gate
 # THIS sha is read by the FAIL branch below exactly like a real gate's refusal -- the FAIL branch
 # is deliberately NOT author-role-checked (see its own comment), so nothing else in this file was
 # stopping a generated comment from blocking a landing it never actually gated.
-GENERATED_COMMENT_AUTHORS = {"local-llm", "gate-pretriage"}
+GENERATED_COMMENT_AUTHORS = {"local-llm", "gate-pretriage", "freellm-handoff"}
 
 
 def _is_generated_author(c):

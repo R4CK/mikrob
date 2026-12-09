@@ -10,10 +10,11 @@
 // moment the structural drain_id tag is stored on the message); nothing here reads it back --
 // that is the boot-side selector's job (a separate card, per R3/R4), out of scope here.
 
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { logger } from '../logger.js'
 import { STORE_DIR } from '../config.js'
+import { atomicWriteFileSync } from './atomic-write.js'
 
 export const FLEET_DRAIN_STATE_PATH = join(STORE_DIR, 'fleet-drain-state.json')
 
@@ -60,7 +61,12 @@ export function writeDrainRow(
     return false
   }
   current[agent] = { agent, drain_id: drainId, state: 'draining', started_at: now, ttl_sec: ttlSec }
-  writeFileSync(path, JSON.stringify(current, null, 2) + '\n')
+  // Card e48e12bf (cybersec2 42726 L-1): a plain writeFileSync here could be interrupted mid-write
+  // (crash, kill) between truncating the file and finishing the new bytes, leaving the OTHER
+  // agents' rows in this shared file corrupt too -- readState then returns null and the sweep in
+  // store/agent-boot-reconcile.sh fails closed (does not close), the same direction a missing row
+  // already fails, so no new risk, but a needless outage of the whole mechanism for every agent.
+  atomicWriteFileSync(path, JSON.stringify(current, null, 2) + '\n')
   return true
 }
 

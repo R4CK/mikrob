@@ -28,7 +28,7 @@
 // KNOWN LIMIT, stated rather than hidden: this checks ANCESTRY only. A cherry-pick whose conflict was
 // resolved on the way lands the content under a different sha with a different patch, and ancestry
 // says no -- measured on card bf2ba50e. The patch-id and content probes live in
-// store/cleancore-landed-check.py; they are far too slow for a request path, so the block message
+// store/mopsion-landed-check.py; they are far too slow for a request path, so the block message
 // names that tool instead of pretending completeness.
 import { execFile } from 'node:child_process'
 import { isForceActor } from '../kanban-force-actors.js'
@@ -150,6 +150,13 @@ export const GENERATED_COMMENT_AUTHORS: ReadonlySet<string> = new Set([
   // has already independently proven (via git, not by self-declaration) that the two shas are
   // content-equivalent for the card's own files before it ever posts this comment.
   'marveen-land',
+  // card 7b200ed4, CYBERSEC NO-GO 43680 F-3: `store/freellm-handoff.sh` interpolates a free
+  // model's raw tool-loop output into a comment body with no fencing, same shape as `local-llm`
+  // above -- a mid-body line that LOOKS like "REVIEW"/"Gate-SHA:"/"Draft-Review:" must not be
+  // trusted. Measured live on card 7fccc700: a freellm-handoff draft emitted a line-initial
+  // "QA PASS" and "Gate-SHA: <the card's own id>" that this set (unregistered at the time) did
+  // not catch.
+  'freellm-handoff',
 ])
 
 /**
@@ -398,7 +405,7 @@ export async function landedGuardVerdict(
       `Ez a kártya nem zárható: a REVIEW-ban megnevezett commit(ok) NINCSENEK a(z) ${target.mainRef}-en (${short}). ` +
       `A gate-verdikt a TARTALOMRÓL szól, nem arról, hogy a munka landolt-e -- 2026-08-07-én 42 kártya ` +
       `állt nem-landolt commiton emiatt. Mergeld az ágat, VAGY ha cherry-pick/konfliktus-feloldás miatt ` +
-      `más SHA-val landolt, futtasd a store/cleancore-landed-check.py-t (az patch-id és tartalom alapján ` +
+      `más SHA-val landolt, futtasd a store/mopsion-landed-check.py-t (az patch-id és tartalom alapján ` +
       `is ellenőriz), és MikroB force: true-val zárhatja.`,
   }
 }

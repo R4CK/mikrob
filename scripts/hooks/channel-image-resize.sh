@@ -129,8 +129,38 @@ case "$FILE_PATH" in
   *) exit 0 ;;
 esac
 
-# File leteznie kell
-[ -f "$FILE_PATH" ] || exit 0
+# File leteznie kell, ES a kanonikus (symlink/.. feloldott) utja TOVABBRA IS
+# egy literal .../channels/<provider>/inbox/ mappaban kell landoljon. A fenti
+# glob-minta `*`-ja ".."-t is illeszt, tehat egy
+# .../channels/x/inbox/../../../etc/passwd.jpg ut athalad a mintan, de a
+# canonikus feloldas utan mar NEM az inbox-ban van (WhiteHat lelet, msg 13178,
+# komment 20569). A kanonikus ut feloldasa az `realpath` KULSO binaris helyett
+# python3-mal megy (fleet-test, scripts/__tests__/channel-image-resize.test.sh
+# eset (4)/(4b): a leszukitett PATH-teszt-fixture-ok nem tartalmazzak a
+# `realpath` parancsot, csak python3-at -- ugyanaz az elv, mint a fajl elejen
+# allo jq/sips history: ne fuggjon olyan eszkoztol, ami hianyozhat, amikor van
+# mar garantaltan jelenlevo (a bemenet-parszolas feljebb mar ellenorizte, hogy
+# python3 van). Fail-closed, ha a fajl nem letezik; innentol MINDEN a kanonikus
+# utat hasznalja, nem az eredetit.
+REAL_FILE_PATH=$(python3 -c '
+import os, sys
+p = os.path.realpath(sys.argv[1])
+if os.path.exists(p):
+    sys.stdout.write(p)
+else:
+    sys.exit(1)
+' "$FILE_PATH" 2>/dev/null) || exit 0
+# Per-component check, not a `*/channels/*/inbox` glob (cybersec2 LOW-1, komment 44016): a `*`
+# in a case-glob crosses `/` too, so that pattern also matched a DEEPER path like
+# x/channels/a/b/inbox/deep.png (an extra directory between channels/ and inbox/). basename()
+# cannot contain a `/`, so comparing it component-by-component cannot be fooled the same way.
+REAL_INBOX_DIR="$(dirname "$REAL_FILE_PATH")"
+REAL_PROVIDER_DIR="$(dirname "$REAL_INBOX_DIR")"
+REAL_CHANNELS_DIR="$(dirname "$REAL_PROVIDER_DIR")"
+if [ "$(basename "$REAL_INBOX_DIR")" != "inbox" ] || [ "$(basename "$REAL_CHANNELS_DIR")" != "channels" ]; then
+  exit 0
+fi
+FILE_PATH="$REAL_FILE_PATH"
 
 # Meret-check: csak ha >500KB
 SIZE=$(stat -c%s "$FILE_PATH" 2>/dev/null || stat -f%z "$FILE_PATH" 2>/dev/null || echo 0)

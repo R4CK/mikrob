@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Self-test for store/freellm-catalog-sync.sh (card 405869d9, R1/R2/R3 hardening
-# follow-up of 9ab81f48). Runs the REAL script (not a reimplementation) against a
-# throw-away mock HTTP server, with FREELLM_URL/AUTH_TOKEN_FILE/ADMIN_CRED_FILE/
+# follow-up of 9ab81f48; card 385a5f24 added the ADMIN_SESSION_FILE/AUTH_TOKEN_FILE
+# separation). Runs the REAL script (not a reimplementation) against a throw-away
+# mock HTTP server, with FREELLM_URL/ADMIN_SESSION_FILE/ADMIN_CRED_FILE/
 # MARVEEN_TOKEN_FILE overridden via env (the script reads them as "${VAR:-default}").
+# AUTH_TOKEN_FILE is passed too, in every test, purely as a REGRESSION FIXTURE: the
+# script no longer reads or defines that variable at all, so every test below also
+# doubles as proof that passing it has zero effect -- if a future change reintroduces
+# AUTH_TOKEN_FILE usage (reverting card 385a5f24's fix), the byte-identical check in
+# Test 2 goes red.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -93,6 +99,11 @@ setup_token_file() {
   printf 'tok-abc123' > "$TD/auth-token"
   chmod "$mode" "$TD/auth-token"
 }
+setup_admin_session_file() {
+  local mode="${1:-600}"
+  printf 'old-session-tok' > "$TD/admin-session"
+  chmod "$mode" "$TD/admin-session"
+}
 setup_admin_file() {
   printf 'ops@example.test:correct-password' > "$TD/admin"
   chmod 600 "$TD/admin"
@@ -110,7 +121,7 @@ start_mock "$TD/sync-q1.json" "$TD/login-q1.json" "$TD/srv1.out"
 port=$(mock_port "$TD/srv1.out")
 set +e
 out=$(FREELLM_URL="http://127.0.0.1:$port" AUTH_TOKEN_FILE="$TD/auth-token" \
-      ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
+      ADMIN_SESSION_FILE="$TD/admin-session" ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
       bash "$SUT" 2>&1)
 rc=$?
 set -e
@@ -128,7 +139,7 @@ start_mock "$TD/sync-q1c.json" "$TD/login-q1c.json" "$TD/srv1c.out"
 port=$(mock_port "$TD/srv1c.out")
 set +e
 out=$(FREELLM_URL="http://127.0.0.1:$port" AUTH_TOKEN_FILE="$TD/auth-token" \
-      ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
+      ADMIN_SESSION_FILE="$TD/admin-session" ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
       bash "$SUT" 2>&1)
 rc=$?
 set -e
@@ -144,16 +155,24 @@ start_mock "$TD/sync-q1b.json" "$TD/login-q1b.json" "$TD/srv1b.out"
 port=$(mock_port "$TD/srv1b.out")
 set +e
 out=$(FREELLM_URL="http://127.0.0.1:$port" AUTH_TOKEN_FILE="$TD/auth-token" \
-      ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
+      ADMIN_SESSION_FILE="$TD/admin-session" ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
       bash "$SUT" 2>&1)
 rc=$?
 set -e
 stop_mock
 check "R1 regression: negative count -> FAILED line + exit 1" "$([[ "$out" == *'freellmapi catalog FAILED:'* ]] && [ "$rc" -eq 1 ] && echo 1 || echo 0)"
 
-# --- Test 2 (R2): a pre-existing 0644 token file must become 0600 after a 401 + reauth save ---
-setup_token_file 644
+# --- Test 2 (R2): a pre-existing 0644 ADMIN SESSION file must become 0600 after a 401 + reauth
+# save. Extended for card 385a5f24 (the actual regression this card fixes, measured
+# 2026-12-07): AUTH_TOKEN_FILE -- the SEPARATE, unified /v1 API key file freellm-call.sh reads --
+# must stay COMPLETELY untouched (same bytes, same mtime) through this same reauth cycle. Before
+# the fix, reauth() wrote the new admin session INTO AUTH_TOKEN_FILE, clobbering the unified key
+# every time the weekly run hit an expired session. ---
+setup_admin_session_file 644
 setup_admin_file
+setup_token_file 600   # the UNIFIED key fixture -- the sync must never touch this file
+auth_token_before=$(cat "$TD/auth-token")
+auth_token_mtime_before=$(stat -c '%Y' "$TD/auth-token")
 cat > "$TD/sync-q2.json" <<'JSON'
 [{"status":401,"body":{"error":{"message":"expired"}}},
  {"status":200,"body":{"sync":{"ok":true,"version":"v2","action":"none"}}}]
@@ -165,16 +184,20 @@ start_mock "$TD/sync-q2.json" "$TD/login-q2.json" "$TD/srv2.out"
 port=$(mock_port "$TD/srv2.out")
 set +e
 out=$(FREELLM_URL="http://127.0.0.1:$port" AUTH_TOKEN_FILE="$TD/auth-token" \
-      ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
+      ADMIN_SESSION_FILE="$TD/admin-session" ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
       bash "$SUT" 2>&1)
 rc=$?
 set -e
 stop_mock
-mode_after=$(stat -c '%a' "$TD/auth-token" 2>/dev/null || echo "???")
-saved_token=$(cat "$TD/auth-token" 2>/dev/null || echo "")
-check "R2: token file mode 0600 after reauth save (was 0644)" "$([ "$mode_after" = "600" ] && echo 1 || echo 0)"
-check "R2: token file actually holds the NEW token after reauth" "$([ "$saved_token" = "fresh-token-xyz" ] && echo 1 || echo 0)"
+mode_after=$(stat -c '%a' "$TD/admin-session" 2>/dev/null || echo "???")
+saved_token=$(cat "$TD/admin-session" 2>/dev/null || echo "")
+auth_token_after=$(cat "$TD/auth-token")
+auth_token_mtime_after=$(stat -c '%Y' "$TD/auth-token")
+check "R2: admin-session file mode 0600 after reauth save (was 0644)" "$([ "$mode_after" = "600" ] && echo 1 || echo 0)"
+check "R2: admin-session file actually holds the NEW token after reauth" "$([ "$saved_token" = "fresh-token-xyz" ] && echo 1 || echo 0)"
 check "R2: script still exits 0 on the happy 401-then-success path" "$([ "$rc" -eq 0 ] && echo 1 || echo 0)"
+check "385a5f24: AUTH_TOKEN_FILE (unified /v1 key) is byte-identical after a reauth" "$([ "$auth_token_before" = "$auth_token_after" ] && echo 1 || echo 0)"
+check "385a5f24: AUTH_TOKEN_FILE mtime is unchanged after a reauth (never opened for write)" "$([ "$auth_token_mtime_before" = "$auth_token_mtime_after" ] && echo 1 || echo 0)"
 
 # --- Test 3 (R3): out-of-charset version/action must be sanitised, never echoed raw ---
 setup_token_file 600
@@ -191,7 +214,7 @@ start_mock "$TD/sync-q3.json" "$TD/login-q3.json" "$TD/srv3.out"
 port=$(mock_port "$TD/srv3.out")
 set +e
 out=$(FREELLM_URL="http://127.0.0.1:$port" AUTH_TOKEN_FILE="$TD/auth-token" \
-      ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
+      ADMIN_SESSION_FILE="$TD/admin-session" ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
       bash "$SUT" 2>&1)
 rc=$?
 set -e
@@ -211,7 +234,7 @@ start_mock "$TD/sync-q4.json" "$TD/login-q4.json" "$TD/srv4.out"
 port=$(mock_port "$TD/srv4.out")
 set +e
 out=$(FREELLM_URL="http://127.0.0.1:$port" AUTH_TOKEN_FILE="$TD/auth-token" \
-      ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
+      ADMIN_SESSION_FILE="$TD/admin-session" ADMIN_CRED_FILE="$TD/admin" MARVEEN_TOKEN_FILE="$TD/no-such-dashboard-token" \
       bash "$SUT" 2>&1)
 rc=$?
 set -e

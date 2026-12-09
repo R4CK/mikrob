@@ -46,8 +46,18 @@ const TU_SONNET5_5_PRICE = { in: 2.0, out: 10.0, cw: 2.50, cr: 0.10 }
 // coincidentally-equal `default`), so every row in this table is a confirmed key, not an
 // accidental fallthrough.
 // Confirmed against platform.claude.com/docs/en/about-claude/pricing 2026-10-12.
+//
+// Weekly check 2026-12-07 (card 72c4aea1): claude-fable-5-2 had 669 rows in token_usage with no
+// row here at all (tuPriceForModel fell through to `default`, 3/15 -- badly wrong for an 8/40
+// model). claude-fable-5-1's cr was ALSO wrong: it used the standard 0.1x (cr=1.00) but the
+// official page's footnote says Fable/Mythos 5.1 AND 5.2 use 0.025x, not the 0.1x that plain
+// Fable 5/Mythos 5 correctly use below. claude-mythos-5-1/5-2 are not yet in token_usage; added
+// anyway so a future call resolves instead of silently falling through to `default`.
 const TU_MODEL_PRICING = {
-  'claude-fable-5-1':    { in: 10.0,  out: 50.0,  cw: 12.50, cr: 1.00 }, // same price as fable-5; explicit row for prefix-match correctness
+  'claude-fable-5-2':    { in: 8.0,   out: 40.0,  cw: 10.00, cr: 0.20 },
+  'claude-mythos-5-2':   { in: 8.0,   out: 40.0,  cw: 10.00, cr: 0.20 },
+  'claude-fable-5-1':    { in: 10.0,  out: 50.0,  cw: 12.50, cr: 0.25 }, // same price as fable-5; explicit row for prefix-match correctness
+  'claude-mythos-5-1':   { in: 10.0,  out: 50.0,  cw: 12.50, cr: 0.25 },
   'claude-fable-5':      { in: 10.0,  out: 50.0,  cw: 12.50, cr: 1.00 },
   'claude-mythos-5':     { in: 10.0,  out: 50.0,  cw: 12.50, cr: 1.00 },
   // Opus 5.5 is priced LOWER than opus-5 (4/20 vs 5/25); separate row required. Its cache-hit
@@ -82,13 +92,22 @@ const TU_MODEL_PRICING = {
 // wrong here: 'claude-opus-4-8' also startsWith 'claude-opus-4', so whichever
 // key the object happens to list first decides the price -- that is how Opus 4.8
 // was billed at the Opus 4.1 rate even once it had its own row.
+//
+// Strip a trailing -YYYYMMDD snapshot suffix FIRST (mirrors stripDateSuffix in
+// src/costops/model-pricing.ts). Found 2026-12-07 (card 72c4aea1), while adding
+// 'claude-fable-5-2': without this, a date-stamped plain 'claude-fable-5-<8 digits>' id
+// wrongly matched the new, longer 'claude-fable-5-2' key, because every 20xx date suffix
+// starts with the digit '2' -- startsWith('claude-fable-5-2') is true for
+// 'claude-fable-5-20261101'. Stripping the date suffix before matching removes the
+// collision for every version key, not just this one.
 function tuPriceForModel(model) {
   if (!model) return TU_MODEL_PRICING.default
+  const stripped = model.replace(/-\d{8}$/, '')
   const keys = Object.keys(TU_MODEL_PRICING)
     .filter((k) => k !== 'default')
     .sort((a, b) => b.length - a.length)
   for (const key of keys) {
-    if (model.startsWith(key)) return TU_MODEL_PRICING[key]
+    if (stripped.startsWith(key)) return TU_MODEL_PRICING[key]
   }
   return TU_MODEL_PRICING.default
 }

@@ -1,5 +1,6 @@
 import { tmuxStderr } from './tmux-stderr.js'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, lstatSync, symlinkSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir, tmpdir, userInfo } from 'node:os'
@@ -73,7 +74,7 @@ const WORKER_MODEL_OVERRIDE = process.env.MARVEEN_WORKER_MODEL ?? null
 // The decision now carries `unlaunchable` for an explicit value the measured
 // CLI cannot run (fail-open: an unmeasured CLI flags nothing; a custom-provider
 // model is not a Claude model and is not checked).
-export type WorkerModelSourceLabel = 'env:MARVEEN_WORKER_MODEL' | 'custom-provider' | 'env:DEFAULT_AGENT_MODEL' | 'default'
+export type WorkerModelSourceLabel = 'env:MARVEEN_WORKER_MODEL' | 'custom-provider' | 'env:DEFAULT_AGENT_MODEL' | 'default' | 'fixed-pin'
 export interface WorkerModelDecision {
   model: string
   source: WorkerModelSourceLabel
@@ -162,9 +163,15 @@ export interface WorkerCtx {
   readonly scratchDir: string
   chain: Promise<unknown>
   lastStuckAlert: number
+  // Card abb5785b: a dedicated, narrowly-scoped worker (the scheduled-task
+  // delivery session) pins its OWN model/effort at launch instead of sharing
+  // the slow/fast contexts' resolveWorkerModel() chain (WORKER_MODEL_OVERRIDE /
+  // DEFAULT_AGENT_MODEL), which both existing contexts keep unchanged.
+  readonly fixedModel?: string
+  readonly effort?: string
 }
 
-export function makeWorkerCtx(session: string, homeDir: string): WorkerCtx {
+export function makeWorkerCtx(session: string, homeDir: string, pin?: { model: string; effort?: string }): WorkerCtx {
   return {
     session,
     home: homeDir,
@@ -172,6 +179,8 @@ export function makeWorkerCtx(session: string, homeDir: string): WorkerCtx {
     scratchDir: join(homeDir, 'scratch'),
     chain: Promise.resolve() as Promise<unknown>,
     lastStuckAlert: 0,
+    fixedModel: pin?.model,
+    effort: pin?.effort,
   }
 }
 
@@ -186,8 +195,9 @@ export function makeWorkerCtx(session: string, homeDir: string): WorkerCtx {
  * (configDirKeychainService) is unchanged; any other id derives its own dir,
  * which hashes to its own Keychain service automatically.
  */
-export function workerHomeFor(agentId: string, variant: 'slow' | 'fast'): string {
-  return join(homedir(), `.${agentId}-worker${variant === 'fast' ? '-fast' : ''}`)
+export function workerHomeFor(agentId: string, variant: 'slow' | 'fast' | 'sched'): string {
+  const suffix = variant === 'fast' ? '-fast' : variant === 'sched' ? '-sched' : ''
+  return join(homedir(), `.${agentId}-worker${suffix}`)
 }
 
 /**
@@ -268,6 +278,26 @@ const ctxSlow = makeWorkerCtx(
 const ctxFast = makeWorkerCtx(
   process.env.MARVEEN_WORKER_SESSION_FAST || `${MAIN_AGENT_ID}-worker-fast`,
   process.env.MARVEEN_WORKER_DIR_FAST || workerHomeFor(MAIN_AGENT_ID, 'fast'),
+)
+
+// Card abb5785b: dedicated scheduled-task delivery session, NEVER touched by
+// runViaWorker/classifyPriority (the one-shot sentinel-file protocol ctxSlow/
+// ctxFast already serve for heartbeat digest, memory categorization,
+// llm-breakdown and scaffold generation). schedule-runner.ts targets this
+// session by name via a task-config's targetSession field, using the SAME
+// generic tmux keystroke-injection + busy/ready pane detection it already
+// uses for any other agent session -- reusing this session for that would
+// collide with those sentinel-file calls on the same pane, so it is kept
+// fully separate (own home/config dir, own model/effort pin, own tmux
+// session). Pinned per the card's requirement (rule 18 analog for a primary
+// session, not a subagent): Sonnet 5, medium effort, regardless of
+// WORKER_MODEL_OVERRIDE/DEFAULT_AGENT_MODEL (mikrob's own Opus default).
+const SCHED_WORKER_MODEL = process.env.MARVEEN_SCHED_WORKER_MODEL || 'claude-sonnet-5-5'
+const SCHED_WORKER_EFFORT = process.env.MARVEEN_SCHED_WORKER_EFFORT || 'medium'
+const ctxSched = makeWorkerCtx(
+  process.env.MARVEEN_SCHED_WORKER_SESSION || `${MAIN_AGENT_ID}-sched-worker`,
+  process.env.MARVEEN_SCHED_WORKER_DIR || workerHomeFor(MAIN_AGENT_ID, 'sched'),
+  { model: SCHED_WORKER_MODEL, effort: SCHED_WORKER_EFFORT },
 )
 
 // --- Message priority routing -------------------------------------------------
@@ -871,6 +901,18 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
   // WORKERMODEL1773 (upstream Köteg 17, 0e681c83..9845015f): resolveWorkerModel/
   // notifyWorkerModelFallback already existed in this file (tested, unused) --
   // this call site is what was missing to wire them in.
+  // Card abb5785b: a ctx with its own fixedModel (the sched-worker) never
+  // joins the shared WORKER_MODEL_OVERRIDE/DEFAULT_AGENT_MODEL chain below --
+  // that chain is mikrob's own Opus default plus its single global override,
+  // neither of which this dedicated, narrowly-scoped session should follow.
+  // Kept as an early branch, not a ternary on this assignment, so the
+  // WORKERMODEL1773 binding (the plain `const decision = resolveWorkerModel(`
+  // call below, with the live CLI measurement) stays provable by source
+  // inspection for every session that does NOT carry a fixedModel.
+  if (ctx.fixedModel) {
+    launchWorkerSession(ctx, { model: ctx.fixedModel, source: 'fixed-pin', unlaunchable: null })
+    return
+  }
   const decision = resolveWorkerModel({
     override: WORKER_MODEL_OVERRIDE,
     customProviderModel: null,
@@ -880,6 +922,12 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
     launchableFallback: () => launchableDistributionDefaultSync('worker'),
     installedCli: () => measureClaudeCliVersionSync().version,
   })
+  launchWorkerSession(ctx, decision)
+}
+
+/** Shared by every startWorkerSessionFor caller (fixed-pin or resolved model alike):
+ *  logs an unlaunchable decision, builds the launch string, and starts the tmux session. */
+function launchWorkerSession(ctx: WorkerCtx, decision: WorkerModelDecision): void {
   const workerModel = decision.model
   if (decision.unlaunchable) {
     logger.warn(
@@ -891,28 +939,7 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
     notifyWorkerModelFallback(decision, Date.now())
   }
 
-  const claudeLaunchBin = tryResolveFromPath('claude') ?? 'claude'
-  const autoUpdaterEnv = workerAutoUpdaterEnv({
-    role: ctx === ctxSlow ? 'slow' : 'fast',
-    optIn: WORKER_AUTOUPDATE,
-    nativeInstall: isNativeClaudeBin(tryResolveFromPath('claude')),
-  })
-  if (WORKER_AUTOUPDATE && ctx === ctxSlow && autoUpdaterEnv.startsWith('export')) {
-    logger.warn({ session: ctx.session }, 'WORKERAUTOUPDATE1011: WORKER_AUTOUPDATE is on but claude is not a native install; the slow worker stays pinned')
-  }
-  const launch =
-    (hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : '') +
-    `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
-    autoUpdaterEnv +
-    `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false; ` +
-    // CHANSPARE925: no Agent view (Left would background the worker into the daemon).
-    `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
-    // ROOTRESPAWN1001: IS_SANDBOX=1 on a root host (see root-sandbox-env.ts).
-    `${ROOT_SANDBOX_ENV}; ` +
-    `cd ${shArg(ctx.home)} && ` +
-    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)} ` +
-    // WORKERMCPSEND1104 part 2: only the servers in the worker's own MCP config, nothing from any other source.
-    `--strict-mcp-config --mcp-config ${shArg(workerMcpConfigPath(ctx))}`
+  const launch = buildWorkerLaunchCommand(ctx, workerModel)
   // D4902522 KC4: worker sessions bind to the same shared default tmux socket
   // as the main agent launch -- reap any orphan there first (see
   // reapOrphanedLocalTmuxServerBeforeLaunch's comment in agent-process.ts).
@@ -929,12 +956,49 @@ function startWorkerSessionFor(ctx: WorkerCtx): void {
 }
 
 /**
+ * Pure launch-string builder shared by launchWorkerSession (sync) and
+ * startWorkerSessionForAsync (async, card abb5785b) -- CYBERSEC NO-GO 43593
+ * F-1: the async twin was written by hand a second time and silently dropped
+ * the DISABLE_AUTOUPDATER clause (and its WORKERAUTOUPDATE1011 warn). A
+ * single builder is the structural fix: the two launch paths cannot drift
+ * again because there is only one place the launch string is assembled.
+ */
+function buildWorkerLaunchCommand(ctx: WorkerCtx, workerModel: string): string {
+  const claudeLaunchBin = tryResolveFromPath('claude') ?? 'claude'
+  const autoUpdaterEnv = workerAutoUpdaterEnv({
+    role: ctx === ctxSlow ? 'slow' : 'fast',
+    optIn: WORKER_AUTOUPDATE,
+    nativeInstall: isNativeClaudeBin(tryResolveFromPath('claude')),
+  })
+  if (WORKER_AUTOUPDATE && ctx === ctxSlow && autoUpdaterEnv.startsWith('export')) {
+    logger.warn({ session: ctx.session }, 'WORKERAUTOUPDATE1011: WORKER_AUTOUPDATE is on but claude is not a native install; the slow worker stays pinned')
+  }
+  return (
+    (hasFleetOauthToken() ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ${shArg(FLEET_OAUTH_TOKEN_PATH)})"; ` : '') +
+    `export CLAUDE_CONFIG_DIR=${shArg(ctx.configDir)}; ` +
+    autoUpdaterEnv +
+    `export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false; ` +
+    // CHANSPARE925: no Agent view (Left would background the worker into the daemon).
+    `export CLAUDE_CODE_DISABLE_AGENT_VIEW=1; ` +
+    // ROOTRESPAWN1001: IS_SANDBOX=1 on a root host (see root-sandbox-env.ts).
+    `${ROOT_SANDBOX_ENV}; ` +
+    `cd ${shArg(ctx.home)} && ` +
+    `${shArg(claudeLaunchBin)} --dangerously-skip-permissions --model ${shArg(workerModel)}` +
+    (ctx.effort ? ` --effort ${shArg(ctx.effort)}` : '') +
+    // WORKERMCPSEND1104 part 2: only the servers in the worker's own MCP config, nothing from any
+    // other source. Folded into this shared builder (not just the sync caller) so neither launch
+    // path can drift and lose it -- the same reason this function exists at all (CYBERSEC NO-GO 43593 F-1).
+    ` --strict-mcp-config --mcp-config ${shArg(workerMcpConfigPath(ctx))}`
+  )
+}
+
+/**
  * The worker sessions the boot pre-start creates, and a liveness probe for
  * them. Exported for the liveness monitor (WORKERBOOT1): nothing watched these
  * sessions, so a death went unrecorded and the cause stayed unknowable.
  */
 export function workerContexts(): WorkerCtx[] {
-  return [ctxSlow, ctxFast]
+  return [ctxSlow, ctxFast, ctxSched]
 }
 
 export function isWorkerSessionAlive(session: string): boolean {
@@ -948,6 +1012,118 @@ export function isWorkerSessionAlive(session: string): boolean {
 export function startWorkerSession(): void {
   startWorkerSessionFor(ctxSlow)
   startWorkerSessionFor(ctxFast)
+  startWorkerSessionFor(ctxSched)
+}
+
+/**
+ * Card abb5785b: the sched-worker's session name, for schedule-runner.ts to
+ * set as targetSession on the listed mechanical tasks, and to recreate the
+ * session (idempotent, mirrors the boot pre-start) when a fire finds it down.
+ */
+export function schedWorkerSessionName(): string {
+  return ctxSched.session
+}
+
+const execFileAsync = promisify(execFile)
+
+/**
+ * Card abb5785b (Fix-Direction, MikroB 29388/29401): ensureSchedWorkerSession is called
+ * directly from the SCHEDULER TICK's own fire path (schedule-runner.ts attemptFireTaskUnguarded),
+ * so unlike every other startWorkerSessionFor caller (all worker-message-driven, never on a live
+ * timer) it must never block the event loop -- that is exactly what the scheduler-tick-nonblocking
+ * guard (card 92e2bb1b) checks for. These are async twins of the sync helpers below, using
+ * promisified execFile instead of execFileSync so each awaited step yields the event loop instead
+ * of blocking it for the child's lifetime.
+ */
+async function reapOrphanedLocalTmuxServerBeforeLaunchAsync(): Promise<void> {
+  try {
+    await execFileAsync('bash', [join(PROJECT_ROOT, 'scripts', 'channels.sh'), '--reap-orphaned-tmux-servers'], { timeout: 5000 })
+  } catch (err) {
+    logger.warn({ err }, 'pre-launch orphaned-tmux-server reap failed (non-fatal, launch proceeds)')
+  }
+}
+
+async function logWorkerClaudeVersionAsync(ctx: WorkerCtx): Promise<void> {
+  try {
+    const claudeBin = resolveFromPath('claude')
+    const { stdout } = await execFileAsync(claudeBin, ['--version'], { encoding: 'utf-8', timeout: 10_000 })
+    const v = stdout.trim()
+    const stampPath = join(ctx.home, '.last-claude-version')
+    const prev = existsSync(stampPath) ? readFileSync(stampPath, 'utf-8').trim() : null
+    if (prev && prev !== v) {
+      logger.warn({ prev, current: v }, 'agent-worker: Claude Code version changed since the last worker boot -- watch for new first-run chrome')
+    } else {
+      logger.info({ version: v }, 'agent-worker: claude version')
+    }
+    writeFileSync(stampPath, v + '\n')
+  } catch (err) {
+    logger.warn({ err }, 'agent-worker: claude version probe failed (continuing)')
+  }
+}
+
+/**
+ * Async twin of startWorkerSessionFor, used ONLY by the sched-worker tick
+ * self-heal below. Its only caller passes ctxSched, which always carries a
+ * fixedModel (see the ctxSched definition), so the resolveWorkerModel branch
+ * startWorkerSessionFor takes for the other sessions never applies here --
+ * this intentionally does not duplicate that branch.
+ */
+async function startWorkerSessionForAsync(ctx: WorkerCtx): Promise<void> {
+  if (!workerStartAllowed()) {
+    logger.warn({ session: ctx.session }, 'agent-worker: WEB_ONLY mode -- refusing to start a worker session or write its config dir')
+    return
+  }
+  if (workerSessionExists(ctx)) return
+  ensureWorkerCwd(ctx)
+  const decision: WorkerModelDecision = ctx.fixedModel
+    ? { model: ctx.fixedModel, source: 'fixed-pin', unlaunchable: null }
+    : resolveWorkerModel({
+        override: WORKER_MODEL_OVERRIDE,
+        customProviderModel: null,
+        configuredDefault: DEFAULT_AGENT_MODEL,
+        defaultIsDistribution: DEFAULT_AGENT_MODEL_IS_DISTRIBUTION,
+        launchableDefault: () => launchableInstallDefaultSync('worker'),
+        launchableFallback: () => launchableDistributionDefaultSync('worker'),
+        installedCli: () => measureClaudeCliVersionSync().version,
+      })
+  const workerModel = decision.model
+  if (decision.unlaunchable) {
+    logger.warn(
+      { session: ctx.session, model: decision.model, source: decision.source, ...decision.unlaunchable },
+      decision.unlaunchable.fallback
+        ? 'WORKERMODEL1773: the configured worker model is not launchable by the installed Claude Code CLI; this run falls back (the setting is unchanged)'
+        : 'WORKERMODEL1773: the configured worker model is not launchable by the installed Claude Code CLI, and neither is the fallback; launching it anyway, every prompt will be refused (400 unrecognized_model)',
+    )
+    notifyWorkerModelFallback(decision, Date.now())
+  }
+  const launch = buildWorkerLaunchCommand(ctx, workerModel)
+  await reapOrphanedLocalTmuxServerBeforeLaunchAsync()
+  await execFileAsync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', launch], { timeout: 8000 })
+  logger.info({ session: ctx.session, cwd: ctx.home }, 'agent-worker: launched interactive worker session')
+  logger.info({ session: ctx.session, model: workerModel, source: decision.source }, 'agent-worker: launch model resolved')
+  await logWorkerClaudeVersionAsync(ctx)
+}
+
+/** Single in-flight launch per self-heal call, so two overlapping ticks finding the
+ *  sched-worker session down never race to create the same tmux session twice. */
+let schedWorkerSelfHealInFlight: Promise<void> | null = null
+
+/** Exported for tests: observe the in-flight self-heal promise, if any. */
+export function schedWorkerSelfHealInFlightForTest(): Promise<void> | null {
+  return schedWorkerSelfHealInFlight
+}
+
+/** Fire-and-forget: safe to call on every tick the sched-worker session is found down.
+ *  Returns immediately -- the actual (re)launch runs asynchronously off the tick. */
+export function ensureSchedWorkerSession(): void {
+  if (schedWorkerSelfHealInFlight) return
+  const p = startWorkerSessionForAsync(ctxSched).catch((err) => {
+    logger.warn({ err, session: ctxSched.session }, 'agent-worker: async sched-worker self-heal failed, will retry next tick')
+  })
+  schedWorkerSelfHealInFlight = p
+  void p.finally(() => {
+    schedWorkerSelfHealInFlight = null
+  })
 }
 
 /**

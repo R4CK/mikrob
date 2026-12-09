@@ -14,10 +14,12 @@ import { fileURLToPath } from 'node:url'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SCAFFOLD = readFileSync(join(__dirname, '../../src/web/agent-scaffold.ts'), 'utf-8')
 
-// Slice the buildAutonomyBody function body -- assertions must land inside the
-// function definition, not anywhere else in the 800-line file.
-const fnStart = SCAFFOLD.indexOf('function buildAutonomyBody(')
-const fnEnd   = SCAFFOLD.indexOf('\n// Idempotently ensures the autonomy-wiring', fnStart)
+// Slice the buildAutonomyBodyLong function body -- assertions must land inside the
+// function definition, not anywhere else in the 800-line file. (Card 1f655009: renamed from
+// buildAutonomyBody, now reachable via CLAUDE_MD_LEGACY_GENERATED_BLOCKS; this pin stays on the
+// long/full-detail content, which is where this test's assertions actually apply.)
+const fnStart = SCAFFOLD.indexOf('function buildAutonomyBodyLong(')
+const fnEnd   = SCAFFOLD.indexOf('\n// Short form (card 1f655009', fnStart)
 const AUTONOMY_FN = SCAFFOLD.slice(fnStart, fnEnd)
 
 describe('agent-scaffold.ts buildAutonomyBody: approval wiring content', () => {

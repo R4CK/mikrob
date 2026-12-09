@@ -769,7 +769,7 @@ Object.assign(window._i18n.hu, {
   'overview.llmToday.gpu_line': 'GPU: {label} ({util}) · VRAM {vram}',
   'overview.llmToday.no_gpu': 'Nincs GPU',
   'overview.llmToday.calls_today': '{n} helyi hívás ma',
-  'overview.llmToday.chain_calls': '{local} helyi / {online} online hívás ma',
+  'overview.llmToday.chain_calls': '{local} helyi ({localOk} ok, {localErr} hiba) · {freellm} freeLLM ({freellmOk} ok, {freellmErr} hiba) · {online} fizetett API ({onlineOk} ok, {onlineErr} hiba) ma',
   'overview.llmToday.error': 'Nem sikerült betölteni.',
 
   // --- LLM route page (card 133a9ec2 item 3): chain local->freellm->online breakdown from

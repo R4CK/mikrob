@@ -9,9 +9,11 @@ import { fileURLToPath } from 'node:url'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const WEB = join(__dirname, '../../web')
 
-type Stage = { stage: string; calls: number }
+type Stage = { stage: string; calls: number; ok?: number }
+type SourceBucket = { calls: number; ok: number; error: number }
 type Win = {
   llmChainTotals: (stages: Stage[]) => { local: number; online: number }
+  llmChainBySource: (stages: Stage[]) => { local: SourceBucket; freellm: SourceBucket; online: SourceBucket }
 }
 
 let win: Win
@@ -28,7 +30,7 @@ describe('the module is importable without a DOM', () => {
   })
 })
 
-describe('llmChainTotals -- local+freellm vs online split for the slider summary and overview tile', () => {
+describe('llmChainTotals -- local+freellm vs online split for the slider summary', () => {
   it('buckets local and freellm together, online separately', () => {
     const stages = [
       { stage: 'local', calls: 10 },
@@ -50,5 +52,44 @@ describe('llmChainTotals -- local+freellm vs online split for the slider summary
 
   it('returns zero for an empty stages array (the honest "nothing measured yet" state)', () => {
     expect(win.llmChainTotals([])).toEqual({ local: 0, online: 0 })
+  })
+})
+
+describe('llmChainBySource -- local, freellm and online kept separate with ok/error counts, for the overview tile (card 9aeac76f)', () => {
+  it('exposes the helper', () => {
+    expect(typeof win.llmChainBySource).toBe('function')
+  })
+
+  it('keeps local, freellm and online as three distinct buckets, each with its own ok/error split', () => {
+    const stages = [
+      { stage: 'local', calls: 10, ok: 9 },
+      { stage: 'freellm', calls: 5, ok: 5 },
+      { stage: 'online', calls: 3, ok: 2 },
+    ]
+    expect(win.llmChainBySource(stages)).toEqual({
+      local: { calls: 10, ok: 9, error: 1 },
+      freellm: { calls: 5, ok: 5, error: 0 },
+      online: { calls: 3, ok: 2, error: 1 },
+    })
+  })
+
+  it('treats a missing stage as an honest all-zero bucket, not an error', () => {
+    const stages = [{ stage: 'local', calls: 7, ok: 7 }]
+    expect(win.llmChainBySource(stages)).toEqual({
+      local: { calls: 7, ok: 7, error: 0 },
+      freellm: { calls: 0, ok: 0, error: 0 },
+      online: { calls: 0, ok: 0, error: 0 },
+    })
+  })
+
+  it('is safe against a non-array or malformed input -- returns all zeros, never throws', () => {
+    const allZero = { calls: 0, ok: 0, error: 0 }
+    expect(win.llmChainBySource(undefined as unknown as Stage[])).toEqual({ local: allZero, freellm: allZero, online: allZero })
+    expect(win.llmChainBySource([{ stage: 'local', calls: NaN, ok: NaN } as unknown as Stage])).toEqual({ local: allZero, freellm: allZero, online: allZero })
+  })
+
+  it('never reports a negative error count even if ok is reported greater than calls', () => {
+    const stages = [{ stage: 'local', calls: 3, ok: 5 }]
+    expect(win.llmChainBySource(stages).local).toEqual({ calls: 3, ok: 5, error: 0 })
   })
 })

@@ -209,6 +209,21 @@ describe('a machine-generated comment is not a landing claim (cards a7b7fe43, f9
     expect((await landedGuardVerdict('c1', 'done', false, 'backend2')).blocked).toBe(true)
   })
 
+  // CYBERSEC NO-GO 43680 F-3 (card 7b200ed4): the live failure here, the 7fccc700 draft's own raw
+  // output included a line-initial "Gate-SHA: 7fccc700" using the card's own id as a fake sha --
+  // before freellm-handoff was registered, nothing stopped the guard from treating this generated
+  // author's text like a real landing claim the same way local-llm's/gate-pretriage's can't.
+  it('does NOT let a commit quoted by a freellm-handoff draft free the card', async () => {
+    comments = [
+      { author: 'backend2', content: `REVIEW: kesz, ${SHA_A}` },
+      { author: 'freellm-handoff', content: `FREELLM DRAFT (...): javitva a ${SHA_B} commitban` },
+    ]
+    onMain = new Set([SHA_B])
+    const v = await landedGuardVerdict('c1', 'done', false, 'backend2')
+    expect(v.blocked).toBe(true)
+    expect(v.message).not.toContain(SHA_B.slice(0, 8))
+  })
+
   it('still lets a landed commit named by ANY human/agent comment free the card', async () => {
     // The exclusion is by author, not by phrasing. MikroB's "Landolva: <sha> mergelve main-re" and a
     // gate's "QA PASS -- commit <sha>" are both real landing evidence, and 13 done cards are freed by

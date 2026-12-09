@@ -76,7 +76,25 @@ async function loadLlmLedgerCostEstimate() {
   }
 }
 
+// Card 9aeac76f: llmChainTotals above merges 'local' and 'freellm' into one "local" bucket --
+// correct for the offload-slider's local-vs-paid split (its own comment explains why), but wrong
+// for the Dashboard "LLM today" tile, which must show local, freellm and the paid online API as
+// three separate numbers, each with its own ok/error count. Reads each stage by name instead of
+// summing, so a stage missing from the array (same case llmChainTotals already handles) is an
+// honest zero, not an error.
+function llmChainBySource(stages) {
+  const list = Array.isArray(stages) ? stages : []
+  const bucket = (stageName) => {
+    const row = list.find((s) => s && s.stage === stageName) || {}
+    const calls = Number.isFinite(row.calls) ? row.calls : 0
+    const ok = Number.isFinite(row.ok) ? row.ok : 0
+    return { calls, ok, error: Math.max(0, calls - ok) }
+  }
+  return { local: bucket('local'), freellm: bucket('freellm'), online: bucket('online') }
+}
+
 window.llmChainTotals = llmChainTotals
+window.llmChainBySource = llmChainBySource
 window.llmChainFetch = llmChainFetch
 window.loadLlmOffloadChainSummary = loadLlmOffloadChainSummary
 window.loadLlmLedgerCostEstimate = loadLlmLedgerCostEstimate

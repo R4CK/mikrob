@@ -45,7 +45,7 @@ vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
 }))
 
-const { ensureMemorySearchLabelSection, buildMemorySearchLabelBody } = await import('../web/agent-scaffold.js')
+const { ensureMemorySearchLabelSection, buildMemorySearchLabelBody, buildMemorySearchLabelBodyLong, legacyGeneratedBlocksEnabled, LEGACY_GENERATED_BLOCKS_ENV } = await import('../web/agent-scaffold.js')
 
 const BEGIN = '<!-- BEGIN GENERATED: memory-search-label (auto-generated, do not edit by hand) -->'
 const END = '<!-- END GENERATED: memory-search-label -->'
@@ -146,34 +146,34 @@ describe('ensureMemorySearchLabelSection', () => {
 // mktemp file per invocation and a non-zero exit code for anything that isn't a verified
 // answer), so this body only has to tell the reader to USE the wrapper and what its exit
 // codes mean.
-describe('buildMemorySearchLabelBody', () => {
+describe('buildMemorySearchLabelBodyLong', () => {
   it('names the wrapper script with the agent and query filled in, not a literal placeholder', () => {
-    const b = buildMemorySearchLabelBody('agent-b')
+    const b = buildMemorySearchLabelBodyLong('agent-b')
     expect(b).toMatch(/agent-memory-search\.sh agent-b "KULCSSZÓ"/)
     expect(b).not.toContain('AGENT_NAME')
   })
 
   it('tells the reader what relaxed vs strict mean via the exit code', () => {
-    const b = buildMemorySearchLabelBody('agent-b')
+    const b = buildMemorySearchLabelBodyLong('agent-b')
     expect(b).toContain('relaxed=true')
     expect(b).toContain('relaxed=false')
     expect(b).toMatch(/Kilépő kód 6[\s\S]{0,40}relaxed=true/)
   })
 
   it('says a real, verified zero-hit search is a valid answer (exit 0), distinct from a failed request', () => {
-    const b = buildMemorySearchLabelBody('agent-b')
+    const b = buildMemorySearchLabelBodyLong('agent-b')
     expect(b).toMatch(/Kilépő kód 0[\s\S]{0,80}valódi, ellenőrzött 0 találat/)
     expect(b).toMatch(/Kilépő kód 5[\s\S]{0,120}ÜRES TALÁLATKÉNT SOHA ne olvasd/)
   })
 
   it('says --strict is what an absence claim needs', () => {
-    expect(buildMemorySearchLabelBody('agent-b')).toContain('--strict')
+    expect(buildMemorySearchLabelBodyLong('agent-b')).toContain('--strict')
   })
 
   // Card f90928e3: the date filter and the searchable diary are part of the
   // recipe every agent is given.
   it('teaches the date filter and the diary mirror', () => {
-    const b = buildMemorySearchLabelBody('agent-b')
+    const b = buildMemorySearchLabelBodyLong('agent-b')
     expect(b).toContain('--date')
     expect(b).toContain('--since')
     expect(b).toContain('--until')
@@ -191,6 +191,36 @@ describe('buildMemorySearchLabelBody', () => {
   })
 })
 
+// Card 1f655009 (CYBERSEC PRE-REVIEW 43182 spec v3): the short form is now the default. The
+// exit-code imperative (6 = approximation, 5 = never ran, --strict for an absence claim) stays
+// inline -- the live memory-search trigger only carries detail for the NEXT call (P1), never the
+// sole carrier of what this line itself must say.
+describe('buildMemorySearchLabelBody: SHORT form is the default (card 1f655009)', () => {
+  it('is short by default, and the legacy flag restores the long pre-shrink wording', () => {
+    expect(legacyGeneratedBlocksEnabled({} as NodeJS.ProcessEnv)).toBe(false)
+    const shortBody = buildMemorySearchLabelBody('agent-b', false, {} as NodeJS.ProcessEnv)
+    const onEnv = { [LEGACY_GENERATED_BLOCKS_ENV]: 'on' } as NodeJS.ProcessEnv
+    expect(legacyGeneratedBlocksEnabled(onEnv)).toBe(true)
+    const longBody = buildMemorySearchLabelBody('agent-b', false, onEnv)
+    expect(longBody).toBe(buildMemorySearchLabelBodyLong('agent-b', false))
+    expect(shortBody.length).toBeLessThan(longBody.length)
+  })
+
+  it('still names the exact command with the agent filled in, and the exit-6/exit-5/--strict imperative', () => {
+    const b = buildMemorySearchLabelBody('agent-b', false, {} as NodeJS.ProcessEnv)
+    expect(b).toMatch(/agent-memory-search\.sh agent-b "KULCSSZÓ"/)
+    expect(b).toMatch(/kilépő kód 6 = közelítés, NEM bizonyíték/)
+    expect(b).toMatch(/5 = a[\s\S]{0,20}kérés nem futott le/)
+    expect(b).toContain('--strict')
+    expect(b).toContain('memoria-kereses.md')
+  })
+
+  it('the strict variant routes through the allow-listed helper, not a direct script path', () => {
+    const b = buildMemorySearchLabelBody('agent-b', true, {} as NodeJS.ProcessEnv)
+    expect(b).toContain('memory-search agent-b KULCSSZO')
+  })
+})
+
 // Card 5a15cd5a (Cybersec NO-GO, H1): the main agent's own PROJECT_ROOT/CLAUDE.md carries a
 // STATICALLY COMMITTED copy of this section (ensureMemorySearchLabelSection no-ops for the
 // main agent -- see the test above, so nothing keeps that copy synced at runtime). Mirrors the
@@ -205,7 +235,11 @@ describe('the STATIC CLAUDE.md block matches the generator (card 5a15cd5a)', () 
   // moved inside store/agent-memory-search.sh), but it still embeds agentMemorySearchScriptPath
   // itself, which is equally PROJECT_ROOT-derived -- normalise that one instead now.
   const SCRIPT_PATH_RE = /[^\s"'`]*\/store\/agent-memory-search\.sh/g
-  const normalize = (s: string) => s.replace(SCRIPT_PATH_RE, '<PROJECT_ROOT>/store/agent-memory-search.sh')
+  // Card 1f655009: the short form also embeds a PROJECT_ROOT-derived doc link.
+  const DOC_PATH_RE = /[^\s"'`]*\/docs\/rules\/memoria-kereses\.md/g
+  const normalize = (s: string) => s
+    .replace(SCRIPT_PATH_RE, '<PROJECT_ROOT>/store/agent-memory-search.sh')
+    .replace(DOC_PATH_RE, '<PROJECT_ROOT>/docs/rules/memoria-kereses.md')
 
   it("the committed section in THIS checkout's own CLAUDE.md equals the generator output, modulo PROJECT_ROOT", async () => {
     const { REPO_ROOT } = await import('./helpers/repo-location.js')

@@ -62,9 +62,12 @@ import { isGeneratedCommentAuthor, type LandedVerdict } from './kanban-landed-gu
 export const DRAFT_REVIEW_RX =
   /^[ \t]*Draft-Review[ \t]*:[ \t]*(ELFOGADVA|ELUTAS[IÍ]TVA|R[EÉ]SZBEN|FELESLEGES|ACCEPTED|REJECTED|PARTIAL|REDUNDANT)\b/im
 
-/** A draft comment is one posted by the offload writer itself (`store/offload-dispatch.sh`,
- *  DRAFT_AUTHOR="local-llm"). */
-const DRAFT_AUTHOR = 'local-llm'
+/** A draft comment is one posted by an offload writer: `store/offload-dispatch.sh`
+ *  (DRAFT_AUTHOR="local-llm") or `store/freellm-handoff.sh` (author "freellm-handoff", card
+ *  7b200ed4 req 3). CYBERSEC NO-GO 43680 F-3: before this, only "local-llm" was checked, so a
+ *  freellm-handoff draft carried NO Draft-Review obligation at all -- it could reach `waiting`
+ *  unexamined, which is exactly the hole this guard exists to close. */
+const DRAFT_AUTHORS = new Set(['local-llm', 'freellm-handoff'])
 
 /**
  * The EXHAUSTION notice is authored by the same DRAFT_AUTHOR but carries no draft at all (card
@@ -96,7 +99,7 @@ interface Comment {
 export function newestDraftAt(comments: readonly Comment[]): number | null {
   let newest: number | null = null
   for (const c of comments) {
-    if ((c.author ?? '').toLowerCase() !== DRAFT_AUTHOR) continue
+    if (!DRAFT_AUTHORS.has((c.author ?? '').toLowerCase())) continue
     if (EXHAUSTION_NOTICE_RX.test(c.content ?? '')) continue
     const at = c.created_at ?? 0
     if (newest === null || at > newest) newest = at

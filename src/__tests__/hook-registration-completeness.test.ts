@@ -60,6 +60,10 @@ const EXEMPT: Record<string, string> = {
     'shared library (MCPWRITEGATE1104): names the local paths of an MCP tool call, imported by db-write-gate.mjs and self-pace-gate.mjs; not itself a hook',
   'ledger_lib.py':
     'shared library imported by the ledger hooks; not itself a hook',
+  'secret_redact_lib.py':
+    'shared library (card c1dee01d): the single canonical SECRET_PATTERNS list imported by ' +
+    'activity_memory_capture.py and bash-egress-guard.py so both redactors stay in sync by ' +
+    'construction (identity, not a copy); not itself a hook',
   'hook_errlog.py':
     'shared library (SILENTOLLAMA926): the one "report a hook failure visibly" helper, imported by hooks that want a loud log line without raising; not itself a hook (its own module docstring says so)',
   'command_prompt.py':
@@ -178,6 +182,8 @@ const EXEMPT: Record<string, string> = {
     'card 69f63a1a: built as a feature-flagged capability (KG_PROMPT_HOOK_ENABLED default "0") -- deliberately NOT wired into settings.json in this landing; switch-on is gated on the per-session cap/dedupe + offered-row audit follow-up (card 35a0e556), itself a predecessor of the F9 KG_INJECT A/B pilot (card eed988e7). Same split as the activity_memory_capture.py / auto_obs_capture.py pattern above.',
   'kg-prompt-pointer-hook.selftest.sh':
     'selftest for kg-prompt-pointer-hook.py; the hook itself is unwired, see its own EXEMPT entry',
+  'channel-image-resize.selftest.sh':
+    'selftest for channel-image-resize.sh, which is registered; the selftest itself is not a hook',
 }
 
 function readSurfaces(rels: readonly string[]): string {

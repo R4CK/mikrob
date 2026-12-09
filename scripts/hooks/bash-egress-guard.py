@@ -141,6 +141,10 @@ try:
     import ledger_lib  # type: ignore
 except Exception:
     ledger_lib = None
+# Card c1dee01d (Beacon redaction-corpus diff, delta round): the secret pattern LIST now lives in
+# secret_redact_lib.py, shared with activity_memory_capture.py, so the two redactors cannot drift
+# apart on which shapes they catch (CYBERED NO-GO 43854 F-2).
+import secret_redact_lib  # type: ignore
 
 MODE_ENV = "BASH_EGRESS_GUARD"
 ALLOW_ENV = "BASH_EGRESS_ALLOW"
@@ -1264,12 +1268,29 @@ def analyse(raw, allowed, depth=0, hatch=None):
 # ---------------------------------------------------------------------------------------------
 # Logging. The log is the whole point of the grace period: it is what tells an operator whether
 # enforce is safe to switch on.
-_REDACT_RX = re.compile(
-    r"(-u\s+|--user[= ]|--password[= ]|--oauth2-bearer[= ]|[Aa]uthorization:\s*\S+\s+)(\S+)")
+#
+# Card c1dee01d (Beacon redaction-corpus diff, delta round): this used to be a hand-picked SUBSET
+# of activity_memory_capture.py's own pattern list, maintained as a second copy -- which is exactly
+# how it drifted (CYBERED NO-GO 43854 F-1/F-2): JWT, AKIA, DB-URL passwords and labelled
+# key=value pairs (PGPASSWORD=, MYSQL_PWD=, GITHUB_TOKEN=, X-Api-Key:, Cookie:, ...) were redacted
+# by the activity hook but leaked here, because this file never had those rules at all. Now both
+# files import the SAME list from secret_redact_lib.py -- see that module for the full per-pattern
+# rationale, including the delta-round fixes (bare `-p`/`-u` anchored to the commands that
+# actually use them that way, `--proxy-user`/`-U`, case-insensitive `AUTHORIZATION:`, bounded
+# PEM/Digest-Hawk-AWS4 captures, anchored npm_/hf_, expanded `xox[abeposr]-`).
+# Card c1dee01d delta round 8 (CYBERSEC 43969 B-1c): the plain pattern-list loop moved into
+# secret_redact_lib.redact() itself, because the Digest/Hawk/AWS4 auth-param-list step needs
+# shell-quote-state tracking a flat regex list cannot express -- see that module. Keeping a
+# second, independent loop here would have had to duplicate that step (or omit it), reopening
+# the exact drift risk this module exists to close (CYBERED 43854 F-2).
+# Round 12 (MIKROB-DONTES 44041): the generic key=value rule now intentionally differs from
+# activity_memory_capture.py's on one point (see secret_redact_lib.py's own comment) -- this
+# hook's pattern list and redact() call both use the 'egress' variant explicitly.
+_REDACT_PATTERNS = secret_redact_lib.SECRET_PATTERNS_EGRESS
 
 
 def _redact(cmd):
-    return _REDACT_RX.sub(lambda m: m.group(1) + "<redacted>", cmd)
+    return secret_redact_lib.redact(cmd, "<redacted>", "egress")
 
 
 def _resolve_agent(payload):
@@ -1297,9 +1318,25 @@ def log_finding(mode, findings, cmd, agent="", path=None, hatch=False):
         # `hatch` list), as opposed to an ordinary finding -- a hatch use is ALWAYS logged, in both
         # modes, never gates on whether it would have blocked.
         "hatch": hatch,
-        "findings": [{"kind": f.kind, "cmd": f.command, "targets": f.targets, "why": f.reason}
+        # CYBERED 43902 F-finding 2: `targets` carries the raw target word (e.g. the full curl/wget
+        # URL), which is where URL-userinfo credentials (`https://user:PASS@host/...`) and query
+        # tokens (`?token=...`) actually live -- the top-level `command` field above is redacted,
+        # but a target string is not the same text and was never run through `_redact` itself.
+        #
+        # Truncate to 8192 chars BEFORE calling `_redact`, not just the final `[:4000]` after it
+        # (card c1dee01d delta round 3, CYBERSEC 43912 F-1): `_redact` runs every pattern in
+        # `secret_redact_lib.SECRET_PATTERNS_EGRESS` over the WHOLE string, so feeding it an unbounded
+        # command let a 100 KB+ padded command push `_redact`'s own runtime past the 10s PreToolUse
+        # hook timeout -- and `main()` calls `log_finding` (hence `_redact`) BEFORE the `exit(2)`
+        # that actually blocks the call, so a hook killed on timeout never reaches that exit at
+        # all (Claude Code treats a timed-out hook as non-blocking). Cutting the input to a fixed
+        # bound makes every pattern's worst case bounded by that same fixed size, independent of
+        # how long the real command is; the final `[:4000]` is kept too, since redaction can only
+        # shrink or hold length, never grow it past the input bound.
+        "findings": [{"kind": f.kind, "cmd": f.command,
+                      "targets": [_redact(t[:8192])[:4000] for t in f.targets], "why": f.reason}
                      for f in findings],
-        "command": _redact(cmd)[:4000],
+        "command": _redact(cmd[:8192])[:4000],
     }, ensure_ascii=False)
     try:
         # 0600 because the line can still carry an internal URL or a path. The file is created by

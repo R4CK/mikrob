@@ -78,8 +78,11 @@ function extractFn(name: string): string {
   return SRC.slice(start, i + 1)
 }
 
-describe('buildAgentIdHeaderBody never puts the token in curl argv', () => {
-  const body = extractFn('buildAgentIdHeaderBody')
+// Card 1f655009: buildAgentIdHeaderBody renamed buildAgentIdHeaderBodyLong, kept reachable via
+// CLAUDE_MD_LEGACY_GENERATED_BLOCKS -- the curl recipe this pin guards still lives there. The new
+// default (buildAgentIdHeaderBodyShort) has no curl recipe at all, so nothing to leak from.
+describe('buildAgentIdHeaderBodyLong never puts the token in curl argv', () => {
+  const body = extractFn('buildAgentIdHeaderBodyLong')
 
   it('uses the stdin idiom (agent-auth-header.sh | curl -H @-)', () => {
     // Card 52114c2f: the printf idiom moved INTO store/agent-auth-header.sh itself, so the

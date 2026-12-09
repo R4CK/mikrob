@@ -100,6 +100,9 @@ Ingatlan/token*
 # src/__tests__/kanban-gate-completeness-guard.test.ts can assert the TS parser agrees with the
 # Python reference without a live DB dependency. Same reasoning as gate-verdict-corpus.json above.
 !store/gate-designation-corpus.json
+# Per-model max_tokens defaults for freellm-call.sh (card 7b200ed4 req 2): a committed,
+# auditable table, not runtime state -- nothing writes it, freellm-call.sh only reads it.
+!store/freellm-max-tokens-overrides.json
 # Sanctioned vendored-skill deltas (card 3c73a420) -- a security DECISION record, not runtime
 # state: each entry says "this difference from the claimed upstream commit is known and accepted".
 # Unversioned it would be worse than absent, because a fresh checkout starts with no baseline and

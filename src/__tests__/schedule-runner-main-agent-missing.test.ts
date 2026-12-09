@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import {
+  resolveTaskTarget,
+  getSchedWorkerMissStreak,
+  resetSchedWorkerMissStreak,
+} from '../web/schedule-runner.js'
+import { schedWorkerSessionName } from '../web/agent-worker.js'
+import { MAIN_CHANNELS_SESSION } from '../web/main-agent.js'
+import { MAIN_AGENT_ID } from '../config.js'
 
 // Contract tests for the main-agent transient-respawn fix.
 //
@@ -60,6 +68,26 @@ describe('schedule-runner treats a transiently-down main session as "starting", 
     expect(rationale).toMatch(/race/i)
   })
 
+  it('card abb5785b: a missing sched-worker session gets a self-heal attempt before "starting"', () => {
+    // Unlike mikrob-channels (service-managed: systemd/watchdog.sh/channel-monitor
+    // all already own bringing it back), the dedicated sched-worker session has
+    // no such actor -- worker-liveness.ts only logs its death. Without this call,
+    // a dead sched-worker would return 'starting' forever with nothing to
+    // actually recreate it.
+    const mainBranchIdx = SRC.indexOf('if (isMainAgent)', guardIdx)
+    const startingIdx = SRC.indexOf("return 'starting'", mainBranchIdx)
+    const mainBranch = SRC.slice(mainBranchIdx, startingIdx)
+    expect(mainBranch).toMatch(/schedWorkerSessionName\(\)/)
+    expect(mainBranch).toMatch(/ensureSchedWorkerSession\(\)/)
+    // The self-heal call must be GUARDED by the sched-worker check (not
+    // unconditional -- mikrob-channels must never be "recreated" from here,
+    // that would race the service manager this test file's other cases cover).
+    const sessionCheckIdx = mainBranch.indexOf('schedWorkerSessionName()')
+    const healCallIdx = mainBranch.indexOf('ensureSchedWorkerSession()')
+    expect(sessionCheckIdx).toBeGreaterThan(-1)
+    expect(healCallIdx).toBeGreaterThan(sessionCheckIdx)
+  })
+
   it('a non-main agent with a genuinely missing directory still returns "missing"', () => {
     // The fix must not touch the pre-existing behaviour for real sub-agents:
     // a startAgentProcess failure for them still permanently drops the retry.
@@ -82,5 +110,67 @@ describe('schedule-runner treats a transiently-down main session as "starting", 
     // this test is guarding, so a careless revert reads as self-contradictory
     // in the diff, not just a silent test failure.
     expect(SRC.slice(deleteIdx, deleteIdx + 500)).toMatch(/never-abandon|abandonment/i)
+  })
+})
+
+describe('resolveTaskTarget', () => {
+  it('a targetSession override is returned verbatim, host stays local', () => {
+    expect(resolveTaskTarget({ targetSession: schedWorkerSessionName() }, MAIN_AGENT_ID)).toEqual({
+      session: schedWorkerSessionName(),
+      host: null,
+    })
+  })
+
+  it('the main agent with no override resolves to the main channels session', () => {
+    expect(resolveTaskTarget({ targetSession: undefined }, MAIN_AGENT_ID)).toEqual({
+      session: MAIN_CHANNELS_SESSION,
+      host: null,
+    })
+  })
+})
+
+describe('card abb5785b: sched-worker down-streak falls back to the main agent session', () => {
+  const SRC = readFileSync(join(__dirname, '../web/schedule-runner.ts'), 'utf-8')
+  const guardIdx = SRC.indexOf('if (!sessionExistsOnHost(')
+  const mainBranchIdx = SRC.indexOf('if (isMainAgent)', guardIdx)
+  const schedBranchIdx = SRC.indexOf('schedWorkerSessionName()', mainBranchIdx)
+  const firstReturnStarting = SRC.indexOf("return 'starting'", schedBranchIdx)
+  const schedBranch = SRC.slice(schedBranchIdx, firstReturnStarting)
+
+  beforeEach(() => {
+    resetSchedWorkerMissStreak(schedWorkerSessionName())
+  })
+
+  it('getSchedWorkerMissStreak/resetSchedWorkerMissStreak: starts at 0 and reset is idempotent', () => {
+    expect(getSchedWorkerMissStreak(schedWorkerSessionName())).toBe(0)
+    resetSchedWorkerMissStreak(schedWorkerSessionName())
+    expect(getSchedWorkerMissStreak(schedWorkerSessionName())).toBe(0)
+  })
+
+  it('has a bounded miss threshold before falling back', () => {
+    expect(schedBranch).toMatch(/SCHED_WORKER_FALLBACK_AFTER_MISSES/)
+    expect(schedBranch).toMatch(/streak > SCHED_WORKER_FALLBACK_AFTER_MISSES/)
+  })
+
+  it('the fallback path reassigns to MAIN_CHANNELS_SESSION and falls through (never returns there)', () => {
+    const fallbackIdx = schedBranch.indexOf('streak > SCHED_WORKER_FALLBACK_AFTER_MISSES')
+    const elseIdx = schedBranch.indexOf('} else {', fallbackIdx)
+    const fallbackBlock = schedBranch.slice(fallbackIdx, elseIdx)
+    expect(fallbackBlock).toMatch(/session = MAIN_CHANNELS_SESSION/)
+    expect(fallbackBlock).toMatch(/host = null/)
+    expect(fallbackBlock).not.toMatch(/return 'starting'/)
+    expect(fallbackBlock).not.toMatch(/return 'missing'/)
+  })
+
+  it('only the sched-worker session escalates to the fallback -- the main channels session keeps deferring', () => {
+    // The outer else-arm (session !== schedWorkerSessionName(), i.e. the real
+    // mikrob-channels session) must stay the unconditional defer-and-retry
+    // this file's earlier tests pin -- no streak counter, no fallback
+    // reassignment for mikrob-channels itself.
+    const outerElseIdx = SRC.indexOf('} else {', firstReturnStarting)
+    const secondReturnStarting = SRC.indexOf("return 'starting'", outerElseIdx)
+    const outerElseBlock = SRC.slice(outerElseIdx, secondReturnStarting)
+    expect(outerElseBlock).not.toMatch(/SCHED_WORKER_FALLBACK_AFTER_MISSES/)
+    expect(outerElseBlock).not.toMatch(/MAIN_CHANNELS_SESSION/)
   })
 })

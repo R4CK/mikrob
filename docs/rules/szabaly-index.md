@@ -16,7 +16,7 @@ ezen az oldalon, a saját szabályuk index-sorában idézve (lásd a Munkavégz�
 Személyiség alatti sorokat) -- nem csak a linkelt fájlban (WhiteHat2 H1, ugyanaz a komment).
 
 - **Munkavégzési szabályok (csapat-workflow)** -- egy index-sor MINDEN számozott szabályra (1-22,
-  a betűs alszabályokkal 1b-1e, 3a, 4a-4g, 6a/6b, 8a/8b, 22a-22e együtt, 43 sor):
+  a betűs alszabályokkal 1b-1e, 3a, 4a-4h, 6a/6b, 8a/8b, 22a-22e együtt, 44 sor):
   - **1.** **Felbontás Fázis -> Feladat -> alfeladat -> al-alfeladat (4+ szint).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **1b.** **Terv-fázisú grilling kockázatos/nehezen-visszafordítható Fázis/Feladat-kártyánál, MIELŐTT `in_progress`-be kerül (kártya 1161c9ed).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **1c.** **Valódi sorrend-függőség subtaskok között EXPLICIT predecessor/successor él legyen, ne csak próza (Peti szabály 2026-09-04).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
@@ -33,6 +33,7 @@ Személyiség alatti sorokat) -- nem csak a linkelt fájlban (WhiteHat2 H1, ugya
   - **4e.** **Config-only munkánál (nincs commit) a `Gate-SHA:` explicit `n/a (config-only)` legyen, nem egy odakeveredett sha (kártya 1d0dda52, Cybered lelete f72ee333 delta-gate-jén).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **4f.** **Egy sima NO-GO/FAIL önmagában NEM rögzít proposert -- csak egy explicit `Fix-Direction:` sor teszi (MikroB döntés, kártya c188f357, komment 21553, a `Gate-SHA:` minta kiterjesztése, RedHat 16225 eredeti szándéka szerint).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **4g.** **Minden REVIEW/verdikt-állítás jelölje a típusát: MEGFIGYELÉS, LEVEZETÉS, KÖVETKEZTETÉS vagy ISMERETLEN (rea-ötlet [morluto/rea, MIT], kártya c77013a1).** Cél: egy `786/786 zöld` vagy `Gate-SHA:` állítás ne fedje el, mit mértek TÉNYLEGESEN… (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
+  - **4h.** **Gate-kör plafon: 1. körben MINDEN blokkoló lelet, később csak ellenőrzés + új-diff regresszió, 4. kör automatikus eszkaláció...** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **5.** **Fázis automatikus lezárása.** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **6.** **A munka SOHA nem áll le tétlenül -- csak akkor lehet idle, ha elfogyott az 5 órás Claude keret.** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)
   - **6a.** **A `planned` oszlopban NEM lehet felelős nélküli kártya -- ez MikroB feladata (Peti szabály 2026-08-14).** (/home/neon/marveen/docs/rules/munkavegzesi-szabalyok.md)

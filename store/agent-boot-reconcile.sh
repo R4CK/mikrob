@@ -273,30 +273,36 @@ NOW_EPOCH="$(date +%s)"
 while IFS= read -r dagent; do
   [ -z "$dagent" ] && continue
   pending_json="$(_get "/api/messages?agent=$dagent&status=pending")"
-  drain_rows="$(printf '%s' "$pending_json" | python3 -c '
-import json, sys
+  # Card e48e12bf (CYBERSEC 42677 L-1 / CYBERSEC2 42726 L-2): the previous version of this block
+  # printed one "id|drain_id" text line per tagged row and split it in bash with `IFS='|' read`.
+  # drain_id is attacker-reachable text (any string a holder of a MESSAGE_DRAIN_DEVICE_IDS key
+  # sends), and a newline or pipe inside it could make the loop see a FOREIGN message id as if it
+  # were tagged and stale, closing it with the privileged recorder -- measured live by both gates
+  # (cybersec: "x\n99|D" closes id 99, which was never in the pending list; cybersec2: "zz\n123|zz"
+  # closes id 123 for a drain_id of just "zz"). routes/messages.ts now caps drain_id to
+  # ^[A-Za-z0-9._:-]{1,64}$ at the only place it is ever written, which already excludes newline and
+  # pipe -- but the sweep itself must not depend on that alone: the fix here is structural, not a
+  # second validation of the same string. The entire per-row staleness decision now runs inside ONE
+  # python process; drain_id is compared for equality in-process and never leaves it as a token for
+  # bash to split, so no separator choice can ever misattribute an id. Only bare, already-validated
+  # numeric message ids (never drain_id) cross back into bash, one per line.
+  close_ids="$(printf '%s' "$pending_json" | DRAIN_STATE_FILE="$DRAIN_STATE_FILE" DAGENT="$dagent" NOW_EPOCH="$NOW_EPOCH" python3 -c '
+import json, os, sys
+
+path = os.environ["DRAIN_STATE_FILE"]
+agent = os.environ["DAGENT"]
+now = int(os.environ["NOW_EPOCH"])
+
 try:
     rows = json.load(sys.stdin)
 except Exception:
-    sys.exit(0)
+    rows = []
 if not isinstance(rows, list):
+    rows = []
+tagged = [r for r in rows if isinstance(r, dict) and r.get("drain_id") and isinstance(r.get("id"), (int, str))]
+if not tagged:
     sys.exit(0)
-for r in rows:
-    if isinstance(r, dict) and r.get("drain_id"):
-        print(str(r.get("id")) + "|" + str(r.get("drain_id")))
-' 2>/dev/null)"
-  [ -z "$drain_rows" ] && continue
-  while IFS='|' read -r mid mdrain; do
-    [ -z "$mid" ] && continue
-    case "$mid" in
-      ''|*[!0-9]*) continue ;;
-    esac
-    is_stale="$(DRAIN_STATE_FILE="$DRAIN_STATE_FILE" DAGENT="$dagent" MDRAIN="$mdrain" NOW_EPOCH="$NOW_EPOCH" python3 -c '
-import json, os
-path = os.environ["DRAIN_STATE_FILE"]
-agent = os.environ["DAGENT"]
-drain_id = os.environ["MDRAIN"]
-now = int(os.environ["NOW_EPOCH"])
+
 try:
     with open(path, "r", encoding="utf-8") as f:
         raw = f.read()
@@ -310,27 +316,41 @@ else:
         state = parsed if isinstance(parsed, dict) else None
     except Exception:
         state = None
+
 if state is None:
-    print("0")  # unreadable/corrupt state file -- fail closed, do not close
-else:
-    row = state.get(agent)
-    if not isinstance(row, dict) or row.get("drain_id") != drain_id:
-        print("0")  # no matching row -- cannot prove staleness, do not close
-    else:
-        try:
-            started_at = float(row.get("started_at"))
-            ttl_sec = float(row.get("ttl_sec"))
-        except (TypeError, ValueError):
-            print("0")
-        else:
-            print("1" if (started_at + ttl_sec) < now else "0")
+    sys.exit(0)  # unreadable/corrupt state file -- fail closed, do not close anything
+
+row = state.get(agent)
+if not isinstance(row, dict):
+    sys.exit(0)  # no row for this agent -- cannot prove staleness
+state_drain_id = row.get("drain_id")
+try:
+    started_at = float(row.get("started_at"))
+    ttl_sec = float(row.get("ttl_sec"))
+except (TypeError, ValueError):
+    sys.exit(0)  # unparseable started_at/ttl -- fail closed
+is_stale = (started_at + ttl_sec) < now
+
+for r in tagged:
+    mid = r.get("id")
+    try:
+        mid_int = int(mid)
+    except (TypeError, ValueError):
+        continue
+    if r.get("drain_id") == state_drain_id and is_stale:
+        print(mid_int)
 ' 2>/dev/null)"
-    [ "$is_stale" != "1" ] && continue
+  [ -z "$close_ids" ] && continue
+  while IFS= read -r mid; do
+    [ -z "$mid" ] && continue
+    case "$mid" in
+      ''|*[!0-9]*) continue ;;
+    esac
     close_code="$(_close_drain_message "$mid")"
     case "$close_code" in
       2??) DRAIN_CLOSED="$DRAIN_CLOSED $dagent#$mid" ;;
     esac
-  done <<<"$drain_rows"
+  done <<<"$close_ids"
 done <<<"$ALL_AGENT_NAMES"
 
 # F2: the allowlist of agent names this run may ever start/message -- EXACTLY the names this same

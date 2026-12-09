@@ -241,12 +241,27 @@ _SIBLING_SUFFIX = re.compile(r"\d+$")
 # <reason>" or "MikroB GATE-KIJELOLES: QA + Cybersec (2-gate) -- <reason>" -- the LIVE convention
 # already in use (comments 19882, 19898), just never read by this file. Plain ASCII, matching this
 # board's own `Gate-SHA:`-style technical markers (no accented "KIJELÖLÉS").
-_GATE_DESIGNATION_LINE = re.compile(r"^\s*MikroB\s+GATE-KIJELOLES\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+#
+# CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): this is one of the "`^\s*` family" the CLI path
+# (gate_verdict_protocol.looks_like_protocol) calls on the WHOLE comment body via `.search()`.
+# Leading `\s*` includes `\n`, so on a body of many blank lines `re.MULTILINE`'s `^` anchors at
+# every line start, and at each one the engine first tries to extend `\s*` across the REMAINING
+# blank lines before backtracking down to try "MikroB" -- O(n) work at O(n) anchor positions,
+# O(n^2) total. Measured (16000 bare `\n` characters, this regex alone): 756 ms. `[ \t]*` cannot
+# cross a line, so there is nothing to backtrack across; `re.MULTILINE`'s own per-line `^` anchors
+# already find the match starting at the designation line's own beginning regardless (verified:
+# identical capture group for every existing case, including one with 3 blank lines before the
+# line), so this changes performance only, not which comments match or what they capture.
+_GATE_DESIGNATION_LINE = re.compile(r"^[ \t]*MikroB\s+GATE-KIJELOLES\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _GATE_NAME_TOKEN = re.compile(r"\b(QA|CYBERSEC|WHITEHAT|CYBERED|REDHAT)(\d*)\b", re.IGNORECASE)
 # Every `Gate-SHA:` line (rule 4b: line-initial, not necessarily comment-initial -- a line can sit
 # anywhere in the comment), because rule 4b lets a line name several commits ("<sha>, <sha>") and 68
 # cards on this board do. A verdict naming ANY of them is judging this card's delivery.
-_GATE_SHA_LINE = re.compile(r"^\s*Gate-SHA\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+#
+# CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): `[ \t]*`, not `\s*` -- same quadratic-backtracking
+# class as `_GATE_DESIGNATION_LINE` below (measured on this regex alone, 16000 bare `\n`: 739 ms;
+# same equivalence verified: `re.MULTILINE`'s own line-start `^` anchors still find the match).
+_GATE_SHA_LINE = re.compile(r"^[ \t]*Gate-SHA\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _SHA_TOKEN = re.compile(r"\b[0-9a-fA-F]{7,40}\b")
 
 # THE TOKEN FILTER BELOW IS PORTED, NOT RE-DERIVED (card f53ef8e4, backend2's own request in comment
@@ -289,7 +304,7 @@ _HEX_ONLY_SEGMENT = re.compile(r"^[0-9a-fA-F]{7,40}$")
 # one. Case-insensitive on purpose (card e7f91eb9 INFO): author comparisons elsewhere in this file
 # already lowercase/strip before comparing (e.g. stated_designation()'s "mikrob" check); this one
 # follows the same convention so a differently-cased author string is not a silent bypass.
-GENERATED_COMMENT_AUTHORS = {"local-llm", "gate-pretriage"}
+GENERATED_COMMENT_AUTHORS = {"local-llm", "gate-pretriage", "freellm-handoff"}
 
 
 def _is_generated_author(c):
@@ -321,7 +336,21 @@ def _is_path_token(tok):
 # Anchored exactly like the verdict, and for the same reason in mirror image: a comment that QUOTES a
 # REVIEW must not be able to supply the expected sha. `_LEAD_SKIP` is shared so the two orders rule
 # 4b/4c allow -- verdict first or `Gate-SHA:` first -- work here too.
-_REVIEW_OPEN = re.compile(r"^\s*REVIEW\b", re.IGNORECASE)
+# `(?![A-Za-z0-9_])` rather than `\b` (CYBERED NO-GO 43733, R-1/F-1, same class as VERDICT_RE in
+# gate_verdict_tokens.py): Python's `\b` is a boundary against its Unicode-aware `\w`, but the real
+# consumer this mirrors (kanban-gate-completeness-guard.ts's REVIEW_RX, called directly on raw
+# comment content in several places, e.g. latestReviewAt/kg/capture-pipeline.ts) uses JS's `\b`,
+# always ASCII-only. "REVIEWＡ" (fullwidth A right after REVIEW): JS sees no word character
+# there and treats "REVIEW" as having ended, reading the comment as a round-opening REVIEW; the old
+# Python `\b`, seeing Ａ as a Unicode word char, disagreed and said no. Spelling the ASCII class
+# out explicitly makes the two identical.
+#
+# CYBERSEC NO-GO 43746 (R-1b/F-1b, HIGH, round 4): spelling the class alone was not enough, same
+# bug as VERDICT_RE's (see gate_verdict_tokens.py's module docstring) -- `re.IGNORECASE` on this
+# whole pattern lets U+017F and U+212A also match the literal `[A-Za-z0-9_]` class via Unicode
+# case-folding, which JS's `\w`/`[A-Za-z0-9_]` never does for any code point. `(?-i:...)` scopes
+# IGNORECASE off for just the lookahead's class.
+_REVIEW_OPEN = re.compile(r"^\s*REVIEW(?!(?-i:[A-Za-z0-9_]))", re.IGNORECASE)
 
 # A STATED "n/a" ON THE LATEST REVIEW RESETS THE EXPECTATION, IT DOES NOT FALL BACK TO AN OLDER
 # ONE (card 1aeed1ca, WhiteHat2 L1). CLAUDE.md rule 4e's config-only convention is a REVIEW line
@@ -355,7 +384,12 @@ def _is_na_gate_sha_line(content):
 # LATEST one, so the withdrawn sha becomes the default --expect and three verdicts that correctly
 # judged the ORIGINAL sha read STALE. Line-initial, like Gate-SHA itself (rule 4b's kimondott-ertek
 # principle): the builder says which sha is dead, instead of this file guessing it from prose.
-_RETRACTION_LINE = re.compile(r"^\s*(?:VISSZAVONVA|RETRACTED)\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+#
+# CYBERSEC NO-GO 43746 (F-3b, MEDIUM, round 4): `[ \t]*`, not `\s*` -- same quadratic-backtracking
+# class as `_GATE_SHA_LINE`/`_GATE_DESIGNATION_LINE` above (measured on this regex alone, 16000
+# bare `\n`: 1880 ms, the worst of the three -- two alternatives in the word group double the
+# backtracking).
+_RETRACTION_LINE = re.compile(r"^[ \t]*(?:VISSZAVONVA|RETRACTED)\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 
 # _SHARED_CHURN and PASSING (card ec34c025) now live in sha_content_equivalence.py and
 # gate_verdict_tokens.py respectively, imported at the top of this file.

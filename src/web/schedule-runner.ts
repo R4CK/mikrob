@@ -9,6 +9,7 @@ import {
   type GapGuardDeps,
 } from './heartbeat-direct-digest.js'
 import { verifyHeartbeatKanban, HEARTBEAT_KANBAN_WINDOW_SEC } from './heartbeat-kanban-verify.js'
+import { schedWorkerSessionName, ensureSchedWorkerSession } from './sched-worker-launcher.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -16,6 +17,7 @@ import { isRepoShippedScript } from './precheck-trust.js'
 import { preCheckScriptPath } from './precheck-path.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { logger } from '../logger.js'
+import { isParkedByHardStop } from '../costops/weekly-hard-stop.js'
 import { decideDesktopGate, readDesktopLock, recordDesktopSkip } from './desktop-lock.js'
 import {
   PROJECT_ROOT,
@@ -1871,6 +1873,26 @@ function mcpMissingReason(taskName: string, agentName: string): string {
 // task missed its normal tick and is only firing now as a catch-up; it is
 // recorded as a distinct 'fired_late' run status further down instead of
 // silently folding into 'fired'.
+// Card abb5785b (Kesz-ha #3): the sched-worker session is not service-managed
+// (see the comment at its missing-session branch below), so a down streak
+// that exceeds this count stops retrying the worker in place and falls the
+// occurrence back to the main agent session instead -- the same session the
+// task would have used before this card, so delivery never permanently stops
+// just because the worker is down. Keyed by session name (in-memory, reset
+// on every process restart -- a few retried heartbeats after a restart is
+// the acceptable cost of not persisting this to disk for a counter this
+// cheap to rebuild).
+const SCHED_WORKER_FALLBACK_AFTER_MISSES = 3
+const schedWorkerMissStreak = new Map<string, number>()
+
+/** Exported for tests: observe/reset the in-memory down-streak counter. */
+export function getSchedWorkerMissStreak(session: string): number {
+  return schedWorkerMissStreak.get(session) ?? 0
+}
+export function resetSchedWorkerMissStreak(session: string): void {
+  schedWorkerMissStreak.delete(session)
+}
+
 // Where a task's prompt is delivered: tmux session + (for a remote sub-agent)
 // the host its session lives on. Split out of attemptFireTask so the retry-queue
 // janitor targets the SAME pane the fire path would have written to -- a second
@@ -1896,7 +1918,7 @@ export function resolveTaskTarget(
 
 // Koteg 22: 'usage-limited' added (already used below at the usageLimitHoldsInjection
 // return site and its retry-queue checks) -- this alias had drifted behind its own usage.
-type FireOutcome = 'fired' | 'busy' | 'missing' | 'starting' | 'error' | 'mcp-missing' | 'first-run' | 'respawning' | 'usage-limited'
+type FireOutcome = 'fired' | 'busy' | 'missing' | 'starting' | 'error' | 'mcp-missing' | 'first-run' | 'respawning' | 'usage-limited' | 'hard-stop'
 
 /**
  * Card e9d3cd12: ONE task must never end the tick.
@@ -2039,11 +2061,17 @@ async function attemptFireTaskUnguarded(
   lateCatchUpMs?: number,
   occurrence?: ScheduledOccurrence,
 ): Promise<FireOutcome> {
-  const { session, host } = resolveTaskTarget(task, agentName)
+  let { session, host } = resolveTaskTarget(task, agentName)
   // resolveTaskTarget() computes this internally but does not expose it (it
   // only returns {session, host}) -- recompute the same cheap check here
   // rather than widening that function's return type for this one caller.
   const isMainAgent = agentName === MAIN_AGENT_ID
+  // Card abb5785b (CYBERSEC NO-GO 43240, F-1/F-2): set when the sched-worker
+  // fallback below retargets this attempt at MAIN_CHANNELS_SESSION. That
+  // session already exists (checked before the retarget) and is
+  // service-managed -- it must skip the generic auto-start block entirely,
+  // the same way the normal isMainAgent branches do by returning early.
+  let fellBackToMainSession = false
 
   // A managed restart (context-guard rescue, auto-restart, model fallback) owns
   // this agent for the length of its stop+start. Delivering into a session that
@@ -2064,49 +2092,124 @@ async function attemptFireTaskUnguarded(
     // 'starting' directly instead of hitting that misreport -- never restart
     // the session itself here, which would race those other recovery actors.
     if (isMainAgent) {
-      logger.info({ task: task.name, agent: agentName, session }, 'Schedule target is the main agent session, currently down; will deliver on retry')
-      return 'starting'
+      // Card abb5785b: the dedicated sched-worker session is NOT service-managed
+      // the way mikrob-channels is (no systemd/watchdog.sh/channel-monitor
+      // down-cascade owns it) -- worker-liveness.ts only logs its death, it
+      // never restarts ("nothing restarts it until the next request", and
+      // schedule-runner never makes that request on its own). Without this,
+      // a dead sched-worker session would stay down forever with
+      // nothing to actually bring it back. The self-heal call below mirrors
+      // the boot pre-start (idempotent: a no-op if it raced back up already),
+      // so it is safe to call on every tick this session is found missing.
+      if (session === schedWorkerSessionName()) {
+        const streak = (schedWorkerMissStreak.get(session) ?? 0) + 1
+        schedWorkerMissStreak.set(session, streak)
+        if (streak > SCHED_WORKER_FALLBACK_AFTER_MISSES && sessionExistsOnHost(null, MAIN_CHANNELS_SESSION)) {
+          // Card abb5785b F-4: keep trying to recreate the worker even after
+          // the trip (best-effort, already idempotent) -- otherwise nothing
+          // ever calls this again and the streak can never reset back down,
+          // turning one outage into a permanent fallback.
+          try {
+            ensureSchedWorkerSession()
+          } catch (err) {
+            logger.warn({ task: task.name, agent: agentName, session, err }, 'Sched-worker session still down after the fallback trip; recreate attempt failed, will retry next tick')
+          }
+          logger.warn(
+            { task: task.name, agent: agentName, session, streak, fallbackSession: MAIN_CHANNELS_SESSION },
+            'Sched-worker session has been down for too many consecutive misses -- falling this occurrence back to the main agent session',
+          )
+          session = MAIN_CHANNELS_SESSION
+          host = null
+          fellBackToMainSession = true
+          // Fall through to the normal delivery path below, now targeting the
+          // fallback session -- do NOT return here.
+        } else {
+          try {
+            ensureSchedWorkerSession()
+          } catch (err) {
+            logger.warn({ task: task.name, agent: agentName, session, err }, 'Schedule target is the sched-worker session, currently down; recreate attempt failed, will retry')
+          }
+          logger.info({ task: task.name, agent: agentName, session }, 'Schedule target is the main agent session, currently down; will deliver on retry')
+          return 'starting'
+        }
+      } else {
+        logger.info({ task: task.name, agent: agentName, session }, 'Schedule target is the main agent session, currently down; will deliver on retry')
+        return 'starting'
+      }
     }
 
-    // Auto-start the agent, then deliver on a later tick. A daily batch agent
-    // (e.g. a `0 2 * * *` digest) has no 24/7 session, so a cron fire used to
-    // just skip here -- the task never ran. Launch the session now and return
-    // 'starting'; the caller enqueues a retry that bypasses skipIfBusy (waking
-    // the agent for its scheduled run is the whole point, so a skipIfBusy=true
-    // task must NOT drop the delivery). The next tick finds the session up and
-    // sends once Claude has booted (isSessionReadyForPrompt). host-aware:
-    // startAgentProcess is itself remote-aware and launches over ssh when the
-    // target agent is remote, so a missing remote session is auto-started too.
-    // Card e9d3cd12. startAgentProcess can now REJECT as well as resolve {ok:false}: card ec26c2f1
-    // gave withLifecycleLock a wait budget, so a wedged agent produces a LifecycleOpTimeoutError
-    // instead of hanging forever. That was the right trade, but it moved the failure onto a channel
-    // this call never watched -- and an uncaught rejection here ends the whole tick, so every task
-    // ordered AFTER a stuck agent silently stops firing.
-    //
-    // The mapping is not a guess: "we could not get the session up" is exactly what the !start.ok
-    // branch below already calls 'missing', and the retry row + operator alert it drives are what a
-    // wedged agent should produce. Caught here rather than at the call sites because THIS is where
-    // that meaning is known; the call sites keep a separate backstop for anything else.
-    let start: { ok: boolean; error?: string }
-    try {
-      start = await startAgentProcess(agentName)
-    } catch (err) {
-      logger.warn(
-        { task: task.name, agent: agentName, session, err },
-        'Schedule target session missing and the auto-start did not settle within its budget -- treating as missing (the per-agent lifecycle lock is still held, so nothing was started twice)',
-      )
-      return 'missing'
+    // Card abb5785b F-1: a sched-worker fallback retargets session/host to
+    // MAIN_CHANNELS_SESSION, which was already confirmed to exist above --
+    // this whole auto-start block exists for a genuinely missing agent
+    // directory, and the launch call just below would run with the MAIN
+    // agent id, which has no agents/<id> dir and misreports "Agent not
+    // found" (the exact misreport the isMainAgent branch above exists to
+    // avoid). Skip straight to the normal delivery path below.
+    if (!fellBackToMainSession) {
+      // Auto-start the agent, then deliver on a later tick. A daily batch agent
+      // (e.g. a `0 2 * * *` digest) has no 24/7 session, so a cron fire used to
+      // just skip here -- the task never ran. Launch the session now and return
+      // 'starting'; the caller enqueues a retry that bypasses skipIfBusy (waking
+      // the agent for its scheduled run is the whole point, so a skipIfBusy=true
+      // task must NOT drop the delivery). The next tick finds the session up and
+      // sends once Claude has booted (isSessionReadyForPrompt). host-aware:
+      // startAgentProcess is itself remote-aware and launches over ssh when the
+      // target agent is remote, so a missing remote session is auto-started too.
+      // Card e9d3cd12. startAgentProcess can now REJECT as well as resolve {ok:false}: card ec26c2f1
+      // gave withLifecycleLock a wait budget, so a wedged agent produces a LifecycleOpTimeoutError
+      // instead of hanging forever. That was the right trade, but it moved the failure onto a channel
+      // this call never watched -- and an uncaught rejection here ends the whole tick, so every task
+      // ordered AFTER a stuck agent silently stops firing.
+      //
+      // The mapping is not a guess: "we could not get the session up" is exactly what the !start.ok
+      // branch below already calls 'missing', and the retry row + operator alert it drives are what a
+      // wedged agent should produce. Caught here rather than at the call sites because THIS is where
+      // that meaning is known; the call sites keep a separate backstop for anything else.
+
+      // Card 1b3bdc99: while the weekly hard stop parks every role agent (rule 7, MikroB stays
+      // exempt via exemptAgents), a scheduled task must not auto-start a parked agent -- that is
+      // exactly the control the hard stop exists to enforce. No scheduler code path read the flag
+      // before this, so a parked sub-agent got woken by its own cron (observed 2026-11-09 09:00:16,
+      // model-pricing-weekly-check on backend). The main agent already returned above via isMainAgent
+      // and never reaches this check.
+      if (isParkedByHardStop(agentName)) {
+        logger.info(
+          { task: task.name, agent: agentName, session },
+          'Schedule target session missing, weekly hard stop active -- not auto-starting a parked agent',
+        )
+        return 'hard-stop'
+      }
+
+      let start: { ok: boolean; error?: string }
+      try {
+        start = await startAgentProcess(agentName)
+      } catch (err) {
+        logger.warn(
+          { task: task.name, agent: agentName, session, err },
+          'Schedule target session missing and the auto-start did not settle within its budget -- treating as missing (the per-agent lifecycle lock is still held, so nothing was started twice)',
+        )
+        return 'missing'
+      }
+      if (!start.ok) {
+        // "already running" means it raced up between the check and here -- treat
+        // as busy so the normal retry path delivers. Any other failure (config
+        // error, launch failure) is a real miss: log and skip this tick.
+        if (/already running/i.test(start.error ?? '')) return 'busy'
+        logger.warn({ task: task.name, agent: agentName, session, error: start.error }, 'Schedule target session missing, auto-start failed')
+        return 'missing'
+      }
+      logger.info({ task: task.name, agent: agentName, session }, 'Schedule target session missing, auto-started agent; will deliver on retry')
+      return 'starting'
     }
-    if (!start.ok) {
-      // "already running" means it raced up between the check and here -- treat
-      // as busy so the normal retry path delivers. Any other failure (config
-      // error, launch failure) is a real miss: log and skip this tick.
-      if (/already running/i.test(start.error ?? '')) return 'busy'
-      logger.warn({ task: task.name, agent: agentName, session, error: start.error }, 'Schedule target session missing, auto-start failed')
-      return 'missing'
-    }
-    logger.info({ task: task.name, agent: agentName, session }, 'Schedule target session missing, auto-started agent; will deliver on retry')
-    return 'starting'
+  }
+
+  // Reached only when the resolved session already existed -- the sched-worker
+  // is healthy again (or never went down), so its down-streak resets. Must
+  // run before the fallback-session checks below so a fallback-session tick
+  // never resets the WORKER's own streak (session has already been
+  // overwritten to MAIN_CHANNELS_SESSION on that path, so this is a no-op then).
+  if (session === schedWorkerSessionName()) {
+    schedWorkerMissStreak.delete(session)
   }
 
   // #1954: the main session is being respawned in-process (or has just been),

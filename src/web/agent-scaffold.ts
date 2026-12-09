@@ -4415,7 +4415,9 @@ function ownTokenConsume403(name: string): string {
 
 // `helper`: the recipes go through scripts/marveen-api.sh (agentUsesApiHelper: every agent whose settings do not deny
 // it). `strict`: the agent also has the "Dashboard-hívások a strict profilodban" section the level-1 text points at.
-function buildAutonomyBody(name: string, helper = true, strict = false): string {
+// Renamed ...Long (legacy-flag-reachable, develop's card 1f655009 Short/Long split) while this fork's own
+// `helper` parameter (not an upstream concept) is kept through both forms.
+function buildAutonomyBodyLong(name: string, helper = true, strict = false): string {
   const tokenPath = dashboardTokenPathFor(name)
   return [
     '## Autonómia és jóváhagyás',
@@ -4464,6 +4466,36 @@ function buildAutonomyBody(name: string, helper = true, strict = false): string 
     '',
     '**Level 3 (autonóm)**: elvégzed a műveletet, majd utána jelented a főágensnek.',
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 spec v3), ROOT ONLY: a one-line summary
+// (MikroB already works the API directly, and nothing pins root's autonomy text against a
+// generator call the way the other MAIN_EXEMPT blocks are pinned).
+//
+// Deviation from spec v3's table for the SUB-AGENT side (deliberate, not an oversight): the
+// spec called for dropping the payload-quoting warning (claiming it is "already in the
+// hand-written core") and the consume/403 paragraph. Measured directly:
+// generated-curl-payload-quoting.test.ts and autonomy-section-agent-token.test.ts both assert
+// this content is present in the GENERATED sub-agent block itself -- sub-agent CLAUDE.md files
+// have no hand-written core to fall back on (only root's does), so dropping it here would be a
+// real P1 violation (an imperative about how to compose an injection-safe payload, and whether
+// to act on a 403, removed with nothing inline to replace it), not a safe shrink. Kész-ha:
+// "nothing removed that 43182 P1/P2 marks as control" overrides the spec's table entry for this
+// one case; a sub-agent keeps the full long-form text unchanged.
+function buildAutonomyBodyShort(name: string, helper = true, strict = false): string {
+  if (name !== MAIN_AGENT_ID) return buildAutonomyBodyLong(name, helper, strict)
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'autonomia-szintek.md')
+  return [
+    '## Autonómia és jóváhagyás',
+    '',
+    'Autonómia: mielőtt önállóan cselekszel, nézd meg a kategória szintjét a `store/autonomy-config.json`-ban.',
+    'Level 1 = értesítsd a főágenst és ÁLLJ MEG. Level 2 = kérj jóváhagyást az API-n, MIELŐTT',
+    `cselekszel. Level 3 = elvégzed, utána jelented. Parancsok: ${doc}`,
+  ].join('\n')
+}
+
+export function buildAutonomyBody(name: string, helper = true, strict = false, env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildAutonomyBodyLong(name, helper, strict) : buildAutonomyBodyShort(name, helper, strict)
 }
 
 // Extended 2026-08-14 with "A konkrétum mindig forrásból jön", after a letter
@@ -4950,7 +4982,7 @@ const BGCHECKPOINT_BLOCK_RE = new RegExp(
   `${BGCHECKPOINT_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${BGCHECKPOINT_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
 )
 
-export function buildBackgroundCheckpointBody(): string {
+export function buildBackgroundCheckpointBodyLong(): string {
   return [
     '## Hosszú háttér-munka: menet közbeni mentés, folytatás a mentett részből',
     '',
@@ -4967,14 +4999,30 @@ export function buildBackgroundCheckpointBody(): string {
   ].join('\n')
 }
 
+// Card 1f655009 REVERTED (MikroB msg_id:29262): no entry in store/rule-triggers.json v2 covers
+// run_in_background, so there is no live, gated trigger to carry this block's detail -- per
+// 43182's own P1 rule (an imperative about HOW to do something stays inline, a trigger is not a
+// substitute), this block was never a shrink candidate. A short form was attempted and dropped
+// two imperatives the long form carries (the background sub-agent's brief must include the
+// saved-file path; a pointer line on the card/HANDOFF.md naming where the saved part is and the
+// next step) -- both real operational instructions, not background. Stays unshrunk, always Long.
+export function buildBackgroundCheckpointBody(_env: NodeJS.ProcessEnv = process.env): string {
+  return buildBackgroundCheckpointBodyLong()
+}
+
 // Idempotently ensures the background-checkpoint block is present and current
 // in the agent's CLAUDE.md; same contract as ensureMessageCloseSection, called
 // from the same two surfaces (web.ts for the main agent, agent-process.ts for
 // the rest), so an agent carries it from its next start on.
+// Card 1f655009: converted from a ternary self-healing writer to the MAIN_AGENT_ID no-op pattern
+// used by the other exempt writers (e.g. ensureMessageCloseSection) -- root's copy is committed
+// statically and this no-ops for the main agent on purpose, so a test-mocked PROJECT_ROOT or
+// MAIN_AGENT_ID elsewhere in the suite can never make this writer try to "fix" the committed file
+// to a foreign value. The body itself is unchanged (still buildBackgroundCheckpointBodyLong, card
+// 1f655009 reverted the shrink -- see buildBackgroundCheckpointBody above); this is independent.
 export function ensureBackgroundCheckpointSection(name: string): void {
-  const claudeMdPath = name === MAIN_AGENT_ID
-    ? join(PROJECT_ROOT, 'CLAUDE.md')
-    : join(agentDir(name), 'CLAUDE.md')
+  if (name === MAIN_AGENT_ID) return
+  const claudeMdPath = join(agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return
 
   const block = `${BGCHECKPOINT_BEGIN}\n${buildBackgroundCheckpointBody()}\n${BGCHECKPOINT_END}`
@@ -5488,7 +5536,7 @@ const MCPLIST_BLOCK_RE = new RegExp(
   `${MCPLIST_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${MCPLIST_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
 )
 
-export function buildMcpListChannelBody(): string {
+export function buildMcpListChannelBodyLong(): string {
   return [
     '## `claude mcp list` és gyerek-`claude` egy csatornát birtokló ügynökben',
     '',
@@ -5504,6 +5552,29 @@ export function buildMcpListChannelBody(): string {
     'mappájára esik vissza, és a fő bot pollerét lövi le. Máshol a parancs hasznos diagnosztika:',
     'a korlát a csatornát birtokló session, nem a parancs.',
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 B3): the prohibition itself stays IN the
+// one line (per P1 -- the trigger below only shapes the NEXT call, not the one being typed), not
+// only behind the link. Emitted unconditionally for every agent, same as the long form was: there
+// is no per-sub-agent "owns a channel" signal in this codebase today to gate the drop on (only
+// CHANNEL_PROVIDER, which is install-wide, for the main agent's own channel) -- 43182's fail-safe
+// default ("unknown or unreadable channel ownership = emit the line") applies, so this does not
+// attempt to drop the line for any agent, only shortens its wording. Backed by the live
+// mcp-list-channel trigger in store/rule-triggers.json (294be61b).
+function buildMcpListChannelBodyShort(): string {
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'mcp-list-csatorna.md')
+  return [
+    '## `claude mcp list` és gyerek-`claude` egy csatornát birtokló ügynökben',
+    '',
+    'Csatornát birtokló sessionben SOHA ne futtasd a `claude mcp list`-et és ne indíts',
+    'gyerek-`claude`-ot az örökölt környezettel: leállítja ennek a sessionnek a pollerét, a',
+    `csatorna-eszközök eltűnnek, és semmi nem jelzi. Részletek: ${doc}`,
+  ].join('\n')
+}
+
+export function buildMcpListChannelBody(env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildMcpListChannelBodyLong() : buildMcpListChannelBodyShort()
 }
 
 // Same five-rule idempotency contract as the sections above -- EXCEPT for the main agent, for the
@@ -5740,7 +5811,9 @@ const AGENT_ID_HEADER_BLOCK_RE = new RegExp(
 // versions with the row on purpose (#1357), so that promise was false, and a
 // customer deleted 84 rows trusting it. agent-id-header-delete-truth.test.ts
 // ties this text to that behaviour.
-export function buildAgentIdHeaderBody(name: string, helper = false): string {
+// Renamed ...Long (legacy-flag-reachable, develop's card 1f655009 Short/Long split) while this
+// fork's own `helper` parameter (not upstream's `strict`) is kept through both forms.
+export function buildAgentIdHeaderBodyLong(name: string, helper = false): string {
   return [
     '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
     '',
@@ -5780,6 +5853,40 @@ export function buildAgentIdHeaderBody(name: string, helper = false): string {
       'előtte olvasd ki és mentsd el a sort (`GET /api/memories/<id>`).',
     ]),
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 B5): the imperative itself (the header
+// is self-asserted, not auth; a DELETE is final and takes the versions with it) stays inline,
+// backed by the live agent-id-header trigger in store/rule-triggers.json (294be61b). No curl
+// recipe survives in this form, so the argv-leak concern buildAgentIdHeaderBodyLong is pinned
+// against does not apply to it -- there is nothing here for a token to leak from.
+// `helper` (not upstream's `strict`): this fork replaced strictPayloadPath with the general
+// apiPayloadPath(name, kind) + shellWord pattern earlier; the param name follows that rename.
+function buildAgentIdHeaderBodyShort(name: string, helper = false): string {
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'agent-id-fejlec.md')
+  return helper
+    ? [
+        '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
+        '',
+        'Memória-írásnál (`memory-update`) a segéd magától elküldi a saját neved (önbevallott',
+        'azonosítás, nem hitelesítés). A DELETE VÉGLEGES, a verzióit is törli; a segédnek nincs',
+        `törlő igéje, azt a fő ágenstől kérd. Részletek: ${doc}`,
+        '',
+        '```bash',
+        `${apiHelper} memory-update <id> ${name} ${shellWord(apiPayloadPath(name, 'memoria'))}`,
+        '```',
+      ].join('\n')
+    : [
+        '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
+        '',
+        'Memória PUT/DELETE-nél küldd el a saját `X-Agent-Id` fejlécedet (önbevallott azonosítás,',
+        'nem hitelesítés). A DELETE VÉGLEGES, a verzióit is törli: előtte olvasd ki és mentsd el a',
+        `sort (\`GET /api/memories/<id>\`). Részletek: ${doc}`,
+      ].join('\n')
+}
+
+export function buildAgentIdHeaderBody(name: string, helper = false, env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildAgentIdHeaderBodyLong(name, helper) : buildAgentIdHeaderBodyShort(name, helper)
 }
 
 // Same five-rule idempotency contract as ensureFleetAuthSection -- EXCEPT for the main agent:
@@ -6114,7 +6221,7 @@ const MEMORY_SEARCH_LABEL_BLOCK_RE = new RegExp(
 // AGENT_NAME for the model to substitute -- this body is written deterministically,
 // so the header dump file is genuinely per-agent and two agents searching at the
 // same time cannot read each other's label out of one shared /tmp path.
-export function buildMemorySearchLabelBody(name: string, strict = false): string {
+export function buildMemorySearchLabelBodyLong(name: string, strict = false): string {
   return [
     // #2232/card 1535f7f9: a strict agent's dontAsk mode cannot run the script directly
     // through an unlisted path, so its heading points at the header-reading discipline
@@ -6152,6 +6259,42 @@ export function buildMemorySearchLabelBody(name: string, strict = false): string
     '',
     'A napi napló bejegyzései is kereshetők (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP]` kezdettel, cold tierben).',
   ].join('\n')
+}
+
+// Short form (card 1f655009, CYBERSEC PRE-REVIEW 43182 spec v3): the exit-code imperative
+// (6 = approximation, not proof; 5 = the request never ran, never read as empty; --strict for an
+// absence claim) stays inline -- the live memory-search trigger only carries detail for the NEXT
+// call (P1), it cannot be the sole carrier of what THIS line must already say. The exact command
+// (with the agent's own name) also stays inline so the regex that extracts the committed block's
+// agent name for the zero-diff test keeps working unchanged.
+function buildMemorySearchLabelBodyShort(name: string, strict = false): string {
+  const doc = join(PROJECT_ROOT, 'docs', 'rules', 'memoria-kereses.md')
+  const command = strict
+    ? `${apiHelper} memory-search ${name} KULCSSZO`
+    : `${agentMemorySearchScriptPath} ${name} "KULCSSZÓ"`
+  return [
+    strict
+      ? '## Memória-keresés: a FEJLÉCET is olvasd el (KÖTELEZŐ)'
+      : '## Memória-keresés: a `agent-memory-search.sh` paranccsal (KÖTELEZŐ ezt használni)',
+    '',
+    ...(strict
+      ? [
+          '```bash',
+          command,
+          '```',
+          '',
+          `Kilépő kód 6 = közelítés, NEM bizonyíték; 5 = a kérés nem futott le, NE olvasd üres`,
+          `találatnak; hiány-állításhoz \`--strict\`. Részletek: ${doc}`,
+        ]
+      : [
+          `Memória-keresés CSAK így: \`${command}\`; kilépő kód 6 = közelítés, NEM bizonyíték; 5 = a`,
+          `kérés nem futott le, NE olvasd üres találatnak; hiány-állításhoz \`--strict\`. Részletek: ${doc}`,
+        ]),
+  ].join('\n')
+}
+
+export function buildMemorySearchLabelBody(name: string, strict = false, env: NodeJS.ProcessEnv = process.env): string {
+  return legacyGeneratedBlocksEnabled(env) ? buildMemorySearchLabelBodyLong(name, strict) : buildMemorySearchLabelBodyShort(name, strict)
 }
 
 // Same five-rule idempotency contract as ensureFleetRosterSection /

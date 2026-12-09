@@ -41,6 +41,8 @@ import { OPERATOR_COOKIE_NAME, resolveOperatorSession } from './operator-session
 import { sanitizeAgentIdent } from '../prompt-safety.js'
 import { isKnownAgent } from './agent-config.js'
 import type { AgentTokenResolver } from './agent-tokens.js'
+import { agentTokensEnabled } from './agent-tokens.js'
+import { isGateVerdictCommentContent } from './kanban-gate-completeness-guard.js'
 import { logger } from '../logger.js'
 import { getAgentMessage, getApproval, getDb } from '../db.js'
 import { readBody, stashPreReadBody, RequestBodyTooLargeError } from './http-helpers.js'
@@ -462,6 +464,47 @@ export function approvalNotGrantedReason(agent: string): string {
 }
 
 const KANBAN_CARD = '[^/]+'
+const KANBAN_COMMENTS_POST_RX = new RegExp(`^/api/kanban/${KANBAN_CARD}/comments$`)
+
+export type GateVerdictCommentDenial = { status: 403; body: { error: string; rule: string } }
+
+/**
+ * Card 2e10de7c (b): when the AGENT_TOKENS switch is ON, a round-opening REVIEW / Gate-SHA / gate-
+ * verdict comment (isGateVerdictCommentContent) may only be POSTed with an authenticated per-agent
+ * key (auth.tokenAgent) -- the shared token is refused for exactly this comment-content subset.
+ * Switch OFF -> always null (today's behaviour, no regression, EK0). A caller that already has a
+ * tokenAgent is left to the existing AGENT_IDENTITY_BINDINGS author-match check below (EK2/EK3);
+ * this function only closes the gap that check never covered -- the shared token has no
+ * tokenAgent at all, so it never reached that check (EK1). A non-gate-verdict comment never
+ * matches isGateVerdictCommentContent, so it is never touched by this function regardless of the
+ * switch (EK4).
+ */
+export function gateVerdictCommentDenial(
+  auth: AuthResult,
+  path: string,
+  method: string,
+  body: unknown,
+  enabled: boolean,
+): GateVerdictCommentDenial | null {
+  if (!enabled) return null
+  if (method.toUpperCase() !== 'POST' || !KANBAN_COMMENTS_POST_RX.test(path)) return null
+  // Only the Bearer-token lane is in scope: a browser session or device key is not the shared-vs-
+  // per-agent distinction this card narrows, and a sub-agent token is already bound to its own
+  // author by the existing AGENT_IDENTITY_BINDINGS check further down the gate.
+  if (auth.kind !== 'token' || auth.tokenAgent) return null
+  const content = body !== null && typeof body === 'object' && !Array.isArray(body)
+    ? (body as Record<string, unknown>).content
+    : undefined
+  if (typeof content !== 'string' || !isGateVerdictCommentContent(content)) return null
+  return {
+    status: 403,
+    body: {
+      error: 'a round-opening REVIEW / Gate-SHA / gate-verdict comment requires an authenticated per-agent key (agent-tokens.ts) while AGENT_TOKENS is on; the shared token is refused for this comment kind',
+      rule: 'gate-comment-agent-key-required',
+    },
+  }
+}
+
 export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
   { methods: ['POST'], pattern: /^\/api\/approvals$/, bodyFields: ['agent_id'], ownerLaneFields: ['owner_approved_message_id', 'for_agent'],
     why: 'a request is filed as the caller; a born-approved row (owner_approved_message_id) and a grant to a sub-agent (for_agent) are the owner lane' },
@@ -610,6 +653,34 @@ export async function gateRequest(
     res.writeHead(401, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ error: 'Unauthorized' }))
     return null
+  }
+  // Card 2e10de7c (b): checked BEFORE the shared-token shortcut below, because the shared token
+  // (no tokenAgent) is exactly the lane this must reach -- a sub-agent token is left to the
+  // existing AGENT_IDENTITY_BINDINGS author-match check further down (gateVerdictCommentDenial
+  // returns null for it immediately). Body is read only for this one route shape and only when
+  // the switch is on, same read-once-and-stash pattern the identity-binding check below uses, so
+  // a route whose own readBody() runs later gets the same bytes, not a second real read.
+  if (agentTokensEnabled() && method.toUpperCase() === 'POST' && KANBAN_COMMENTS_POST_RX.test(path)) {
+    let body: unknown
+    try {
+      const buf = await readBody(req)
+      stashPreReadBody(req, buf)
+      if (buf.length > 0) {
+        try { body = JSON.parse(buf.toString()) } catch { body = undefined }
+      }
+    } catch (err) {
+      const tooLarge = err instanceof RequestBodyTooLargeError
+      res.writeHead(tooLarge ? 413 : 400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: tooLarge ? (err as Error).message : 'request body could not be read' }))
+      return null
+    }
+    const gateDenial = gateVerdictCommentDenial(auth, path, method, body, true)
+    if (gateDenial) {
+      logger.warn({ rule: gateDenial.body.rule, method, path }, 'gate-verdict comment: shared token refused (403), per-agent key required')
+      res.writeHead(gateDenial.status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(gateDenial.body))
+      return null
+    }
   }
   if (auth.kind !== 'token' || !auth.tokenAgent) return auth
   // Public paths (auth status, login, avatars, static assets) stay public for

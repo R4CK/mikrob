@@ -1078,6 +1078,96 @@ check "drain-with-pause: still closed under an active pause" "CLOSE: 999005" "$(
 check_absent "drain-with-pause: still no agent start" "START" "$(cat "$START_CALLS")"
 unset AGENT_BOOT_RECONCILE_PAUSE_FILE AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE
 
+# --- 37. card e48e12bf / CYBERSEC 42677 L-1 live probe: a drain_id holding a newline+pipe must
+#         NOT let the sweep misattribute a FOREIGN message id. Before the fix, a tagged row
+#         "x\n99|D" for agent backend, with the state row's drain_id exactly "D" and stale, closed
+#         message id 99 even though id 99 never appeared in the pending list (cybersec's own
+#         measurement). routes/messages.ts now rejects such a drain_id at write time, but the sweep
+#         itself must not rely on that alone -- this pins the sweep's own behavior directly. -------
+common_env drainnewlineinjection
+echo '[]' > "$TMP/fixtures/kanban.json"
+echo "$json_agents" > "$TMP/fixtures/agents.json"
+printf '[{"id": 999009, "drain_id": "x\\n99|D", "status": "pending"}]' > "$TMP/fixtures/pending-backend.json"
+stale_drain_state backend D "$TMP/fixtures/drain-state-injection.json"
+export AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE="$TMP/fixtures/drain-state-injection.json"
+bash "$BIN" >/dev/null 2>&1
+check_absent "drain-injection: a newline+pipe drain_id must not close the foreign id it embeds" "CLOSE: 99" "$(cat "$DRAIN_CLOSE_CALLS")"
+check_absent "drain-injection: the tagged row itself is not closed either (its drain_id does not equal the state's)" "CLOSE: 999009" "$(cat "$DRAIN_CLOSE_CALLS")"
+unset AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE
+
+# --- 38. card e48e12bf / CYBERSEC 42677 L-2 (mutant M2): a state row holding a DIFFERENT drain_id
+#         for the same agent must close nothing, even when that row is stale -- the drain_id
+#         equality is the only thing that proves the row is answering THIS tag. ------------------
+common_env draindifferentid
+echo '[]' > "$TMP/fixtures/kanban.json"
+echo "$json_agents" > "$TMP/fixtures/agents.json"
+echo '[{"id": 999010, "drain_id": "drain-old", "status": "pending"}]' > "$TMP/fixtures/pending-backend.json"
+stale_drain_state backend drain-new "$TMP/fixtures/drain-state-different.json"
+export AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE="$TMP/fixtures/drain-state-different.json"
+bash "$BIN" >/dev/null 2>&1
+check_absent "drain-different-id: a stale row for a DIFFERENT drain_id must not close the tagged message" "CLOSE: 999010" "$(cat "$DRAIN_CLOSE_CALLS")"
+unset AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE
+
+# M2 MUTANT PROOF: dropping the drain_id equality (closing on staleness alone) must flip case 38 red.
+MUTANT_M2="$TMP/agent-boot-reconcile.mutant-m2.sh"
+sed 's/if r\.get("drain_id") == state_drain_id and is_stale:/if is_stale:/' "$BIN" > "$MUTANT_M2"
+chmod +x "$MUTANT_M2"
+if diff -q "$BIN" "$MUTANT_M2" >/dev/null 2>&1; then
+  echo "  FAIL M2 mutant: the sed pattern did not match -- nothing was mutated"
+  fail=1
+else
+  : > "$DRAIN_CLOSE_CALLS"
+  export AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE="$TMP/fixtures/drain-state-different.json"
+  MUT_OUT="$(bash "$MUTANT_M2" 2>&1)"
+  unset AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE
+  if printf '%s' "$(cat "$DRAIN_CLOSE_CALLS")" | grep -q 'CLOSE: 999010'; then
+    echo "  ok   M2 mutant: dropping the drain_id equality closes the different-id row -- case 38 would catch this"
+  else
+    echo "  FAIL M2 mutant: dropping the equality should have closed 999010 anyway, but it did not -> $MUT_OUT"
+    fail=1
+  fi
+fi
+
+# --- 39. card e48e12bf / CYBERSEC 42677 L-2 (mutant M4): an unparseable started_at (string, not a
+#         number) on an otherwise-matching row must fail CLOSED -- not treated as stale. ----------
+common_env drainbadstarted
+echo '[]' > "$TMP/fixtures/kanban.json"
+echo "$json_agents" > "$TMP/fixtures/agents.json"
+echo '[{"id": 999011, "drain_id": "drain-bad", "status": "pending"}]' > "$TMP/fixtures/pending-backend.json"
+python3 -c 'import json; json.dump({"backend": {"agent": "backend", "drain_id": "drain-bad", "state": "draining", "started_at": "not-a-number", "ttl_sec": 600}}, open("'"$TMP"'/fixtures/drain-state-badstarted.json", "w"))'
+export AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE="$TMP/fixtures/drain-state-badstarted.json"
+bash "$BIN" >/dev/null 2>&1
+check_absent "drain-bad-started: an unparseable started_at must not close the tagged message" "CLOSE: 999011" "$(cat "$DRAIN_CLOSE_CALLS")"
+unset AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE
+
+# M4 MUTANT PROOF: treating an unparseable started_at/ttl as stale (fail OPEN) instead of exiting
+# must flip case 39 red.
+MUTANT_M4="$TMP/agent-boot-reconcile.mutant-m4.sh"
+python3 -c '
+import re
+src = open("'"$BIN"'").read()
+needle = "except (TypeError, ValueError):\n    sys.exit(0)  # unparseable started_at/ttl -- fail closed\nis_stale = (started_at + ttl_sec) < now"
+replacement = "except (TypeError, ValueError):\n    started_at = 0.0\n    ttl_sec = 0.0\nis_stale = (started_at + ttl_sec) < now"
+assert needle in src, "M4 mutant: needle not found in script -- nothing to mutate"
+open("'"$MUTANT_M4"'", "w").write(src.replace(needle, replacement, 1))
+'
+chmod +x "$MUTANT_M4"
+if diff -q "$BIN" "$MUTANT_M4" >/dev/null 2>&1; then
+  echo "  FAIL M4 mutant: the replacement did not change the file -- nothing was mutated"
+  fail=1
+else
+  : > "$DRAIN_CLOSE_CALLS"
+  export AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE="$TMP/fixtures/drain-state-badstarted.json"
+  MUT_OUT="$(bash "$MUTANT_M4" 2>&1)"
+  unset AGENT_BOOT_RECONCILE_DRAIN_STATE_FILE
+  if printf '%s' "$(cat "$DRAIN_CLOSE_CALLS")" | grep -q 'CLOSE: 999011'; then
+    echo "  ok   M4 mutant: treating the unparseable started_at as stale closes the row -- case 39 would catch this"
+  else
+    echo "  FAIL M4 mutant: the fail-open mutant should have closed 999011 anyway, but it did not -> $MUT_OUT"
+    fail=1
+  fi
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "selftest: PASS"
   exit 0

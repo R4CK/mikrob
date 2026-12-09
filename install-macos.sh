@@ -1921,6 +1921,10 @@ echo ""
 DASH_TOKEN=""
 if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
   DASH_TOKEN=$(cat "$INSTALL_DIR/store/.dashboard-token")
+  # card 4f47f8bb (03d48dab F2 follow-up): if a caller already exported a variable named
+  # DASH_TOKEN, bash would keep that attribute across this reassignment and leak the real
+  # token into the environment of every command the rest of this script runs afterward.
+  declare +x DASH_TOKEN
 fi
 if [ -n "$DASH_TOKEN" ]; then
   echo -e "  ${BOLD}Dashboard:${NC} ${BLUE}http://localhost:${WEB_PORT:-3420}/?token=${DASH_TOKEN}${NC}"

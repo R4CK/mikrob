@@ -144,6 +144,25 @@ case_ "the loop ran exactly one tick (did not start a second one after the stop 
 case_ "the stop file is removed once honoured (does not block the NEXT outage's runner)" \
   "$([ ! -f "$GHOST_STOP" ] && echo 0 || echo 1)"
 
+# --- case 6 (card 5a12a502, Peti 15453): --once (the daytime-tick driver) sets --------------------
+#             GEMINI_GHOST_INVOCATION_MODE=daytime for the orchestrator.js child; a plain run_tick --
+#             call (the quota-bridge/continuous-loop shape every earlier case above exercises) -----
+#             leaves it at its default, 'quota-bridge' ------------------------------------------
+rm -f "$TD/store/gemini-ghost-runner.log"
+stub "$TD/store/run-gemini-fallback.sh" 0
+printf "console.log('STUB-MODE: ' + process.env.GEMINI_GHOST_INVOCATION_MODE)\n" > "$TD/dist/gemini-orchestrator.js"
+stub "$TD/dist/gemini-orchestrator-draft.js" 0
+stub "$TD/dist/gemini-orchestrator-draft-review.js" 0
+(export MARVEEN_ROOT="$TD"; bash "$SUT" --once)
+case_ "--once sets GEMINI_GHOST_INVOCATION_MODE=daytime for the orchestrator.js child" \
+  "$(grep -q 'STUB-MODE: daytime' "$TD/store/gemini-ghost-runner.log" && echo 0 || echo 1)"
+
+rm -f "$TD/store/gemini-ghost-runner.log"
+run_with_fresh_env
+case_ "a plain (quota-bridge-shaped) tick leaves GEMINI_GHOST_INVOCATION_MODE at its default" \
+  "$(grep -q 'STUB-MODE: quota-bridge' "$TD/store/gemini-ghost-runner.log" && echo 0 || echo 1)"
+stub "$TD/dist/gemini-orchestrator.js" 0   # restore for any later case
+
 echo
 echo "selftest: $n case(s), $([ ${#failures[@]} -eq 0 ] && echo PASS || echo FAIL)"
 for f in "${failures[@]:-}"; do

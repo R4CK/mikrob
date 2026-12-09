@@ -38,7 +38,8 @@ import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process'
-import { geminiGenerate, DEFAULT_GEMINI_MODEL, type GeminiCallOptions, type GeminiResult } from './gemini-client.js'
+import { geminiGenerate, DEFAULT_GEMINI_MODEL, redactKey, type GeminiCallOptions, type GeminiResult } from './gemini-client.js'
+import { redactLogMessage } from './logger.js'
 import { reserveGhostCallSlot, releaseGhostCallSlot, recordGhostCallDetail, randomHivasId } from './gemini-ghost-budget.js'
 import { callLocalLlmForGhost, alwaysAvailableSlot, recordLocalGhostCallDetail, GHOST_LOCAL_MODEL } from './gemini-ghost-local.js'
 import { initDatabase, listKanbanCards, getLabelsForAllCards } from './db.js'
@@ -123,6 +124,46 @@ export async function callGeminiViaAgy(prompt: string, cardId: string): Promise<
     if (result.status === 4) return { ok: false, reason: 'network' }
     // exit 3 is the wrapper's own gate/category refusal (blocked), not a credential failure.
     if (result.status === 3) return { ok: false, reason: 'blocked' }
+    // Card 5a12a502 (fix4): exit 2 means bad CLI usage -- either gemini-agy-call.sh's own argument
+    // validation, or (MikroB's natural tick 2026-12-09 10:52:24) seged-hivo.py's own argparse
+    // rejecting an argv the wrapper built (that exact case: --hivo mikrob, which has no agents/
+    // folder -- fixed at scripts/seged-hivo.py's --hivo allowlist). Either way this is a
+    // caller/contract bug, never a network condition, so it gets its own reason instead of falling
+    // into the generic catch-all below and being mislabelled 'network' again. The argparse
+    // "error:" line sits at the END of the usage block (measured: 592 chars for the --hivo case),
+    // past the first-400-chars cut the catch-all below uses -- log the TAIL of stderr instead, so
+    // the one line that actually names the bad argument is visible, not just the usage banner.
+    if (result.status === 2) {
+      const tail = (s: string | undefined) => redactLogMessage(redactKey(s ?? '')).slice(-400)
+      console.error(
+        `[gemini-orchestrator] agy call: CLI usage error (exit 2, bad argv -- never network). ` +
+        `stderr tail: ${JSON.stringify(tail(result.stderr))}`,
+      )
+      return { ok: false, reason: 'cli_usage', detail: `agy exit 2: ${tail(result.stderr)}` }
+    }
+    // Card 5a12a502 (fix3, diagnostic-only): this catch-all was labelling every UNRECOGNISED exit
+    // code as reason='network', with zero stderr/stdout anywhere persistent -- MikroB's live check
+    // (2026-12-09 08:32:40/08:39:33) hit exactly this branch, and investigation (no raw per-call log
+    // under store/seged-hivo/, zero hivo="mikrob" rows ever in seged-hivo-naplo.jsonl) found the real
+    // seged-hivo.py engine call is never even reached: the failure is somewhere in gemini-agy-call.sh's
+    // OWN pre-engine gates (dashboard-reachability curl, category-check, or the hourly-count heredoc),
+    // not a real network/DNS/egress problem despite the label. Surface the actual exit code/signal
+    // and the first 400 characters of stderr/stdout here (redacted first, THEN cut -- cybered CYBERED
+    // GO 44036 O3/F-1: redacting the full string before truncating is the safe order; cutting first
+    // can split a token across the boundary and leave an unredacted fragment in the shorter half) so
+    // the NEXT natural tick (never forced) pins the exact failing step instead of guessing again.
+    // redactKey only scrubs the Gemini AIza/AQ-dot key shapes; composed with the fleet logger's own
+    // redactLogMessage (Bearer, sk-ant, ghp_/gho_/..., a JWT, name=value for token/password/secret/...)
+    // widens coverage without duplicating either redactor. Known gap, not closed by this composition
+    // (cybered F-1): an AWS AKIA id, a bare PGPASSWORD=/user:password shape, and any key immediately
+    // preceded by a word character all still pass through unredacted -- a follow-up, not blocking here.
+    // Logged via console.error, which run_tick already redirects into gemini-ghost-runner.log.
+    const diagFirst400 = (s: string | undefined) => redactLogMessage(redactKey(s ?? '')).slice(0, 400)
+    console.error(
+      `[gemini-orchestrator] agy call: unrecognised exit (status=${result.status ?? 'null'}, ` +
+      `signal=${result.signal ?? 'null'}). stderr first 400 chars: ${JSON.stringify(diagFirst400(result.stderr))} ` +
+      `stdout first 400 chars: ${JSON.stringify(diagFirst400(result.stdout))}`,
+    )
     return { ok: false, reason: 'network', detail: `agy exit ${result.status ?? 'null'}` }
   } finally {
     try { rmSync(mappaDir, { recursive: true, force: true }) } catch {}
@@ -342,6 +383,22 @@ export function readFallbackRoute(): 'claude' | 'gemini' {
   }
 }
 
+/** Card 5a12a502 (Peti 15453): which driver started this sweep. 'quota-bridge' (the default) is
+ *  the pre-existing Ghost outage path -- route-gated to 'gemini', local model by default (card
+ *  0291283d), unchanged by this card. 'daytime' is store/gemini-day-draft-tick.sh: Claude being
+ *  healthy (route=claude) is its NORMAL operating state, not an outage, so it must act regardless
+ *  of route, and its ranking call goes to REAL Gemini (the agy path), not the local model. */
+export type GhostInvocationMode = 'quota-bridge' | 'daytime'
+
+/** Reads store/gemini-ghost-runner.sh's own GEMINI_GHOST_INVOCATION_MODE env var (set to
+ *  "daytime" only when it was itself invoked with --once, i.e. by the daytime tick -- see that
+ *  script's header). Fail-safe toward the pre-existing behaviour: anything but the literal string
+ *  "daytime" reads as 'quota-bridge', so a missing/unset/garbled env var never accidentally grants
+ *  the route-gate bypass. */
+export function resolveInvocationModeFromEnv(raw: string | undefined): GhostInvocationMode {
+  return raw === 'daytime' ? 'daytime' : 'quota-bridge'
+}
+
 /**
  * I/O wrapper (conditions 1, 3, 4, 7): checks the kill switch and the current fallback route
  * before doing anything, calls the pure decision above, and on success ONLY writes a proposed
@@ -353,23 +410,53 @@ export function readFallbackRoute(): 'claude' | 'gemini' {
  * path, no REST path, no Gemini API key read. reserveSlot/releaseSlot/recordDetail default to the
  * local, budget-free versions (gemini-ghost-local.ts) accordingly; an injected callGemini (tests)
  * still works exactly as before, since decideGeminiOrder's own shape is unchanged.
+ *
+ * Card 5a12a502: invocationMode='daytime' (1) skips the route==='gemini' requirement below, and
+ * (2) -- only when the caller left callGemini at its default, i.e. did not inject its own mock --
+ * swaps the local-model defaults for the real Gemini agy path and the real shared hourly/daily
+ * budget (gemini-ghost-budget.ts), so a real call actually happens and actually spends the same
+ * 5/hour cap every other real Gemini call already shares. An injected callGemini (tests, or any
+ * future caller) is respected exactly as before; the caller is then also responsible for its own
+ * matching reserveSlot/releaseSlot override, same convention the existing route='gemini' tests
+ * already use.
  */
 export async function runGeminiOrchestratorSweep(
   loadCards: () => readonly OrchestratorCard[],
   callGemini: (opts: GeminiCallOptions) => Promise<GeminiResult> = callLocalLlmForGhost,
   reserveSlot: (cardId: string) => boolean = alwaysAvailableSlot,
   releaseSlot: (cardId: string) => boolean = alwaysAvailableSlot,
+  invocationMode: GhostInvocationMode = 'quota-bridge',
 ): Promise<void> {
   if (!isGeminiOrchestratorEnabled()) {
     console.log('[gemini-orchestrator] kill switch is OFF -- no-op.')
     return
   }
-  if (readFallbackRoute() !== 'gemini') {
+  if (invocationMode === 'quota-bridge' && readFallbackRoute() !== 'gemini') {
     console.log('[gemini-orchestrator] route is not gemini -- no-op.')
     return
   }
 
   const cards = loadCards()
+
+  // Card 5a12a502 fix (comment 43955, Kesz-ha #3 live check): --kartya must be a real, eligible
+  // card id -- gemini-agy-call.sh validates it as an 8-hex-char card id (N3, card 09117e0a) and
+  // refuses (exit 3, before any network call) on anything else, including the budget-ledger's own
+  // ORDERING_BUDGET_CARD_ID sentinel this used to pass. Mirrors the pre-local-LLM-move code
+  // (commit 2efbf1f2c), which picked the first eligible card's own id for exactly this reason.
+  if (invocationMode === 'daytime' && callGemini === callLocalLlmForGhost) {
+    const firstEligible = cards.find(
+      (c) => (c.status === 'planned' || c.status === 'in_progress') && isEligibleForGeminiOrdering(c),
+    )
+    if (firstEligible) {
+      const ayCardId = firstEligible.id
+      callGemini = (opts: GeminiCallOptions) => callGeminiViaAgy(opts.prompt, ayCardId)
+      reserveSlot = reserveGhostCallSlot
+      releaseSlot = releaseGhostCallSlot
+    }
+    // no eligible cards: callGemini stays at its default: decideGeminiOrder returns
+    // no_eligible_cards before ever invoking it, so this is never actually called.
+  }
+
   const recordDetail = callGemini === callLocalLlmForGhost ? recordLocalGhostCallDetail : recordGhostCallDetail
   const modelName = callGemini === callLocalLlmForGhost ? GHOST_LOCAL_MODEL : DEFAULT_GEMINI_MODEL
 
@@ -410,7 +497,8 @@ export function loadOrchestratorCardsFromDb(): OrchestratorCard[] {
  */
 export function runAsEntryPoint(): void {
   initDatabase()
-  runGeminiOrchestratorSweep(loadOrchestratorCardsFromDb)
+  const invocationMode = resolveInvocationModeFromEnv(process.env.GEMINI_GHOST_INVOCATION_MODE)
+  runGeminiOrchestratorSweep(loadOrchestratorCardsFromDb, undefined, undefined, undefined, invocationMode)
     .then(() => process.exit(0))
     .catch((err) => { console.error('[gemini-orchestrator] Fatal:', err); process.exit(1) })
 }

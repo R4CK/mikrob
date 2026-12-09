@@ -66,6 +66,16 @@ describe('LLM today tile: loader (loadLlmTodayTile)', () => {
     expect(body).toContain("t('overview.llmToday.calls_today', { n: usage.today || 0 })")
   })
 
+  it('card 9aeac76f: when the chain endpoint has data, uses llmChainBySource (local/freellm/online kept separate), not the merged llmChainTotals', () => {
+    const body = fnBody(APP_OVERVIEW, FN)
+    expect(body).toContain('llmChainBySource(chainData.stages)')
+    expect(body).toContain("t('overview.llmToday.chain_calls'")
+    expect(body).toContain('bySource.local.calls')
+    expect(body).toContain('bySource.freellm.calls')
+    expect(body).toContain('bySource.online.calls')
+    expect(body).not.toContain('llmChainTotals(chainData.stages)')
+  })
+
   it('never shows a raw error or a blank line on fetch failure (rule 12)', () => {
     const body = fnBody(APP_OVERVIEW, FN)
     expect(body).toContain("t('overview.llmToday.error')")
