@@ -44,6 +44,16 @@ vi.mock('../web/agent-config.js', () => ({
   readAgentCapabilities: () => [],
 }))
 
+// This file tests the MAIN_AGENT_ID human-gate check (card b3b73630), not the SKILL_QUARANTINE
+// policy (card e30b6a0a: this fork's registry default is ON, so an unmocked import would stay
+// pending instead of landing at once, and the pending-vs-live assertions below assume live).
+// Force OFF for every test here, matching what every assertion below already assumed before
+// that default changed.
+vi.mock('../settings-store.js', async (orig) => {
+  const actual = await orig<typeof import('../settings-store.js')>()
+  return { ...actual, getEffectiveSettingValue: (k: string) => (k === 'SKILL_QUARANTINE' ? '0' : actual.getEffectiveSettingValue(k)) }
+})
+
 const { tryHandleAgentsSkills } = await import('../web/routes/agents-skills.js')
 const { scaffoldAgentDir } = await import('../web/agent-scaffold.js')
 const { agentDir } = await import('../web/agent-config.js')
