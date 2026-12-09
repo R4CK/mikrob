@@ -147,6 +147,36 @@ describe('gemini-calls: geminiSummaryEntries (real execution, not string-match)'
   it('returns an empty array for a missing/undefined bucket (summary not yet populated)', () => {
     expect(geminiSummaryEntries(undefined, [], 'model')).toEqual([])
   })
+
+  // Card 8f42d1b7 (Peti 15441/15444): rows with a missing model join the backend's
+  // 'ismeretlen' bucket (buildSummary's own coerceString(c.model) || 'ismeretlen'), but
+  // call.model on those same rows is '', not the string 'ismeretlen' -- a strict
+  // `c.model === key` match never fires, so the per-model table showed 0 unrated instead of
+  // the real row count. Pins that the 'ismeretlen' bucket's unrated count equals the number
+  // of calls with an empty model, for both byModel and byTaskType.
+  it('the "ismeretlen" bucket counts rows with an empty field as unrated (byModel)', () => {
+    const bucket = { ismeretlen: { calls: 2, ok: 2, error: 0, blocked: 0 } }
+    const calls = [
+      { model: '', taskType: 'code', rating: null },
+      { model: '', taskType: 'code', rating: null },
+    ]
+    const rows = geminiSummaryEntries(bucket, calls, 'model')
+    expect(rows).toEqual([{ key: 'ismeretlen', total: 2, ok: 2, avgScore: null, unrated: 2 }])
+  })
+
+  it('the "ismeretlen" bucket counts rows with an empty field as unrated (byTaskType)', () => {
+    const bucket = { ismeretlen: { calls: 1, ok: 1, error: 0, blocked: 0 } }
+    const calls = [{ model: 'gemini-pro', taskType: '', rating: null }]
+    const rows = geminiSummaryEntries(bucket, calls, 'taskType')
+    expect(rows).toEqual([{ key: 'ismeretlen', total: 1, ok: 1, avgScore: null, unrated: 1 }])
+  })
+
+  it('a real "ismeretlen" model string (not just an empty field) still matches its own bucket', () => {
+    const bucket = { ismeretlen: { calls: 1, ok: 1, error: 0, blocked: 0 } }
+    const calls = [{ model: 'ismeretlen', taskType: 'code', rating: { score: 5 } }]
+    const rows = geminiSummaryEntries(bucket, calls, 'model')
+    expect(rows).toEqual([{ key: 'ismeretlen', total: 1, ok: 1, avgScore: 5, unrated: 0 }])
+  })
 })
 
 describe('gemini-calls: rating rendering', () => {
