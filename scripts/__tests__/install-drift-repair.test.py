@@ -21,6 +21,11 @@ import unittest
 # the whole test process, so no test can touch the real one.
 os.environ["HOME"] = tempfile.mkdtemp(prefix="driftrepair-home-")
 
+# Pin the umask: `git checkout`'s restore recreates a file as 0o777/0o666 & ~umask, so an
+# executable-mode assertion (0o755) is only deterministic once the caller's umask is fixed. The
+# repair script runs as a subprocess and inherits this process's umask via fork/exec.
+os.umask(0o022)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "scripts", "install-drift-repair.py")
 SHIPPED_SETTINGS = open(os.path.join(ROOT, ".claude", "settings.json"), "rb").read()
