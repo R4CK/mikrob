@@ -55,7 +55,7 @@ describe('the generated helper recipes run for real', () => {
   })
 
   it('memory-update (agent-id block): PUT with X-Agent-Id and the payload file', async () => {
-    const line = recipeLine(S.buildAgentIdHeaderBody(AGENT), 'memory-update').replace('<id>', '42')
+    const line = recipeLine(S.buildAgentIdHeaderBody(AGENT, true), 'memory-update').replace('<id>', '42')
     const got = await runRecipeLine(line, { 'api-memoria.txt': 'új tartalom' })
     expect(got.method).toBe('PUT')
     expect(got.url).toBe('/api/memories/42')
@@ -64,7 +64,7 @@ describe('the generated helper recipes run for real', () => {
   })
 
   it('memory-search with an accented query (memory-search block): the query is encoded, no 400 trap', async () => {
-    const line = recipeLine(S.buildMemorySearchLabelBody(AGENT), 'memory-search', AGENT).replace('KULCSSZO', "'ékezetes keresés'")
+    const line = recipeLine(S.buildMemorySearchLabelBody(AGENT, true), 'memory-search', AGENT).replace('KULCSSZO', "'ékezetes keresés'")
     const got = await runRecipeLine(line)
     expect(got.method).toBe('GET')
     const u = new URL(got.url, 'http://x')
