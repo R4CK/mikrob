@@ -342,6 +342,22 @@ export function readFallbackRoute(): 'claude' | 'gemini' {
   }
 }
 
+/** Card 5a12a502 (Peti 15453): which driver started this sweep. 'quota-bridge' (the default) is
+ *  the pre-existing Ghost outage path -- route-gated to 'gemini', local model by default (card
+ *  0291283d), unchanged by this card. 'daytime' is store/gemini-day-draft-tick.sh: Claude being
+ *  healthy (route=claude) is its NORMAL operating state, not an outage, so it must act regardless
+ *  of route, and its ranking call goes to REAL Gemini (the agy path), not the local model. */
+export type GhostInvocationMode = 'quota-bridge' | 'daytime'
+
+/** Reads store/gemini-ghost-runner.sh's own GEMINI_GHOST_INVOCATION_MODE env var (set to
+ *  "daytime" only when it was itself invoked with --once, i.e. by the daytime tick -- see that
+ *  script's header). Fail-safe toward the pre-existing behaviour: anything but the literal string
+ *  "daytime" reads as 'quota-bridge', so a missing/unset/garbled env var never accidentally grants
+ *  the route-gate bypass. */
+export function resolveInvocationModeFromEnv(raw: string | undefined): GhostInvocationMode {
+  return raw === 'daytime' ? 'daytime' : 'quota-bridge'
+}
+
 /**
  * I/O wrapper (conditions 1, 3, 4, 7): checks the kill switch and the current fallback route
  * before doing anything, calls the pure decision above, and on success ONLY writes a proposed
@@ -353,20 +369,36 @@ export function readFallbackRoute(): 'claude' | 'gemini' {
  * path, no REST path, no Gemini API key read. reserveSlot/releaseSlot/recordDetail default to the
  * local, budget-free versions (gemini-ghost-local.ts) accordingly; an injected callGemini (tests)
  * still works exactly as before, since decideGeminiOrder's own shape is unchanged.
+ *
+ * Card 5a12a502: invocationMode='daytime' (1) skips the route==='gemini' requirement below, and
+ * (2) -- only when the caller left callGemini at its default, i.e. did not inject its own mock --
+ * swaps the local-model defaults for the real Gemini agy path and the real shared hourly/daily
+ * budget (gemini-ghost-budget.ts), so a real call actually happens and actually spends the same
+ * 5/hour cap every other real Gemini call already shares. An injected callGemini (tests, or any
+ * future caller) is respected exactly as before; the caller is then also responsible for its own
+ * matching reserveSlot/releaseSlot override, same convention the existing route='gemini' tests
+ * already use.
  */
 export async function runGeminiOrchestratorSweep(
   loadCards: () => readonly OrchestratorCard[],
   callGemini: (opts: GeminiCallOptions) => Promise<GeminiResult> = callLocalLlmForGhost,
   reserveSlot: (cardId: string) => boolean = alwaysAvailableSlot,
   releaseSlot: (cardId: string) => boolean = alwaysAvailableSlot,
+  invocationMode: GhostInvocationMode = 'quota-bridge',
 ): Promise<void> {
   if (!isGeminiOrchestratorEnabled()) {
     console.log('[gemini-orchestrator] kill switch is OFF -- no-op.')
     return
   }
-  if (readFallbackRoute() !== 'gemini') {
+  if (invocationMode === 'quota-bridge' && readFallbackRoute() !== 'gemini') {
     console.log('[gemini-orchestrator] route is not gemini -- no-op.')
     return
+  }
+
+  if (invocationMode === 'daytime' && callGemini === callLocalLlmForGhost) {
+    callGemini = (opts: GeminiCallOptions) => callGeminiViaAgy(opts.prompt, ORDERING_BUDGET_CARD_ID)
+    reserveSlot = reserveGhostCallSlot
+    releaseSlot = releaseGhostCallSlot
   }
 
   const cards = loadCards()
@@ -410,7 +442,8 @@ export function loadOrchestratorCardsFromDb(): OrchestratorCard[] {
  */
 export function runAsEntryPoint(): void {
   initDatabase()
-  runGeminiOrchestratorSweep(loadOrchestratorCardsFromDb)
+  const invocationMode = resolveInvocationModeFromEnv(process.env.GEMINI_GHOST_INVOCATION_MODE)
+  runGeminiOrchestratorSweep(loadOrchestratorCardsFromDb, undefined, undefined, undefined, invocationMode)
     .then(() => process.exit(0))
     .catch((err) => { console.error('[gemini-orchestrator] Fatal:', err); process.exit(1) })
 }

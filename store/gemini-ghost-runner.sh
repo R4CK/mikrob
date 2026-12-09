@@ -48,6 +48,16 @@ GHOST_RUNNER_LOCK="${GEMINI_GHOST_RUNNER_LOCK:-$STORE/gemini-ghost-runner.lock}"
 # running forever with no parent able to stop it once the wait timed out.
 GHOST_RUNNER_STOP_FILE="${GEMINI_GHOST_RUNNER_STOP_FILE:-$STORE/gemini-ghost-runner.stop}"
 
+# Card 5a12a502 (Peti 15453, daytime mode): tells gemini-orchestrator.js (and, by the same
+# mechanism, any future orchestrator*.js step) which driver started this tick -- 'daytime' only
+# for the --once branch below (the ONLY caller that ever passes --once; quota-bridge.py's
+# start_ghost_runner() always starts the continuous loop with no args). Exported so every `node`
+# child below inherits it; defaulted here (not only in the --once branch) so a selftest run_tick
+# call that never goes through either branch still sees an explicit, deliberate value rather than
+# an accidentally-inherited one from the calling shell.
+GEMINI_GHOST_INVOCATION_MODE="${GEMINI_GHOST_INVOCATION_MODE:-quota-bridge}"
+export GEMINI_GHOST_INVOCATION_MODE
+
 run_tick() {
   exec 8>"$GHOST_RUNNER_LOCK"
   if ! flock -n 8; then
@@ -69,6 +79,8 @@ run_tick() {
 # against a throw-away root -- the loop below must not start then.
 if ! (return 0 2>/dev/null); then
   if [ "${1:-}" = "--once" ]; then
+    GEMINI_GHOST_INVOCATION_MODE="daytime"
+    export GEMINI_GHOST_INVOCATION_MODE
     run_tick
     exit 0
   fi
