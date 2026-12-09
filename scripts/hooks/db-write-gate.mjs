@@ -580,6 +580,64 @@ function structurallyTaintedNames(cmdText) {
 const DASH_WORD_WITH_EXPANSION_RX = /^-[^\s]*\$/
 const COMPLEX_EXPANSION_RX = /\$\{[A-Za-z_]\w*[:#%+-]/
 
+// Round 4 (CYBERSEC NO-GO 44235, third consecutive NO-GO; MikroB bounding decision 44236, option
+// (a), FINAL round): round 3 inverted the rule for NAMES but left WORDS judged by what the names
+// in them are known to hold -- a word the command never binds to a safe single-word literal
+// (unbound-with-a-literal-suffix: U7; an array's first element: A1s; a literal that itself holds
+// more than one word, split at runtime by whitespace or a custom IFS: W1/W3; `read`/`mapfile`
+// with no explicit name, defaulting to REPLY/MAPFILE: I1s; the shell's own last-argument special
+// parameter: I3; a positional parameter: F3) is a fresh bypass of the same decision every time,
+// and a literal brace in a git word (E1) skips the word parser (readWord) entirely, landing in
+// the rough-command fallback below where no shape rule ran at all.
+//
+// Fix-Direction (44235 option (a), as bounded by 44236): POSITIVE, not enumerated -- a git word
+// that contains any expansion is trusted ONLY if it is exactly one reference ($NAME/${NAME},
+// quoted or not: shellWords/readWord already normalizes a quoted and an unquoted reference to the
+// same `.value` text, so one regex covers both) or a literal, non-dash PREFIX immediately followed
+// by exactly one such reference with NOTHING after it. Any other shape -- a literal SUFFIX after
+// the reference (U7), more than one reference concatenated (A1s/W1/W3/I1s), a reference the
+// identifier pattern below does not even match ($1, $_  only matches as a plain identifier and is
+// explicitly denied by name below, $@, $*) -- fails to match either shape and is refused by that
+// alone, independent of what any variable holds.
+//
+// A name that DOES appear in an allowed shape is additionally required to be the one case this
+// gate has always accepted as a residual, bounded risk (LOW-1/LOW-2): EITHER never assigned
+// anywhere in the command at all (truly unknown value, unchanged risk -- keeps the 3f5/3h CONTROL
+// "an entirely unbound variable reference still passes", L41), OR bound by EXACTLY one plain
+// NAME=literal whose literal has no whitespace, parenthesis, glob character or dash (keeps L31,
+// L32 -- the very thing round 1 already denies when violated). `tainted` (the round-3 structural
+// scan, already computed above) already marks every OTHER binding form -- read NAME, for NAME in,
+// printf -v NAME, mapfile/readarray NAME, NAME+=, declare -n NAME, or a second, unsafe assignment
+// -- so reusing it here is not a new pass, just a new consumer of the same fact. REPLY, MAPFILE
+// and `_` are refused by NAME regardless of any assignment textually present elsewhere in the
+// command (I1s, I3): a bare `read`/`mapfile` with no explicit name writes there by default no
+// matter what an earlier unrelated `REPLY=...`/`MAPFILE=...` line claims, and `_` is the shell's
+// own special parameter, never something a textual NAME=literal scan can vouch for. `$1`..`$9`,
+// `$@` and `$*` never match the identifier pattern below at all, so they fall out of BOTH shapes
+// on that basis alone (F3) -- no separate name check is needed for them.
+const GIT_WORD_REF_ONLY_RX = /^\$\{?([A-Za-z_]\w*)\}?$/
+const GIT_WORD_PREFIX_REF_RX = /^([^$]+)\$\{?([A-Za-z_]\w*)\}?$/
+const GIT_WORD_SPECIAL_DENY_NAMES = new Set(['REPLY', 'MAPFILE', '_'])
+const IFS_ASSIGNED_RX = /(?:^|[\s;&|(])IFS=/
+
+// true = this word is NOT in either allowed shape, or its referenced name is not one the gate can
+// vouch for -- deny the git segment outright, same contract as DASH_WORD_WITH_EXPANSION_RX above.
+function gitWordFailsPositiveRule(word, cmdText, tainted, ifsAssignedAnywhere) {
+  const v = word.value
+  if (!v.includes('$')) return false // no expansion at all: this rule has nothing to say
+  const refOnly = GIT_WORD_REF_ONLY_RX.exec(v)
+  const prefixRef = refOnly ? null : GIT_WORD_PREFIX_REF_RX.exec(v)
+  if (!refOnly && !prefixRef) return true // neither allowed shape (U7, A1s, W1, W3, I1s, F3, ...)
+  const name = refOnly ? refOnly[1] : prefixRef[2]
+  const prefix = prefixRef ? prefixRef[1] : ''
+  if (prefix.startsWith('-')) return true // dash-led prefix: refused regardless of the name
+  if (GIT_WORD_SPECIAL_DENY_NAMES.has(name)) return true // REPLY, MAPFILE, _ (I1s, I3)
+  if (word.dollar && ifsAssignedAnywhere) return true // an unquoted reference, splittable by IFS (W3)
+  if (tainted.has(name)) return true // bound, but not by a single safe plain literal
+  const assignCount = [...cmdText.matchAll(new RegExp(`(?:^|[\\s;&|(])${name}=`, 'g'))].length
+  return assignCount > 1 // "EXACTLY one" plain NAME=literal, not more
+}
+
 // A segment's subshell parentheses: the "(" that open one before its command (after a control word too) and the ")"
 // that close one after it, counted, and the command between. The word reader cannot split a parenthesis, and a
 // segment it could not split passed unjudged: `(git reset --hard)` went through (Bence 57071). A ")" that is not a
@@ -831,6 +889,19 @@ export function installFileDeny(command, opts = {}) {
       for (const rough of roughCommands(own)) {
         const g = gitWords(rough)
         if (g && gitDecision(g, ctx) === 'deny') return 'git'
+        // Round 4 (CYBERSEC NO-GO 44235, E1): a literal, unescaped brace in a git word is exactly
+        // what made shellWords/readWord refuse to parse this segment in the first place (readWord
+        // returns null on a bare `{`/`}` outside of a `${...}` expansion) -- brace expansion can
+        // turn that one textual word into SEVERAL argv words at run time, one of which may be the
+        // dangerous flag while the word as written looks harmless. Refused outright, same as the
+        // properly-parsed path's gitWordFailsPositiveRule.
+        if (g && g.some((w) => /[{}]/.test(w.value))) return 'git'
+        // Round 4 (F3): the SAME positive word-shape rule, for a git call the rough reader finds
+        // (e.g. inside a `name() { ... }` function body, which readWord cannot split at all --
+        // the braces are stripped by ROUGH_CONTROL before gitWords ever sees them, so without this
+        // the shape rule above never runs for this path). roughCommands' words carry {value,
+        // dollar} only (no .ansi), which is exactly the shape gitWordFailsPositiveRule needs.
+        if (g && g.some((w) => gitWordFailsPositiveRule(w, cmd, tainted, IFS_ASSIGNED_RX.test(cmd)))) return 'git'
       }
       // Round 4 (MikroB decision 41209) added a shape-A carve-out here: `own` fails to parse
       // because a kept-raw substitution mentions a protected/ancestor path, and if the whole
@@ -889,6 +960,10 @@ export function installFileDeny(command, opts = {}) {
       // whatever any variable holds (see DASH_WORD_WITH_EXPANSION_RX / COMPLEX_EXPANSION_RX
       // comment above) -- C1, N1-N4, N10, N16.
       if (git.some((w) => w.ansi || DASH_WORD_WITH_EXPANSION_RX.test(w.value) || COMPLEX_EXPANSION_RX.test(w.value))) return 'git'
+      // Round 4 (CYBERSEC NO-GO 44235, MikroB 44236): the positive word-shape rule, same
+      // "refused before the rawHits/usesTainted skip, whatever any variable holds" contract as
+      // the round-3 checks just above.
+      if (git.some((w) => gitWordFailsPositiveRule(w, cmd, tainted, IFS_ASSIGNED_RX.test(cmd)))) return 'git'
       const g = gitDecision(git, ctx)
       if (g === 'deny') return 'git'
       if (g === 'allow') continue

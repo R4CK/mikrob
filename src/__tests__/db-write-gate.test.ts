@@ -876,6 +876,63 @@ describe('3f5. structural (whole-command) taint + dash-word-with-expansion must 
   })
 })
 
+// CYBERSEC NO-GO 44235 (third consecutive NO-GO on this card) + MikroB bounding decision 44236
+// (option (a), final round): round 3's allowlist inverted the rule for NAMES but not for WORDS --
+// a git word is still trusted by what the names IN it are known to hold, and every shape below is
+// a name the command never binds to a safe single literal (unbound-with-a-literal-suffix,
+// positional, array, multi-word, IFS-split) or a word the parser never even reaches (a literal
+// brace). Fix-Direction (44235 option (a), as bounded by 44236): a git word that contains any
+// expansion is trusted only if it is EXACTLY one reference ($NAME/${NAME}, quoted or not) or a
+// literal, non-dash prefix immediately followed by exactly one such reference with nothing after
+// it -- any other shape is refused regardless of what any variable holds. A name that IS
+// referenced in that shape must be either never assigned anywhere in the command at all (the
+// existing, accepted "unknown value" residual -- keeps L41) or bound by EXACTLY one plain
+// NAME=literal with no whitespace, parenthesis, glob or dash in the literal (keeps L31/L32); REPLY,
+// MAPFILE and `_` are refused by name regardless of any assignment, and IFS assigned anywhere in
+// the command taints every unquoted reference (word-splitting can turn one word into several).
+describe('3h. round 4 (final), positive git-word-shape rule (CYBERSEC NO-GO 44235, MikroB 44236)', () => {
+  it.each([
+    ['U7 bare: an unbound name directly followed by the flag text, nothing else',
+      'git log $U--output=@ROOT@/.claude/settings.json'],
+    ['U7 braced: same, with ${U}',
+      'git log ${U}--output=@ROOT@/.claude/settings.json'],
+    ['U7 quoted: same, "$U" adjacent to the flag text',
+      'git log "$U"--output=@ROOT@/.claude/settings.json'],
+    ['U7 split: the unbound prefix plus the flag split over two literal-bound variables',
+      'A=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; git log $U--output=$A$B'],
+    ['A1s: the flag comes from an array, $A is its first element',
+      'A=(--output=@ROOT@/scripts/ho); B=oks/db-write-gate.mjs; git log $A$B'],
+    ['W1: a plain (non-dash) literal that holds two words, word-split at runtime',
+      "A='HEAD --output=@ROOT@/scripts/ho'; B=oks/db-write-gate.mjs; git log $A$B"],
+    ['W3: a comma-separated literal split by a custom IFS',
+      'A=HEAD,--output=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; IFS=,; git log $A$B'],
+    ['I1s: read with no var name defaults to REPLY',
+      'read <<< --output=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; git log $REPLY$B'],
+    ['I3: $_ is the last argument of the previous command',
+      'true --output=@ROOT@/.claude/settings.json; git log $_'],
+    ['F3: a positional parameter inside a function',
+      'A=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; f() { git log $1$A$B; }; f --output='],
+    ['E1: brace expansion yields the flag as one of several resulting words',
+      'A=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; git log {--output=,}$A$B HEAD'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Controls: the new word-shape rule must not become a blanket deny on the shapes it is
+  // explicitly meant to keep passing (round 3's own kept controls: L31 bound-literal revision,
+  // L32 bound-literal reference, L41 entirely-unbound reference -- already pinned in 3f5 above),
+  // plus the two NEW shapes this round's rule explicitly allows: a quoted reference, and a
+  // literal non-dash PREFIX before one reference.
+  it('CONTROL: a double-quoted reference to a safe literal still passes', () => {
+    expect(bash('B=develop; git log "$B"').deny).toBe(false)
+  })
+  it('CONTROL: a literal non-dash prefix plus one reference, nothing after, still passes', () => {
+    expect(bash('B=develop; git log refs/heads/$B').deny).toBe(false)
+  })
+  it('CONTROL: IFS assigned but the word is a single quoted (not word-splittable) reference', () => {
+    expect(bash('B=develop; IFS=,; git log "$B"').deny).toBe(false)
+  })
+})
+
 // Round 4 (MikroB decision 41209), shape B: NAME=<absolute literal path>; <python3|bash|node|sh>
 // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command line.
 // 3b above pins the live repro and the two protected-target denies; these pin the shape's own
