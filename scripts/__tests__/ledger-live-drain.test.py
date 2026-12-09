@@ -35,9 +35,15 @@ stuck row is skipped once surfaced and the scan reaches the next genuinely
 open one. The S2/S3/S5 cases below are cybersec2's own probe shapes, red
 against the exclude-less revision (4bdfa998e), green after this fix.
 
-Drives the real hook as a subprocess against an isolated ledger DB
-(LEDGER_DB_PATH). Run: python3 <thisfile>. Exit 0 = all pass; non-zero = fail.
+Drives the real hook as a subprocess against an isolated tmp install: no
+environment variable picks the ledger DB path anymore (ENVRELAXGATE1104,
+commit 7647af5f2 -- it is always <install>/store/claudeclaw.db, derived from
+the hook's own file location), so each case gets its own tmp install with
+scripts/ symlinked to the repo's, the same pattern as
+ledger-replay-reply-tool.test.py. Run: python3 <thisfile>. Exit 0 = all pass;
+non-zero = fail.
 """
+import importlib.util
 import os
 import subprocess
 import sys
@@ -47,7 +53,6 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 HOOKS = os.path.join(ROOT, "hooks")
-HOOK = os.path.join(HOOKS, "ledger-live-drain.py")
 sys.path.insert(0, HOOKS)
 
 failed = []
@@ -65,24 +70,46 @@ def check(name, ok):
         failed.append(name)
 
 
-def run_precheck(env):
-    r = subprocess.run([sys.executable, HOOK, "--precheck"],
+def run_precheck(env, hook):
+    r = subprocess.run([sys.executable, hook, "--precheck"],
                         capture_output=True, text=True, env=env, cwd=ROOT, timeout=10)
     return r.stdout.strip(), r.returncode
 
 
-def run_real(env):
-    r = subprocess.run([sys.executable, HOOK],
+def run_real(env, hook):
+    r = subprocess.run([sys.executable, hook],
                         capture_output=True, text=True, env=env, cwd=ROOT, timeout=10)
     return r.stdout.strip(), r.returncode
 
 
-def env_for(tmp):
+def env_for():
     env = dict(os.environ)
-    env["LEDGER_DB_PATH"] = os.path.join(tmp, "claudeclaw.db")
     env["MAIN_AGENT_ID"] = AGENT
     env.pop("MARVEEN_AGENT_ID", None)
+    env.pop("LEDGER_DB_PATH", None)  # no env override exists anymore (ENVRELAXGATE1104)
     return env
+
+
+def tmp_install(tmp):
+    """A tmp install (<tmp>/scripts linked to the repo's): the hooks' ledger DB
+    is <tmp>/store/claudeclaw.db; no environment variable picks it
+    (ENVRELAXGATE1104). Returns (hooks_dir, hook_path, db_path)."""
+    os.makedirs(os.path.join(tmp, "store"))
+    os.symlink(os.path.dirname(HOOKS), os.path.join(tmp, "scripts"))
+    hooks_dir = os.path.join(tmp, "scripts", "hooks")
+    hook = os.path.join(hooks_dir, "ledger-live-drain.py")
+    db = os.path.join(tmp, "store", "claudeclaw.db")
+    return hooks_dir, hook, db
+
+
+def load_ledger_lib(hooks_dir):
+    """A fresh module object bound to THIS tmp install's hooks_dir, so its
+    db_path() (derived from its own __file__) resolves to this tmp install,
+    not whatever path a previously-loaded copy was bound to."""
+    spec = importlib.util.spec_from_file_location("ledger_lib", os.path.join(hooks_dir, "ledger_lib.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def set_created_at(db_path, message_id, created_at):
@@ -97,36 +124,34 @@ def set_created_at(db_path, message_id, created_at):
 print("ledger-live-drain: busy-drop does not consume the marker (single question)")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import ledger_lib
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     ledger_lib.log_inbound("tester", "100", "1", "message A, unanswered", "ts-A")
-    set_created_at(env["LEDGER_DB_PATH"], "1", now - 200)  # past the 60s grace
+    set_created_at(db, "1", now - 200)  # past the 60s grace
 
     # Simulate 3 scheduler ticks where the session stays busy: the scheduler
     # calls ONLY the precheck (that is all it does before the busy-drop), the
     # real (non-precheck) script is never invoked because schedule-runner.ts
     # detects 'busy' BEFORE injecting any prompt.
-    outs = [run_precheck(env)[0] for _ in range(3)]
+    outs = [run_precheck(env, hook)[0] for _ in range(3)]
     check("every busy tick still says 'run it' (empty stdout), not SKIP",
           all(o == "" for o in outs))
 
 print("ledger-live-drain: a newer answered message must not mask an older unanswered one")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
 
     # Message A: old, still unanswered, past the grace window.
     ledger_lib.log_inbound("tester", "100", "1", "message A, old, unanswered", "ts-A")
-    set_created_at(env["LEDGER_DB_PATH"], "1", now - 500)
+    set_created_at(db, "1", now - 500)
 
-    before = run_precheck(env)[0]
+    before = run_precheck(env, hook)[0]
     check("CONTROL: with only A pending, precheck says run it", before == "")
 
     # Message B arrives later (outside BURST_GAP_SECONDS of A, so each keeps
@@ -134,21 +159,21 @@ with tempfile.TemporaryDirectory() as tmp:
     # this drain) -- e.g. mikrob replies live to the newest message while A,
     # sent long before in the same busy window, is still unanswered.
     ledger_lib.log_inbound("tester", "100", "2", "message B, newer", "ts-B")
-    set_created_at(env["LEDGER_DB_PATH"], "2", now - 150)
+    set_created_at(db, "2", now - 150)
     ledger_lib.log_outbound("tester", "100", "reply to B only")
     import sqlite3
-    con = sqlite3.connect(env["LEDGER_DB_PATH"])
+    con = sqlite3.connect(db)
     con.execute("UPDATE conversation_log SET created_at=? WHERE direction='out'", (now - 100,))
     con.commit()
     con.close()
 
-    after, rc = run_precheck(env)
+    after, rc = run_precheck(env, hook)
     check("exit 0", rc == 0)
     check("A is still unanswered -- precheck must still say run it, not SKIP",
           after == "")
 
     # The real (non-precheck) run must surface A, not silently report nothing.
-    real_out, real_rc = run_real(env)
+    real_out, real_rc = run_real(env, hook)
     check("real run exits 0", real_rc == 0)
     check("real run surfaces message A (chat_id=100 message_id=1)",
           "chat_id=100" in real_out and "message_id=1" in real_out)
@@ -166,12 +191,9 @@ def _mid(out):
 print("ledger-live-drain: S2 (burst closed by one reply, then a new unanswered C) -- C must surface")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
 
     # A and B are inside BURST_GAP_SECONDS of each other (card fbeea522
@@ -190,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
     con.commit()
     con.close()
 
-    r1 = _mid(run_real(env)[0])
+    r1 = _mid(run_real(env, hook)[0])
     check("S2 tick1: the A+B burst is closed by the one reply, 0 stale", r1 is None)
 
     # C arrives much later, outside the burst gap from B -- an independent,
@@ -198,18 +220,15 @@ with tempfile.TemporaryDirectory() as tmp:
     ledger_lib.log_inbound("tester", "100", "3", "C, new and unanswered", "ts-C")
     set_created_at(db, "3", now - 500)
 
-    r2 = _mid(run_real(env)[0])
+    r2 = _mid(run_real(env, hook)[0])
     check("S2 tick2: surfaces C, a real new question outside the burst", r2 == "3")
 
 print("ledger-live-drain: S3 (unanswered ack, then unanswered real question) -- both surface, none twice")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
 
     ledger_lib.log_inbound("tester", "100", "1", "köszi 👍", "ts-ack")
@@ -217,21 +236,18 @@ with tempfile.TemporaryDirectory() as tmp:
     ledger_lib.log_inbound("tester", "100", "2", "és mikor jössz?", "ts-q")
     set_created_at(db, "2", now - 200)
 
-    r1 = _mid(run_real(env)[0])
+    r1 = _mid(run_real(env, hook)[0])
     check("S3 tick1: surfaces the ack first (oldest, no content-based skip)", r1 == "1")
 
-    r2 = _mid(run_real(env)[0])
+    r2 = _mid(run_real(env, hook)[0])
     check("S3 tick2: the real question surfaces next, not masked by the stuck ack", r2 == "2")
 
 print("ledger-live-drain: S5 (C answered, then D, then E arrive) -- D and E both eventually surface")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     import sqlite3
 
@@ -245,7 +261,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 (now - 400, "reply1"))
     con.commit()
     con.close()
-    r1 = _mid(run_real(env)[0])  # surfaces A (stuck row), same shape as S2
+    r1 = _mid(run_real(env, hook)[0])  # surfaces A (stuck row), same shape as S2
 
     ledger_lib.log_inbound("tester", "100", "3", "C", "ts-C")
     set_created_at(db, "3", now - 350)
@@ -255,34 +271,31 @@ with tempfile.TemporaryDirectory() as tmp:
                 (now - 300, "reply2"))
     con.commit()
     con.close()
-    r2 = _mid(run_real(env)[0])  # C now answered by reply2; nothing new yet
+    r2 = _mid(run_real(env, hook)[0])  # C now answered by reply2; nothing new yet
 
     ledger_lib.log_inbound("tester", "100", "4", "D", "ts-D")
     set_created_at(db, "4", now - 250)
-    r3 = _mid(run_real(env)[0])
+    r3 = _mid(run_real(env, hook)[0])
     check("S5: D surfaces", r3 == "4")
 
     ledger_lib.log_inbound("tester", "100", "5", "E", "ts-E")
     set_created_at(db, "5", now - 200)
-    r4 = _mid(run_real(env)[0])
+    r4 = _mid(run_real(env, hook)[0])
     check("S5: E surfaces too (not stuck after D)", r4 == "5")
 
 print("ledger-live-drain: no message_id is ever surfaced twice across a run of ticks")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
 
     for i in range(1, 6):
         ledger_lib.log_inbound("tester", "100", str(i), f"message {i}", f"ts-{i}")
         set_created_at(db, str(i), now - (500 - i * 10))
 
-    surfaced = [_mid(run_real(env)[0]) for _ in range(8)]
+    surfaced = [_mid(run_real(env, hook)[0]) for _ in range(8)]
     seen = [s for s in surfaced if s is not None]
     check("at most once per id across 8 ticks", len(seen) == len(set(seen)))
     check("every message surfaced exactly once (none left behind, none stuck)",
@@ -291,12 +304,9 @@ with tempfile.TemporaryDirectory() as tmp:
 print("ledger-live-drain: a K=5 cluster closed by one later reply, all OLDER than the age cap, surfaces 0 stale rows")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     AGE_CAP = 6 * 3600
 
@@ -313,19 +323,16 @@ with tempfile.TemporaryDirectory() as tmp:
     con.commit()
     con.close()
 
-    surfaced = [_mid(run_real(env)[0]) for _ in range(6)]
+    surfaced = [_mid(run_real(env, hook)[0]) for _ in range(6)]
     stale = [s for s in surfaced if s is not None]
     check("K=5 old cluster closed by one reply: 0 stale rows surfaced", stale == [])
 
 print("ledger-live-drain: a FRESH K=5 burst (well under the age cap) closed by one reply surfaces 0 stale rows")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     base = now - 600  # 10 min ago: well past GRACE, nowhere near the 6h age cap
 
@@ -342,19 +349,16 @@ with tempfile.TemporaryDirectory() as tmp:
     con.commit()
     con.close()
 
-    surfaced = [_mid(run_real(env)[0]) for _ in range(6)]
+    surfaced = [_mid(run_real(env, hook)[0]) for _ in range(6)]
     stale = [s for s in surfaced if s is not None]
     check("fresh K=5 burst closed by one reply: 0 stale rows surfaced", stale == [])
 
 print("ledger-live-drain: a lone old NEVER-answered message stays capped even WITH a pre-existing (legacy) statefile -- pins the cap at the call site")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     AGE_CAP = 6 * 3600
 
@@ -365,15 +369,16 @@ with tempfile.TemporaryDirectory() as tmp:
     # without passing max_age_seconds through, this case stays stale). NO
     # outbound exists at all, so (unlike the burst tests above) nothing but
     # the cap itself can keep this from surfacing -- burst-merging has
-    # nothing to answer it WITH.
-    statefile = os.path.join(tmp, ".ledger-drain-tester")
+    # nothing to answer it WITH. The statefile sits beside the DB (store/),
+    # per _statefile()'s own path (dirname of ledger_lib.db_path()).
+    statefile = os.path.join(os.path.dirname(db), ".ledger-drain-tester")
     with open(statefile, "w") as f:
         f.write("999\n")  # an unrelated, already-surfaced id from a prior run
 
     ledger_lib.log_inbound("tester", "100", "1", "old, never answered", "ts-1")
     set_created_at(db, "1", now - AGE_CAP - 3600)
 
-    surfaced = [_mid(run_real(env)[0]) for _ in range(3)]
+    surfaced = [_mid(run_real(env, hook)[0]) for _ in range(3)]
     stale = [s for s in surfaced if s is not None]
     check("lone old unanswered message with a pre-existing statefile: still capped (never surfaces)",
           stale == [])
@@ -381,12 +386,9 @@ with tempfile.TemporaryDirectory() as tmp:
 print("ledger-live-drain: first run (no statefile yet) with pre-existing old open rows replays 0 messages")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     AGE_CAP = 6 * 3600
 
@@ -396,16 +398,16 @@ with tempfile.TemporaryDirectory() as tmp:
         ledger_lib.log_inbound("tester", "100", str(i), f"pre-existing {i}", f"ts-{i}")
         set_created_at(db, str(i), now - AGE_CAP - 7200 + i * 60)
 
-    statefile_before = os.path.join(tmp, ".ledger-drain-tester")
+    statefile_before = os.path.join(os.path.dirname(db), ".ledger-drain-tester")
     check("CONTROL: no statefile exists yet (this really is the first run)",
           not os.path.exists(statefile_before))
 
-    out1, rc1 = run_real(env)
+    out1, rc1 = run_real(env, hook)
     check("first run exits 0", rc1 == 0)
     check("first run: 0 of the pre-existing backlog replays", _mid(out1) is None)
     check("first run creates the statefile (seeded)", os.path.exists(statefile_before))
 
-    out2, _ = run_real(env)
+    out2, _ = run_real(env, hook)
     check("second run: still nothing (seed persists, not re-evaluated every tick)",
           _mid(out2) is None)
 
@@ -413,37 +415,35 @@ with tempfile.TemporaryDirectory() as tmp:
     # normally -- the seed must not swallow genuinely new traffic.
     ledger_lib.log_inbound("tester", "100", "4", "brand new after deploy", "ts-4")
     set_created_at(db, "4", now - 200)
-    out3 = _mid(run_real(env)[0])
+    out3 = _mid(run_real(env, hook)[0])
     check("a genuinely new message after the seed still surfaces", out3 == "4")
 
 print("ledger-live-drain: an unreadable ledger on a first run (no statefile) exits 0 silently, not a traceback")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
     # A corrupt (non-sqlite) file at the DB path, and no statefile yet --
     # the exact combination that drives _seed_first_run() to touch the
     # ledger before the existing try around oldest_open_question_with_age()
     # (card fbeea522 Cybersec GO 40961 L-4).
-    with open(env["LEDGER_DB_PATH"], "w") as f:
+    with open(db, "w") as f:
         f.write("not a sqlite database")
 
-    out, rc = run_real(env)
+    out, rc = run_real(env, hook)
     check("exits 0", rc == 0)
     check("prints nothing (silent, no traceback on stdout)", out == "")
 
-    out_pc, rc_pc = run_precheck(env)
+    out_pc, rc_pc = run_precheck(env, hook)
     check("precheck also exits 0 on the same corrupt ledger", rc_pc == 0)
     check("precheck prints SKIP, not a traceback", out_pc == "SKIP")
 
 print("ledger-live-drain: L-5 BURST_GAP_SECONDS boundary -- exactly 300s merges, 301s does not (card d0b3f234)")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
 
     # A and B exactly BURST_GAP_SECONDS (300s) apart -- inclusive boundary,
@@ -459,16 +459,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 (now - 600, "reply after B"))
     con.commit()
     con.close()
-    r1 = _mid(run_real(env)[0])
+    r1 = _mid(run_real(env, hook)[0])
     check("exactly 300s apart: one burst, 0 stale surfaced", r1 is None)
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
 
     # A and B exactly BURST_GAP_SECONDS + 1 (301s) apart -- just OUTSIDE the
@@ -485,19 +482,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 (now - 600, "reply after B"))
     con.commit()
     con.close()
-    r1 = _mid(run_real(env)[0])
+    r1 = _mid(run_real(env, hook)[0])
     check("301s apart: two bursts, A still surfaces (not closed by B's reply)", r1 == "1")
 
 print("ledger-live-drain: R-1 burst total-span cap -- a long chain of close-together messages must not "
       "collapse into one unbounded burst (Cybersec GO 40984 on fbeea522, card d0b3f234)")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     import sqlite3
 
@@ -522,7 +516,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     surfaced = []
     for _ in range(N + 2):
-        mid = _mid(run_real(env)[0])
+        mid = _mid(run_real(env, hook)[0])
         if mid is None:
             break
         surfaced.append(mid)
@@ -536,12 +530,9 @@ print("ledger-live-drain: R-1 span-cap boundary -- a fresh burst entirely inside
       "collapses to 0 stale (additive, not a regression on the existing burst-gap fix)")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     import sqlite3
 
@@ -557,19 +548,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 (now - 600 + 5 * 30 + 10, "reply after all 5"))
     con.commit()
     con.close()
-    r1 = _mid(run_real(env)[0])
+    r1 = _mid(run_real(env, hook)[0])
     check("a short burst well inside the span cap still surfaces 0 stale", r1 is None)
 
 print("ledger-live-drain: R-1 span-cap boundary -- exactly BURST_SPAN_CAP_SECONDS still merges, "
       "+1 does not (pins the <= at the cap itself, not just the per-gap <=)")
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     import sqlite3
 
@@ -589,16 +577,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 (base + 6 * step + 10, "reply after all 7"))
     con.commit()
     con.close()
-    r1 = _mid(run_real(env)[0])
+    r1 = _mid(run_real(env, hook)[0])
     check("span exactly at the cap (600s, each step 100s): still one burst, 0 stale", r1 is None)
 
 with tempfile.TemporaryDirectory() as tmp:
-    env = env_for(tmp)
-    os.environ["LEDGER_DB_PATH"] = env["LEDGER_DB_PATH"]
-    import importlib
-    import ledger_lib
-    importlib.reload(ledger_lib)
-    db = env["LEDGER_DB_PATH"]
+    env = env_for()
+    hooks_dir, hook, db = tmp_install(tmp)
+    ledger_lib = load_ledger_lib(hooks_dir)
     now = int(time.time())
     import sqlite3
 
@@ -621,7 +606,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 (base + 5 * step + (step + 1) + 10, "reply after all 7"))
     con.commit()
     con.close()
-    r1 = _mid(run_real(env)[0])
+    r1 = _mid(run_real(env, hook)[0])
     check("span one second over the cap (601s): the first message splits off, surfaces separately",
           r1 == "1")
 

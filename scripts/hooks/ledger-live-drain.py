@@ -69,7 +69,7 @@ AGE_CAP_SECONDS = 6 * 3600
 
 def _statefile(agent_id):
     """Surfaced-id-history marker, kept beside the ledger DB so it is isolated
-    in tests (LEDGER_DB_PATH override) and lands in store/ in production."""
+    in tests (tmp install, ENVRELAXGATE1104) and lands in store/ in production."""
     safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(agent_id))
     return os.path.join(os.path.dirname(ledger_lib.db_path()), f".ledger-drain-{safe}")
 
