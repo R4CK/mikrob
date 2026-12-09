@@ -488,8 +488,11 @@ const stripComments = (t: string): string => t.replace(/\/\*[\s\S]*?\*\//g, '').
 
 describe('requeue wiring', () => {
   it('startAgentProcess requeues before its success return', () => {
+    // Card 42938a74/74ba7c78: in this fork startAgentProcess is a thin, synchronous
+    // withLifecycleLock wrapper; the actual door with these side effects is the
+    // unexported startAgentProcessUnlocked it delegates to.
     const src = stripComments(readFileSync(join(here, '../web/agent-process.ts'), 'utf8'))
-    const start = src.indexOf('export async function startAgentProcess(')
+    const start = src.indexOf('async function startAgentProcessUnlocked(')
     expect(start).toBeGreaterThan(0)
     const body = src.slice(start, src.indexOf('\nexport ', start + 1))
     const call = body.indexOf('requeueAbandonedAndNotify(name)')
