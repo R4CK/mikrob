@@ -926,6 +926,55 @@ function tHtml(key, params = {}) {
 //  loadGlobalSkills() is only called from switchPage, never at init time.)
 /* STUB -- content removed */
 
+// === Skill proposal review: pending-file origin tagging (SKILLSPLIT1101, Dani 65108/65296) ===
+// Pure DOM/decision helpers for the approver's card: where a proposal's file comes from, so on a
+// multi-file replacement the approver sees what to read. Kept here (base app.js, loaded before the
+// modular slices) rather than in app-skills.js so a later slice can call them without a load-order
+// dependency. Backend: src/web/skill-quarantine.ts (getPending/listPending: proposedFiles, liveDrift).
+function pendingEl(tag, cls, text) {
+  const el = document.createElement(tag)
+  if (cls) el.className = cls
+  if (text != null) el.textContent = String(text)
+  return el
+}
+
+// Where a file of a proposal comes from: the proposal's own SKILL.md and references (new or
+// overwriting), copied from the live skill unchanged, or -- not the proposal's, yet not equal to the
+// live file either (Dani 65296) -- never "unchanged".
+function pendingFileOrigin(p, path) {
+  if (!p || p.source !== 'propose') return null
+  if (path === 'SKILL.md') return p.replaces ? 'proposed_replaced' : 'proposed_new'
+  const pf = Array.isArray(p.proposedFiles) ? p.proposedFiles.find((x) => x.path === path) : null
+  if (pf) return pf.replaced ? 'proposed_replaced' : 'proposed_new'
+  const drift = Array.isArray(p.liveDrift) ? p.liveDrift.find((x) => x.path === path) : null
+  if (drift) return drift.live === 'missing' ? 'not_proposed_missing' : 'not_proposed_changed'
+  return p.replaces ? 'from_live' : null
+}
+
+function pendingFileRow(f, origin) {
+  const det = pendingEl('details', 'skills-pending-file')
+  const flagged = f.kind === 'script' || f.kind === 'binary' || f.executable || (origin || '').startsWith('not_proposed')
+  const sum = pendingEl('summary', flagged ? 'is-flagged' : null)
+  const flags = [f.kind]
+  if (f.executable) flags.push(t('skills.pending.executable'))
+  if (f.shebang) flags.push(f.shebang)
+  if (origin) flags.push(t(`skills.pending.origin_${origin}`))
+  sum.appendChild(pendingEl('code', null, f.path))
+  sum.appendChild(pendingEl('span', null, ` ${f.size} B · ${flags.join(' · ')}`))
+  det.appendChild(sum)
+  det.appendChild(pendingEl('div', 'skills-pending-sha', `sha256 ${f.sha256 || '-'}`))
+  det.appendChild(f.text != null
+    ? pendingEl('pre', null, f.text)
+    : pendingEl('div', 'skills-pending-warn', t('skills.pending.binary_not_shown')))
+  if (f.text == null && f.strings) {
+    det.appendChild(pendingEl('div', 'skills-pending-warn', t('skills.pending.image_strings')))
+    det.appendChild(pendingEl('pre', null, f.strings))
+    det.open = true
+  }
+  if (f.path === 'SKILL.md' || (origin && origin !== 'from_live')) det.open = true
+  return det
+}
+
 // === Team org-chart + Agents view toggle + message log helpers -- see web/app-agents-team.js ===
 // (Moved to app-agents-team.js as part of modularisation, slice 20/N.
 //  app-agents-team.js is loaded AFTER this file in index.html.
