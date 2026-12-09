@@ -239,6 +239,9 @@ const MSG_STATUS_META = {
   delivered: { label: () => t('messages.status.delivered'), cls: 'badge-active' },
   done: { label: () => t('messages.status.done'), cls: 'badge-active' },
   failed: { label: () => t('messages.status.failed'), cls: 'badge-paused' },
+  // badges of the reply bubble chatWithReplies() adds after an owner's closed message
+  reply: { label: () => t('messages.conv.reply_label'), cls: 'badge-active' },
+  reply_failed: { label: () => t('messages.conv.reply_label'), cls: 'badge-paused' },
 }
 async function resolveOwnerName() {
   try {
