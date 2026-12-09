@@ -2123,11 +2123,15 @@ export function agentGetsGovernanceGates(name: string): boolean {
   return name !== MAIN_AGENT_ID
 }
 
-// MCPWRITEGATE1104: every MCP tool too (mcp__.*): an MCP tool that writes or moves a local file reaches the store
-// through its own arguments. A matcher with a `.` or `*` is an UNANCHORED regex (code.claude.com/docs/en/hooks,
-// "Matcher patterns"), so the list is anchored: without it `Write` would also fire on TodoWrite. MultiEdit was
-// handled by gateDecision but missing here.
-export const SELF_PACE_GATE_MATCHER = '^(?:ScheduleWakeup|CronCreate|CronDelete|CronList|RemoteTrigger|Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$'
+// MCPWRITEGATE1104: the four write-shaped mcp__filesystem__ tools too (card 2e04a52e round 2):
+// an MCP tool that writes or moves a local file reaches the store through its own arguments. A
+// matcher with a `.` or `*` is an UNANCHORED regex (code.claude.com/docs/en/hooks, "Matcher
+// patterns"), so the list is anchored: without it `Write` would also fire on TodoWrite. MultiEdit
+// was handled by gateDecision but missing here. Named explicitly, not a `mcp__.*` wildcard: that
+// would also fire the hook (and its extra latency) on every read-only or unrelated MCP tool call
+// across the whole fleet, on every MCP server, not just the filesystem write surface this gate is
+// for (governance-gates.test.ts pins mcp__filesystem__read_file as un-matched).
+export const SELF_PACE_GATE_MATCHER = '^(?:ScheduleWakeup|CronCreate|CronDelete|CronList|RemoteTrigger|Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__filesystem__write_file|mcp__filesystem__edit_file|mcp__filesystem__create_directory|mcp__filesystem__move_file)$'
 
 // Idempotently wire the self-pace-gate PreToolUse hook (blocks ScheduleWakeup /
 // Cron* / RemoteTrigger + the Bash self-injection routes). Same shape + dedupe
