@@ -46348,3 +46348,32 @@ visszanyitás).
 **Hivatkozás:** kártya 5a12a502; MikroB komment 43955 a kártyán; commit `2efbf1f2c` (az eredeti,
 helyes minta); `src/gemini-orchestrator.ts`; `src/__tests__/gemini-orchestrator.test.ts`;
 `store/gemini-agy-call.sh` (nem módosult, csak hivatkozott).
+
+## 2026-12-09 -- Kártya d3191c84: CleanCore-nevek kivezetése, Step 2 utolsó két fájlneve
+
+**Döntés:** a `CLEANCORE_*`-\>`MIKROB_*`/`MOPSION_*` átállás Step 2 (fájlnevek) 10 pár közül 8 már
+szimlinkkel migrálva volt (`cleancore-*.sh` -> `mopsion-*.sh`), `cleancore-gate-worktree.sh` pedig
+már teljesen ki volt vezetve (nincs ilyen fájl, csak `mopsion-gate-worktree.sh`). A maradék két,
+még valódi fájlként létező pár (`cleancore-landed-check.py`, `cleancore-merge-resolve.py`) `git mv`-vel
+átnevezve `mopsion-landed-check.py` / `mopsion-merge-resolve.py`-ra, a régi nevek szimlinkké váltak
+(ugyanaz a minta, mint a másik 8-nál). A `src/web/kanban-landed-guard.ts` két élő hivatkozása
+(kommentsor + a felhasználónak szóló blokk-üzenet szövege) frissítve az új névre.
+
+**Hatókör-pontosítás:** a `mopsi-*.sh` / `agent-worktree-mopsi.sh` / `mopsi-gate-worktree.sh`
+scriptek NEM ennek az átállásnak a részei -- egy másik, különálló repóhoz (R4CK/Mopsi, kártya
+7feb477b/430466de) tartoznak, a `mopsi-land.sh` fejrésze szerint. Nem lettek hozzáérve.
+
+**Nincs benne (Step 3, külön kör):** a régi `cleancore-*` nevek explicit kiírása 11 `store/*.sh`/
+`*.selftest.sh` hívóhelyen (pl. `marveen-land.sh`, `landing-downward-check.sh`) nem változott --
+ezek a szimlinken át továbbra is működnek, a tényleges kivezetés a kártya saját 3. lépése szerint
+csak akkor jöhet, ha minden futó session az átállás után indult.
+
+**Ellenőrzés:** `grep -rln "cleancore-landed-check\|cleancore-merge-resolve" src/` üres a módosítás
+után (nincs élő forrás-hivatkozás a régi névre); a két új fájl ugyanazt a tartalmat viszi, mint a
+régi (git mv, nem copy+paste); a két régi nevű fájl most szimlink a `ls -la` szerint.
+
+**Ki döntött:** fullstack (self-advance, rule 11).
+
+**Hivatkozás:** kártya d3191c84; szülő/kapcsolódó kártyák 22835648 (Rename 1/3, done), 7feb477b/
+430466de (R4CK/Mopsi, nem ez a kártya érinti); `store/mopsion-landed-check.py`,
+`store/mopsion-merge-resolve.py`, `src/web/kanban-landed-guard.ts`.
