@@ -520,29 +520,58 @@ function roughCommands(cmd) {
 
 const ASSIGN_RX = /^([A-Za-z_]\w*)=/
 
-// Round 5 (CYBERSEC NO-GO 44250 item 1, Peti decision 15518 via MikroB 44252, FINAL verify-only
-// round): the round-4 comment already stated the literal must have "no whitespace, parenthesis,
-// glob character or dash" (see below), but the RHS reader stopped at the first whitespace
-// character outright -- including one INSIDE a quote -- so a quoted multi-word literal
-// (A='HEAD --output') was only ever checked up to its first word ("'HEAD"), never the part that
-// actually makes it unsafe. Read the RHS as an actual shell word (quotes stripped, content kept
-// whole) before validating it.
+// Round 6 (CYBERSEC NO-GO 44268, F-1/F-2, Peti decision 15534 via MikroB 44270, ABSOLUTELY
+// FINAL round): round 5 only read ONE segment of the assignment's shell word -- a single
+// leading quote pair, or a bare run up to the first whitespace -- and returned as soon as THAT
+// segment ended, so a word bash builds out of more than one adjacent segment was only ever
+// checked up to the first segment boundary. A='HEAD --output" (bare + double-quoted tail) read
+// as just "HEAD" (stopped at the quote); A='HEAD'' --output' (two single-quoted segments) read
+// as just "HEAD" (stopped at the first closing quote); A=HEAD\ --output (bare + an escaped
+// space) read as "HEAD\" (the backslash was never treated as an escape, so the real space right
+// after it fell outside the matched text). Rewritten to scan the WHOLE word: walk every segment
+// (bare run / single-quoted / double-quoted / backslash-escaped char), each ended only by a real
+// top-level separator, not by the next segment's opening character, decoding backslash escapes
+// (including an escaped space) into the returned text. A `$` or a backtick anywhere in the word,
+// bare or inside double quotes, already makes UNSAFE_LITERAL_RX below reject the value, so an
+// ANSI-C $'...' tail or a command-substitution tail needs no separate handling here -- it is
+// denied through that existing character check, not because this function decodes it correctly.
 function readAssignmentRhs(rest) {
-  if (rest[0] === "'") {
-    const end = rest.indexOf("'", 1)
-    return end === -1 ? null : rest.slice(1, end) // unterminated quote: cannot vouch for it
-  }
-  if (rest[0] === '"') {
-    let out = ''
-    for (let i = 1; i < rest.length; i++) {
-      if (rest[i] === '\\' && i + 1 < rest.length) { out += rest[i + 1]; i++; continue }
-      if (rest[i] === '"') return out
-      out += rest[i]
+  let out = ''
+  let i = 0
+  while (i < rest.length) {
+    const c = rest[i]
+    if (/[\s;&|)]/.test(c)) break // real top-level word terminator
+    if (c === '\\') {
+      if (i + 1 >= rest.length) return null // trailing backslash: cannot vouch for it
+      out += rest[i + 1]
+      i += 2
+      continue
     }
-    return null // unterminated quote
+    if (c === "'") {
+      const end = rest.indexOf("'", i + 1)
+      if (end === -1) return null // unterminated quote: cannot vouch for it
+      out += rest.slice(i + 1, end)
+      i = end + 1
+      continue
+    }
+    if (c === '"') {
+      let j = i + 1
+      let seg = ''
+      let closed = false
+      for (; j < rest.length; j++) {
+        if (rest[j] === '\\' && j + 1 < rest.length) { seg += rest[j + 1]; j++; continue }
+        if (rest[j] === '"') { closed = true; j++; break }
+        seg += rest[j]
+      }
+      if (!closed) return null // unterminated quote: cannot vouch for it
+      out += seg
+      i = j
+      continue
+    }
+    out += c
+    i += 1
   }
-  const m = rest.match(/^[^\s;&|)]*/)
-  return m ? m[0] : ''
+  return out
 }
 const UNSAFE_LITERAL_RX = /[$`\u0000\s()*?[\]]/
 

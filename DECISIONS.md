@@ -48037,3 +48037,69 @@ maradék kockázatként rögzítve), backend (az implementáció).
 **Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44250 (negyedik egymást követő NO-GO,
 supersedes 44235), MikroB 44251 (eszkalálás) és 44252 (Peti döntés rögzítése), msg_id:30587 /
 30593 (resume).
+
+## 2026-12-09 -- db-write-gate 6. kör (visszavonhatatlanul végső): a teljes shell-szó beolvasása (kártya 8883261b, CYBERSEC NO-GO 44268 F-1/F-2, Peti döntés Telegram 15534 via MikroB 44270)
+
+**Mi történt:** az 5. kör javítása (lásd fent) a `readAssignmentRhs` olvasót csak EGY szegmensig
+futtatta -- egy nyitó idézőpárig, vagy egy bare futásig az első szóközig -- és rögtön visszatért,
+amint AZ a szegmens lezárult. Ez megengedte, hogy egy, bash szerint TÖBB szegmensből összeálló
+szó csak az első szegmens-határig legyen ellenőrizve. cybersec ötödik egymást követő NO-GO-ja
+(44268) két leletet mért ugyanerre a gyökér-okra:
+- **F-1** (az 1. item hatókörén belül, a 44250/44252 javítása NEM teljes): hat idézés/backslash
+  írásmód, ahol a szóköz egy második szegmensben vagy egy escape-elt karakterben bújik el --
+  `A=HEAD" --output"` (bare + ráragasztott dupla-idézet), `A='HEAD'' --output'` (két egymás
+  mellett álló szimpla-idézet), `A=HEAD\ --output` (backslash-escapelt szóköz középen),
+  `A="HEAD"' --output'` (dupla majd szimpla idézet), `A=HEAD' '--output` (bare, szimpla-idézetes
+  szóköz, bare farok), `A=HEAD" "--output` (ugyanaz dupla idézettel). Mind a hat alakot az 5.
+  kör, a 4. kör és a develop is engedélyezte, és a valódi git tényleg beleírt a célfájlba
+  mindegyiken (negatív kontroll: `A='HEAD '--output` és `A="HEAD --output"x` már az 5. körön is
+  DENY volt -- a jel a readAssignmentRhs-hiányból jön, nem a próba-szkriptből).
+- **F-2** (regresszió az 5. kör diffjéhez képest a 4. körhöz mérve, de NEM regresszió a
+  develop-hoz képest, mert develop is engedte): `A='HEAD'$'\t--output'` (szimpla-idézet, majd egy
+  ANSI-C `$'...'` farok) és egy backtick/`$(...)` parancs-helyettesítéses farok -- a 4. kör
+  teljes-szavas olvasója látta a `$`/backtick karaktert a szón belül, az 5. kör idézett-ág
+  olvasója viszont a záró idézőjel után MINDENT elvetett.
+
+**Gyökér-ok (MEGFIGYELES, a kódot olvasva):** a `readAssignmentRhs` egyetlen `if (rest[0] ===
+"'")` / `if (rest[0] === '"')` / bare-regex ágat futtatott és azonnal visszatért -- sosem tért
+vissza a ciklus elejére, hogy a szegmens után következő karaktereket (egy újabb idézés, egy
+bare-futás, egy escape-elt karakter) is beolvassa. `A=HEAD\ --output` esetén a bare-regex
+(`/^[^\s;&|)]*/`) a backslash karaktert simán beillesztette, de a UTÁNA álló valódi szóköz
+karaktert a regex megállította -- a kinyert "HEAD\" szövegben nincs tényleges szóköz karakter,
+tehát a whitespace-ellenőrzés nem fogott rajta.
+
+**Döntés/javítás (Peti Telegram 15534, opció A, hatókör: EGY változás a readAssignmentRhs-ben):**
+a `readAssignmentRhs` teljes átírása egy ciklusos, szegmensenkénti szkennerré: bare-futás /
+szimpla-idézet / dupla-idézet (backslash-escapekkel) / önálló backslash-escape, mindegyik csak egy
+valódi top-level elválasztón (szóköz, `;`, `&`, `|`, `)`) vagy a sztring végén áll meg, a ciklus a
+szegmens lezárása UTÁN folytatódik, nem tér vissza. A dekódolt eredmény (backslash-escapek
+feloldva, idézések tartalma szó szerint összefűzve) megy a meglévő `UNSAFE_LITERAL_RX` elé --
+ennek a regexnek a whitespace-tagja már önmagában elkapja mind a hat F-1 alakot, a `$`/backtick
+tagja pedig az F-2 alakokat (az ANSI-C `$'...'` és a parancs-helyettesítés farkát a kód SOSEM
+dekódolja pontosan -- nem is kell, mert a puszta `$` vagy backtick karakter jelenléte a szón belül
+már önmagában tiltáshoz vezet a meglévő szabály szerint). `UNSAFE_LITERAL_RX` maga NEM változott.
+Szándékosan EGY változás, ahogy Peti kérte: az IFS-rebind család (read/declare/local IFS stb.) és
+az álcázott git-fejszó (2. item) a 44268-ban is explicit hatókörön kívül marad, nincs hozzájuk
+módosítás.
+
+**Ellenőrzés:** új `3j` leíró blokk 9 pirosra-váró sorral (B1, B2, B3, B4, B6, B6b, Q5, Q6, Q7) +
+2 negatív kontroll (B5, B6c, cybersec saját mérése szerint már az 5. körön is DENY) + a meglévő
+S9/L31/L32/L41 kontrollok. PIROS a javítás előtt (az 5. kör kódján): pontosan a 9 új sor bukott,
+607/616 zöld. ZÖLD a javítás után: 616/616. MUTÁCIÓ: a `.mjs`-t VISSZA az 5. kör tartalmára
+(`git show HEAD:...`), újrafuttatva: pontosan ugyanaz a 9 bukás jelent meg újra (607/616),
+visszaállítva a javítást: 616/616 ismét. `tsc --noEmit` mindkét változott fájlra tiszta (exit 0).
+`eslint` mindkét változott fájlra tiszta (exit 0). Valódi git-próba (scratch repo, scratch
+célfájl, saját script, a kapun kívül): B1, B3, B6, Q5, Q7 mindegyike TÉNYLEGESEN beleírta a
+commit-log szöveget a célfájlba -- megerősítve, hogy a bezárt írási út valódi, nem szintetikus.
+
+**Ismert maradék kockázat, VÁLTOZATLAN (a 2. item, az IFS-rebind család más alakjai és az
+álcázott git-fejszó): lásd a fenti, 5. köri bejegyzést -- ez a kör ezen nem változtatott, Peti
+döntése (Telegram 15534) szerint hatókörön kívül.**
+
+**Ki döntött:** cybersec (CYBERSEC NO-GO 44268, ötödik egymást követő NO-GO, supersedes 44250),
+MikroB (eszkalálás Petihez, 44269, A/B opció), Peti (Telegram 15534, opció A: egy minimális,
+teljes-szó-szkennelő javítás, delta-gate cybersec + qa2, ha ez bukik -- nincs 7. kör, az 5. kör
+landol az F-1/F-2 maradék kockázattal), backend (az implementáció).
+
+**Hivatkozás:** kártya 8883261b, cybersec CYBERSEC NO-GO 44268 (ötödik egymást követő NO-GO,
+supersedes 44250), MikroB 44269 (eszkalálás) és 44270 (Peti döntés rögzítése), msg_id:30610.

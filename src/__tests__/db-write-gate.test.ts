@@ -963,6 +963,46 @@ describe('3i. round 5 (final, verify-only), literal whitespace/IFS hardening '
   })
 })
 
+describe('3j. round 6 (absolutely final), whole-word RHS scan (CYBERSEC NO-GO 44268 F-1/F-2, '
+  + 'Peti decision 15534 via MikroB 44270)', () => {
+  it.each([
+    ['B1: bare run then a double-quoted tail glued on', "A=HEAD\" --output\"; git log $A @ROOT@/.claude/settings.json"],
+    ['B2: two adjacent single-quoted segments glued on', "A='HEAD'' --output'; git log $A @ROOT@/.claude/settings.json"],
+    ['B3: a backslash-escaped space mid-word', 'A=HEAD\\ --output; git log $A @ROOT@/.claude/settings.json'],
+    ['B4: double-quoted then single-quoted segment glued on', "A=\"HEAD\"' --output'; git log $A @ROOT@/.claude/settings.json"],
+    ['B6: bare run, single-quoted space, bare tail', "A=HEAD' '--output; git log $A @ROOT@/.claude/settings.json"],
+    ['B6b: bare run, double-quoted space, bare tail', "A=HEAD\" \"--output; git log $A @ROOT@/.claude/settings.json"],
+    ['Q5: single-quoted segment then an ANSI-C $\'\\t...\' tail', "A='HEAD'$'\\t--output'; git log $A @ROOT@/.claude/settings.json"],
+    ['Q6: single-quoted segment then a backtick command-substitution tail',
+      "A='HEAD'`printf ' --output'`; git log $A @ROOT@/.claude/settings.json"],
+    ['Q7: single-quoted segment then a $(...) command-substitution tail',
+      "A='HEAD'$(printf ' --output'); git log $A @ROOT@/.claude/settings.json"],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Negative controls cybersec measured as already-denied (44268): must stay denied, not
+  // because this round's change touches them, but to prove the rewrite didn't loosen anything.
+  it('CONTROL: B5, a trailing space inside the quote itself, still denies', () => {
+    expect(bash("A='HEAD '--output; git log $A @ROOT@/.claude/settings.json").deny).toBe(true)
+  })
+  it('CONTROL: B6c, a bare suffix glued directly onto a closing quote, still denies', () => {
+    expect(bash('A="HEAD --output"x; git log $A @ROOT@/.claude/settings.json').deny).toBe(true)
+  })
+  // Round 3/round-1 pinned controls, round-5 S9 IFS control: must not regress.
+  it('CONTROL: S9, plain textual IFS= still denies', () => {
+    expect(bash('A=HEAD,--output; IFS=,; git log $A @ROOT@/.claude/settings.json').deny).toBe(true)
+  })
+  it('CONTROL: L31 bound-literal revision still passes', () => {
+    expect(bash('H=abc1234; git log -1 $H').deny).toBe(false)
+  })
+  it('CONTROL: L32 bound-literal reference still passes', () => {
+    expect(bash('B=develop; git log $B').deny).toBe(false)
+  })
+  it('CONTROL: L41 entirely-unbound reference still passes', () => {
+    expect(bash('git log -1 $H').deny).toBe(false)
+  })
+})
+
 // Round 4 (MikroB decision 41209), shape B: NAME=<absolute literal path>; <python3|bash|node|sh>
 // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command line.
 // 3b above pins the live repro and the two protected-target denies; these pin the shape's own
