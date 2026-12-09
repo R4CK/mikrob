@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
 import { EventEmitter } from 'node:events'
 import { mkdirSync, rmSync } from 'node:fs'
 import { agentDir } from '../web/agent-config.js'
-import { initDatabase, getDb, createAgentMessage, getPendingMessages, type BotLoopPairRow } from '../db.js'
+import { initDatabase, getDb, getPendingMessages, type BotLoopPairRow } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { SYSTEM_DIRECTIVE_SENDER, LEGACY_SYSTEM_SENDER } from '../web/system-directive-id.js'
 import {
