@@ -5317,9 +5317,9 @@ function buildSkillsPathTrapBody(name: string): string {
     '`agent_id`-vel).',
   ]
   const quarantine = [
-    'A globális skill-javaslatokra a `SKILL_QUARANTINE` kapcsoló vonatkozik: kikapcsolva',
-    '(alapértelmezés) a javaslat azonnal élesedik; bekapcsolva a gazda jóváhagyásáig',
-    'karanténban vár, mielőtt `live` lesz.',
+    'A globális skill-javaslatokra a `SKILL_QUARANTINE` kapcsoló vonatkozik: bekapcsolva',
+    '(alapértelmezés ebben a forkban) a gazda jóváhagyásáig karanténban vár, mielőtt `live`',
+    'lesz; kikapcsolva a javaslat azonnal élesedik.',
   ]
   return [...shared, ...perAgent, '', ...memory, '', ...quarantine].join('\n')
 }

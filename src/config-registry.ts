@@ -953,12 +953,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim() === 'enforce' && newValue.trim() !== 'enforce',
   },
   {
-    // SKILLAPPROVALOFF1101 (owner, Slack 2026-11-01 22:35): switchable, OFF by default. The scan, the hash binding and
-    // an audit line run in both positions; only the hold for the owner's approval is what the switch turns on.
+    // SKILLAPPROVALOFF1101 (upstream owner, Slack 2026-11-01 22:35) shipped this switchable and OFF by default.
+    // This fork keeps it ON by default (CYBERED NO-GO 44199, card e30b6a0a): with OFF, the shared dashboard
+    // token every agent holds is enough to make POST /api/skills/propose go live in the global skills root
+    // with no owner session (src/web/skill-quarantine.ts goLiveUnquarantined) -- every agent loads that root,
+    // so an untrusted-text-fed agent could persist instructions fleet-wide with no human step. Turning this
+    // OFF for this install is Peti's explicit decision (ell 8), recorded in DECISIONS.md, not an upstream default.
     key: 'SKILL_QUARANTINE',
     type: 'boolean',
-    default: '0',
-    description: 'Skill-karantén. Kikapcsolva (alapértelmezés) az új vagy javított skill (javaslat, generálás, import) azonnal élesedik; a scan, a hash-kötés és az auditsor ilyenkor is lefut, és ha a scan nem tudja a skillt teljesen megmutatni, az nem élesedik, hanem jóváhagyásra vár. Bekapcsolva minden új skill a gazda jóváhagyásáig karanténban vár. Kikapcsolni (lazítás) csak a dashboard-belépéssel lehet.',
+    default: '1',
+    description: 'Skill-karantén. Bekapcsolva (alapértelmezés ebben a forkban) minden új skill a gazda jóváhagyásáig karanténban vár; a scan, a hash-kötés és az auditsor ilyenkor is lefut. Kikapcsolva az új vagy javított skill (javaslat, generálás, import) azonnal élesedik -- ezt csak a gazda explicit döntése kapcsolhatja ki, a dashboard-belépéssel. Kikapcsolni (lazítás) csak a dashboard-belépéssel lehet.',
     module: 'audit',
     secret: false,
     requiresRestart: false,

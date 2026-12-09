@@ -69,11 +69,15 @@ beforeEach(() => {
 })
 
 describe('the default', () => {
-  it('S1: the registry default is OFF, and with nothing set the quarantine is off', () => {
+  // CYBERED NO-GO 44199 (card e30b6a0a): this fork keeps the switch ON by default, unlike upstream
+  // SKILLAPPROVALOFF1101 -- with OFF, the shared dashboard token every agent holds is enough to make a
+  // proposal go live in the global root with no owner session. Turning it OFF here is Peti's explicit
+  // decision (ell 8, DECISIONS.md), never the shipped default.
+  it('S1: the registry default is ON, and with nothing set the quarantine is on', () => {
     const def = SETTINGS_REGISTRY.find((s) => s.key === 'SKILL_QUARANTINE')!
-    expect(def.default).toBe('0')
+    expect(def.default).toBe('1')
     expect(def.type).toBe('boolean')
-    expect(q.quarantineOn()).toBe(false)
+    expect(q.quarantineOn()).toBe(true)
   })
 
   it('S1b: a settings read that throws counts as ON; only a truthy value is ON', () => {
@@ -84,6 +88,10 @@ describe('the default', () => {
 })
 
 describe('OFF: live at once, on the approval path, audited', () => {
+  // The registry default is ON in this fork (S1); these tests exercise the OFF path explicitly,
+  // never by relying on the default.
+  beforeEach(() => { sw.value = '0' })
+
   it('S2: a proposal goes live with exactly the proposed text, nothing stays pending, one audit line', async () => {
     const r = await propose({ name: 'good-skill', skill_md: MD('good-skill'), reason: 'why' })
     expect(r.status).toBe(200)
@@ -206,6 +214,9 @@ describe('OFF: live at once, on the approval path, audited', () => {
 // SKILLAPPROVALOFF1101 follow-up (Samu 65825): a proposal still waiting from before the switch went OFF blocked the
 // same name with a 409, and only the owner session could reject it. OFF, a new proposal of that name supersedes it.
 describe('OFF: a new proposal supersedes a waiting one of the same name', () => {
+  // The registry default is ON in this fork (S1); these tests exercise the OFF path explicitly,
+  // never by relying on the default. Individual ON cases (U5, U7) override this back to '1'.
+  beforeEach(() => { sw.value = '0' })
   const SUPERSEDED = () => join(STORE, q.SKILL_SUPERSEDED_DIRNAME)
   const waiting = (proposedBy?: string) => {
     const r = q.queueProposedSkill('good-skill', MD('good-skill', 'the waiting text\n'), proposedBy ? { proposedBy } : {})

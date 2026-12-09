@@ -44828,3 +44828,41 @@ kártyán végzett munkából.
 `scripts/hooks/mcp-file-targets.mjs`; `scripts/self-pace-gate.mjs`; `web/app.js`;
 `store/lint-baseline.json`.
 Gate-SHA: lásd a kártya e30b6a0a REVIEW kommentjét
+
+## 2026-12-09 -- upstream-sync 2/3 (kártya e30b6a0a): SKILL_QUARANTINE alapértelmezés ezen a forkon BE marad (CYBERED NO-GO 44199)
+
+**Döntés:** a 100 upstream commit egyike (`4e5c29766`, SKILLAPPROVALOFF1101, + `6435017ba`/`7eff99c38`
+rajta) a skill-karantént kapcsolóvá tette, upstream saját gazdájának döntése szerint KIKAPCSOLVA
+alapértelmezésként. CYBERED NO-GO 44199 (HIGH, blocking) kimutatta: ezzel a defaulttal a megosztott
+dashboard-token, amit MINDEN ügynök ismer, elég ahhoz, hogy a `POST /api/skills/propose` gazda-session
+nélkül azonnal élesítsen egy skillt a globális `~/.claude/skills/` gyökérben -- ezt minden ügynök
+betölti. Mérve (próba, scratch HOME): egy instruction-override + pipe-to-shell sort tartalmazó skill
+`live:true`-t kapott, a scan 3 találatot számolt és NEM tartotta vissza. A `develop` ágon (`d121b6bc7`,
+a merge előtt) ugyanez csak sorba áll, a gazda jóváhagyása nélkül sosem élesedik.
+
+Ez a fork **NEM fogadja el** az upstream gazda ezen döntését saját defaultként (ell 8: a kikapcsolás
+csak Peti explicit döntése lehet, nem egy upstream commit hallgatólagos öröksége). Javítás:
+- `src/config-registry.ts` (`SKILL_QUARANTINE` bejegyzés): `default` `'0'` -> `'1'` (BE), a komment és a
+  leírás frissítve, hogy ezen a forkon a BE az alapértelmezés, és a KI csak a gazda explicit döntése
+  lehet.
+- `src/__tests__/skill-quarantine-switch.test.ts`: S1 megfordítva (`default` most `'1'`-et, `quarantineOn()`
+  most `true`-t vár alapértelmezésként -- ez önmagában a mutáció-teszt, ami pirosra vált, ha a default
+  visszacsúszik `'0'`-ra). A két "OFF: ..." `describe` blokk (élő-azonnal és a név-felülírás tesztjei)
+  mostantól explicit `sw.value = '0'`-t állít be a saját `beforeEach`-jében, nem a registry defaultra
+  támaszkodik -- ugyanazt a viselkedést tesztelik, de nem a defaulton keresztül.
+- `src/web/agent-scaffold.ts` (`ensureSkillsPathTrapSection` szöveg-blokkja): a statikus szöveg, ami
+  korábban "kikapcsolva (alapértelmezés) a javaslat azonnal élesedik"-et mondott, mostantól "bekapcsolva
+  (alapértelmezés ebben a forkban) a gazda jóváhagyásáig karanténban vár"-ra változott -- a tényleges
+  defaultot követi.
+- `docs/config-reference.md` + `docs/en/config-reference.md`: a `SKILL_QUARANTINE` sor frissítve `1`
+  (be) alapértelmezésre mindkét nyelven.
+- Más tesztfájlok (`skill-quarantine.test.ts`, `skills-propose-route.test.ts`,
+  `skills-propose-project-scope.test.ts`, `skills-propose-files.test.ts`), amik már eddig is
+  `'1'`-et mockoltak a `SKILL_QUARANTINE`-ra, érintetlenek -- nem a defaultra támaszkodtak.
+
+**Ki döntött:** cybered (NO-GO 44199, Fix-Direction), MikroB elfogadta (44200); a javítást backend3
+hajtotta végre.
+**Hivatkozás:** kártya e30b6a0a; CYBERED NO-GO 44199; MikroB elfogadás 44200; `src/config-registry.ts`;
+`src/__tests__/skill-quarantine-switch.test.ts`; `src/web/agent-scaffold.ts`;
+`docs/config-reference.md`; `docs/en/config-reference.md`.
+Gate-SHA: lásd a kártya e30b6a0a új REVIEW kommentjét
