@@ -46458,3 +46458,38 @@ hatáskör-bontás, komment 44044); backend2 (replay-út bekötése, regex-bőv�
 `src/prompt-safety.ts`; `scripts/watchdog-replay.py`; `scripts/watchdog.sh`;
 `scripts/neutralize-at-path-mentions.ts`; `src/__tests__/at-path-mention-neutralize.test.ts`;
 `src/__tests__/send-honesty-round2.test.ts`.
+
+## 2026-12-09 -- Kártya eac1aef6 (2. delta kör): az idézett útvonal-forma is hatáskörbe került
+
+**Döntés:** MikroB (komment 44055) az előző kör REVIEW-jára (44054, c5c4e78b) reagálva az idézett
+alakot ("at-sign + idézőjel + abszolút/home/pont-perjel/kettőspont-pont-perjel útvonal", dupla ÉS
+egyes idézőjellel) hatáskörbe vette -- ugyanaz a támadás, mint az idézetlen forma, mert a harness
+elfogad idézett említést a szóközt tartalmazó útvonalakhoz, tehát nyitva hagyva a megkerülés
+életben marad. A bare relatív forma továbbra is a követő-kártyán marad.
+
+**Javítás:** `src/prompt-safety.ts` -- `AT_PATH_MENTION_RX` egy opcionális idézőjel-csoporttal
+bővült az at-sign és az útvonal-kezdő karakter (perjel/tilde/pont-perjel/kettőspont-pont-perjel)
+közé (`/@(["']?)(\.{1,2}\/|[/~])/g`), a csere pedig a szóközt az idézőjel ELÉ szúrja be
+(`'@ $1$2'`), nem mögé -- így az idézőjel látható marad, csak az at-sign és a teljes (idézőjel+
+útvonal) blokk közé kerül szóköz. Idézett bare relatív ("@'types/node'") és idézett sima említés
+("@\"backend2\"") érintetlen marad, mert az idézőjel UTÁN nem útvonal-kezdő karakter áll.
+
+**Ellenőrzés:** `src/__tests__/at-path-mention-neutralize.test.ts` -> 31/31 zöld (8 új teszt: 6
+pozitív -- dq/sq abszolút, dq/sq home, dq pont-perjel, sq kettőspont-pont-perjel -- és 2 negatív
+kontroll -- idézett bare-relatív, idézett sima említés). RED-BEFORE megerősítve: mind a 6 pozitív
+teszt a fix előtt elbukott, a 2 negatív kontroll már akkor is zöld volt (helyesen, mert azokon a
+régi regex sem változtatott volna). Mutáció-teszt (saját): a regexet ideiglenesen visszaállítva az
+idézőjel-csoport NÉLKÜLI alakra, a 6 pozitív teszt PIROSRA váltott, a 2 negatív kontroll ZÖLD
+maradt -- pontosan a két csoport, aminek változnia/nem változnia kellett. Visszaállítva, `git diff`
+tiszta (nincs mutáns-maradvány), újra 31/31 zöld. Teljes kapcsolódó szvit (15 fájl) -> 215/215
+zöld. `npx tsc --noEmit -p .` és `npx eslint src/prompt-safety.ts
+src/__tests__/at-path-mention-neutralize.test.ts` tiszta.
+
+A `scripts/neutralize-at-path-mentions.ts` CLI-wrapper és a `scripts/watchdog-replay.py` replay-út
+VÁLTOZATLAN -- mindkettő a `neutralizeAtPathMentions()`-t hívja, tehát a bővített regex rajtuk
+keresztül is automatikusan érvényes, nincs második hely, amit módosítani kellene.
+
+**Ki döntött:** MikroB (ítélet, komment 44055); backend2 (regex-bővítés, tesztek, mutáció-ellenőrzés).
+
+**Hivatkozás:** kártya eac1aef6; komment 44055 (MikroB-döntés); `src/prompt-safety.ts`;
+`src/__tests__/at-path-mention-neutralize.test.ts`.

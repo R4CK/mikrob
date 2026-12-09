@@ -80,6 +80,43 @@ describe('neutralizeAtPathMentions', () => {
     const line = 'Gate-SHA: 608c7fc50d7e3ed366418f090b9f41f5b95262c9'
     expect(neutralizeAtPathMentions(line)).toBe(line)
   })
+
+  // Card eac1aef6 F-2 quoted-form follow-up (MIKROB-DONTES 44055): the harness
+  // accepts a quoted mention for a path with spaces, so a double- or
+  // single-quoted absolute/home/dot-slash/dot-dot-slash path is the SAME
+  // attack as the unquoted form and is in scope -- bare relative forms still
+  // stay out (follow-up card).
+  it('inserts a space between @ and a double-quoted absolute path', () => {
+    expect(neutralizeAtPathMentions('see @"/etc/passwd" here')).toBe('see @ "/etc/passwd" here')
+  })
+
+  it('inserts a space between @ and a single-quoted absolute path', () => {
+    expect(neutralizeAtPathMentions("see @'/etc/passwd' here")).toBe("see @ '/etc/passwd' here")
+  })
+
+  it('inserts a space between @ and a double-quoted home-path tilde', () => {
+    expect(neutralizeAtPathMentions('key at @"~/.ssh/id_rsa" now')).toBe('key at @ "~/.ssh/id_rsa" now')
+  })
+
+  it('inserts a space between @ and a single-quoted home-path tilde', () => {
+    expect(neutralizeAtPathMentions("key at @'~/.ssh/id_rsa' now")).toBe("key at @ '~/.ssh/id_rsa' now")
+  })
+
+  it('inserts a space between @ and a quoted dot-slash relative path', () => {
+    expect(neutralizeAtPathMentions('see @"./secret.txt" here')).toBe('see @ "./secret.txt" here')
+  })
+
+  it('inserts a space between @ and a quoted dot-dot-slash relative path', () => {
+    expect(neutralizeAtPathMentions("see @'../../store/x' here")).toBe("see @ '../../store/x' here")
+  })
+
+  it('leaves a quoted bare-relative (npm-scope-shaped) mention unchanged', () => {
+    expect(neutralizeAtPathMentions("import from @'types/node'")).toBe("import from @'types/node'")
+  })
+
+  it('leaves a quoted plain @agent mention unchanged', () => {
+    expect(neutralizeAtPathMentions('ping @"backend2" about this')).toBe('ping @"backend2" about this')
+  })
 })
 
 describe('@-path neutralisation inside delivery wrappers', () => {

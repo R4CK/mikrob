@@ -69,10 +69,19 @@ const STRIPPED_SENTINEL = `[[SECURITY_TAG_REMOVED_${randomBytes(4).toString('hex
 // '@system/agent' address form. Whether a bare relative form with a dot-file
 // segment attaches on the live binary is measured in a follow-up card, not
 // decided here.
-const AT_PATH_MENTION_RX = /@(\.{1,2}\/|[/~])/g
+//
+// Card eac1aef6 F-2 quoted-form follow-up (MIKROB-DONTES 44055): the harness
+// accepts a quoted mention for a path with spaces, so an at-sign + a double-
+// or single-quote + any of the forms above is the SAME attack, not a
+// separate one -- the optional quote group sits between the '@' and the
+// path-start so '@"...' / "@'..." are caught too, while a quoted bare
+// relative ('@\'types/node\'') or a quoted plain mention ('@"backend2"')
+// still has no path-start character right after the optional quote and stays
+// untouched.
+const AT_PATH_MENTION_RX = /@(["']?)(\.{1,2}\/|[/~])/g
 
 export function neutralizeAtPathMentions(raw: string): string {
-  return String(raw ?? '').replace(AT_PATH_MENTION_RX, '@ $1')
+  return String(raw ?? '').replace(AT_PATH_MENTION_RX, '@ $1$2')
 }
 
 /** Neutralize security-framing tags in free text that reaches an agent's
