@@ -211,7 +211,7 @@ async function loadChatAgentList() {
 }
 
 // Pagination state for the open thread
-const chatThreadState = { agent: null, minLoadedId: null, hasMore: true, loading: false }
+const chatThreadState = { agent: null, minLoadedId: null, hasMore: true, loading: false, liveSig: null, liveTimer: null, loadedCount: 0 }
 const CHAT_PAGE_SIZE = 10
 const CHAT_LOAD_MORE = 20
 
@@ -223,6 +223,7 @@ async function loadChatThread(agentName) {
   chatThreadState.minLoadedId = null
   chatThreadState.hasMore = true
   chatThreadState.loading = false
+  chatThreadState.loadedCount = 0
 
   const owner = chatOwnerName()
   const threadDisplayName = owner && agentName === owner ? owner + ' (te)' : chatDisplayName(agentName)
@@ -251,6 +252,7 @@ async function loadChatThread(agentName) {
 
   // Initial load
   await fetchChatPage(agentName, null, CHAT_PAGE_SIZE, 'replace')
+  startChatLivePoll()
   // Mark thread as read (localStorage last-seen)
   const threadData = (await fetch('/api/messages/threads').then(r => r.ok ? r.json() : []).catch(() => []))
     .find(t => t.agent === agentName)
@@ -302,6 +304,111 @@ function buildBubbleHtml(m) {
   </div>`
 }
 
+// The ANSWER to a closed message lives in its `result` column, not in a row
+// of its own, so this view used to end at the request: the badge turned
+// "done" and the reply was nowhere on screen.
+//
+// Drawn ONLY for the owner's own messages, on purpose. Agent -> agent, the
+// close also creates a reverse `[Eredmeny]` message (shouldNotifyDelegator in
+// routes/messages.ts), which already renders as its own bubble further down
+// the thread -- rendering `result` there too would show the same answer
+// twice. That notification is skipped when the sender is not a registered
+// agent, which is exactly the owner's case (they send under OWNER_NAME), so
+// this is the one path where the answer has no row to appear in.
+//
+// The reply is a plain message object handed to buildBubbleHtml, so it goes
+// through the same template and escaping as every other bubble. It is sent by
+// the RECIPIENT, so from/to are swapped; it keeps the request's id.
+//
+// The shared id is deliberate: the reply is the result column of that same
+// message, not a message of its own, and the #id chip should name the message
+// the owner can look up. Two rows therefore carry one data-msg-id, the request
+// first and its reply right after it; a lookup that needs the reply must take
+// the LAST row with that id (or the one with the reply badge), not the first.
+// Giving the reply an id of its own would mean a non-numeric value in the
+// m.id sink, which the HTML-sink allowlist pins as the integer primary key.
+function chatWithReplies(sorted) {
+  const owner = chatOwnerName()
+  const out = []
+  for (const m of sorted) {
+    out.push(m)
+    const closed = m.status === 'done' || m.status === 'failed'
+    const replyText = closed && owner && m.from_agent === owner ? String(m.result || '').trim() : ''
+    if (!replyText) continue
+    out.push({
+      id: m.id,
+      from_agent: m.to_agent,
+      to_agent: m.from_agent,
+      content: replyText,
+      status: m.status === 'failed' ? 'reply_failed' : 'reply',
+      created_at: m.completed_at || null,
+    })
+  }
+  return out
+}
+
+// What the newest page shows that can change after it is drawn: new ids, the
+// status badge and the reply (result) of a closed message.
+function chatListSig(msgs) {
+  return msgs.map(m => `${m.id}:${m.status || ''}:${String(m.result || '').length}:${m.completed_at || ''}`).join(',')
+}
+
+// Oldest first. created_at is whole seconds, so a tie is broken by id: the API
+// pages newest first by (created_at, id), and with created_at alone the page
+// drawn and the page polled could hold different ids at a same-second boundary,
+// so the signatures would never match and every poll would redraw.
+function chatSortAsc(msgs) {
+  return [...msgs].sort((a, b) => (a.created_at || 0) - (b.created_at || 0) || a.id - b.id)
+}
+
+// Live refresh of the open thread. Before this the view only changed on the
+// manual reload button, so an agent's reply (or the done badge) stayed
+// invisible until the owner clicked. Polls the newest page; when it differs
+// from what was last drawn, the thread is redrawn through the normal initial
+// load (fetchChatPage 'replace'), so there is no second render path. Runs only
+// while a thread is open; skipped while the tab or the panel is hidden, a load
+// runs, or the owner has scrolled up to read older messages (the redraw would
+// jump the view -- the next poll catches up).
+//
+// The change check looks at the newest page only, but the redraw fetches as
+// many messages as are currently loaded (capped at the API's 200), so older
+// pages the owner paginated in survive the redraw instead of collapsing the
+// thread back to one page.
+const CHAT_LIVE_REDRAW_MAX = 200
+const CHAT_LIVE_POLL_MS = 5000
+function startChatLivePoll() {
+  stopChatLivePoll()
+  chatThreadState.liveTimer = setInterval(pollChatThread, CHAT_LIVE_POLL_MS)
+}
+function stopChatLivePoll() {
+  if (chatThreadState.liveTimer) clearInterval(chatThreadState.liveTimer)
+  chatThreadState.liveTimer = null
+}
+async function pollChatThread() {
+  const agent = chatThreadState.agent
+  const container = document.getElementById('chatBubbles')
+  if (!agent || !container) { stopChatLivePoll(); return }
+  if (document.hidden || container.offsetParent === null || chatThreadState.loading) return
+  if (container.scrollHeight - container.scrollTop - container.clientHeight >= 60) return
+  let msgs
+  try {
+    const res = await fetch(`/api/messages?agent=${encodeURIComponent(agent)}&limit=${CHAT_PAGE_SIZE}`)
+    if (!res.ok) return
+    msgs = await res.json()
+  } catch { return }
+  if (!Array.isArray(msgs) || chatThreadState.agent !== agent || chatThreadState.loading) return
+  const sorted = chatSortAsc(msgs)
+  if (chatListSig(sorted) === chatThreadState.liveSig) return
+  // New messages push the oldest loaded ones out of a same-size window, so the
+  // redraw asks for that many more.
+  const drawnIds = new Set(String(chatThreadState.liveSig || '').split(',').map(s => s.split(':')[0]))
+  const added = sorted.filter(m => !drawnIds.has(String(m.id))).length
+  const limit = Math.min(Math.max(CHAT_PAGE_SIZE, chatThreadState.loadedCount + added), CHAT_LIVE_REDRAW_MAX)
+  chatThreadState.minLoadedId = null
+  chatThreadState.hasMore = true
+  await fetchChatPage(agent, null, limit, 'replace')
+}
+
 async function fetchChatPage(agentName, beforeId, limit, mode) {
   if (chatThreadState.loading) return
   chatThreadState.loading = true
@@ -315,24 +422,27 @@ async function fetchChatPage(agentName, beforeId, limit, mode) {
     const res = await fetch(url)
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const msgs = await res.json()
-    const sorted = Array.isArray(msgs) ? [...msgs].sort((a, b) => (a.created_at || 0) - (b.created_at || 0)) : []
+    const sorted = Array.isArray(msgs) ? chatSortAsc(msgs) : []
 
     if (mode === 'replace') {
       if (sorted.length === 0) {
         container.innerHTML = '<p class="activity-empty">' + t('messages.empty_thread') + '</p>'
       } else {
         container.innerHTML = '<div class="chat-loading-indicator" id="chatLoadingTop" style="display:none;text-align:center;padding:8px;font-size:11px;color:var(--text-muted)">' + t('messages.loading') + '</div>'
-        container.insertAdjacentHTML('beforeend', sorted.map(buildBubbleHtml).join(''))
+        container.insertAdjacentHTML('beforeend', chatWithReplies(sorted).map(buildBubbleHtml).join(''))
         container.scrollTop = container.scrollHeight
       }
       if (sorted.length < limit) chatThreadState.hasMore = false
+      chatThreadState.liveSig = chatListSig(sorted.slice(-CHAT_PAGE_SIZE))
+      chatThreadState.loadedCount = sorted.length
     } else { // prepend
       if (loadingIndicator) loadingIndicator.style.display = 'none'
       if (!sorted.length) { chatThreadState.hasMore = false; chatThreadState.loading = false; return }
       if (sorted.length < limit) chatThreadState.hasMore = false
+      chatThreadState.loadedCount += sorted.length
       const prevHeight = container.scrollHeight
       const indicator = document.getElementById('chatLoadingTop')
-      const html = sorted.map(buildBubbleHtml).join('')
+      const html = chatWithReplies(sorted).map(buildBubbleHtml).join('')
       if (indicator) {
         indicator.insertAdjacentHTML('afterend', html)
       } else {
@@ -365,8 +475,8 @@ function renderChatBubbles(msgs, agentName) {
     container.innerHTML = '<p class="activity-empty">' + t('messages.empty_thread') + '</p>'
     return
   }
-  const sorted = [...msgs].sort((a,b) => (a.created_at||0) - (b.created_at||0))
-  container.innerHTML = sorted.map(buildBubbleHtml).join('')
+  const sorted = chatSortAsc(msgs)
+  container.innerHTML = chatWithReplies(sorted).map(buildBubbleHtml).join('')
   container.scrollTop = container.scrollHeight
 }
 
