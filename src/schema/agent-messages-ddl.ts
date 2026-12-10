@@ -95,4 +95,23 @@ export const AGENT_MESSAGES_ALTER_COLUMNS: readonly string[] = [
   // drift class this file exists to prevent: the channel-coordinator process never got them.
   `ALTER TABLE agent_messages ADD COLUMN requeued_at INTEGER`,
   `ALTER TABLE agent_messages ADD COLUMN requeue_skipped_at INTEGER`,
+  // Card 95b9cdb7: set by the bot-loop guard (web/bot-loop-guard.ts) when it holds this row for
+  // exceeding its pair's sliding-window budget -- the epoch second the hold ends. NULL for every
+  // row the guard never held (the overwhelming majority, and every row while the guard is off,
+  // which is the default). The row's `status` stays 'pending' throughout: see getPendingMessages
+  // in db.ts for why no new status value was added.
+  `ALTER TABLE agent_messages ADD COLUMN held_until INTEGER`,
+]
+
+// Card 95b9cdb7: the bot-loop guard's per-pair sliding-window state, one row per unordered
+// (from, to) pair. Separate table, not columns on agent_messages, because this is PAIR state
+// (shared by every message between the two agents), not per-message state.
+export const BOT_LOOP_PAIRS_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS bot_loop_pairs (
+    pair_key TEXT PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    cooldown_until INTEGER,
+    last_notice_at INTEGER
+  )`,
 ]
