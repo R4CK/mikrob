@@ -47863,3 +47863,24 @@ hajtotta végre.
 `src/__tests__/skill-quarantine-switch.test.ts`; `src/web/agent-scaffold.ts`;
 `docs/config-reference.md`; `docs/en/config-reference.md`.
 Gate-SHA: lásd a kártya e30b6a0a új REVIEW kommentjét
+
+## 2026-12-09 -- upstream-sync 2/3 (kártya e30b6a0a): messages-live-poll-order.test.ts skip, felvitt a teljes-suite eredmény
+
+**Döntés:** a `src/__tests__/messages-live-poll-order.test.ts` 4 tesztje a `pollChatThread`/`chatListSig`/
+`chatSortAsc`/`chatWithReplies` upstream élő-poll mechanizmust vizsgálja, amit ez a fork a chat UI-ba
+(`web/app-messages.js`, kártya 7ee1e236 felbontás) sosem vett át. A funkció pótlása scope-bővítés lenne
+ezen az upstream-sync kártyán, nem egy itt javítandó regresszió (MikroB döntés, üzenet 30625, opció a).
+A 4 tesztet `it.skip`-eltük, a reason-komment a follow-up kártyára (`5720608c`, assignee fron-ted,
+Pair-BE backend3) mutat; ez a follow-up kártya már létezik, és az upstream `70737076c` (#2405 fix-on-top)
+portolását is tartalmazza.
+
+**Teljes suite (`store/fleet-test.sh`, path-szűrés nélkül) a Gate-SHA-n:** exit=0; Test Files 1674 passed
+| 4 skipped (1678); Tests 60012 passed | 167 skipped (60179); Duration 1047.47s; lint-ratchet: nem romlott
+semelyik szabály (380 finding, baseline tartja magát). 6 korábbi kísérlet LOCK-TIMEOUT-ot kapott vagy a
+Peti-leállítás miatt megszakadt, sosem tesztbukást jelzett.
+
+**Ki döntött:** MikroB (üzenet 30625, opció a); a végrehajtás és a REVIEW backend3 saját döntése,
+evidence-alapú.
+**Hivatkozás:** kártya e30b6a0a; parent ef5c55b9; follow-up kártya 5720608c; MikroB üzenet 30625;
+`src/__tests__/messages-live-poll-order.test.ts`.
+Gate-SHA: lásd a kártya e30b6a0a új REVIEW kommentjét
