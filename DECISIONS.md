@@ -48337,3 +48337,33 @@ guardot soha nem futtatta -- csak a land teljes-suite futása kapta el.
 **Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) a ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya 95b9cdb7, round-2 Gate-SHA 6e28ee1fc, CYBERSEC NO-GO 44233 B1.
+
+## 2026-12-10 -- sched-precheck-quota-monitor hashed-invocation test hermetikussá tétele (kártya 022d9b89)
+
+**Mi történt:** `src/__tests__/sched-precheck-quota-monitor-hashed-invocation.test.ts` a VALÓS
+`store/sched-precheck-quota-monitor.sh`-t futtatta a hashed `bash -c` invokáción, de a script
+maga ÉLŐ állapotot olvasott (`store/quota-reset-countdown.json`, valós tmux session-ök/panel-ek),
+ezért a `result.skip === true` assertion attól függött, mi van épp a hoston, nem a kód
+helyességétől. Mérve: backend3 `fleet-test` futása az `e30b6a0a` tipen (1 failed/60294) és a
+`95b9cdb7` landolása (1 failed/58723, 46. sor) -- mindkettő a tesztet, nem a kódot buktatta el.
+Közvetlen futtatva a script `SKIP`-et adott 0-val, tehát a hiba a teszt élő-állapot
+függőségében volt, nem a scriptben.
+
+**Javítás:** a script két állapot-bemenete most env-override-olható
+(`SCHED_PRECHECK_COUNTDOWN_FILE`, `SCHED_PRECHECK_TMUX_BIN`), alapértéken a régi élő útvonalakra
+esve (produkcióban nincs viselkedésváltozás). A teszt egy fixture `tmux`-helyettesítő scriptet és
+egy fixture countdown-json-t ad át ezeken az env-változókon, így SOHA nem olvas élő panelt vagy
+élő countdown-fájlt. Az eredeti `ff7e2f96` assertion (skip===true, prefix undefined) változatlan
+szigorúságú marad, csak hermetikus bemeneten fut. Új teszt a LIMIT-BANNER ágra (fixture pane-
+szöveg, nem élő). Harmadik teszt mutáció-ellenőrzés: a `$0` visszacserélve `${BASH_SOURCE[0]}`-ra
+a forrásoló sorban -- a valós `bash -c` invokáción futtatva mérve exit 127
+(`BASH_SOURCE[0]: unbound variable` -> `cd: null directory` -> `session-limit-pattern.sh: No
+such file or directory`), tehát a teszt a mutánst pirosra fordítja (skip=false, nincs prefix).
+
+**Ellenőrzés:** a mutáns-futást közvetlenül, a valódi `bash -c <bytes> <path>` alakon mértem meg
+(nem csak a vitest-en belül), mielőtt a vitest assertiont rá építettem.
+
+**Ki döntött:** backend (hermetikus fixture-irány, a kártya Fix-Direction sorának megfelelően).
+
+**Hivatkozás:** kártya 022d9b89, kártya ff7e2f96 (az eredeti `$0`/`BASH_SOURCE` javítás), MikroB
+msg_id:30786.
