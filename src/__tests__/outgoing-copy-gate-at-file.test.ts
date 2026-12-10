@@ -259,7 +259,7 @@ describe('copy gate reads a curl @file payload (GATEBINVAK916)', () => {
   // the audit entirely. Pins the fix: the original text (which still has the dirty duplicate) is
   // now kept alongside the decoded dump, a strict superset.
   it('F-2: a duplicate JSON key with the dirty value FIRST is still audited, not dropped by re-serialization', () => {
-    const dup = file('f2-dup.json', `{"to":"c@d.hu","subject":"Szamla","text":${JSON.stringify(HOMO)},"text":${JSON.stringify(CLEAN)}}`)
+    const dup = file('f2-dup.json', `{"to":"c@d.hu","subject":"Számla","text":${JSON.stringify(HOMO)},"text":${JSON.stringify(CLEAN)}}`)
     expect(gate(resend(`--data-binary @${dup}`)).code).toBe(2)
   })
 })
