@@ -2485,7 +2485,7 @@ def _json_unescape_if_json(text: str) -> str:
         obj = json.loads(text)
     except ValueError:
         return text
-    return json.dumps(obj, ensure_ascii=False)
+    return text + "\n" + json.dumps(obj, ensure_ascii=False)
 
 
 def collect_bash_body(cmd: str):
