@@ -89,6 +89,13 @@ describe('POST /api/game-mode/on and /off -- human-credential-only (unlike the k
     expect(execFileSpy).not.toHaveBeenCalled()
   })
 
+  it('card d0e35731: the 403 body tells the refused caller what to do, not just that it failed', async () => {
+    const { ctx: c, out } = ctx('/api/game-mode/on', 'POST', { reason: 'test' }, { kind: 'token' })
+    await tryHandleGameMode(c)
+    expect(out.status).toBe(403)
+    expect(out.body.error).toContain('eszkozkulcs')
+  })
+
   it.each([
     ['the shared agent bearer (kind: token)', { kind: 'token' } as RouteContext['auth']],
     ['an agent-issued device key', { kind: 'device', device: 'agent:backend', deviceId: 1 } as RouteContext['auth']],
