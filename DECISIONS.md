@@ -47891,3 +47891,35 @@ MikroB (B3 fail-open döntés, LOW-pontok nem-blokkoló státusza).
 
 **Hivatkozás:** kártya 95b9cdb7, CYBERSEC NO-GO 44233, MikroB elfogadás 44234, QA 44224 LOW
 lelet (replay-szám korrekció).
+
+## 2026-12-10 -- bot-loop guard round 3: stale from-authentication guard fixed, land-time catch (kártya 95b9cdb7)
+
+**Mi történt:** a round-2 Gate-SHA-n (6e28ee1fc) mindkét gate zöld volt (QA PASS 44291, CYBERSEC
+GO 44288), de a tényleges `marveen-land.sh --dry-run` a teljes `fleet-test.sh` futtatásakor
+REFUSED-t adott (exit 4, valódi piros teszt, nem lock-timeout/race):
+`/home/neon/marveen-fleet-test-logs/20261210T060826Z-32630-failure.log`, `fleet-test` state
+`status=1` a `/home/neon/marveen-fleet-test-lock.log`-ban.
+
+**Gyökér-ok:** `src/__tests__/prompt-injection-defense.test.ts` két pre-existing, a kártyától
+független guard-tesztje a literal `isKnownAgent(sanitizeAgentIdent(from))` forráskód-mintát
+anchorolta. A round-2 CYBERSEC NO-GO 44233 B1 javítása (sanitizált `fromId` egyszeri kiszámítása,
+hogy a bot-loop guard újrahasznosíthassa) ezt `const fromId = sanitizeAgentIdent(from.trim())`
++ `isKnownAgent(fromId)` alakra hozta (messages.ts:502/509) -- ugyanaz az invariáns (isKnownAgent
+sosem lát nyers `from`-ot), más írásmód, ezért a két guard-teszt elavult.
+
+**Javítás:** a két guard-tesztet úgy frissítettük, hogy az inline hívást VAGY egy hoisztolt
+`const <x> = sanitizeAgentIdent(from...)` + `isKnownAgent(<x>)` páros tényleges jelenlétét
+fogadják el -- a szomszédos to-authentication guard már ugyanezt az elvet követi a saját
+kivétel-ágaira (Kötegek 14/18). Mutáció-ellenőrzött: `fromId = from.trim()` (szanitizálás
+nélkül) visszaállítva a két guard pirosra vált; a javítással zöld.
+
+**Ellenőrzés:** `npx vitest run src/__tests__/prompt-injection-defense.test.ts
+src/__tests__/bot-loop-guard.test.ts` -- 114/114 zöld.
+
+**Folyamat-rés (nem javítva ebben a körben, csak jelezve MikroB-nak):** a kártya saját
+gate-futása `scope=scoped:6` volt (34 mp), ezért ezt a független, nem-érintett fájlban élő
+guardot soha nem futtatta -- csak a land teljes-suite futása kapta el.
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) a ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 95b9cdb7, round-2 Gate-SHA 6e28ee1fc, CYBERSEC NO-GO 44233 B1.
