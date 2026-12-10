@@ -380,6 +380,22 @@ describe('rollback-guard.sh fix round 1 -- recorded-candidate semantics (card 3f
     expect(r.out).not.toContain('TAVOLSAG-MENTESSEG')
   })
 
+  it('QA/MikroB addition (msg 30845, comment 44410): a rollback-refused row immediately followed by an exhausted-walk row to the SAME stale target -- the guard still refuses it, and it is absent from the recorded list', () => {
+    const head = sha(repo, 'HEAD')
+    const stale = sha(repo, 'HEAD~55') // over the default 50-commit limit
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'rollback-refused', 'update-health-check', head, stale, 'a cel 55 committal van hatra'],
+      ['2020-01-02T00:00:00+0000', 'rollback', 'auto-walk-finalize', head, stale, 'exhausted after 1 candidate(s), none healthy -- restored original post-update state'],
+    ])
+    const recorded = runGuard(`rollback_guard_recent_versions "${repo}" 5`)
+    expect(recorded.out.trim().split('\n')).not.toContain(stale)
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${stale}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+    })
+    expect(r.status).not.toBe(0)
+    expect(r.out).not.toContain('TAVOLSAG-MENTESSEG')
+  })
+
   it('F-1 test 3: an "exhausted, none healthy" rollback row does not offer ORIG_HEAD as a candidate on the next run', () => {
     const origHead = sha(repo, 'HEAD~2') // the failed state from a PRIOR run
     const good = sha(repo, 'HEAD~15')
