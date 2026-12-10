@@ -232,4 +232,34 @@ describe('copy gate reads a curl @file payload (GATEBINVAK916)', () => {
       expect(r.err, `control ${i}`).toMatch(reason)
     }
   })
+
+  // CYBERSEC NO-GO 44334 F-1 (round 1, delta 474455fd..c602c273): the redirect capture's
+  // GATEBINVAK916 quote-exclusion made the WHOLE match fail whenever the redirected path's
+  // first character was a quote, so a plain `< "file"` bash stdin redirect was never read at
+  // all once any other text (here --subject) was also present -- silent exit 0 on a dirty
+  // letter, not the intended fail-closed refusal. Pins the fix: quoted redirect is read with
+  // the quotes stripped, same as the unquoted form and the already-quote-stripping
+  // _FILE_BODY_FORMS entries.
+  it('F-1: a quoted stdin redirect combined with --subject is still read, not silently skipped', () => {
+    const dirty = file('f1-dirty.txt', HOMO)
+    const clean = file('f1-clean.txt', CLEAN)
+    const cmdDouble = (body: string) => `python3 scripts/support-mail/send.py --to a@b.hu --subject "X" < "${body}"`
+    const cmdSingle = (body: string) => `python3 scripts/support-mail/send.py --to a@b.hu --subject 'X' < '${body}'`
+    const rDirty = gate(cmdDouble(dirty))
+    expect(rDirty.code).toBe(2)
+    expect(rDirty.err).toContain('homoglifa')
+    expect(gate(cmdDouble(clean)).code).toBe(0)
+    expect(gate(cmdSingle(dirty)).code).toBe(2)
+    expect(gate(cmdSingle(clean)).code).toBe(0)
+  })
+
+  // CYBERSEC NO-GO 44334 F-2 (round 1): _json_unescape_if_json used to REPLACE the audited text
+  // with json.loads(text) re-serialized -- json.loads keeps only the LAST value of a duplicate
+  // key, so a dirty value under a key followed by a clean value under the SAME key vanished from
+  // the audit entirely. Pins the fix: the original text (which still has the dirty duplicate) is
+  // now kept alongside the decoded dump, a strict superset.
+  it('F-2: a duplicate JSON key with the dirty value FIRST is still audited, not dropped by re-serialization', () => {
+    const dup = file('f2-dup.json', `{"to":"c@d.hu","subject":"Szamla","text":${JSON.stringify(HOMO)},"text":${JSON.stringify(CLEAN)}}`)
+    expect(gate(resend(`--data-binary @${dup}`)).code).toBe(2)
+  })
 })

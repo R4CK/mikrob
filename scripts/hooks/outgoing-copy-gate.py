@@ -2473,12 +2473,19 @@ def _json_unescape_if_json(text: str) -> str:
     named text fields (_http_channel_text's approach above, wrong here: a resend payload's
     `subject` is not in _HTTP_TEXT_FIELDS and would silently lose coverage). Not valid JSON:
     returned unchanged, same as before this fix.
+
+    CYBERSEC NO-GO 44334 F-2 (card e30b6a0a, round 1): json.loads() silently keeps only the
+    LAST value of a duplicate key, so a body with a dirty value under a key followed by a
+    clean value under the SAME key had its dirty text dropped entirely once this function
+    REPLACED the original text with the re-serialized object. Fix: return the original text
+    PLUS the decoded dump, never instead of it -- a strict superset, so a duplicate-key dirty
+    value is still present in what gets audited even though the decoded object itself lost it.
     """
     try:
         obj = json.loads(text)
     except ValueError:
         return text
-    return json.dumps(obj, ensure_ascii=False)
+    return text + "\n" + json.dumps(obj, ensure_ascii=False)
 
 
 def collect_bash_body(cmd: str):
@@ -2522,9 +2529,24 @@ def collect_bash_body(cmd: str):
     # below -- the early return on an unreadable path never gave it the
     # chance. Measured: `curl ... -F "text=<$DIR/five-clean.txt"` captured
     # path `$DIR/five-clean.txt"` before this fix.
-    redirect = re.search(r"(?<!<)<(?!<)\s*([^\s'\"|;&<>]+)", cmd)
+    #
+    # CYBERSEC NO-GO 44334 F-1 (card e30b6a0a, round 1): excluding the quote
+    # chars from the capture class also made the WHOLE match fail whenever the
+    # path's first character was a quote (a plain `< "file"` bash stdin
+    # redirect, no -F/other form around it) -- the capture group requires at
+    # least one non-excluded char, and a leading quote is not one. The regex
+    # then matched nothing at that position, the file was never read, and
+    # (with other text present, e.g. --subject) the gate silently audited only
+    # that other text instead of refusing. Fix: accept one optional leading
+    # quote and its matching optional closing quote around the path, so a
+    # quoted redirect is read with the quotes stripped -- exactly like the
+    # already-quote-stripping _FILE_BODY_FORMS entries below -- instead of
+    # either choking on an attached quote (old bug) or not matching at all
+    # (this regression). Measured (cybersec, re-verified here): quoted dirty
+    # redirect now exits 2 again, quoted clean exits 0, unquoted unaffected.
+    redirect = re.search(r"(?<!<)<(?!<)\s*(['\"])?([^\s'\"|;&<>]+)\1?", cmd)
     if redirect:
-        raw = redirect.group(1)
+        raw = redirect.group(2)
         path = os.path.expandvars(os.path.expanduser(raw))
         if "$" in path:
             return ("\n".join(parts), f"a torzs egy fel nem oldhato utvonalrol jon ({raw})")
