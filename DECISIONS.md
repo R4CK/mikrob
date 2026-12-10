@@ -48221,3 +48221,46 @@ módosult, csak a hívás feltétele; `quota-check.sh` restart-probe mechanizmus
 **Ki döntött:** backend (self-advance, rule 11, kártya a8022881, Gate: QA + CYBERSEC).
 
 **Hivatkozás:** kártya a8022881.
+
+## 2026-12-10 -- pre-dispatch-check/quota-check round 2: korlátozott stale-ablak + sor-pontos kinyerés (kártya a8022881, CYBERSEC NO-GO 44387, QA FAIL 44395)
+
+**Mi történt (gate-lelet):** az 1. kör fix `rt_epoch <= now()`-ot nézett, de a GNU `date -d` egy
+dátum nélküli (csak óra, vagy csak hét-napja) szöveget MINDIG a mai naphoz old fel, soha nem a
+következő előfordulásra -- mérve: `date -d "2am"` 23:30-kor a MAI 2-ét adja, 21,5 órával korábban,
+noha egy 23:30-kor látott "resets 2am" banner valódi jelentése a HOLNAPI 2 óra (2,5 óra múlva). Ez
+a bare `<= now` szabály egy valóban ÉLŐ, jövőbeli limitet olvasott el már-elmúltnak (CYBERSEC F-1,
+fail-open irány -- pont az, amit a kártya nem szabadna megengedjen). F-2: a reset-szöveg a PANE
+BÁRMELY "resets ..." előfordulásából jött, nem a tényleges limit-sorból, így egy szemét-sor (pl.
+"scheduler resets now", "resets @1") a valódi banner FELETT állva nyerhetett. QA saját, független
+méréssel (éjfél-átlépés, fordított irány) ugyanerre a gyökér-okra jutott, és cybersec2 NO-GO-ját
+tekintette irányadónak.
+
+**Javítás:** új megosztott helper, `store/limit-banner-reset.sh` (mindkét script forrásozza, hogy a
+két scriptben ne tudjon külön-külön visszacsúszni ugyanaz a hiba -- cybersec2 JAVASLAT 5). Három
+rész: (1) a reset-szöveg kinyerése a `$RX`-re illeszkedő UTOLSÓ sorból, nem a teljes pane-ből (F-2);
+(2) szigorú engedélyezőlista a `date -d`-nek átadott alakra (puszta óra am/pm-mel, hét-napja+óra,
+hónap+nap+óra) -- "now", "today", "yesterday", egy "@"-epoch vagy vesszős alak sosem jut el a
+`date -d`-ig; (3) a "stale" döntés egy KORLÁTOZOTT, 6 órás visszafelé-ablakra van kötve
+(`LIMIT_BANNER_STALE_WINDOW_SEC`, env-felülírható): a parse-olt idő csak akkor számít stale-nek, ha
+a MÚLTBAN van ÉS legfeljebb 6 órával korábbi -- minden más eset (jövőbeli, az ablakon kívüli múltbeli,
+parse-olhatatlan, engedélyezőlistán kívüli alak) fail-closed marad (élő limit).
+
+**Nem javított, dokumentált maradék kockázat (QA éjfél-átlépés esete):** egy sosem újraindított
+session pane-je, ami éjfél UTÁN is a régi, rég lejárt bare-idő bannert mutatja, a `date -d` miatt
+a MÁSNAPI dátumra oldódik fel, ami "most"-hoz képest jövőbeli lehet -- ez visszafordítja a döntést
+HOLD-ra (biztonságos irány, nem fail-open), nem marad stale-nek. Ez a biztonságos irányba hibázik
+(ugyanúgy, mint egy parse-olhatatlan szöveg mindig HOLD-ot ad), ezért nem blokkoló, de a `store/
+pre-dispatch-check.selftest.sh` 10. esete PINNELI ezt a viselkedést, hogy egy jövőbeli módosítás
+ne tudja véletlenül fail-open irányba elmozdítani.
+
+**Ellenőrzés:** mindkét selftest kibővítve (F-1/C1, F-1/C2b yearless hónap+nap, F-2/C3b+C3c
+szemét-sor, F-2 engedélyezőlista "now", éjfél-átlépés, + 1 mutációs teszt ami a stale-ablakot
+effektíve korlátlanra tágítja és igazolja, hogy a C1-eset akkor hibásan OK-ra/stale-re fordulna).
+`pre-dispatch-check.selftest.sh`: PASS (saját futtatás, lásd parancs lent). `quota-check.
+selftest.sh`: PASS. A `date -d` parse maga a VALÓDI binárison megy mindig (csak a `date +%s` "most"
+van PATH-shimmel fake-elve a determinizmushoz, ugyanaz a technika, amit cybersec2 a saját
+méréséhez használt).
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya a8022881, CYBERSEC NO-GO 44387 (cybersec2), QA FAIL 44395.

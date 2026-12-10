@@ -33,6 +33,12 @@ BACKOFF="${QUOTA_CHECK_BACKOFF_FILE:-$STORE/quota-resume-backoff.json}"
 # positive in 2026-06-30.)
 . "$STORE/session-limit-pattern.sh"
 RX="$SESSION_LIMIT_RX"
+# Card a8022881 round 2: shared reset-phrase extraction + bounded-staleness decision (same
+# helper pre-dispatch-check.sh uses), see limit-banner-reset.sh for why a bare "epoch <= now"
+# check is unsafe. Sourced relative to THIS script's own location, not the hardcoded $STORE
+# above -- a gate/selftest worktree copy of quota-check.sh must load the worktree's own copy of
+# the new helper, not a live install that may not have it yet (unlanded).
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/limit-banner-reset.sh"
 
 # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card edb7559f): the token must never be a curl
 # argv (/proc/<pid>/cmdline is world-readable). write_auth_header refreshes a private 0600 header file
@@ -68,23 +74,27 @@ _restart_probe() { # $1 = agent name
   curl -s -o /dev/null -X POST "$API/api/agents/$1/start" -H @"$hdr_file" -d '{}'
 }
 have_modal() { tmux capture-pane -t "$1" -p -S -25 2>/dev/null | grep -qiE "$RX"; }
-# Parse the banner's stated reset time (e.g. "resets 11:50am") -> epoch, or "".
+# Parse the banner's stated reset time (e.g. "resets 11:50am") -> epoch, or "". Extracted from
+# the LAST line that matched $RX (card a8022881 F-2), not from anywhere in the pane window.
 reset_epoch_of() {
-  local rt
-  rt=$(tmux capture-pane -t "$1" -p -S -25 2>/dev/null | grep -oiE 'resets [^()\n]+' | head -1 | sed -E 's/^[Rr]esets[[:space:]]+//')
-  [ -n "$rt" ] && TZ=Europe/Budapest date -d "$rt" +%s 2>/dev/null || echo ""
+  local pane rt
+  pane="$(tmux capture-pane -t "$1" -p -S -25 2>/dev/null)"
+  rt="$(limit_banner_reset_phrase "$pane" "$RX")"
+  limit_banner_reset_epoch "$rt"
 }
-# Card a8022881: a modal whose STATED reset time has already passed is a stale client-side
-# modal, not a live limit -- Claude Code does not self-clear it when the plan's window actually
-# resets, only a session restart does (measured 2026-12-10: qa/qa2 restarted 47 minutes AFTER
-# the weekly reset and still showed it). Echoes "1" (live -- count it) or "0" (stale -- do not).
-# An UNPARSEABLE reset time stays "1" -- fail-closed, same as before this card.
+# Card a8022881: a modal whose STATED reset time has already passed, RECENTLY (within
+# limit-banner-reset.sh's bounded window), is a stale client-side modal, not a live limit --
+# Claude Code does not self-clear it when the plan's window actually resets, only a session
+# restart does (measured 2026-12-10: qa/qa2 restarted 47 minutes AFTER the weekly reset and still
+# showed it). Echoes "1" (live -- count it) or "0" (stale -- do not). Round 2 (CYBERSEC NO-GO
+# 44387): an UNPARSEABLE reset, an out-of-allowlist phrase, or a resolved epoch outside the
+# bounded trailing window all stay "1" -- fail-closed, same direction as before this card.
 is_live_limit() {
   local ep now
   ep="$(reset_epoch_of "$1")"
   [ -z "$ep" ] && { echo 1; return; }
   now="$(date +%s)"
-  if [ "$ep" -le "$now" ]; then echo 0; else echo 1; fi
+  if [ "$(limit_banner_is_stale_epoch "$ep" "$now")" = "1" ]; then echo 0; else echo 1; fi
 }
 # Shared by every confirmation site below: appends $1 to confirmed[] (live) or recovered[]
 # (stale, reset already passed) and tracks the earliest known reset_epoch -- same bookkeeping

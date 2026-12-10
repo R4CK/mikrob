@@ -36,6 +36,9 @@ THRESHOLD_CONFIG="$STORE/weekly-threshold-config.json"
 # Canonical phrase source, shared with src/model-fallback.ts and 5 other scripts (card 115c21e7).
 . "$STORE/session-limit-pattern.sh"
 RX="$SESSION_LIMIT_RX"
+# Card a8022881 round 2: shared reset-phrase extraction + bounded-staleness decision, see the
+# file header there for why a bare "epoch <= now" check is unsafe.
+. "$STORE/limit-banner-reset.sh"
 
 # --- editable thresholds (cards f3248478 + d08b98f4) --------------------------
 # Card d08b98f4 (Peti): the three DAY-DEPENDENT thresholds are gone. Two day-independent
@@ -402,14 +405,16 @@ fi
 # Checked AFTER the weekly recompute above (never before it -- see the comment there), but still
 # PRINTED first when live, same priority order the header always documented.
 #
-# Card a8022881: a banner whose STATED reset time has already passed is a stale client-side
-# modal, not a live limit -- Claude Code does not self-clear the usage-limit modal when the
-# plan's window actually resets, only a session restart does (quota-check.sh's own header
-# documents the same observation), and on 2026-12-10 a restart at 15:47 (47 minutes after the
-# 15:00 weekly reset) still showed the banner. An UNPARSEABLE reset time stays fail-closed --
-# still counts as a live limit -- so a banner phrasing this logic does not recognise never
-# silently stops holding dispatch; it only stops holding once it can actually prove the
-# reset has passed.
+# Card a8022881: a banner whose STATED reset time has already passed, RECENTLY (within
+# limit-banner-reset.sh's bounded window), is a stale client-side modal, not a live limit --
+# Claude Code does not self-clear the usage-limit modal when the plan's window actually resets,
+# only a session restart does (quota-check.sh's own header documents the same observation), and
+# on 2026-12-10 a restart at 15:47 (47 minutes after the 15:00 weekly reset) still showed the
+# banner. Round 2 (CYBERSEC NO-GO 44387): an UNPARSEABLE reset, an out-of-allowlist phrase (now,
+# today, an @-epoch, ...), or a resolved epoch that is NOT within the bounded trailing window all
+# stay fail-closed -- still counts as a live limit -- so neither a banner this logic does not
+# recognise, nor a bare time-of-day misread as "today" when the real reset is actually tomorrow,
+# can silently stop holding dispatch.
 BANNER_HOLD=""
 if command -v tmux >/dev/null 2>&1; then
   for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep -E '^agent-|^mikrob-channels$' || true); do
@@ -417,16 +422,12 @@ if command -v tmux >/dev/null 2>&1; then
     if echo "$pane" | grep -qiE "$RX"; then
       # `|| true` guards the whole pipeline: under `set -o pipefail` (this script has it), a
       # banner with no "resets ..." phrase makes grep itself exit 1, which would otherwise abort
-      # the script right here via `set -e` even though head/sed still produce the correct empty
-      # string.
-      rt="$(printf '%s\n' "$pane" | grep -oiE 'resets [^()]+' | head -1 | sed -E 's/^[Rr]esets[[:space:]]+//' || true)"
-      stale=0
-      if [ -n "$rt" ]; then
-        rt_epoch="$(TZ=Europe/Budapest date -d "$rt" +%s 2>/dev/null || true)"
-        if [ -n "$rt_epoch" ] && [ "$rt_epoch" -le "$(date +%s)" ]; then
-          stale=1
-        fi
-      fi
+      # the script right here via `set -e` even though sed still produces the correct empty
+      # string. The phrase is taken from the LAST line that matched $RX (limit_banner_reset_phrase),
+      # not from anywhere in the pane -- see limit-banner-reset.sh (CYBERSEC F-2).
+      rt="$(limit_banner_reset_phrase "$pane" "$RX" || true)"
+      rt_epoch="$(limit_banner_reset_epoch "$rt" || true)"
+      stale="$(limit_banner_is_stale_epoch "$rt_epoch" "$(date +%s)")"
       if [ "$stale" = "1" ]; then
         continue
       fi
