@@ -697,8 +697,19 @@ fence_rx = re.compile(r"(```|~~~).*?(\1|\Z)", re.S)
 # a verdict word mentioned later in the body (quoting, recap) is not a verdict declaration.
 pass_rx = re.compile(r"^(?:QA\s+PASS|CYBERSEC\s+GO|CYBERED\s+GO)\b", re.I)
 fail_rx = re.compile(r"^(?:QA\s+FAIL|CYBERSEC\s+NO-GO|CYBERED\s+NO-GO)\b", re.I)
-blocking_rx = re.compile(r"^(?:[-*#]+[ \t]*)?BLOKKOL(?:O|Ó):[ \t]*(.+)$", re.M | re.I)
-advisory_rx = re.compile(r"^(?:[-*#]+[ \t]*)?JAVASLAT:[ \t]*(.+)$", re.M | re.I)
+# Label prefix (cybersec2 M1 Fix-Direction, card 24777c8c, comment 44321 on d3ed36a4): a leading
+# bullet/hash run alone missed a numbered ("1. BLOKKOLO:"), blockquoted ("> BLOKKOLO:") or
+# indented ("  BLOKKOLO:") list item, and a bold-wrapped label with closing "**" before the colon
+# ("**BLOKKOLO**:"). _LABEL_PREFIX accepts any run of indentation/bullet/number/blockquote/bold
+# markup before the label word, and an optional bold run right before the colon.
+_LABEL_PREFIX = r"^[ \t>*#-]*(?:\d+[.)])?[ \t]*\**"
+blocking_rx = re.compile(_LABEL_PREFIX + r"BLOKKOL(?:O|Ó)\**:[ \t]*\**(.+?)\**[ \t]*$", re.M | re.I)
+advisory_rx = re.compile(_LABEL_PREFIX + r"JAVASLAT\**:[ \t]*\**(.+?)\**[ \t]*$", re.M | re.I)
+# A line that mentions the BLOKKOL/JAVASLAT token but was not accepted by either regex above means
+# the recogniser missed a real label shape -- per rule 4h bullet 2 fail-safe default, an
+# unrecognised label must not just vanish; the structural fail-safe below (M1 Fix-Direction b)
+# discards the partial match and falls through to "whole body = one blocking item".
+_LABEL_TOKEN_RX = re.compile(r"BLOKKOL|JAVASLAT", re.I)
 
 def leading_line(text):
     for line in (text or "").split("\n"):
@@ -721,6 +732,16 @@ if verdicts:
     text = fence_rx.sub("", latest.get("content") or "")
     blocking = [m.group(1).strip() for m in blocking_rx.finditer(text)]
     advisory = [m.group(1).strip() for m in advisory_rx.finditer(text)]
+    accepted_lines = set()
+    for rx in (blocking_rx, advisory_rx):
+        for m in rx.finditer(text):
+            accepted_lines.add(text.count("\n", 0, m.start()))
+    has_orphan_label = any(
+        _LABEL_TOKEN_RX.search(line) and i not in accepted_lines
+        for i, line in enumerate(text.split("\n"))
+    )
+    if has_orphan_label:
+        blocking, advisory = [], []
     if not blocking and not advisory and fail_rx.match(leading_line(text)):
         body = "\n".join(l for l in text.split("\n")[1:] if l.strip())
         if body.strip():
@@ -1500,6 +1521,19 @@ STUBEOF
     r "accented BLOKKOLO (O-acute) recognized" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nBLOKKOLÓ: ekezetes jeloles is mukodik\nJAVASLAT: a masik lelet csak javaslat"}]'
     r "non-accented ascii BLOKKOLO recognized too" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nBLOKKOLO: ekezet nelkuli jeloles is mukodik\nJAVASLAT: a masik lelet csak javaslat"}]'
     r "a list-marker prefix on the label still counts" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n- BLOKKOLO: listajel is szamit\nJAVASLAT: a masik lelet csak javaslat"}]'
+    # M1 (cybersec2 44321 on d3ed36a4, card 24777c8c): P4 regression -- numbered blockers plus a
+    # plain advisory used to vanish entirely (PREV-BLOCKING:0) because one recognized label
+    # elsewhere switched the old fail-safe off without actually counting the numbered lines.
+    r "P4 regression: numbered BLOKKOLO lines + plain JAVASLAT -> both numbered blockers counted" cybersec 2 2 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n1. BLOKKOLO: exploitable path A\n2. BLOKKOLO: exploitable path B\nJAVASLAT: rename a variable"}]'
+    r "indented BLOKKOLO (two leading spaces) still counts" cybersec 2 1 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n  BLOKKOLO: behuzott sor"}]'
+    r "blockquoted JAVASLAT (> prefix) still counts" cybersec 2 0 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC GO\n> JAVASLAT: idezett javaslat"}]'
+    r "bold-wrapped BLOKKOLO (closing ** before colon) still counts" cybersec 2 1 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n**BLOKKOLO**: felkover jeloles"}]'
+    # Structural fail-safe control (M1 Fix-Direction b): a mid-line label ("Severity HIGH BLOKKOLO:
+    # ...", not at the start of the line) is not accepted by the strict line-anchored regex, but it
+    # DOES carry the BLOKKOL token -- it must not just vanish while a sibling recognised JAVASLAT
+    # line keeps the old per-finding fail-safe from firing. The whole body falls back to ONE
+    # blocking item instead of silently losing the orphan line's finding.
+    r "a mid-line BLOKKOLO (not line-anchored) alongside a real JAVASLAT falls back to whole-body blocking" cybersec 2 1 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nSeverity HIGH BLOKKOLO: nem sor elejen van a jeloles\nJAVASLAT: ez felismert"}]'
     # Only the LATEST verdict feeds PREV-BLOCKING/PREV-ADVISORY -- an older round's list is not
     # re-carried forward by this function (the caller, per the rule text, only re-verifies the
     # immediately preceding round's list, not every round ever posted).

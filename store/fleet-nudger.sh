@@ -435,7 +435,11 @@ else
   state_set gateFp "$FP"
 CARDS="$(echo "$WORK" | python3 -c 'import json,sys;print(" ".join(json.load(sys.stdin).get("_gate_cards",[])))' 2>/dev/null)"
 CARD_IDS="$(echo "$WORK" | python3 -c 'import json,sys;print(",".join(json.load(sys.stdin).get("_card_ids",[])))' 2>/dev/null)"
-CHECK="$ROOT/store/gate-dispatch-check.sh"
+# Overridable for the same reason DASH is (card 24777c8c): a control needs to point this at a
+# fixture copy of gate-dispatch-check.sh (e.g. one carrying a fix not yet landed to $MAIN) instead
+# of the live install's own copy. Unset, this is unchanged -- the live cron entry still always
+# reads $MAIN's own copy, by design (see the card 21abfe0b note on CHECK above the selftest cases).
+CHECK="${GATE_DISPATCH_CHECK:-$ROOT/store/gate-dispatch-check.sh}"
 CACHE="$(mktemp -d)"
 trap 'rm -f "$hdr_file"; rm -rf "$CACHE"' EXIT
 # One file per candidate card, written ONCE for all four agents to read (same reasoning as the
@@ -476,7 +480,28 @@ for a in $GATE; do
       verdict="ALLOW"                                       # checker missing -> fail open
     fi
     case "$verdict" in
-      ALLOW*|'') has_work=1; work_card="$card"; break ;;
+      ALLOW*|'')
+        # ROUND-CAP CALLER (rule 4h, card 24777c8c, wiring the dormant round-check/round-decide
+        # subcommand -- cybersec OBSERVATION P2 on d3ed36a4 44321: before this, nothing ever read
+        # ESCALATE, so a gate could run a blind 4th round unopposed). Ask on the SAME body this
+        # card's verdict decision already fetched -- round-decide exits 9 iff this dispatch would
+        # be the agent 4th verdict on this card. On escalation: notify MikroB instead of queuing
+        # the normal nudge for THIS card, and keep looking at the agent's remaining candidate cards
+        # (a round-4 card is not "no work", it is "not this agent's call to make alone").
+        if [ -x "$CHECK" ] || [ -f "$CHECK" ]; then
+          printf '%s' "$body" | bash "$CHECK" round-decide "$a" >/dev/null 2>&1
+          if [ "$?" = 9 ]; then
+            [ "$DRY_RUN" = "1" ] && echo "GATE-ROUND4-ESCALATE:$a:$card"
+            if [ "$DRY_RUN" != "1" ] && tmux has-session -t mikrob-channels 2>/dev/null; then
+              esc_msg="4. GATE-KOR ESZKALACIO (rule 4h, kartya 24777c8c): $a mar 3x adott verdiktet a $card kartyara, a kovetkezo dispatch a 4. kor lenne. A szabaly szerint ez NEM egy ujabb vak kor -- mely atnezest igenyel toled vagy Peti dontes. A gate NEM lett dispatchelve ezen a kartyan."
+              python3 -c 'import json,sys; print(json.dumps({"from":"mikrob","to":"mikrob","content":"[fleet-nudger, automatikus jelzes]\n\n"+sys.argv[1]}))' "$esc_msg" \
+                | curl -s -o /dev/null -H @"$hdr_file" -H 'Content-Type: application/json' \
+                    -X POST "$MSG_API" --data-binary @- 2>/dev/null || true
+            fi
+            continue  # do not nudge the gate agent for this card -- try the next candidate
+          fi
+        fi
+        has_work=1; work_card="$card"; break ;;
       *) : ;;                                               # ADVISE-SKIP -> this card is answered
     esac
   done

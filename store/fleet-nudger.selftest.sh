@@ -189,6 +189,24 @@ ENG_ALWAYS_CARD_VERDICT = {
     ]},
 }
 
+# ROUND-4 ESCALATION (card 24777c8c, wiring the dormant round-check/round-decide subcommand).
+# cybersec has already posted 3 verdicts on c1 (NO-GO, NO-GO, GO) -- round-decide on this body
+# gives ROUND:4, ESCALATE:yes. The card is designated to cybersec only, so this fixture isolates
+# the one agent whose next dispatch would be the 4th blind round.
+ROUND4_DUE = {
+    'cards': [{'id': 'c1', 'status': 'waiting', 'title': 'plain card', 'assignee': 'backend',
+               'description': 'Gate: Cybersec'}],
+    'comments': {'c1': [
+        {'author': 'backend', 'created_at': 100, 'content': 'REVIEW -- kesz'},
+        {'author': 'cybersec', 'created_at': 200, 'content': 'CYBERSEC NO-GO\nBLOKKOLO: elso kor'},
+        {'author': 'backend', 'created_at': 300, 'content': 'REVIEW -- javitva'},
+        {'author': 'cybersec', 'created_at': 400, 'content': 'CYBERSEC NO-GO\nBLOKKOLO: masodik kor'},
+        {'author': 'backend', 'created_at': 500, 'content': 'REVIEW -- megegyszer javitva'},
+        {'author': 'cybersec', 'created_at': 600, 'content': 'CYBERSEC NO-GO\nBLOKKOLO: harmadik kor'},
+        {'author': 'backend', 'created_at': 700, 'content': 'REVIEW -- negyedszer is javitva'},
+    ]},
+}
+
 FIX = {
     'all-answered': ALL_ANSWERED, 'one-open': ONE_OPEN, 'no-review': NO_REVIEW,
     'designated': DESIGNATED, 'labeled': LABELED, 'out-of-scope': OUT_OF_SCOPE,
@@ -197,6 +215,7 @@ FIX = {
     'eng-planned-moved': ENG_PLANNED_MOVED,
     'eng-always-one-card': ENG_ALWAYS_ONE_CARD,
     'eng-always-card-verdict': ENG_ALWAYS_CARD_VERDICT,
+    'round4-due': ROUND4_DUE,
 }[SCENARIO]
 
 
@@ -276,8 +295,8 @@ start_board() { # $1 = scenario -> BOARD_PORT, BOARD_PID
 # and GATE-TIER-MISSING), which is exactly the collision that comment warns about.
 case_n=0
 
-run_case() { # $1 = scenario, $2 = expected gate agents, $3 = field (default GATE-WORK)
-  local scen="$1" want="$2" field="${3:-GATE-WORK}" pid got port
+run_case() { # $1 = scenario, $2 = expected gate agents, $3 = field (default GATE-WORK), $4 = GATE_DISPATCH_CHECK override
+  local scen="$1" want="$2" field="${3:-GATE-WORK}" check_override="${4:-}" pid got port
   case_n=$((case_n + 1))
   # An unreachable board makes the nudger exit early and print nothing, which would look exactly
   # like "nobody was woken" and pass two of the three cases for the wrong reason.
@@ -292,7 +311,7 @@ run_case() { # $1 = scenario, $2 = expected gate agents, $3 = field (default GAT
   # corrupting the real cron job's persisted state AND letting one case's fingerprint silently
   # suppress the next case's decision (measured: identical placeholder card ids + absent
   # updated_at across these fixtures made every case after the first look like a no-op).
-  got="$(DASH="http://127.0.0.1:$port" NUDGER_STATE_FILE="$TMP/state-$scen-$case_n.json" bash "$NUDGER" --dry-run 2>/dev/null | sed -n "s/^${field}://p")"
+  got="$(DASH="http://127.0.0.1:$port" NUDGER_STATE_FILE="$TMP/state-$scen-$case_n.json" GATE_DISPATCH_CHECK="$check_override" bash "$NUDGER" --dry-run 2>/dev/null | sed -n "s/^${field}://p")"
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   [ "$(echo $got)" = "none" ] && got=""
   got="$(echo $got | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ *$//')"
@@ -318,6 +337,16 @@ run_case designated "qa qa2"    # designation: Gate: QA. excludes cybersec/cyber
 # "cybersec" designation widens to "cybersec cybersec2" there too, exactly like "qa" -> "qa qa2"
 # two lines up. Updated to match; it was never stale by design, only by a missed second edit.
 run_case out-of-scope "cybersec cybersec2"
+
+# ROUND-4 ESCALATION, end-to-end through the real call path (card 24777c8c): "Gate: Cybersec"
+# widens to the cybersec/cybersec2 twin pair (same widening as "qa" -> "qa qa2" above), but only
+# cybersec has 3 prior verdicts on c1 -- cybersec2 has none, so it is a legitimate round-1 ALLOW
+# and must still be nudged. cybersec itself would otherwise be nudged for a blind 4th round;
+# without the wiring it stays in GATE-WORK, with it, it is excluded and the escalation fires
+# instead. GATE_DISPATCH_CHECK points at THIS worktree's own copy (carrying the M1 parser fix
+# from this same card), not $MAIN's, so the control exercises the code under review.
+run_case round4-due "cybersec2" "GATE-WORK" "$HERE/gate-dispatch-check.sh"
+run_case round4-due "cybersec:c1" "GATE-ROUND4-ESCALATE" "$HERE/gate-dispatch-check.sh"
 
 # MISSING TIER DECISION -> LOUD (card 50d75b47). Rule 4 makes the gate set a per-card DECISION; a
 # card with neither a label nor a Gate: line never had one made, and the pipeline used to be unable
