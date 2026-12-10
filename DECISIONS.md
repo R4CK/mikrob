@@ -48245,3 +48245,30 @@ definíció MikroB/Peti felülbírálására nyitva.
 **Ki döntött:** fullstack (kártya tulajdonos), a fix tartalma MikroB fix-round dispatch-ja (üzenet 30828, 30845) szerint.
 
 **Hivatkozás:** kártya 3fda34bc, CYBERSEC2 NO-GO komment 44397, QA FAIL 44408, QA2 FAIL 44400, MikroB inter-agent üzenet 30828 és 30845.
+
+## 2026-12-10 -- Kártya 3fda34bc fix kör 2: update-rebuild-gated.test.sh MIN_CALLS 5 -> 6 (MikroB üzenet 30892)
+
+**Mi törött el:** a kártya SAJÁT első commitja (`01032b74a`) a `native_module_loads`-gated
+`npm rebuild better-sqlite3` hívások számát 5-ről 6-ra emelte (az új auto-walk jelölt-sorhoz
+tartozó egészség-ellenőrzés saját hívási helye). A `scripts/__tests__/update-rebuild-gated.test.sh`
+`MIN_CALLS=5` küszöbe ettől elavult: a `lost-call`/`pkg-boundary` önteszt egy hívást távolít el
+(6 -> 5), de 5 még mindig `>= 5`, tehát a saját manipulációját többé nem fogta el -- a `store/
+fleet-test.sh` ezen a kártyán pirosat adott. Téves első értékelés (REVIEW 44451): "előzőleg
+létező" volt, mert a kártya KORÁBBI commitjához (`01032b74a`) hasonlítottam, nem az `origin/
+develop`-hoz -- MikroB mérése szerint `origin/develop`-on ÉLŐBEN 5 valódi hívás van (a mai
+landolás, 022d9b89, zöld suite-tal), tehát ez a piros a kártya landolásakor számít, nem előzőleg
+létező hiba.
+
+**Javítás:** `MIN_CALLS` 5 -> 6, a kártya saját, legitim 6. hívási helyéhez igazítva. Statikus
+padló marad (nem a fájl jelenlegi tartalmából levezetett szám), hogy a jövőbeli valódi
+regresszió (akár egyetlen hívás elvesztése) továbbra is elkapja -- csak a BASELINE mozdult, a
+védelem szigorúsága nem csökkent.
+
+**Hogyan ellenőrizve:** `bash scripts/__tests__/update-rebuild-gated.test.sh` -- mind a 2 fő
+ellenőrzés (`calls_ok`, `finalize_ok`) és mind a 9 önteszt zöld, a `lost-call`/`pkg-boundary`
+önteszt ismét elkapja a saját egy-hívás-eltávolítását (mutáns bizonyítva: 6->5 < 6, piros a
+`calls_ok`-on, amit az önteszt helyesen PASS-nak jelent).
+
+**Ki döntött:** MikroB (üzenet 30892, mérve origin/develop-on), fullstack a végrehajtásban.
+
+**Hivatkozás:** kártya 3fda34bc, MikroB inter-agent üzenet 30892, REVIEW 44451/44452.
