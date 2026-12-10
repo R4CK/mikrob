@@ -48524,8 +48524,10 @@ Gate-SHA: lásd a kártya e30b6a0a új REVIEW kommentjét
 
 **Döntés:** a fenti "messages-live-poll-order.test.ts skip, felvitt a teljes-suite eredmény" bejegyzés
 (2026-12-09) állítása STALE a landolási (origin/develop) fán: mért tény (`git show origin/develop:src/__tests__/messages-live-poll-order.test.ts`),
-a 4 teszt mindegyike sima `it(...)`, nincs `it.skip`. A follow-up kártya (5720608c, lásd a "to
-`app-messages.js`) un-skipped, all 4 tests green" bejegyzést) a card/e30b6a0a REVIEW-je után, de
+a 4 teszt mindegyike sima `it(...)`, nincs `it.skip`. A follow-up kártya (5720608c, lásd a fenti
+"2026-12-09 -- Chat live-poll refresh ported into web/app-messages.js (card 5720608c)" bejegyzést,
+idézve: "`src/__tests__/messages-live-poll-order.test.ts` (adopted from card e30b6a0a's branch,
+retargeted to `app-messages.js`) un-skipped, all 4 tests green") a card/e30b6a0a REVIEW-je után, de
 még a landolás előtt un-skip-elte a 4 tesztet és bekötötte a `pollChatThread`/`chatListSig`/
 `chatSortAsc`/`chatWithReplies` mechanizmust a chat UI-ba. CYBERSEC GO 44404 és CYBERED GO
 44406 mindketten jelezték, hogy a 2026-12-09-es bejegyzés ezért elavult állítást hordoz a
