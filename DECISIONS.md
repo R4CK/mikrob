@@ -48389,3 +48389,38 @@ such file or directory`), tehát a teszt a mutánst pirosra fordítja (skip=fals
 
 **Hivatkozás:** kártya 022d9b89, kártya ff7e2f96 (az eredeti `$0`/`BASH_SOURCE` javítás), MikroB
 msg_id:30786.
+
+## 2026-12-10 -- orphan-tmux-server reap goes async, no longer blocks the dashboard event loop (kártya 2b9a116e, CYBERED GO 27460 follow-up 2)
+
+**Döntés:** `reapOrphanedLocalTmuxServerBeforeLaunch()` (src/web/agent-process.ts) mostantól a
+promisify-olt `execFile`-t hívja `await`-tel, nem a szinkron `execFileSync`-et. Mindkét hívási
+hely (`startAgentProcessUnlocked`, és az EPERM-fallback `checkEperm` poller) már eleve async
+függvényen belül volt, ezért a váltás csak a hívás elé egy `await`-et és a `checkEperm`
+deklarációhoz egy `async` kulcsszót igényelt (`setTimeout(checkEperm, ...)` -> `setTimeout(() =>
+void checkEperm(), ...)`, az ESLint `no-misused-promises` mintájára, a fájlban már meglévő
+`setTimeout(() => void ...())` konvenciót követve).
+
+**Miért:** a korábbi `execFileSync` hívás a TELJES Node event loopot blokkolta a hívás teljes
+idejére (mért ~2,2 mp a mezőn, CYBERED GO 27460 komment 27363) -- minden más kérés, timer és
+agent-indítás UGYANAZON a processzen állt, nem csak az adott indítás.
+
+**Mérés:** egy önálló Node-szkripttel (ugyanaz a `channels.sh --reap-orphaned-tmux-servers`
+hívás, valós orphan tmux-szerverrel) a szinkron hívás 2544 ms-ot vett igénybe, teljesen fagyasztva
+a processzt. Az async hívás 1449 ms-ot vett igénybe (hasonló nagyságrend, a reap tényleges munkája
+nem lett gyorsabb), DE egy párhuzamosan futó 5 ms-os `setInterval` eközben 283 alkalommal tiktakolt
+-- az event loop a hívás teljes ideje alatt szabad maradt.
+
+**Teszt:** `src/__tests__/agent-process-reap-before-launch.test.ts` -- a két meglévő tesztet
+`await`-re állítottam (a függvény visszatérési típusa `void` -> `Promise<void>`), és egy ÚJ
+tesztet adtam hozzá (`does not block the event loop while the reap subprocess runs`), amely egy
+5 ms-os `setInterval`-lel méri, hogy ticket-e az event loop a valós reap-hívás alatt. Mutáció-
+ellenőrzés: a hívást ideiglenesen visszaállítva `execFileSync`-re (a worktree fájlon, backup +
+restore ciklussal) a teszt PIROSRA vált (`expected 0 to be greater than 0`), vissza az async
+hívással ZÖLD (3/3 teszt).
+
+**Ki döntött:** backend (a kártya "async, vagy boot-onkénti" választási lehetőségéből az aszinkron
+utat választva -- a boot-onkénti variáns nem fedte volna a kártya saját komment-idézte incidens-
+mintát, ahol a socket bármely két tick között elévülhet, nem csak boot-kor).
+
+**Hivatkozás:** kártya 2b9a116e, kártya d4902522 (az eredeti KC4 reap), CYBERED GO 27460 komment
+27363 (a ~2,2 mp mérés forrása).
