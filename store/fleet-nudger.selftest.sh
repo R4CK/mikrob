@@ -195,7 +195,7 @@ ENG_ALWAYS_CARD_VERDICT = {
 # the one agent whose next dispatch would be the 4th blind round.
 ROUND4_DUE = {
     'cards': [{'id': 'c1', 'status': 'waiting', 'title': 'plain card', 'assignee': 'backend',
-               'description': 'Gate: Cybersec'}],
+               'description': 'Gate: Cybersec', 'updated_at': 1000}],
     'comments': {'c1': [
         {'author': 'backend', 'created_at': 100, 'content': 'REVIEW -- kesz'},
         {'author': 'cybersec', 'created_at': 200, 'content': 'CYBERSEC NO-GO\nBLOKKOLO: elso kor'},
@@ -207,6 +207,30 @@ ROUND4_DUE = {
     ]},
 }
 
+# F-2 (cybersec NO-GO 44449 on card 24777c8c): the outer no-change fingerprint hashes (id,
+# updated_at) over EVERY gate-candidate card, so any OTHER card entering/changing re-arms the whole
+# dispatch loop even though c1 (and its updated_at) never moved -- this is the exact shape of the
+# bug (one unrelated card change re-sends the same escalation). c2 is fully answered by all five
+# gate roles so it never becomes work of its own; it exists only to move the outer fingerprint.
+ROUND4_DUE_REFIRE = {
+    'cards': ROUND4_DUE['cards'] + [{'id': 'c2', 'status': 'waiting', 'title': 'unrelated card',
+                                      'assignee': 'backend', 'updated_at': 1}],
+    'comments': dict(ROUND4_DUE['comments'], c2=[
+        {'author': 'qa', 'created_at': 100, 'content': 'QA PASS'},
+        {'author': 'qa2', 'created_at': 101, 'content': 'QA2 PASS'},
+        {'author': 'cybersec', 'created_at': 102, 'content': 'CYBERSEC GO'},
+        {'author': 'cybersec2', 'created_at': 103, 'content': 'CYBERSEC GO'},
+        {'author': 'cybered', 'created_at': 104, 'content': 'CYBERED GO'},
+    ]),
+}
+
+# F-2: c1 itself changes updated_at (a new comment/verdict actually landed) -- the escalation must
+# fire again for the new state, not stay suppressed forever by the first dedupe marker.
+ROUND4_DUE_CHANGED = {
+    'cards': [dict(ROUND4_DUE['cards'][0], updated_at=2000)],
+    'comments': ROUND4_DUE['comments'],
+}
+
 FIX = {
     'all-answered': ALL_ANSWERED, 'one-open': ONE_OPEN, 'no-review': NO_REVIEW,
     'designated': DESIGNATED, 'labeled': LABELED, 'out-of-scope': OUT_OF_SCOPE,
@@ -216,6 +240,8 @@ FIX = {
     'eng-always-one-card': ENG_ALWAYS_ONE_CARD,
     'eng-always-card-verdict': ENG_ALWAYS_CARD_VERDICT,
     'round4-due': ROUND4_DUE,
+    'round4-due-refire': ROUND4_DUE_REFIRE,
+    'round4-due-changed': ROUND4_DUE_CHANGED,
 }[SCENARIO]
 
 
@@ -347,6 +373,38 @@ run_case out-of-scope "cybersec cybersec2"
 # from this same card), not $MAIN's, so the control exercises the code under review.
 run_case round4-due "cybersec2" "GATE-WORK" "$HERE/gate-dispatch-check.sh"
 run_case round4-due "cybersec:c1" "GATE-ROUND4-ESCALATE" "$HERE/gate-dispatch-check.sh"
+
+# F-2 (cybersec NO-GO 44449): the round-4 escalation must be deduped per (agent, card, card
+# updated_at), not re-sent on every outer fingerprint change. Needs the SAME state file across
+# three separate nudger invocations, which run_case cannot do (it mints a fresh state file per
+# call for isolation) -- so this is a dedicated sequence, sharing ESC_STATE throughout.
+ESC_STATE="$TMP/state-escalation-dedupe.json"
+# NOT called as `x="$(esc_run ...)"` -- that would run the WHOLE function (including its
+# start_board call) in a subshell, so the global board_n counter start_board relies on for a
+# unique portfile would never persist back here: every call would reuse the SAME stale port-N
+# file, racing a just-killed server's leftover port number into the next call (measured: this
+# exact shape silently reused port-1 three times and made every call after the first time out).
+# Setting a global instead keeps start_board's own increment in this shell.
+esc_run() { # $1 = scenario -> sets ESC_OUT to the GATE-ROUND4-ESCALATE value (or "")
+  local scen="$1"
+  if ! start_board "$scen"; then
+    echo "  FAIL escalation-dedupe/$scen -- fake board never came up (the control would be vacuous)"
+    kill "$BOARD_PID" 2>/dev/null; fail=1; ESC_OUT=""; return
+  fi
+  ESC_OUT="$(DASH="http://127.0.0.1:$BOARD_PORT" NUDGER_STATE_FILE="$ESC_STATE" GATE_DISPATCH_CHECK="$HERE/gate-dispatch-check.sh" bash "$NUDGER" --dry-run 2>/dev/null | sed -n 's/^GATE-ROUND4-ESCALATE://p')"
+  kill "$BOARD_PID" 2>/dev/null; wait "$BOARD_PID" 2>/dev/null
+}
+esc_run round4-due; esc1="$ESC_OUT"
+if [ "$esc1" = "cybersec:c1" ]; then echo "  ok   escalation dedupe: first run fires -> 'cybersec:c1'"
+else echo "  FAIL escalation dedupe: first run -> got '$esc1', expected 'cybersec:c1'"; fail=1; fi
+
+esc_run round4-due-refire; esc2="$ESC_OUT"
+if [ -z "$esc2" ]; then echo "  ok   escalation dedupe: unrelated card changes the outer fingerprint, same (agent,card,updated_at) -> no resend"
+else echo "  FAIL escalation dedupe: second run -> got '$esc2', expected no GATE-ROUND4-ESCALATE line"; fail=1; fi
+
+esc_run round4-due-changed; esc3="$ESC_OUT"
+if [ "$esc3" = "cybersec:c1" ]; then echo "  ok   escalation dedupe: card's own updated_at changed -> resends"
+else echo "  FAIL escalation dedupe: third run -> got '$esc3', expected 'cybersec:c1'"; fail=1; fi
 
 # MISSING TIER DECISION -> LOUD (card 50d75b47). Rule 4 makes the gate set a per-card DECISION; a
 # card with neither a label nor a Gate: line never had one made, and the pipeline used to be unable

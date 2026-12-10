@@ -709,7 +709,15 @@ advisory_rx = re.compile(_LABEL_PREFIX + r"JAVASLAT\**:[ \t]*\**(.+?)\**[ \t]*$"
 # the recogniser missed a real label shape -- per rule 4h bullet 2 fail-safe default, an
 # unrecognised label must not just vanish; the structural fail-safe below (M1 Fix-Direction b)
 # discards the partial match and falls through to "whole body = one blocking item".
-_LABEL_TOKEN_RX = re.compile(r"BLOKKOL|JAVASLAT", re.I)
+# F-1 (cybersec NO-GO 44449 on card 24777c8c, Fix-Direction 1): a bare case-insensitive substring
+# match fired on ordinary prose that merely NAMES the labels (Hungarian "blokkolni"/"blokkol"/
+# "javaslat", or an intro sentence spelling out "BLOKKOLO"/"JAVASLAT" without a colon), collapsing a
+# correctly labelled verdict to one whole-body blocking item and silently dropping its advisories.
+# Narrowed to a label-SHAPED token: the exact uppercase label word, optional bold markers, then a
+# colon, case-sensitive -- this still catches any real but misplaced/misindented label (which always
+# carries the word immediately followed by ':'), while prose that only mentions the word without a
+# trailing colon (or in lowercase) no longer trips the fail-safe.
+_LABEL_TOKEN_RX = re.compile(r"(?:BLOKKOL(?:O|Ó)|JAVASLAT)\**:")
 
 def leading_line(text):
     for line in (text or "").split("\n"):
@@ -1525,15 +1533,26 @@ STUBEOF
     # plain advisory used to vanish entirely (PREV-BLOCKING:0) because one recognized label
     # elsewhere switched the old fail-safe off without actually counting the numbered lines.
     r "P4 regression: numbered BLOKKOLO lines + plain JAVASLAT -> both numbered blockers counted" cybersec 2 2 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n1. BLOKKOLO: exploitable path A\n2. BLOKKOLO: exploitable path B\nJAVASLAT: rename a variable"}]'
-    r "indented BLOKKOLO (two leading spaces) still counts" cybersec 2 1 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n  BLOKKOLO: behuzott sor"}]'
+    # J-1 (cybersec NO-GO 44449, pin gap): a single blocker gives blocking=1 whether recognized by
+    # blocking_rx or collapsed by the whole-body fallback, so a lone-blocker case cannot distinguish
+    # the two paths and survives a mutant that breaks recognition (P3). Paired with a plain JAVASLAT
+    # line: recognition gives advisory=1, the fallback (which clears both lists before rebuilding
+    # blocking from the whole body) gives advisory=0 -- the two paths now diverge.
+    r "indented BLOKKOLO (two leading spaces) still counts" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n  BLOKKOLO: behuzott sor\nJAVASLAT: egy javaslat is van"}]'
     r "blockquoted JAVASLAT (> prefix) still counts" cybersec 2 0 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC GO\n> JAVASLAT: idezett javaslat"}]'
-    r "bold-wrapped BLOKKOLO (closing ** before colon) still counts" cybersec 2 1 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n**BLOKKOLO**: felkover jeloles"}]'
+    r "bold-wrapped BLOKKOLO (closing ** before colon) still counts" cybersec 2 1 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\n**BLOKKOLO**: felkover jeloles\nJAVASLAT: meg egy javaslat"}]'
     # Structural fail-safe control (M1 Fix-Direction b): a mid-line label ("Severity HIGH BLOKKOLO:
     # ...", not at the start of the line) is not accepted by the strict line-anchored regex, but it
     # DOES carry the BLOKKOL token -- it must not just vanish while a sibling recognised JAVASLAT
     # line keeps the old per-finding fail-safe from firing. The whole body falls back to ONE
     # blocking item instead of silently losing the orphan line's finding.
     r "a mid-line BLOKKOLO (not line-anchored) alongside a real JAVASLAT falls back to whole-body blocking" cybersec 2 1 0 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nSeverity HIGH BLOKKOLO: nem sor elejen van a jeloles\nJAVASLAT: ez felismert"}]'
+    # F-1 (cybersec NO-GO 44449 on card 24777c8c): an intro sentence that merely NAMES the labels
+    # in prose, without a trailing colon, must NOT trip the orphan-token fail-safe -- a correctly
+    # labelled verdict keeps its real blocking/advisory count. Proven red on the pre-fix bare
+    # substring token (BLOKKOL|JAVASLAT, case-insensitive): "BLOKKOLO)" and "JAVASLAT." on the intro
+    # line both matched, collapsing blocking=2/advisory=1 to blocking=0/advisory=0.
+    r "F-1: prose intro naming the labels (no colon) does not collapse real blockers+advisory" cybersec 2 2 1 no <<< '[{"author":"cybersec","created_at":100,"content":"CYBERSEC NO-GO\nRule 4h round 1 of 3: every blocking finding is listed below (BLOKKOLO), the rest is JAVASLAT.\nBLOKKOLO: first real blocker\nBLOKKOLO: second real blocker\nJAVASLAT: one real advisory"}]'
     # Only the LATEST verdict feeds PREV-BLOCKING/PREV-ADVISORY -- an older round's list is not
     # re-carried forward by this function (the caller, per the rule text, only re-verifies the
     # immediately preceding round's list, not every round ever posted).

@@ -491,12 +491,30 @@ for a in $GATE; do
         if [ -x "$CHECK" ] || [ -f "$CHECK" ]; then
           printf '%s' "$body" | bash "$CHECK" round-decide "$a" >/dev/null 2>&1
           if [ "$?" = 9 ]; then
+            # F-2 (cybersec NO-GO 44449 on card 24777c8c): the fingerprint this loop reacts to is ONE
+            # shared hash over every gate-candidate card, so any OTHER card's change re-arms this
+            # branch and re-sends the same escalation for a card that is still stuck in the same
+            # round-4 state. Dedupe per (agent, card, card updated_at) with a persisted state key --
+            # same pattern as pendingSeat/staleWarn above: one message per distinct stuck state, a
+            # changed updated_at (new comment/verdict landed) sends again.
+            esc_updated_at="$(cat "$CACHE/$card.updated_at" 2>/dev/null)"
+            esc_key="round4Esc:$a:$card"
+            if [ "$(state_get "$esc_key")" = "$esc_updated_at" ]; then
+              continue  # already escalated for this exact (agent, card, updated_at)
+            fi
             [ "$DRY_RUN" = "1" ] && echo "GATE-ROUND4-ESCALATE:$a:$card"
-            if [ "$DRY_RUN" != "1" ] && tmux has-session -t mikrob-channels 2>/dev/null; then
+            if [ "$DRY_RUN" = "1" ]; then
+              # Dry-run never sends, so it persists the marker directly -- simulating a confirmed
+              # delivery -- so the dedupe behaviour stays observable/testable without a real send.
+              state_set "$esc_key" "$esc_updated_at"
+            elif tmux has-session -t mikrob-channels 2>/dev/null; then
               esc_msg="4. GATE-KOR ESZKALACIO (rule 4h, kartya 24777c8c): $a mar 3x adott verdiktet a $card kartyara, a kovetkezo dispatch a 4. kor lenne. A szabaly szerint ez NEM egy ujabb vak kor -- mely atnezest igenyel toled vagy Peti dontes. A gate NEM lett dispatchelve ezen a kartyan."
-              python3 -c 'import json,sys; print(json.dumps({"from":"mikrob","to":"mikrob","content":"[fleet-nudger, automatikus jelzes]\n\n"+sys.argv[1]}))' "$esc_msg" \
-                | curl -s -o /dev/null -H @"$hdr_file" -H 'Content-Type: application/json' \
-                    -X POST "$MSG_API" --data-binary @- 2>/dev/null || true
+              # Marker is persisted ONLY after a confirmed 2xx -- a dropped/failed send (or an absent
+              # tmux session, J-3) must stay retryable next run, not be recorded as delivered.
+              esc_http_code="$(python3 -c 'import json,sys; print(json.dumps({"from":"mikrob","to":"mikrob","content":"[fleet-nudger, automatikus jelzes]\n\n"+sys.argv[1]}))' "$esc_msg" \
+                | curl -s -o /dev/null -w '%{http_code}' -H @"$hdr_file" -H 'Content-Type: application/json' \
+                    -X POST "$MSG_API" --data-binary @- 2>/dev/null)"
+              case "$esc_http_code" in 2??) state_set "$esc_key" "$esc_updated_at" ;; esac
             fi
             continue  # do not nudge the gate agent for this card -- try the next candidate
           fi
