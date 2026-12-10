@@ -48191,3 +48191,149 @@ to `app-messages.js`) un-skipped, all 4 tests green.
 **Ki döntött:** fron-ted (card owner, Gate: QA + CYBERSEC pending).
 
 **Hivatkozás:** kártya 5720608c, REVIEW komment 44307.
+
+## 2026-12-09 -- Inter-agent bot-loop guard, held-not-dropped (kártya 95b9cdb7, sha 3dcbf301d)
+
+**Mi történt:** `POST /api/messages`-re egy per-(from,to)-páros, bidirekcionális, csúszó-ablakos
+budget-őr került (alap: 20 üzenet / 60 mp / páros, 60 mp cooldown túllépés után), az OpenClaw
+bot-loop-protection saját stack-re újraírt ötlete (nincs kód vagy plugin átvéve, csak a forma:
+ablak + cooldown, páros kétirányú kulcsa). Alapból KI van kapcsolva (`BOT_LOOP_GUARD_ENABLED`
+pontosan `'true'` kell hozzá), bekapcsolva se dob el üzenetet: a kiváltó és a cooldown alatti
+összes üzenet `agent_messages`-be íródik, csak egy új `held_until` oszloppal visszatartva --
+`getPendingMessages` (az összes kézbesítési út egyetlen csomópontja) kizárja a sorból, amíg
+`held_until > now`, utána magától újra megjelenik, nincs külön sweep-job.
+
+**Gyökér-ok / döntési pont:** az `agent_messages.status` CHECK kényszere
+(`'pending'|'delivered'|'done'|'failed'`) SQLite-ban nem bővíthető ALTER TABLE-lel új érték
+nélkül teljes táblaújraépítés nélkül -- ezért nem új státusz, hanem egy opcionális oszlop a
+döntés, a sor `status` marad `'pending'`.
+
+**Mért replay (a kártya saját elfogadási kritériuma: "a replay az utolsó 7 nap üzenettáblájából
+megmutatja, hányszor és mely párosoknál lépett volna a guard"):** élő `store/claudeclaw.db`
+`agent_messages` tábla, `created_at >= now - 7*24*3600` (2026-12-02T16:19:39Z óta), olvasás-only
+SQLite-kapcsolat, a `decideBotLoopEvent` tiszta logikájának másolatával lejátszva alap configgal
+(20/60s, cooldown 60s):
+- 2774 sor az ablakban.
+- 2017 sor kimentve a kivétel miatt (system / system-directive / mikrob a páros egyik oldalán).
+- A maradék 757 nem-kivétel eseményből 0 lépte túl a budgetet -- 0 tartott (held) üzenet, 0
+  cooldown-nyitás, bármely párosra.
+- Mérés forrása: `/tmp/claude-1000/s/290750237514/scratchpad/bot-loop-replay-95b9cdb7.mjs`
+  (session-scratchpad, nem commitolt, nem tartós).
+
+**Értelmezés:** a mért 0 trip NEM azt jelenti, hogy a guard vacuous vagy nem tesztelt -- a
+`decideBotLoopEvent` saját unit-tesztjei (16 teszt, `src/__tests__/bot-loop-guard.test.ts`)
+mutáció-ellenőrzött módon lefedik a trip/cooldown/notify ágakat kis szintetikus adaton; a 7-napos
+replay azt méri, hogy a VALÓS flotta-forgalomban (egy valós bot-loop incidens nélküli hétben) a
+választott alap-küszöb nem tüzelt volna hamisan, tehát bekapcsolva nem zavarná a mai normál
+forgalmat.
+
+**Ellenőrzés:** `store/fleet-test.sh --ref 3dcbf301d1e4ef95228ba0c3d11c20dfb932f65b` (teljes
+suite): 58466 teszt zöld, 1 piros (`redispatch-guard-selftest.test.ts`, megerősítve elő-létező,
+a bot-loop-guard változástól független flake -- izoláltan lefuttatva 2/2 zöld), 163 skip,
+`lint-ratchet.sh` nem romlott (276 lelet, baseline tartja).
+
+**Ki döntött:** backend (a replay méréssel és a tervvel), gate (QA + CYBERSEC) hátra van.
+
+**Hivatkozás:** kártya 95b9cdb7, sha `12ba8529c` (feature), `3dcbf301d` (lint-ratchet fix).
+
+## 2026-12-09 -- bot-loop guard round 2: sanitizált azonosító, fixed-window átnevezés, fail-open (kártya 95b9cdb7, CYBERSEC NO-GO 44233)
+
+**Mi történt:** CYBERSEC NO-GO 44233 (Gate-SHA e03b85516) három MEDIUM blokkolót talált a
+sima-gate QA PASS + QA2 PASS után: (B1) a páros-kulcsot, a kivételt és az értesítés szövegét a
+NYERS `from` string építette, nem a route saját `isKnownAgent`-je által már validált,
+sanitizált azonosító -- egy agent 12 interpunkciós variánsa 12 külön budgetet kapott, a
+`bot_loop_pairs` tábla korlátlanul nőtt, és a vezérlő/BIDI karakterek bekerültek a fő ügynöknek
+szóló értesítésbe; (B2) a kártya és az első REVIEW "csúszó ablakot" ("sliding-window") állított,
+a mért viselkedés viszont fix ablak, ami egy ablak-határon átcsúszva akár 2x budgetet enged át
+gyors egymásutánban; (B3) egy guard-tárolási hiba (hiányzó `bot_loop_pairs` tábla, `SQLITE_BUSY`)
+kivételt dobott és az EGÉSZ üzenet-utat elvitte, miközben a guard csak egy additív
+loop-fékezőnek készült, nem jogosultsági kapunak.
+
+**Gyökér-ok:** a route a `from.trim()`-et adta tovább a guard-nak a validált, sanitizált
+azonosító helyett (B1); a `decideBotLoopEvent` ablak-reset logikája valójában fix ablak, nem
+csúszó számláló, de a névadás ezt nem tükrözte (B2); a `recordBotLoopEvent` hívás nem volt
+try/catch-be csomagolva, így egy DB-hiba a híváslánc tetejéig propagálódott (B3).
+
+**Döntés/javítás:**
+- B1: a route-ban egyszer kiszámolt `fromId = sanitizeAgentIdent(from.trim())` -- UGYANAZ az
+  érték, amit az `isKnownAgent` ellenőrzés már használt -- megy tovább `isBotLoopExempt` és
+  `recordBotLoopEvent` felé, az `storedTo`-val együtt (`src/web/routes/messages.ts`). Az
+  értesítés szövege ezáltal már csak a sanitizált azonosítókból épül.
+- B2: nem valódi csúszó számlálóra váltottunk (a MikroB-döntés szerint ez backend-választás
+  volt) -- a kód, a tesztek és ez a bejegyzés is "fixed-window"-ra nevezi át a mechanizmust, és
+  a 2x legrosszabb esetet kimondottan dokumentáltuk (`src/web/bot-loop-guard.ts` fejkomment). Ez
+  egy loop-fékező, nem egy kemény korlát -- egy határolt 2x a budgeten belül elfogadott, nem hiba.
+- B3: a `recordBotLoopEvent` hívás try/catch-be került a route-ban; hiba esetén a guard
+  FAIL-OPEN-re dönt (az üzenet tartás nélkül, kézbesíthetőként tárolódik), és egy
+  `logger.warn`-sor rögzíti a hiba osztályát (`errClass`) -- ez MikroB saját döntése (44234):
+  a guard egy additív fék, nem authz-kapu, ezért egy tárolási hiba nem veheti el a kézbesítést.
+
+**Ellenőrzés:** 4 új/kiterjesztett teszt a `src/__tests__/bot-loop-guard.test.ts`-ben (B1: 12
+interpunkciós variáns egy `bot_loop_pairs` sorba esik és a budgetnél tart; az értesítés szövege
+csak sanitizált azonosítót tartalmaz; "mikrob." úgy kivételes mint "mikrob"; B2: 1+19+20
+esemény egy ablak-határon át, mind áteresztve, pinnelt dokumentált tulajdonságként; B3: hiányzó
+tábla esetén az üzenet mégis tárolva, tartás nélkül, figyelmeztetéssel). RED a javítás előtt
+(ugyanazon kódra visszaállítva: pontosan ugyanaz a 4 teszt bukik, a többi 17 zöld marad) -> GREEN
+a javítással (21/21). `npx tsc --noEmit -p .` tiszta, `npx eslint` a 3 változott fájlon 0 hiba.
+Célzott `npx vitest run` a `bot-loop-guard.test.ts` + 5 szomszédos `/api/messages` teszt-fájlon
+(`agent-messages-ddl`, `messages-agent-key-boundary`, `messages-post-sender-guards`,
+`messages-post-system-recipient`, `messages-voice-reply-mailbox`): 77/77 zöld, nincs regresszió.
+
+**Nem javítva (a 44233 nem-blokkoló L1-L4 pontjai, MikroB 44234 szerint a REVIEW-ban jelezve):**
+L1 (`claimPendingForAgent` nem szűr `held_until`-ra) -- nincs élő hatása, mert a fő ügynök mindkét
+oldalon kivételes, így sosem lehet neki szánt tartott sor; nem javítva ebben a körben, MikroB
+döntésére hagyva. L2 (OWNER/SYSTEM_SENDER_IDS nincs kivételezve) -- a kártya "Kész, ha" sora
+csak system/system-directive/main-agent kivételt kér; MikroB-döntésre hagyva, nem javítva. L3
+(a guard nem authz-határ, egy megosztott-token-tulaj hamisíthatja a `from`-ot) -- egy mondat a
+guard tetején már jelzi, hogy ez a flag nem biztonsági kontroll; nem igényel kódváltozást. L4
+(hiányzó direkt tesztek `botLoopConfig`/`getBotLoopPairState`/`setBotLoopPairState`-re, rövid
+cooldown teszt) -- mért lefedettség-rés, nem javítva ebben a körben.
+
+**Javítás (tény vs tipp, QA 44224 LOW lelete):** a 44215 FINDING-komment "757 nem-kivétel
+esemény" száma QA independens SQL-lekérdezéssel NEM reprodukálódott -- a replay-szkript az
+`from === to` önüzeneteket csendben kihagyta egy `continue`-val, sem a kivételezett, sem a
+nem-kivételezett számlálóba nem téve be őket. A helyes szám (QA és a backend-szkript
+újrafuttatásával is megerősítve): a mai 7-napos ablakban 681 önüzenet van, a nem-kivételezett
+esemény-szám 77, nem 757. A BIZTONSÁGI KÖVETKEZTETÉS (0 tartott üzenet, 0 cooldown-nyitás)
+változatlanul helyes és három független mérés (backend, qa2, qa) is megerősítette -- csak a
+44215 komment nyomtatott bontása volt hibás. Ez a bejegyzés a helyes számmal korrigálja a
+47802-47805. sor téves "757" állítását; az eredeti FINDING-komment a kártyán változatlanul áll,
+de a REVIEW innentől ezt a javított számot idézi.
+
+**Ki döntött:** backend (B1/B2/B3 javítás, B2 iránya a MikroB-döntésen belüli választás),
+MikroB (B3 fail-open döntés, LOW-pontok nem-blokkoló státusza).
+
+**Hivatkozás:** kártya 95b9cdb7, CYBERSEC NO-GO 44233, MikroB elfogadás 44234, QA 44224 LOW
+lelet (replay-szám korrekció).
+
+## 2026-12-10 -- bot-loop guard round 3: stale from-authentication guard fixed, land-time catch (kártya 95b9cdb7)
+
+**Mi történt:** a round-2 Gate-SHA-n (6e28ee1fc) mindkét gate zöld volt (QA PASS 44291, CYBERSEC
+GO 44288), de a tényleges `marveen-land.sh --dry-run` a teljes `fleet-test.sh` futtatásakor
+REFUSED-t adott (exit 4, valódi piros teszt, nem lock-timeout/race):
+`/home/neon/marveen-fleet-test-logs/20261210T060826Z-32630-failure.log`, `fleet-test` state
+`status=1` a `/home/neon/marveen-fleet-test-lock.log`-ban.
+
+**Gyökér-ok:** `src/__tests__/prompt-injection-defense.test.ts` két pre-existing, a kártyától
+független guard-tesztje a literal `isKnownAgent(sanitizeAgentIdent(from))` forráskód-mintát
+anchorolta. A round-2 CYBERSEC NO-GO 44233 B1 javítása (sanitizált `fromId` egyszeri kiszámítása,
+hogy a bot-loop guard újrahasznosíthassa) ezt `const fromId = sanitizeAgentIdent(from.trim())`
++ `isKnownAgent(fromId)` alakra hozta (messages.ts:502/509) -- ugyanaz az invariáns (isKnownAgent
+sosem lát nyers `from`-ot), más írásmód, ezért a két guard-teszt elavult.
+
+**Javítás:** a két guard-tesztet úgy frissítettük, hogy az inline hívást VAGY egy hoisztolt
+`const <x> = sanitizeAgentIdent(from...)` + `isKnownAgent(<x>)` páros tényleges jelenlétét
+fogadják el -- a szomszédos to-authentication guard már ugyanezt az elvet követi a saját
+kivétel-ágaira (Kötegek 14/18). Mutáció-ellenőrzött: `fromId = from.trim()` (szanitizálás
+nélkül) visszaállítva a két guard pirosra vált; a javítással zöld.
+
+**Ellenőrzés:** `npx vitest run src/__tests__/prompt-injection-defense.test.ts
+src/__tests__/bot-loop-guard.test.ts` -- 114/114 zöld.
+
+**Folyamat-rés (nem javítva ebben a körben, csak jelezve MikroB-nak):** a kártya saját
+gate-futása `scope=scoped:6` volt (34 mp), ezért ezt a független, nem-érintett fájlban élő
+guardot soha nem futtatta -- csak a land teljes-suite futása kapta el.
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) a ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 95b9cdb7, round-2 Gate-SHA 6e28ee1fc, CYBERSEC NO-GO 44233 B1.

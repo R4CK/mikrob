@@ -755,7 +755,16 @@ describe('/api/messages from-authentication', () => {
   })
 
   it('calls isKnownAgent with the sanitized from field', () => {
-    expect(src).toMatch(/isKnownAgent\(\s*sanitizeAgentIdent\(from\)\s*\)/)
+    // Accepts the inline form isKnownAgent(sanitizeAgentIdent(from)) OR a hoisted
+    // variable (card 95b9cdb7 round 2, CYBERSEC NO-GO 44233 B1: fromId computed
+    // once and reused by the bot-loop guard) -- anchored to an ACTUAL
+    // `const <x> = sanitizeAgentIdent(from...)` assignment whose <x> is the exact
+    // argument isKnownAgent receives, not just "some sanitizeAgentIdent call
+    // exists somewhere in the file".
+    const inline = /isKnownAgent\(\s*sanitizeAgentIdent\(from\)\s*\)/.test(src)
+    const hoistMatch = src.match(/const (\w+)\s*=\s*sanitizeAgentIdent\(from(?:\.trim\(\))?\)/)
+    const hoisted = !!hoistMatch && new RegExp(`isKnownAgent\\(\\s*${hoistMatch[1]}\\s*\\)`).test(src)
+    expect(inline || hoisted).toBe(true)
   })
 
   it('rejects unknown agents with 403', () => {
@@ -777,8 +786,13 @@ describe('/api/messages from-authentication', () => {
     // Security: the from-auth check must use sanitizeAgentIdent, the same
     // normalization the router uses for CHANNEL_COORDINATOR_AGENTS.has(). Using
     // a different normalizer (e.g. trim()) would create an asymmetry a bypass
-    // could exploit.
-    expect(src).toContain('isKnownAgent(sanitizeAgentIdent(from))')
+    // could exploit. Same inline-or-hoisted acceptance as the test above (card
+    // 95b9cdb7 round 2): what matters is that the value isKnownAgent receives
+    // is sanitizeAgentIdent(from...) output, not the exact call-site spelling.
+    const inline = src.includes('isKnownAgent(sanitizeAgentIdent(from))')
+    const hoistMatch = src.match(/const (\w+)\s*=\s*sanitizeAgentIdent\(from(?:\.trim\(\))?\)/)
+    const hoisted = !!hoistMatch && new RegExp(`isKnownAgent\\(\\s*${hoistMatch[1]}\\s*\\)`).test(src)
+    expect(inline || hoisted).toBe(true)
   })
 })
 

@@ -57,6 +57,10 @@ describe('agent_messages DDL parity (card 26ad5302)', () => {
         // reasoning -- a column createAgentMessage writes to, and the coordinator winning the
         // boot race must create it too.
         'drain_id',
+        // Card 95b9cdb7 (bot-loop guard): held_until, set when the guard holds a row. Same
+        // reasoning -- a column createAgentMessage writes to, and the coordinator winning the
+        // boot race must create it too.
+        'held_until',
       ].sort(),
     )
     const indexes = handle
