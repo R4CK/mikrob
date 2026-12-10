@@ -139,7 +139,7 @@ bin_path, mutant_path = sys.argv[1], sys.argv[2]
 lines = open(bin_path).read().splitlines(keepends=True)
 start = next(
     i for i, l in enumerate(lines)
-    if l.strip() == 'if [ "$PAUSE_ACTIVE" = "1" ]; then' and 'ep=$(reset_epoch_of' in lines[i + 1]
+    if l.strip() == 'if [ "$PAUSE_ACTIVE" = "1" ]; then' and 'confirm_or_stale' in lines[i + 1]
 )
 end = next(i for i in range(start, len(lines)) if lines[i].strip() == "fi")
 assert lines[end + 1].strip().startswith('T=$(tok)'), "unexpected line after the block -- script drifted"
@@ -156,6 +156,71 @@ else
   echo "  FAIL mutation: expected the mutant to wrongly call the restart-probe, it didn't -> $MUT_OUT"
   fail=1
 fi
+
+# --- 6. card a8022881: a modal whose stated reset time has already passed is NOT a live limit,
+# on the mikrob-channels path (no restart-probe, so is_live_limit's own verdict is the only thing
+# deciding confirmed vs recovered here) --------------------------------------------------------
+cat > "$TMP/fakepath/tmux-mikrob" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  ls) echo "mikrob-channels" ;;
+  capture-pane) cat "\$RESET_PANE_FILE" ;;
+  *) exit 0 ;;
+esac
+EOF
+chmod +x "$TMP/fakepath/tmux-mikrob"
+# common_env hardcodes `tmux` on PATH to the agent-backend fake above -- swap it out per case below
+# by pointing PATH at a dir that has ONLY the mikrob variant, so `tmux` resolves to it instead.
+mkdir -p "$TMP/fakepath-mikrob"
+cp "$TMP/fakepath/tmux-mikrob" "$TMP/fakepath-mikrob/tmux"
+
+common_env a8022881past
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-past.txt"
+echo "You have reached your weekly limit · resets 3pm" > "$RESET_PANE_FILE"
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check_absent "a8022881 past-reset: not confirmed as a live limit" "CURRENT:mikrob-channels" "$OUT"
+check "a8022881 past-reset: reported recovered-stale instead" "RECOVERED-STALE:mikrob-channels" "$OUT"
+
+# --- 7. future-reset modal -> still a live limit (HOLD) ----------------------------------------
+common_env a8022881future
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-future.txt"
+echo "You have reached your weekly limit · resets 11:59pm" > "$RESET_PANE_FILE"
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check "a8022881 future-reset: still confirmed as a live limit" "CURRENT:mikrob-channels" "$OUT"
+
+# --- 8. unparseable reset text -> fail-closed, still a live limit ------------------------------
+common_env a8022881unparseable
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-unparseable.txt"
+echo "You have reached your weekly limit · resets soonish" > "$RESET_PANE_FILE"
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check "a8022881 unparseable-reset: fail-closed, still confirmed" "CURRENT:mikrob-channels" "$OUT"
+
+# --- 9. mutation: revert is_live_limit to always-live -> the past-reset case wrongly confirms --
+MUTANT_RESET="$TMP/quota-check.mutant-reset.sh"
+python3 - "$BIN" "$MUTANT_RESET" <<'PY'
+import sys
+bin_path, mutant_path = sys.argv[1], sys.argv[2]
+src = open(bin_path).read()
+start = src.index('is_live_limit() {')
+end = src.index('\n}\n', start) + len('\n}\n')
+assert src[start:end], "is_live_limit() not found -- script drifted"
+# Always-live stub: the pre-fix behaviour this card changed.
+stub = 'is_live_limit() {\n  echo 1\n}\n'
+open(mutant_path, 'w').write(src[:start] + stub + src[end:])
+PY
+chmod +x "$MUTANT_RESET"
+common_env a8022881mutation
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-past.txt"
+MUT_OUT="$(TZ=Europe/Budapest bash "$MUTANT_RESET" 2>&1)"
+case "$MUT_OUT" in
+  *CURRENT:mikrob-channels*) echo "  ok   mutation: reverting is_live_limit wrongly confirms the past-reset modal as live" ;;
+  *) echo "  FAIL mutation: expected the always-live stub to wrongly confirm, it didn't -> $MUT_OUT"; fail=1 ;;
+esac
+export PATH="$TMP/fakepath:$PATH"
 
 if [ "$fail" -eq 0 ]; then
   echo "selftest: PASS"

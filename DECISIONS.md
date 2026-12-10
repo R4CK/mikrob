@@ -48191,3 +48191,33 @@ to `app-messages.js`) un-skipped, all 4 tests green.
 **Ki döntött:** fron-ted (card owner, Gate: QA + CYBERSEC pending).
 
 **Hivatkozás:** kártya 5720608c, REVIEW komment 44307.
+
+## 2026-12-10 -- pre-dispatch-check/quota-check ignore a past-reset limit banner (card a8022881)
+
+**Döntés:** a stale limit-banner incidens (2026-12-10, a hard-stop flag ~1 órán át fagyva maradt a
+valódi heti reset után) két külön scriptben két külön hibát jelentett, és mindkettőt javítottam.
+`pre-dispatch-check.sh`-ban a banner-check hurok bármely egyezésnél `exit 0`-t adott a heti-threshold
+recompute (`write_hard_stop`) ELŐTT, tehát egy soha nem tisztuló banner örökre befagyasztotta a
+flaget. A sorrendet megcseréltem: a recompute most mindig lefut, a banner-döntés `WEEKLY_HOLD_MSG`-be
+kerül és csak a végén dönt a kiírásról (a dokumentált prioritás-sorrend változatlan). Mindkét
+scriptben (`pre-dispatch-check.sh`, `quota-check.sh`) a banner/modal `reset ...` szövegét
+Europe/Budapest zónában parse-olom, és ha a parse-olt idő már elmúlt, az NEM élő limit -- `quota-
+check.sh`-ban új `is_live_limit()`/`confirm_or_stale()` helper, mind a 4 hívási pontba bekötve.
+Parse-olhatatlan reset marad fail-closed (élő limitnek számít), a korábbi viselkedéssel megegyezően.
+
+**Hogyan ellenőrizve:** a kártya 4 kötelező esete mindkét scriptre lefedve selftesttel: új `store/
+pre-dispatch-check.selftest.sh` (6 check: past-reset->OK, future-reset->HOLD, unparseable->HOLD
+fail-closed, recompute fut banner-HOLD alatt is, + 1 mutációs teszt ami visszaállítja a hibás
+sorrendet és igazolja, hogy akkor a recompute-assertion pirosra fordul); `store/quota-check.
+selftest.sh` kibővítve 5 új checkkel (ugyanaz a 3 eset a `mikrob-channels` útvonalon + 1 mutáció,
+ami `is_live_limit()`-et mindig-élőre cseréli). A meglévő 13 `quota-check.selftest.sh` check egy
+saját refaktor miatt elromlott mutációs-matcherét (`confirm_or_stale` helyett a régi `ep=$(reset_
+epoch_of` szöveget várta) is javítottam, és újra lefuttatva mind zöld.
+
+**Nincs benne:** a `write_hard_stop()` belső hiszterézis-logikája (NEW_DEV_STOP_HYSTERESIS_SEC) nem
+módosult, csak a hívás feltétele; `quota-check.sh` restart-probe mechanizmusa (`_restart_probe`)
+érintetlen.
+
+**Ki döntött:** backend (self-advance, rule 11, kártya a8022881, Gate: QA + CYBERSEC).
+
+**Hivatkozás:** kártya a8022881.

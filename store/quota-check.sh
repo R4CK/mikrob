@@ -72,7 +72,32 @@ have_modal() { tmux capture-pane -t "$1" -p -S -25 2>/dev/null | grep -qiE "$RX"
 reset_epoch_of() {
   local rt
   rt=$(tmux capture-pane -t "$1" -p -S -25 2>/dev/null | grep -oiE 'resets [^()\n]+' | head -1 | sed -E 's/^[Rr]esets[[:space:]]+//')
-  [ -n "$rt" ] && date -d "$rt" +%s 2>/dev/null || echo ""
+  [ -n "$rt" ] && TZ=Europe/Budapest date -d "$rt" +%s 2>/dev/null || echo ""
+}
+# Card a8022881: a modal whose STATED reset time has already passed is a stale client-side
+# modal, not a live limit -- Claude Code does not self-clear it when the plan's window actually
+# resets, only a session restart does (measured 2026-12-10: qa/qa2 restarted 47 minutes AFTER
+# the weekly reset and still showed it). Echoes "1" (live -- count it) or "0" (stale -- do not).
+# An UNPARSEABLE reset time stays "1" -- fail-closed, same as before this card.
+is_live_limit() {
+  local ep now
+  ep="$(reset_epoch_of "$1")"
+  [ -z "$ep" ] && { echo 1; return; }
+  now="$(date +%s)"
+  if [ "$ep" -le "$now" ]; then echo 0; else echo 1; fi
+}
+# Shared by every confirmation site below: appends $1 to confirmed[] (live) or recovered[]
+# (stale, reset already passed) and tracks the earliest known reset_epoch -- same bookkeeping
+# that used to be copy-pasted at each of the four "confirmed+=(...)" call sites.
+confirm_or_stale() {
+  local s="$1" ep
+  if [ "$(is_live_limit "$s")" = "1" ]; then
+    confirmed+=("$s")
+    ep=$(reset_epoch_of "$s")
+    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
+  else
+    recovered+=("$s")
+  fi
 }
 
 prev=$(cat "$STATE" 2>/dev/null || echo '[]')
@@ -91,26 +116,23 @@ for s in "${suspect[@]:-}"; do
   # receives Telegram). If it shows a modal it is a genuine live limit on the
   # controlling session -> report without probing.
   if [ "$s" = "mikrob-channels" ]; then
-    confirmed+=("$s"); ep=$(reset_epoch_of "$s")
-    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
+    confirm_or_stale "$s"
     continue
   fi
   agent="${s#agent-}"
   if [ "$PAUSE_ACTIVE" = "1" ]; then
-    confirmed+=("$s"); ep=$(reset_epoch_of "$s")
-    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
-    continue   # fa57aa48 F3: manual-dispatch-pause active -> can't probe -> treat as limited
+    confirm_or_stale "$s"
+    continue   # fa57aa48 F3: manual-dispatch-pause active -> can't probe -> treat as limited (unless stale)
   fi
   T=$(tok)
-  if [ -z "$T" ]; then confirmed+=("$s"); continue; fi   # fail-safe: can't probe -> treat as limited
+  if [ -z "$T" ]; then confirm_or_stale "$s"; continue; fi   # fail-safe: can't probe -> treat as limited (unless stale)
   write_auth_header "$T"
   # RESTART-PROBE: fresh session re-checks the limit on boot.
   _restart_probe "$agent"
   # wait for boot (no foreground sleep: bounded poll on a cheap endpoint)
   for _ in $(seq 1 40); do curl -s -o /dev/null "$API/api/kanban" -H @"$hdr_file"; done
   if have_modal "$s"; then
-    confirmed+=("$s"); ep=$(reset_epoch_of "$s")
-    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
+    confirm_or_stale "$s"
   else
     recovered+=("$s")
   fi
