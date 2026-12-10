@@ -908,6 +908,181 @@ function roughCommands(cmd) {
 
 const ASSIGN_RX = /^([A-Za-z_]\w*)=/
 
+// Round 6 (CYBERSEC NO-GO 44268, F-1/F-2, Peti decision 15534 via MikroB 44270, ABSOLUTELY
+// FINAL round): round 5 only read ONE segment of the assignment's shell word -- a single
+// leading quote pair, or a bare run up to the first whitespace -- and returned as soon as THAT
+// segment ended, so a word bash builds out of more than one adjacent segment was only ever
+// checked up to the first segment boundary. A='HEAD --output" (bare + double-quoted tail) read
+// as just "HEAD" (stopped at the quote); A='HEAD'' --output' (two single-quoted segments) read
+// as just "HEAD" (stopped at the first closing quote); A=HEAD\ --output (bare + an escaped
+// space) read as "HEAD\" (the backslash was never treated as an escape, so the real space right
+// after it fell outside the matched text). Rewritten to scan the WHOLE word: walk every segment
+// (bare run / single-quoted / double-quoted / backslash-escaped char), each ended only by a real
+// top-level separator, not by the next segment's opening character, decoding backslash escapes
+// (including an escaped space) into the returned text. A `$` or a backtick anywhere in the word,
+// bare or inside double quotes, already makes UNSAFE_LITERAL_RX below reject the value, so an
+// ANSI-C $'...' tail or a command-substitution tail needs no separate handling here -- it is
+// denied through that existing character check, not because this function decodes it correctly.
+function readAssignmentRhs(rest) {
+  let out = ''
+  let i = 0
+  while (i < rest.length) {
+    const c = rest[i]
+    if (/[\s;&|)]/.test(c)) break // real top-level word terminator
+    if (c === '\\') {
+      if (i + 1 >= rest.length) return null // trailing backslash: cannot vouch for it
+      out += rest[i + 1]
+      i += 2
+      continue
+    }
+    if (c === "'") {
+      const end = rest.indexOf("'", i + 1)
+      if (end === -1) return null // unterminated quote: cannot vouch for it
+      out += rest.slice(i + 1, end)
+      i = end + 1
+      continue
+    }
+    if (c === '"') {
+      let j = i + 1
+      let seg = ''
+      let closed = false
+      for (; j < rest.length; j++) {
+        if (rest[j] === '\\' && j + 1 < rest.length) { seg += rest[j + 1]; j++; continue }
+        if (rest[j] === '"') { closed = true; j++; break }
+        seg += rest[j]
+      }
+      if (!closed) return null // unterminated quote: cannot vouch for it
+      out += seg
+      i = j
+      continue
+    }
+    out += c
+    i += 1
+  }
+  return out
+}
+const UNSAFE_LITERAL_RX = /[$`\u0000\s()*?[\]]/
+
+// Round 3 (CYBERSEC NO-GO 44225): the round-2 taint model enumerated binding FORMS (plain
+// assign, read, set --) and missed every form it did not list (here-string read, for-in,
+// printf -v, mapfile/readarray, +=) -- each a fresh bypass of the same three-line decision.
+// Fix-Direction: stop enumerating forms, invert to a structural rule over the WHOLE command
+// text: a name is TRUSTED only if EVERY whole-word occurrence of it is a bare reference
+// ($NAME / ${NAME} / ${!NAME}) or a plain NAME=<literal> assignment whose literal is
+// non-empty, does not start with '-', and contains no $/backtick/the collapsed-substitution
+// marker. Any other whole-word occurrence (read NAME, for NAME in, printf -v NAME,
+// mapfile/readarray NAME, NAME+=, or a second, unsafe assignment) taints it. Computed once
+// over the whole command, up front -- conservative/fail-closed by design: a bad occurrence
+// anywhere taints the name even where it is referenced earlier in the text, same trade-off
+// already accepted for LOW-1/LOW-2.
+function structurallyTaintedNames(cmdText) {
+  const candidates = new Set()
+  for (const m of cmdText.matchAll(/\$\{?!?([A-Za-z_]\w*)\}?/g)) candidates.add(m[1])
+  for (const m of cmdText.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)=/g)) candidates.add(m[1])
+  const tainted = new Set()
+  for (const name of candidates) {
+    const occRx = new RegExp(`(?<!\\w)${name}(?!\\w)`, 'g')
+    let m
+    let bad = false
+    while ((m = occRx.exec(cmdText))) {
+      const i = m.index
+      const before2 = cmdText.slice(Math.max(0, i - 2), i)
+      if (before2.endsWith('$')) continue // $NAME
+      if (before2.endsWith('{') && cmdText[i - 2] === '$') {
+        if (cmdText[i + name.length] === '}') continue // ${NAME}
+        bad = true
+        continue
+      }
+      if (before2.endsWith('!') && cmdText[i - 2] === '{' && cmdText[i - 3] === '$' && cmdText[i + name.length] === '}') continue // ${!NAME}
+      if (cmdText[i + name.length] === '=' && cmdText[i + name.length + 1] !== '=') {
+        // a plain NAME=<literal> assignment: trusted only if the literal itself is safe
+        const rest = cmdText.slice(i + name.length + 1)
+        const rhs = readAssignmentRhs(rest)
+        if (rhs === null || rhs === '' || rhs.startsWith('-') || UNSAFE_LITERAL_RX.test(rhs)) bad = true
+        continue
+      }
+      bad = true // read NAME, for NAME in, printf -v NAME, mapfile/readarray NAME, NAME+=, declare -n NAME, ...
+    }
+    if (bad) tainted.add(name)
+  }
+  return tainted
+}
+
+// Round 3 (CYBERSEC NO-GO 44225), the second half of the Fix-Direction: a git word shaped
+// like a flag that embeds a run-time expansion is refused regardless of what any variable
+// holds -- the gate cannot resolve the expansion, so it cannot vouch for the word's eventual
+// value either way (C1: a literal flag with the path split over literal variables; N1-N4:
+// the flag text itself built from literal pieces and an expansion). A parameter expansion
+// that carries an operator (default/alternate/trim -- not a bare $NAME/${NAME}/${!NAME}
+// reference) can inject flag text directly into the command line without even touching a
+// tainted name (N10). An ANSI-C-quoted word (N16) is denied the same way regardless of its
+// parsed text -- shellWords (self-pace-gate.mjs readWord) does not resolve \xNN hex escapes
+// the way a real shell does, so its own `ansi` flag on the word, not a text match, is the
+// only thing this gate can trust for that shape.
+const DASH_WORD_WITH_EXPANSION_RX = /^-[^\s]*\$/
+const COMPLEX_EXPANSION_RX = /\$\{[A-Za-z_]\w*[:#%+-]/
+
+// Round 4 (CYBERSEC NO-GO 44235, third consecutive NO-GO; MikroB bounding decision 44236, option
+// (a), FINAL round): round 3 inverted the rule for NAMES but left WORDS judged by what the names
+// in them are known to hold -- a word the command never binds to a safe single-word literal
+// (unbound-with-a-literal-suffix: U7; an array's first element: A1s; a literal that itself holds
+// more than one word, split at runtime by whitespace or a custom IFS: W1/W3; `read`/`mapfile`
+// with no explicit name, defaulting to REPLY/MAPFILE: I1s; the shell's own last-argument special
+// parameter: I3; a positional parameter: F3) is a fresh bypass of the same decision every time,
+// and a literal brace in a git word (E1) skips the word parser (readWord) entirely, landing in
+// the rough-command fallback below where no shape rule ran at all.
+//
+// Fix-Direction (44235 option (a), as bounded by 44236): POSITIVE, not enumerated -- a git word
+// that contains any expansion is trusted ONLY if it is exactly one reference ($NAME/${NAME},
+// quoted or not: shellWords/readWord already normalizes a quoted and an unquoted reference to the
+// same `.value` text, so one regex covers both) or a literal, non-dash PREFIX immediately followed
+// by exactly one such reference with NOTHING after it. Any other shape -- a literal SUFFIX after
+// the reference (U7), more than one reference concatenated (A1s/W1/W3/I1s), a reference the
+// identifier pattern below does not even match ($1, $_  only matches as a plain identifier and is
+// explicitly denied by name below, $@, $*) -- fails to match either shape and is refused by that
+// alone, independent of what any variable holds.
+//
+// A name that DOES appear in an allowed shape is additionally required to be the one case this
+// gate has always accepted as a residual, bounded risk (LOW-1/LOW-2): EITHER never assigned
+// anywhere in the command at all (truly unknown value, unchanged risk -- keeps the 3f5/3h CONTROL
+// "an entirely unbound variable reference still passes", L41), OR bound by EXACTLY one plain
+// NAME=literal whose literal has no whitespace, parenthesis, glob character or dash (keeps L31,
+// L32 -- the very thing round 1 already denies when violated). `tainted` (the round-3 structural
+// scan, already computed above) already marks every OTHER binding form -- read NAME, for NAME in,
+// printf -v NAME, mapfile/readarray NAME, NAME+=, declare -n NAME, or a second, unsafe assignment
+// -- so reusing it here is not a new pass, just a new consumer of the same fact. REPLY, MAPFILE
+// and `_` are refused by NAME regardless of any assignment textually present elsewhere in the
+// command (I1s, I3): a bare `read`/`mapfile` with no explicit name writes there by default no
+// matter what an earlier unrelated `REPLY=...`/`MAPFILE=...` line claims, and `_` is the shell's
+// own special parameter, never something a textual NAME=literal scan can vouch for. `$1`..`$9`,
+// `$@` and `$*` never match the identifier pattern below at all, so they fall out of BOTH shapes
+// on that basis alone (F3) -- no separate name check is needed for them.
+const GIT_WORD_REF_ONLY_RX = /^\$\{?([A-Za-z_]\w*)\}?$/
+const GIT_WORD_PREFIX_REF_RX = /^([^$]+)\$\{?([A-Za-z_]\w*)\}?$/
+const GIT_WORD_SPECIAL_DENY_NAMES = new Set(['REPLY', 'MAPFILE', '_'])
+// Round 5 (CYBERSEC NO-GO 44250 item 1): IFS reassigned via `printf -v IFS ...` carries the same
+// word-splitting risk as a textual `IFS=` but does not match it textually -- the only variant
+// actually reproduced in 44250, so this is the only extra form added, not an open enumeration.
+const IFS_ASSIGNED_RX = /(?:^|[\s;&|(])IFS=|\bprintf\s+-v\s+IFS\b/
+
+// true = this word is NOT in either allowed shape, or its referenced name is not one the gate can
+// vouch for -- deny the git segment outright, same contract as DASH_WORD_WITH_EXPANSION_RX above.
+function gitWordFailsPositiveRule(word, cmdText, tainted, ifsAssignedAnywhere) {
+  const v = word.value
+  if (!v.includes('$')) return false // no expansion at all: this rule has nothing to say
+  const refOnly = GIT_WORD_REF_ONLY_RX.exec(v)
+  const prefixRef = refOnly ? null : GIT_WORD_PREFIX_REF_RX.exec(v)
+  if (!refOnly && !prefixRef) return true // neither allowed shape (U7, A1s, W1, W3, I1s, F3, ...)
+  const name = refOnly ? refOnly[1] : prefixRef[2]
+  const prefix = prefixRef ? prefixRef[1] : ''
+  if (prefix.startsWith('-')) return true // dash-led prefix: refused regardless of the name
+  if (GIT_WORD_SPECIAL_DENY_NAMES.has(name)) return true // REPLY, MAPFILE, _ (I1s, I3)
+  if (word.dollar && ifsAssignedAnywhere) return true // an unquoted reference, splittable by IFS (W3)
+  if (tainted.has(name)) return true // bound, but not by a single safe plain literal
+  const assignCount = [...cmdText.matchAll(new RegExp(`(?:^|[\\s;&|(])${name}=`, 'g'))].length
+  return assignCount > 1 // "EXACTLY one" plain NAME=literal, not more
+}
+
 // A segment's subshell parentheses: the "(" that open one before its command (after a control word too) and the ")"
 // that close one after it, counted, and the command between. The word reader cannot split a parenthesis, and a
 // segment it could not split passed unjudged: `(git reset --hard)` went through (Bence 57071). A ")" that is not a
@@ -1119,6 +1294,19 @@ export function installFileDeny(command, opts = {}) {
   if (narrowScript === 'allow') return false
   if (narrowScript === 'deny') return true
   const tainted = new Set()
+  // Round 3 (CYBERSEC NO-GO 44225): pre-populate from the whole-command structural scan
+  // (see structurallyTaintedNames above) before any per-segment, in-order taint logic runs --
+  // this is the inverted allowlist, not an addition to the round-2 enumeration below.
+  for (const n of structurallyTaintedNames(cmd)) tainted.add(n)
+  // Card 8883261b CYBERSEC NO-GO 44211 (F-1 fix-direction): varValues resolves a plain
+  // NAME=OTHERNAME assignment (no `$`) so an indirect `${!N}` expansion can be traced back to a
+  // tainted name even though N itself holds only a literal identifier string, never a path or a
+  // flag. positionalTainted is a single flag, not per-index: `set -- ...` rewrites every
+  // positional parameter at once and this gate has no way to know which index later carries
+  // which value, so once it has been seen, EVERY `$1`.."$9"/`$@`/`$*` reference is treated as
+  // tainted for the rest of the command -- conservative (fail-closed), matching the Fix-Direction.
+  const varValues = new Map()
+  let positionalTainted = false
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
@@ -1134,7 +1322,17 @@ export function installFileDeny(command, opts = {}) {
     // decide the noBareGlob skip
     ctx.bareGlobQuoted = ctx.reShell === false && !unquotedBareGlob(own)
     const rawHits = hitsIn(view.text, ctx)
-    const usesTainted = [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
+    // Card 8883261b (F-1): beyond the direct name match, a tainted name reached through an
+    // indirect `${!N}` expansion (N itself a plain, untainted identifier whose STORED value names
+    // a tainted variable), or through any positional parameter once `set --` has been seen
+    // anywhere earlier in the command (positionalTainted), also counts as "uses tainted" --
+    // computed from the state as it stood BEFORE this segment's own assignments (added below),
+    // same ordering the plain name-match already relied on.
+    const indirectTainted = [...own.matchAll(/\$\{!([A-Za-z_]\w*)\}/g)]
+      .some((m) => { const target = varValues.get(m[1]); return target !== undefined && tainted.has(target) })
+    const usesTainted = indirectTainted
+      || (positionalTainted && /\$\{?[1-9@*](?!\w)/.test(own))
+      || [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
     const words = shellWords(own)
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
@@ -1142,6 +1340,19 @@ export function installFileDeny(command, opts = {}) {
       for (const rough of roughCommands(own)) {
         const g = gitWords(rough)
         if (g && gitDecision(g, ctx) === 'deny') return 'git'
+        // Round 4 (CYBERSEC NO-GO 44235, E1): a literal, unescaped brace in a git word is exactly
+        // what made shellWords/readWord refuse to parse this segment in the first place (readWord
+        // returns null on a bare `{`/`}` outside of a `${...}` expansion) -- brace expansion can
+        // turn that one textual word into SEVERAL argv words at run time, one of which may be the
+        // dangerous flag while the word as written looks harmless. Refused outright, same as the
+        // properly-parsed path's gitWordFailsPositiveRule.
+        if (g && g.some((w) => /[{}]/.test(w.value))) return 'git'
+        // Round 4 (F3): the SAME positive word-shape rule, for a git call the rough reader finds
+        // (e.g. inside a `name() { ... }` function body, which readWord cannot split at all --
+        // the braces are stripped by ROUGH_CONTROL before gitWords ever sees them, so without this
+        // the shape rule above never runs for this path). roughCommands' words carry {value,
+        // dollar} only (no .ansi), which is exactly the shape gitWordFailsPositiveRule needs.
+        if (g && g.some((w) => gitWordFailsPositiveRule(w, cmd, tainted, IFS_ASSIGNED_RX.test(cmd)))) return 'git'
       }
       // Round 4 (MikroB decision 41209) added a shape-A carve-out here: `own` fails to parse
       // because a kept-raw substitution mentions a protected/ancestor path, and if the whole
@@ -1157,8 +1368,54 @@ export function installFileDeny(command, opts = {}) {
     }
     const name = words ? commandName(words) : ''
     if (words && words.length && DIR_CHANGERS.has(name) && claudeDirCopyIn(words, ctx)) return true
+    // Card 8883261b CYBERSEC NO-GO 44211 (F-1): widen WHEN a name gets tainted, unconditionally,
+    // BEFORE the `!rawHits.length && !usesTainted` short-circuit below -- the original gate only
+    // ever added to `tainted` inside a block that short-circuit made unreachable unless the
+    // segment's own text already named a protected path (F-1's root cause exactly: A=--output=
+    // never got tainted, because that assignment names no protected path by itself). Covers:
+    //   - a flag-like or non-literal RHS (starts with '-', or contains a `$`/backtick/the
+    //     \u0000-fenced NONCONTENT_MARKER a collapsed command substitution leaves behind) --
+    //     V1 (A=--output=), V2 (F=--output), V6 (F from an echo substitution), V7 (export F=...);
+    //   - `NAME=OTHERNAME` (no `$`): not tainted itself, but its literal VALUE is remembered
+    //     (varValues) so a later `${!NAME}` indirect expansion (V9) can be traced to OTHERNAME;
+    //   - `read NAME [NAME...]` (V5, a here-string or any other stdin): read's value is never a
+    //     literal this gate can see, so every named variable is tainted unconditionally;
+    //   - `set -- ...`: flips positionalTainted (V4), read by usesTainted above.
+    if (words && words.length) {
+      const isAssignSeg = words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)
+      if (isAssignSeg) {
+        // Round 3 (CYBERSEC NO-GO 44225, C2d): `declare -n NAME=OTHER` textually looks like
+        // a plain, safe NAME=<literal-identifier> assignment to the structural scan above --
+        // but it declares NAME a nameref, so $NAME dereferences OTHER's value at run time.
+        // Tainted unconditionally, regardless of the RHS text.
+        const isNameref = words.some((w) => w.value === '-n')
+        for (const w of words) {
+          const m = ASSIGN_RX.exec(w.value)
+          if (!m) continue
+          if (isNameref) { tainted.add(m[1]); continue }
+          const rhs = w.value.slice(m[0].length)
+          if (rhs === '' || rhs.startsWith('-') || /[$`\u0000]/.test(rhs)) tainted.add(m[1])
+          else if (/^[A-Za-z_]\w*$/.test(rhs)) varValues.set(m[1], rhs)
+        }
+      } else if (name === 'read') {
+        for (const w of words.slice(1)) {
+          if (w.value.startsWith('-')) continue
+          if (/^[A-Za-z_]\w*$/.test(w.value)) tainted.add(w.value)
+        }
+      } else if (name === 'set' && words.some((w) => w.value === '--')) {
+        positionalTainted = true
+      }
+    }
     const git = words && gitWords(words)
     if (git) {
+      // Round 3 (CYBERSEC NO-GO 44225): refused BEFORE the rawHits/usesTainted skip below,
+      // whatever any variable holds (see DASH_WORD_WITH_EXPANSION_RX / COMPLEX_EXPANSION_RX
+      // comment above) -- C1, N1-N4, N10, N16.
+      if (git.some((w) => w.ansi || DASH_WORD_WITH_EXPANSION_RX.test(w.value) || COMPLEX_EXPANSION_RX.test(w.value))) return 'git'
+      // Round 4 (CYBERSEC NO-GO 44235, MikroB 44236): the positive word-shape rule, same
+      // "refused before the rawHits/usesTainted skip, whatever any variable holds" contract as
+      // the round-3 checks just above.
+      if (git.some((w) => gitWordFailsPositiveRule(w, cmd, tainted, IFS_ASSIGNED_RX.test(cmd)))) return 'git'
       const g = gitDecision(git, ctx)
       if (g === 'deny') return 'git'
       if (g === 'allow') continue
@@ -1198,7 +1455,14 @@ export function installFileDeny(command, opts = {}) {
       moveCwd(own, seg, ctx)
       continue
     }
-    if (name === 'git' && gitIsRead(words)) continue
+    // usesTainted: a variable set earlier in the command carries the git words here. gitIsRead
+    // only inspects each word's LITERAL text for --output/--ext-diff/--output= -- a tainted word
+    // (e.g. $F resolving to --output=<protected path> at run time) never matches that regex, so
+    // without this guard a dangerous flag hidden in a variable read as a plain revision argument
+    // and the segment passed as a safe read (late finding, cybersec2 msg 30512, CYBERSEC NO-GO
+    // 44201; the command-substitution form of this same bypass was already closed in round 6,
+    // see 3f2 above -- this is the bare, non-substitution shape that round 6 missed).
+    if (name === 'git' && !usesTainted && gitIsRead(words)) continue
     // PLUGINCODEWRITE1104: a `cp` whose DESTINATION (its last operand) is no protected path only reads the protected
     // sources it names (copying a shared skill into one's own directory). A link-making or target-directory flag
     // (-l, -s, -t, --link, --symbolic-link, --target-directory) keeps the deny: the copy would share the protected file.

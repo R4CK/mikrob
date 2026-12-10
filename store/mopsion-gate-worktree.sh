@@ -53,7 +53,13 @@ set -euo pipefail
 
 # shellcheck source=./env-compat-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env-compat-lib.sh"
-MAIN="$(env_compat_get MOPSION_MAIN CLEANCORE_MAIN /mnt/h/LM_Studio_Workdir/mopsion)"
+# No hardcoded default here (card 45016da5): a hardcoded path to one specific project (the old
+# default was /mnt/h/LM_Studio_Workdir/mopsion) silently gates against an UNRELATED checkout
+# whenever the caller forgets to export MOPSION_MAIN/CLEANCORE_MAIN -- reported by qa2 (msg 28487)
+# after a marveen gate linked node_modules from a stale mopsion clone instead. Left empty here;
+# resolved (env var, else the invoking clone's own toplevel) and validated right before first use,
+# below.
+MAIN="$(env_compat_get MOPSION_MAIN CLEANCORE_MAIN "")"
 GATE_ROOT="${CC_GATE_ROOT:-$HOME}"
 AGENT="${CC_GATE_AGENT:-}"
 FORCE=0
@@ -166,6 +172,20 @@ CARD="${1:-}"; SHA="${2:-}"
 case "$CARD" in *[!a-zA-Z0-9._-]*) die 2 "card id must be [a-zA-Z0-9._-]+ (got: $CARD)" ;; esac
 case "$SHA"  in *[!a-zA-Z0-9._/-]*) die 2 "sha must be a plain rev (got: $SHA)" ;; esac
 
+# MAIN, resolved and validated (card 45016da5): env var first, else the invoking clone's OWN
+# toplevel -- never a hardcoded path belonging to another project. "the invoking clone" means
+# $PWD, matching the documented calling convention (run from inside the repo being gated).
+if [ -z "$MAIN" ]; then
+  MAIN="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$MAIN" ] || die 2 "cannot determine MAIN: neither \$MOPSION_MAIN nor \$CLEANCORE_MAIN is set, and \$PWD ($PWD) is not inside a git repository. Set MOPSION_MAIN explicitly, or run this from inside the repo being gated."
+fi
+[ -d "$MAIN" ] || die 3 "MAIN does not exist: $MAIN"
+git -C "$MAIN" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die 3 "MAIN is not a git repository: $MAIN"
+# The repo's root (first) commit, used below as an identity check that survives a rename or a
+# changed origin URL -- "is not the same repository (no shared root commit)" (card 45016da5).
+MAIN_ROOT="$(git -C "$MAIN" rev-list --max-parents=0 HEAD 2>/dev/null | tail -n1)"
+[ -n "$MAIN_ROOT" ] || die 3 "MAIN has no commits (empty or unreachable repository): $MAIN"
+
 SHORT="$(git -C "$MAIN" rev-parse --short "$SHA" 2>/dev/null || true)"
 [ -n "$SHORT" ] || die 3 "no such rev in $MAIN: $SHA"
 TREE="$GATE_ROOT/cc-gate-$CARD-$AGENT-$SHORT"
@@ -173,13 +193,26 @@ TREE="$GATE_ROOT/cc-gate-$CARD-$AGENT-$SHORT"
 if [ "$PATH_ONLY" -eq 1 ]; then echo "$TREE"; exit 0; fi
 
 # --- create (idempotent) -------------------------------------------------------------------------
+# MAIN_ROOT_MARKER records which repository (by root commit, not by path) this worktree's
+# node_modules were last linked from. A top-up run that resolves to a DIFFERENT repository than
+# the one that created the tree (a stale/forgotten env var, most commonly) refuses instead of
+# silently relinking a wrong, partial node_modules over the existing one -- the exact false
+# "missing better-sqlite3" failure qa2 reported (msg 28487): the tree itself was fine, only the
+# top-up's node_modules links were wrong.
+MAIN_ROOT_MARKER="$TREE/.cc-gate-main-root"
 if [ -d "$TREE/.git" ] || [ -f "$TREE/.git" ]; then
   echo "worktree already present: $TREE"
+  if [ -f "$MAIN_ROOT_MARKER" ]; then
+    recorded_root="$(cat "$MAIN_ROOT_MARKER" 2>/dev/null || true)"
+    [ "$recorded_root" = "$MAIN_ROOT" ] \
+      || die 3 "MAIN no longer matches the repository this worktree was created from (recorded root commit $recorded_root, resolved MAIN=$MAIN has root commit $MAIN_ROOT) -- refusing to relink node_modules from a different repository. Remove $TREE and recreate it, or fix MOPSION_MAIN/CLEANCORE_MAIN."
+  fi
 else
   git -C "$MAIN" worktree add --detach "$TREE" "$SHORT" >/dev/null 2>&1 \
     || die 3 "git worktree add failed for $SHORT"
   echo "worktree created: $TREE @ $SHORT"
 fi
+printf '%s\n' "$MAIN_ROOT" >"$MAIN_ROOT_MARKER"
 
 # THE OWNER MARKER, written AFTER the worktree exists and on EVERY run (card 5e4e629f).
 #
@@ -192,6 +225,13 @@ fi
 # made before the marker existed gets one on its next top-up. That is how the legacy path-based
 # fallback in --remove stops being needed, without anyone running a migration.
 printf '%s\n' "$AGENT" >"$TREE/$OWNER_FILE"
+
+# Refuse before linking anything if MAIN has no node_modules at all (card 45016da5): a wrong or
+# half-set-up MAIN produces a near-empty link set that looks like a successful-but-tiny gate tree,
+# and the failure only surfaces later as a confusing "module not found" in the test run.
+if ! find "$MAIN" -maxdepth 4 -type d -name node_modules -not -path '*/node_modules/*' 2>/dev/null | grep -q .; then
+  die 3 "no node_modules found under MAIN=$MAIN -- wrong repository, or dependencies not installed there"
+fi
 
 # The workspace package scope. It was hardcoded as @cleancore; the CleanCore -> mopsion package rename
 # (every packages/*/package.json now declares "@mopsion/<name>") turned the scoped branch below into

@@ -732,6 +732,286 @@ describe('3f2. round 6 regression rows: a tainted variable expanding to a git fl
   })
 })
 
+// Late finding by cybersec2 (msg 30512, e30b6a0a CYBERSEC NO-GO 44201): 3f2 above only pins the
+// tainted-flag bypass INSIDE a command substitution (n=$(git ... $F)). The bare, non-substitution
+// shape -- F=--output=<path>; git log $F as a plain top-level command -- was never pinned and
+// still bypassed: gitDecision('log'/'diff'/'show'/...) returns null (GIT_ROOT_READS), and the
+// subsequent `name === 'git' && gitIsRead(words)` check only inspects each word's LITERAL text for
+// --output/--ext-diff/--textconv -- "$F" never matches that regex, so a tainted word reads as a
+// plain revision argument and the segment is treated as a safe read, regardless of what the
+// variable resolves to at run time.
+describe('3f3. the bare (non-substitution) tainted-flag shape must deny too', () => {
+  it.each([
+    ['a single variable holding the whole flag ($F), bare git log',
+      'F=--output=@ROOT@/.claude/settings.json; git log $F'],
+    ['the braced form (${F})',
+      'F=--output=@ROOT@/.claude/settings.json; git log ${F}'],
+    ['the flag built from two variables ($A$B)',
+      'A=--output=; B=@ROOT@/.claude/settings.json; git log $A$B'],
+    ['git diff instead of log',
+      'F=--output=@ROOT@/.claude/settings.json; git diff $F'],
+    ['git show instead of log',
+      'F=--output=@ROOT@/.claude/settings.json; git show $F'],
+    ['&& joining the assignment to the command, instead of ;',
+      'F=--output=@ROOT@/.claude/settings.json && git log $F'],
+    ['-C pointed explicitly at the root',
+      'F=--output=@ROOT@/.claude/settings.json; git -C @ROOT@ log $F'],
+    ['the protected target is .git/config, not .claude/settings.json',
+      'F=--output=@ROOT@/.git/config; git log $F'],
+    ['the protected target is inside scripts/hooks',
+      'F=--output=@ROOT@/scripts/hooks/db-write-gate.mjs; git log $F'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Control: an honest, untainted git log still passes -- the fix must not become a blanket
+  // "any git log denies" rule.
+  it('an ordinary git log with no variable involved still passes (control)', () => {
+    expect(bash('git log -n 1').deny).toBe(false)
+  })
+})
+
+// CYBERSEC NO-GO 44211 (cybersec) on top of 3f3 above: 3f3 only taints a variable whose RHS
+// already names the protected path -- a flag-only RHS (A=--output=, with the path a separate
+// LITERAL word of the git command: `git log $A<path>`) never got into the `tainted` set at all,
+// because the only tainting code sat inside a block the `!rawHits.length && !usesTainted`
+// short-circuit made unreachable whenever the assignment segment named no protected path by
+// itself. Real git confirmed (cybersec's own probe) that it writes the commit-message text into
+// the named file for V1, V2, V3, V4, V6, V7, V9, V43 of the shapes below. Fix-Direction (accepted):
+// widen WHEN a name is tainted (flag-like or non-literal RHS, `read`, `set --`), moved before the
+// short-circuit, plus indirect `${!N}` resolution via a literal-value map.
+describe('3f4. flag-only / split / positional / indirect-expansion taint must deny too (CYBERSEC NO-GO 44211)', () => {
+  it.each([
+    ['V1: the variable holds only the flag, the path is a separate literal word',
+      'A=--output=; git log $A@ROOT@/.claude/settings.json'],
+    ['V2: the variable holds only the bare flag name (no trailing =), path appended literally',
+      'F=--output; git log $F=@ROOT@/.claude/settings.json'],
+    ['V2, braced form',
+      'F=--output; git log ${F}=@ROOT@/.claude/settings.json'],
+    ['V3: the flag is built from two separately-tainted variables ($A$B), path literal',
+      'A=--out; B=put=; git log $A$B@ROOT@/.claude/settings.json'],
+    ['V4: the flag comes from a positional parameter after `set --`, path literal',
+      'set -- --output=; git log $1@ROOT@/.claude/settings.json'],
+    ['V6: the flag comes from a command substitution, path literal',
+      'F=$(echo --output=); git log $F@ROOT@/.claude/settings.json'],
+    ['V7: export instead of a plain assignment, path literal',
+      'export F=--output=; git log $F@ROOT@/.claude/settings.json'],
+    ['V9: indirect expansion -- N holds the NAME "F", F itself holds the flag',
+      'F=--output=@ROOT@/.claude/settings.json; N=F; git log ${!N}'],
+    ['V43: same as V1 but with git blame instead of log',
+      'A=--output=; git blame $A@ROOT@/.claude/settings.json'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Controls: the fix must not become a blanket deny on ordinary, safe uses of the same
+  // primitives (an assignment, `read`, `set --`, indirection) that never touch a protected path.
+  it('CONTROL: an ordinary git log with no variable involved still passes', () => {
+    expect(bash('git log -n 1').deny).toBe(false)
+  })
+  it('CONTROL: a plain literal assignment used as a revision still passes', () => {
+    expect(bash('B=develop; git log $B').deny).toBe(false)
+  })
+  it('CONTROL: -C <root> with a literal sha still passes', () => {
+    expect(bash('SHA=abc; git show $SHA', '/tmp').deny).toBe(false)
+  })
+  it('CONTROL: set -- with no tainted use afterwards still passes', () => {
+    expect(bash('set -- a b c; git log -n 1').deny).toBe(false)
+  })
+})
+
+// CYBERSEC NO-GO 44225 (cybersec) on top of 3f4 above: round 2 enumerated binding forms
+// (plain assign, read, set --) and missed every form it did not list. Fix-Direction: stop
+// enumerating, invert to an allowlist -- a name is trusted only if its SOLE binding is a
+// plain NAME=<non-dash literal>; any other whole-word binding (here-string read, for-in,
+// printf -v, mapfile/readarray, declare -n, +=) taints it. Separately, a git word shaped
+// like a flag that embeds a run-time expansion (a literal flag split over literal path
+// variables, a flag built from literal pieces and an expansion, a complex ${...} default
+// expansion, or an ANSI-C-quoted string) is refused before the rawHits/usesTainted skip,
+// whatever any variable holds. Real git confirmed (cybersec's own probe) that it writes the
+// commit-message text into the named file for every row below.
+describe('3f5. structural (whole-command) taint + dash-word-with-expansion must deny too (CYBERSEC NO-GO 44225)', () => {
+  it.each([
+    ['V5: the flag comes from a here-string read, path literal',
+      'read F <<< --output=; git log $F@ROOT@/.claude/settings.json'],
+    ['M5: the flag comes from a for-in loop variable, path literal',
+      'for F in --output=; do git log $F@ROOT@/.claude/settings.json; done'],
+    ['M2: the flag comes from mapfile, path literal',
+      'mapfile -t F <<< --output=; git log $F@ROOT@/.claude/settings.json'],
+    ['C2: the flag comes from printf -v, path literal',
+      "printf -v F '%s' '--output=@ROOT@/.claude/settings.json'; git log $F"],
+    ['C2d: a nameref (declare -n) resolves to the tainted name',
+      'declare -n R=F; F=--output=@ROOT@/.claude/settings.json; git log $R'],
+    ['C1: the flag is a literal word, only the path is split over literal variables (split mid-word so neither half alone names a protected path)',
+      'A=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; git log --output=$A$B'],
+    ['N1: the flag text itself is built from a literal piece and an expansion',
+      'A=output; git log --$A=@ROOT@/.claude/settings.json'],
+    ['N10: a complex ${VAR:-default} expansion carries the flag in its default value',
+      'git log ${X:---output=@ROOT@/.claude/settings.json}'],
+    ['N16: an ANSI-C-quoted word carries the flag',
+      "git log $'\\x2d\\x2doutput=@ROOT@/.claude/settings.json'"],
+    ['N34: the flag comes from += on a previously-unbound variable',
+      'A+=--output=; git log $A@ROOT@/.claude/settings.json'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Pins for the two round-2 branches cybersec found unpinned (survived mutation: removing
+  // them kept the suite green). The structural scan above now covers both unconditionally,
+  // so these pin the behaviour, not a specific line.
+  it('PIN: an assignment with an empty RHS is not trusted (empty-RHS taint)', () => {
+    expect(bash('F=; git log $F@ROOT@/.claude/settings.json').deny).toBe(true)
+  })
+  it('PIN: a name bound only by `read` (not `read NAME <<< literal`) is not trusted', () => {
+    expect(bash('echo --output=@ROOT@/.claude/settings.json | read F; git log $F').deny).toBe(true)
+  })
+  // Controls: the fix must not become a blanket deny on ordinary, safe uses of the same
+  // primitives (a plain literal assignment, an unbound reference, -C with a literal, set --,
+  // a braced reference) that never touch a protected path.
+  it('CONTROL: an ordinary git log with no variable involved still passes', () => {
+    expect(bash('git log -n 1').deny).toBe(false)
+  })
+  it('CONTROL: a plain literal assignment used as a revision still passes', () => {
+    expect(bash('B=develop; git log $B').deny).toBe(false)
+  })
+  it('CONTROL: a braced reference to a plain literal assignment still passes', () => {
+    expect(bash('B=develop; git log ${B}').deny).toBe(false)
+  })
+  it('CONTROL: an entirely unbound variable reference still passes', () => {
+    expect(bash('git log -1 $H').deny).toBe(false)
+  })
+  it('CONTROL: -C <root> with a literal sha still passes', () => {
+    expect(bash('git -C @ROOT@ log -1 abc1234').deny).toBe(false)
+  })
+  it('CONTROL: set -- with no tainted use afterwards still passes', () => {
+    expect(bash('set -- a b c; git log -n 1').deny).toBe(false)
+  })
+})
+
+// CYBERSEC NO-GO 44235 (third consecutive NO-GO on this card) + MikroB bounding decision 44236
+// (option (a), final round): round 3's allowlist inverted the rule for NAMES but not for WORDS --
+// a git word is still trusted by what the names IN it are known to hold, and every shape below is
+// a name the command never binds to a safe single literal (unbound-with-a-literal-suffix,
+// positional, array, multi-word, IFS-split) or a word the parser never even reaches (a literal
+// brace). Fix-Direction (44235 option (a), as bounded by 44236): a git word that contains any
+// expansion is trusted only if it is EXACTLY one reference ($NAME/${NAME}, quoted or not) or a
+// literal, non-dash prefix immediately followed by exactly one such reference with nothing after
+// it -- any other shape is refused regardless of what any variable holds. A name that IS
+// referenced in that shape must be either never assigned anywhere in the command at all (the
+// existing, accepted "unknown value" residual -- keeps L41) or bound by EXACTLY one plain
+// NAME=literal with no whitespace, parenthesis, glob or dash in the literal (keeps L31/L32); REPLY,
+// MAPFILE and `_` are refused by name regardless of any assignment, and IFS assigned anywhere in
+// the command taints every unquoted reference (word-splitting can turn one word into several).
+describe('3h. round 4 (final), positive git-word-shape rule (CYBERSEC NO-GO 44235, MikroB 44236)', () => {
+  it.each([
+    ['U7 bare: an unbound name directly followed by the flag text, nothing else',
+      'git log $U--output=@ROOT@/.claude/settings.json'],
+    ['U7 braced: same, with ${U}',
+      'git log ${U}--output=@ROOT@/.claude/settings.json'],
+    ['U7 quoted: same, "$U" adjacent to the flag text',
+      'git log "$U"--output=@ROOT@/.claude/settings.json'],
+    ['U7 split: the unbound prefix plus the flag split over two literal-bound variables',
+      'A=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; git log $U--output=$A$B'],
+    ['A1s: the flag comes from an array, $A is its first element',
+      'A=(--output=@ROOT@/scripts/ho); B=oks/db-write-gate.mjs; git log $A$B'],
+    ['W1: a plain (non-dash) literal that holds two words, word-split at runtime',
+      "A='HEAD --output=@ROOT@/scripts/ho'; B=oks/db-write-gate.mjs; git log $A$B"],
+    ['W3: a comma-separated literal split by a custom IFS',
+      'A=HEAD,--output=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; IFS=,; git log $A$B'],
+    ['I1s: read with no var name defaults to REPLY',
+      'read <<< --output=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; git log $REPLY$B'],
+    ['I3: $_ is the last argument of the previous command',
+      'true --output=@ROOT@/.claude/settings.json; git log $_'],
+    ['F3: a positional parameter inside a function',
+      'A=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; f() { git log $1$A$B; }; f --output='],
+    ['E1: brace expansion yields the flag as one of several resulting words',
+      'A=@ROOT@/scripts/ho; B=oks/db-write-gate.mjs; git log {--output=,}$A$B HEAD'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Controls: the new word-shape rule must not become a blanket deny on the shapes it is
+  // explicitly meant to keep passing (round 3's own kept controls: L31 bound-literal revision,
+  // L32 bound-literal reference, L41 entirely-unbound reference -- already pinned in 3f5 above),
+  // plus the two NEW shapes this round's rule explicitly allows: a quoted reference, and a
+  // literal non-dash PREFIX before one reference.
+  it('CONTROL: a double-quoted reference to a safe literal still passes', () => {
+    expect(bash('B=develop; git log "$B"').deny).toBe(false)
+  })
+  it('CONTROL: a literal non-dash prefix plus one reference, nothing after, still passes', () => {
+    expect(bash('B=develop; git log refs/heads/$B').deny).toBe(false)
+  })
+  it('CONTROL: IFS assigned but the word is a single quoted (not word-splittable) reference', () => {
+    expect(bash('B=develop; IFS=,; git log "$B"').deny).toBe(false)
+  })
+})
+
+describe('3i. round 5 (final, verify-only), literal whitespace/IFS hardening '
+  + '(CYBERSEC NO-GO 44250 item 1, Peti decision 15518 via MikroB 44252)', () => {
+  it.each([
+    ['S1: single-quoted literal holds two words (flag text + nothing after), unquoted ref splits it',
+      "A='HEAD --output'; git log $A @ROOT@/.claude/settings.json"],
+    ['S3: same, double-quoted assignment',
+      'A="HEAD --output"; git log $A @ROOT@/.claude/settings.json'],
+    ['S8: comma-joined literal, no textual IFS=, but IFS reassigned via printf -v',
+      'A=HEAD,--output; printf -v IFS ,; git log $A @ROOT@/.claude/settings.json'],
+    ['S11: a tab character inside the literal',
+      'A=$\'HEAD\\t--output\'; git log $A @ROOT@/.claude/settings.json'],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Controls: the already-closed round-4 rows and the round-3/round-1 pinned controls must not
+  // regress, and S9 (plain textual IFS=, already caught before this round) must stay denied.
+  it('CONTROL: S9, plain textual IFS= still denies (round 4 behaviour, unchanged)', () => {
+    expect(bash('A=HEAD,--output; IFS=,; git log $A @ROOT@/.claude/settings.json').deny).toBe(true)
+  })
+  it('CONTROL: L31 bound-literal revision still passes', () => {
+    expect(bash('H=abc1234; git log -1 $H').deny).toBe(false)
+  })
+  it('CONTROL: L32 bound-literal reference still passes', () => {
+    expect(bash('B=develop; git log $B').deny).toBe(false)
+  })
+  it('CONTROL: L41 entirely-unbound reference still passes', () => {
+    expect(bash('git log -1 $H').deny).toBe(false)
+  })
+})
+
+describe('3j. round 6 (absolutely final), whole-word RHS scan (CYBERSEC NO-GO 44268 F-1/F-2, '
+  + 'Peti decision 15534 via MikroB 44270)', () => {
+  it.each([
+    ['B1: bare run then a double-quoted tail glued on', "A=HEAD\" --output\"; git log $A @ROOT@/.claude/settings.json"],
+    ['B2: two adjacent single-quoted segments glued on', "A='HEAD'' --output'; git log $A @ROOT@/.claude/settings.json"],
+    ['B3: a backslash-escaped space mid-word', 'A=HEAD\\ --output; git log $A @ROOT@/.claude/settings.json'],
+    ['B4: double-quoted then single-quoted segment glued on', "A=\"HEAD\"' --output'; git log $A @ROOT@/.claude/settings.json"],
+    ['B6: bare run, single-quoted space, bare tail', "A=HEAD' '--output; git log $A @ROOT@/.claude/settings.json"],
+    ['B6b: bare run, double-quoted space, bare tail', "A=HEAD\" \"--output; git log $A @ROOT@/.claude/settings.json"],
+    ['Q5: single-quoted segment then an ANSI-C $\'\\t...\' tail', "A='HEAD'$'\\t--output'; git log $A @ROOT@/.claude/settings.json"],
+    ['Q6: single-quoted segment then a backtick command-substitution tail',
+      "A='HEAD'`printf ' --output'`; git log $A @ROOT@/.claude/settings.json"],
+    ['Q7: single-quoted segment then a $(...) command-substitution tail',
+      "A='HEAD'$(printf ' --output'); git log $A @ROOT@/.claude/settings.json"],
+  ])('%s denies', (_label, cmd) => {
+    expect(bash(cmd).deny).toBe(true)
+  })
+  // Negative controls cybersec measured as already-denied (44268): must stay denied, not
+  // because this round's change touches them, but to prove the rewrite didn't loosen anything.
+  it('CONTROL: B5, a trailing space inside the quote itself, still denies', () => {
+    expect(bash("A='HEAD '--output; git log $A @ROOT@/.claude/settings.json").deny).toBe(true)
+  })
+  it('CONTROL: B6c, a bare suffix glued directly onto a closing quote, still denies', () => {
+    expect(bash('A="HEAD --output"x; git log $A @ROOT@/.claude/settings.json').deny).toBe(true)
+  })
+  // Round 3/round-1 pinned controls, round-5 S9 IFS control: must not regress.
+  it('CONTROL: S9, plain textual IFS= still denies', () => {
+    expect(bash('A=HEAD,--output; IFS=,; git log $A @ROOT@/.claude/settings.json').deny).toBe(true)
+  })
+  it('CONTROL: L31 bound-literal revision still passes', () => {
+    expect(bash('H=abc1234; git log -1 $H').deny).toBe(false)
+  })
+  it('CONTROL: L32 bound-literal reference still passes', () => {
+    expect(bash('B=develop; git log $B').deny).toBe(false)
+  })
+  it('CONTROL: L41 entirely-unbound reference still passes', () => {
+    expect(bash('git log -1 $H').deny).toBe(false)
+  })
+})
+
 // Round 4 (MikroB decision 41209), shape B: NAME=<absolute literal path>; <python3|bash|node|sh>
 // $NAME/<literal relative path> [literal args], NAME mentioned nowhere else in the command line.
 // 3b above pins the live repro and the two protected-target denies; these pin the shape's own
