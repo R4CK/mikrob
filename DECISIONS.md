@@ -48398,3 +48398,8 @@ atadva.
 **Ki dontott:** backend (gyoker-ok + javitas), gate (QA + CYBERSEC) hatra van.
 
 **Hivatkozas:** kartya d0e35731, Peti Telegram 15661.
+
+**Utojav­itas (ugyanaz a kartya):** fleet-test elkapta: az `agent:peti` nev a DEVICE_NAME_RE-n
+(nincs benne kettospont) is elbukik, igy az altalanos "Invalid name" ag elfogta a specifikusabb
+"agent: prefix tiltott" uzenet elott, amit a teszt vart. A ket ellenorzes sorrendjet megcsereltem
+(prefix elobb); viselkedes minden masik nevre valtozatlan. Gate-SHA: bc092f830810cd6676ab20a5ea5d43bbce6c13ab.
