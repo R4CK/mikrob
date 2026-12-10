@@ -2346,6 +2346,9 @@ if [ -n "$OLD_FULL" ]; then
   # Build the candidate list: OLD_FULL first, then up to 5 distinct recorded
   # versions (store/.update-history), excluding the currently-checked-out
   # (broken) HEAD and any duplicate, capped at 5 attempts total.
+  # rollback_guard_recent_versions now orders by ancestry and excludes a plain
+  # (unhealthy-until-proven) rollback row itself (fix round 1, card 3fda34bc) --
+  # this candidate build only needs to drop ORIG_HEAD and dedupe.
   CANDIDATES=""
   _rf_add_candidate() {
     local s="$1"
@@ -2358,11 +2361,20 @@ if [ -n "$OLD_FULL" ]; then
     < <(rollback_guard_recent_versions "$INSTALL_DIR" 5)
   CANDIDATES="$(printf '%s\n' $CANDIDATES | head -n 5)"
 
+  # Fix round 1 JAVASLAT 2 (CYBERSEC NO-GO 44397): one guard refusal per
+  # candidate used to notify the operator up to 4 times for a single failed
+  # update. The per-candidate refusal is still logged and recorded in
+  # .update-history -- only the operator PING is deferred to the single
+  # end-of-walk summary _finish() already sends.
+  export ROLLBACK_GUARD_NOTIFY=0
+  ATTEMPTED=0
   for CAND in $CANDIDATES; do
+    ATTEMPTED=1
     _stage "rollback-try-${CAND:0:9}"
     if ! rollback_guard_check "$INSTALL_DIR" "$(git rev-parse HEAD 2>/dev/null || echo unknown)" "$CAND" "update-health-check"; then
       continue
     fi
+    CAND_EXEMPTED="$ROLLBACK_GUARD_LAST_EXEMPTED"
     git reset --hard "$CAND" >/dev/null 2>&1 || continue
     # --include=dev: same reason as the main npm ci above, and it matters MORE here.
     # Without it the rollback re-creates the very pruned tree it is trying to escape,
@@ -2380,30 +2392,50 @@ if [ -n "$OLD_FULL" ]; then
     if _health; then
       ROLLED_BACK=1
       ROLLBACK_LANDED_SHA="$CAND"
+      ROLLBACK_LANDED_EXEMPTED="$CAND_EXEMPTED"
       break
     fi
   done
 
   if [ "$ROLLED_BACK" = "0" ]; then
-    # None of the (up to 5) candidates came back healthy. Landing on whichever
-    # one the walk happened to stop at would regress the install further with
-    # no proven benefit, so the LEAST harmful end state is defined here as the
-    # ORIGINAL post-update commit: an operator inspecting the box then sees
-    # exactly what the update produced, not a leftover of a failed walk.
-    # (Documented decision, card 3fda34bc -- open to revisiting if Peti wants
-    # a different definition.)
     _stage rollback-walk-exhausted
-    printf '%s\trollback\tauto-walk-finalize\t%s\t%s\texhausted after %s candidate(s), none healthy -- restored original post-update state\n' \
-      "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ORIG_HEAD" "$ORIG_HEAD" "$(printf '%s\n' $CANDIDATES | sed -n '$=')" \
-      >>"$INSTALL_DIR/store/.update-history" 2>/dev/null || true
-    git reset --hard "$ORIG_HEAD" >/dev/null 2>&1 || true
-    npm ci --silent --include=dev 2>/dev/null || true
-    native_module_loads || npm rebuild better-sqlite3 --silent 2>/dev/null || true
-    npm run build --silent 2>/dev/null || true
-    _restart
+    if [ "$ATTEMPTED" = "1" ]; then
+      # None of the (up to 5) candidates came back healthy. Landing on whichever
+      # one the walk happened to stop at would regress the install further with
+      # no proven benefit, so the LEAST harmful end state is defined here as the
+      # ORIGINAL post-update commit: an operator inspecting the box then sees
+      # exactly what the update produced, not a leftover of a failed walk.
+      # (Documented decision, card 3fda34bc -- open to revisiting if Peti wants
+      # a different definition.) The note deliberately does NOT start with
+      # "auto-walk landed, healthy" -- rollback_guard_recent_versions excludes
+      # it on purpose (fix round 1): ORIG_HEAD is exactly the state that just
+      # failed, and must not be offered as a recorded candidate on the NEXT run.
+      printf '%s\trollback\tauto-walk-finalize\t%s\t%s\texhausted after %s candidate(s), none healthy -- restored original post-update state\n' \
+        "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ORIG_HEAD" "$ORIG_HEAD" "$(printf '%s\n' $CANDIDATES | sed -n '$=')" \
+        >>"$INSTALL_DIR/store/.update-history" 2>/dev/null || true
+      git reset --hard "$ORIG_HEAD" >/dev/null 2>&1 || true
+      npm ci --silent --include=dev 2>/dev/null || true
+      native_module_loads || npm rebuild better-sqlite3 --silent 2>/dev/null || true
+      npm run build --silent 2>/dev/null || true
+      _restart
+    else
+      # Fix round 1 JAVASLAT 2: no candidate existed to try (empty history,
+      # nothing recorded yet) -- the install is already sitting on ORIG_HEAD,
+      # so reset/npm ci/build/restart would repeat work for no reason.
+      printf '%s\trollback\tauto-walk-finalize\t%s\t%s\tno recorded candidates to try -- staying on current state\n' \
+        "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ORIG_HEAD" "$ORIG_HEAD" \
+        >>"$INSTALL_DIR/store/.update-history" 2>/dev/null || true
+    fi
   else
-    printf '%s\trollback\tauto-walk-finalize\t%s\t%s\tauto-walk landed, healthy\n' \
-      "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ORIG_HEAD" "$ROLLBACK_LANDED_SHA" \
+    # Fix round 1 JAVASLAT 1 (CYBERSEC NO-GO 44397): mark the history note
+    # itself when the landed candidate only passed via the distance exemption
+    # -- rollback_guard_recent_versions matches on an "auto-walk landed,
+    # healthy" PREFIX, so appending here still keeps this row eligible as a
+    # future recorded candidate.
+    ROLLBACK_NOTE="auto-walk landed, healthy"
+    [ "${ROLLBACK_LANDED_EXEMPTED:-0}" = "1" ] && ROLLBACK_NOTE="auto-walk landed, healthy, distance-exempt"
+    printf '%s\trollback\tauto-walk-finalize\t%s\t%s\t%s\n' \
+      "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ORIG_HEAD" "$ROLLBACK_LANDED_SHA" "$ROLLBACK_NOTE" \
       >>"$INSTALL_DIR/store/.update-history" 2>/dev/null || true
   fi
 fi

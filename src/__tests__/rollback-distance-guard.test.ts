@@ -333,6 +333,165 @@ describe('rollback-guard.sh distance exemption (card 3fda34bc)', () => {
   })
 })
 
+// Fix round 1 (card 3fda34bc): CYBERSEC2 NO-GO 44397 and QA2 FAIL 44400 independently
+// reproduced that a plain `rollback` row (written by recovery-prev-version.sh BEFORE the
+// health check, or by update-finalize.sh's own "exhausted, none healthy" branch) was being
+// treated as the NEWEST recorded version and exempted from the distance check -- recreating
+// the 2026-08-06 incident class the guard exists to prevent. These tests pin the fix:
+// recorded means "checkpoint/update/auto-walk-landed-healthy", never a plain rollback row,
+// the list drops HEAD, and is ordered by ancestry rather than file position. Also F-2's hard
+// cap on how far the exemption itself can reach.
+describe('rollback-guard.sh fix round 1 -- recorded-candidate semantics (card 3fda34bc, CYBERSEC2 44397 / QA2 44400)', () => {
+  let repo: string
+  beforeAll(() => {
+    repo = makeRepo(70)
+  })
+  afterAll(() => {
+    if (repo) rmSync(repo, { recursive: true, force: true })
+  })
+
+  function writeHistory(dir: string, rows: Array<[string, string, string, string, string, string]>) {
+    writeFileSync(join(dir, 'store', '.update-history'), rows.map((r) => r.join('\t')).join('\n') + '\n')
+  }
+
+  it('F-1 test 1: a live-shaped tail (3 checkpoints, 1 refused row, 1 plain rollback row to a stale commit) does not exempt the stale target', () => {
+    const head = sha(repo, 'HEAD')
+    const c1 = sha(repo, 'HEAD~10')
+    const c2 = sha(repo, 'HEAD~20')
+    const c3 = sha(repo, 'HEAD~30')
+    const refusedTarget = sha(repo, 'HEAD~5')
+    const stale = sha(repo, 'HEAD~60') // the target the plain rollback row points at
+    // Oldest-event-first, as a real file grows. The plain `rollback` row (recovery-prev-
+    // version.sh's own shape, written BEFORE any health check) is the LAST / newest-by-
+    // file-position entry -- exactly the shape that poisoned the live install.
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'checkpoint', 'main', c3, c3, 'c'],
+      ['2020-01-02T00:00:00+0000', 'checkpoint', 'main', c2, c2, 'c'],
+      ['2020-01-03T00:00:00+0000', 'rollback-refused', 'x', head, refusedTarget, 'stale'],
+      ['2020-01-04T00:00:00+0000', 'checkpoint', 'main', c1, c1, 'c'],
+      ['2020-01-05T00:00:00+0000', 'rollback', 'main', c1, stale, 'recovery'],
+    ])
+    const recorded = runGuard(`rollback_guard_recent_versions "${repo}" 5`)
+    expect(recorded.out.trim().split('\n')).not.toContain(stale)
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${stale}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+    })
+    expect(r.status).not.toBe(0) // still refused -- not exempt despite being the newest row
+    expect(r.out).not.toContain('TAVOLSAG-MENTESSEG')
+  })
+
+  it('F-1 test 3: an "exhausted, none healthy" rollback row does not offer ORIG_HEAD as a candidate on the next run', () => {
+    const origHead = sha(repo, 'HEAD~2') // the failed state from a PRIOR run
+    const good = sha(repo, 'HEAD~15')
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'checkpoint', 'main', good, good, 'c'],
+      ['2020-01-02T00:00:00+0000', 'rollback', 'auto-walk-finalize', origHead, origHead, 'exhausted after 2 candidate(s), none healthy -- restored original post-update state'],
+    ])
+    const recorded = runGuard(`rollback_guard_recent_versions "${repo}" 5`)
+    const lines = recorded.out.trim().split('\n')
+    expect(lines).not.toContain(origHead)
+    expect(lines).toContain(good)
+  })
+
+  it('a "no recorded candidates to try" rollback row is excluded the same way', () => {
+    const origHead = sha(repo, 'HEAD~3')
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'rollback', 'auto-walk-finalize', origHead, origHead, 'no recorded candidates to try -- staying on current state'],
+    ])
+    const recorded = runGuard(`rollback_guard_recent_versions "${repo}" 5`)
+    expect(recorded.out.trim()).toBe('')
+  })
+
+  it('an "auto-walk landed, healthy" rollback row IS recorded, including its distance-exempt variant (prefix match)', () => {
+    const landed = sha(repo, 'HEAD~12')
+    const landedExempt = sha(repo, 'HEAD~22')
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'rollback', 'auto-walk-finalize', sha(repo, 'HEAD~2'), landed, 'auto-walk landed, healthy'],
+      ['2020-01-02T00:00:00+0000', 'rollback', 'auto-walk-finalize', sha(repo, 'HEAD~2'), landedExempt, 'auto-walk landed, healthy, distance-exempt'],
+    ])
+    const recorded = runGuard(`rollback_guard_recent_versions "${repo}" 5`)
+    const lines = recorded.out.trim().split('\n')
+    expect(lines).toContain(landed)
+    expect(lines).toContain(landedExempt)
+  })
+
+  it('drops the current HEAD from the recorded list -- rolling back to where you already are is not a candidate', () => {
+    const head = sha(repo, 'HEAD')
+    const good = sha(repo, 'HEAD~8')
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'checkpoint', 'main', good, good, 'c'],
+      ['2020-01-02T00:00:00+0000', 'checkpoint', 'main', head, head, 'c'],
+    ])
+    const recorded = runGuard(`rollback_guard_recent_versions "${repo}" 5`)
+    const lines = recorded.out.trim().split('\n')
+    expect(lines).not.toContain(head)
+    expect(lines).toContain(good)
+  })
+
+  it('F-1 test 2 / ordering: orders by ancestry (fewest commits from HEAD first), not by file position', () => {
+    const near = sha(repo, 'HEAD~10') // newer, should sort FIRST
+    const far = sha(repo, 'HEAD~50') // older, should sort LAST
+    // Written out of chronological/ancestry order on purpose: the OLDER commit's row is
+    // appended to the file AFTER the newer one, so a file-position (tac) reader would put
+    // `far` first -- exactly the ordering bug that let the walk start from the oldest
+    // candidate and then find every newer one "not an ancestor" once HEAD moved there.
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'checkpoint', 'main', near, near, 'c'],
+      ['2020-01-02T00:00:00+0000', 'checkpoint', 'main', far, far, 'c'],
+    ])
+    const recorded = runGuard(`rollback_guard_recent_versions "${repo}" 5`)
+    expect(recorded.out.trim().split('\n')).toEqual([near, far])
+  })
+
+  it('F-2: ROLLBACK_EXEMPT_MAX_DISTANCE caps the exemption itself -- inside the cap is exempt, beyond it is refused despite being recorded', () => {
+    const head = sha(repo, 'HEAD')
+    const insideCap = sha(repo, 'HEAD~40')
+    const beyondCap = sha(repo, 'HEAD~65')
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'update', 'main', insideCap, insideCap, 'auto'],
+      ['2020-01-02T00:00:00+0000', 'update', 'main', beyondCap, beyondCap, 'auto'],
+    ])
+    const inside = runGuard(`rollback_guard_check "${repo}" "${head}" "${insideCap}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+      ROLLBACK_EXEMPT_MAX_DISTANCE: '50',
+    })
+    expect(inside.status).toBe(0)
+    expect(inside.out).toContain('TAVOLSAG-MENTESSEG')
+
+    const beyond = runGuard(`rollback_guard_check "${repo}" "${head}" "${beyondCap}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+      ROLLBACK_EXEMPT_MAX_DISTANCE: '50',
+    })
+    expect(beyond.status).not.toBe(0)
+    expect(beyond.out).toContain('mentesseg-plafont')
+  })
+
+  it('F-2: an invalid ROLLBACK_EXEMPT_MAX_DISTANCE falls back to the 500 default, never to unlimited', () => {
+    const head = sha(repo, 'HEAD')
+    const far = sha(repo, 'HEAD~60')
+    writeHistory(repo, [['2020-01-01T00:00:00+0000', 'update', 'main', far, far, 'auto']])
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${far}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+      ROLLBACK_EXEMPT_MAX_DISTANCE: 'not-a-number',
+    })
+    expect(r.status).toBe(0) // 60 is well inside the 500 fallback default
+    expect(r.out).toContain('ervenytelen ROLLBACK_EXEMPT_MAX_DISTANCE')
+    expect(r.out).toContain('TAVOLSAG-MENTESSEG')
+  })
+
+  it('F-2: ROLLBACK_EXEMPT_MAX_DISTANCE=0 is rejected (positive integer only) and falls back to 500', () => {
+    const head = sha(repo, 'HEAD')
+    const far = sha(repo, 'HEAD~60')
+    writeHistory(repo, [['2020-01-01T00:00:00+0000', 'update', 'main', far, far, 'auto']])
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${far}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+      ROLLBACK_EXEMPT_MAX_DISTANCE: '0',
+    })
+    expect(r.status).toBe(0)
+    expect(r.out).toContain('ervenytelen ROLLBACK_EXEMPT_MAX_DISTANCE')
+  })
+})
+
 describe('rollback-guard wiring (card 980454f7)', () => {
   // Every automated `git reset --hard <old>` must sit behind the guard. Unwiring one of these
   // reintroduces the incident silently, so the wiring is asserted rather than trusted.

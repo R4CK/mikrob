@@ -47,12 +47,32 @@
 #   - It waives DISTANCE ONLY. Ancestry and floor still apply to every target,
 #     recorded or not -- a recorded entry that points off-history or below the
 #     floor is refused exactly like an unrecorded one.
+#   - It never waives distance past ROLLBACK_EXEMPT_MAX_DISTANCE (default 500,
+#     fix round 1, card 3fda34bc / CYBERSEC NO-GO 44397 F-2): a recorded target
+#     beyond that hard cap is still refused on distance, exemption or not. This
+#     bounds what a forged store/.update-history line can buy -- see the
+#     forgery note below.
 #   - "Recorded" means: one of the most recent 5 DISTINCT values in the TO_SHA
-#     column of store/.update-history, among rows whose action is not
-#     `rollback-refused` (a refusal never represents a version the system
-#     actually ran on). See rollback_guard_recent_versions() below. A 6th or
-#     older entry gets no exemption even if it is otherwise identical to one
-#     of the 5.
+#     column of store/.update-history, among rows that represent a version the
+#     install actually RAN HEALTHILY on: a `checkpoint` row, a successful
+#     `update` row, or a `rollback` row whose note starts with "auto-walk
+#     landed, healthy". NEVER the TO of a plain `rollback` row written before
+#     the health check ran (recovery-prev-version.sh's own rollback, or the
+#     walk's "exhausted, none healthy" row) and never a `rollback-refused` row
+#     -- neither represents a version the system is confirmed to run on; both
+#     are exactly the state the guard exists to keep OUT of the trusted list
+#     (fix round 1, card 3fda34bc: CYBERSEC2 NO-GO 44397 F-1 / QA2 FAIL 44400,
+#     independently reproduced -- a plain `rollback` row to a stale, unhealthy
+#     target was being treated as the NEWEST recorded version and exempted).
+#     See rollback_guard_recent_versions() below. A 6th or older entry gets no
+#     exemption even if it is otherwise identical to one of the 5. The current
+#     HEAD is also dropped from the list -- rolling back to where you already
+#     are is not a candidate.
+#   - The list is ordered by ANCESTRY (fewest commits from HEAD first), not by
+#     file position. A file-position order can start the walk at the OLDEST
+#     candidate; once HEAD is reset there, every NEWER candidate stops being an
+#     ancestor of the (now older) HEAD and the walk locks itself out of better
+#     options (fix round 1, CYBERSEC2 NO-GO 44397 F-1 observation P4).
 #   - store/.update-history is therefore the TRUST ROOT of this exemption.
 #     Today it is written only by local scripts running as the install's own
 #     OS user (update.sh, recovery-prev-version.sh, this file) -- there is no
@@ -89,11 +109,21 @@
 #   ROLLBACK_GUARD_MIN_SHA        default 5bc0983 (empty string disables the floor)
 #   ROLLBACK_GUARD_NOTIFY         0 = do not send an operator notification
 #   ROLLBACK_GUARD_RECENT_COUNT   default 5 -- how many recorded versions are exempt
+#   ROLLBACK_EXEMPT_MAX_DISTANCE  default 500 (non-positive-integer -> back to 500,
+#                                 NEVER unlimited) -- hard cap on how far the
+#                                 distance-exemption above can reach (card 3fda34bc
+#                                 fix round 1, MikroB/Peti policy decision, msg 44398:
+#                                 the real last-5 checkpoints measured 16-393 commits
+#                                 behind on 2026-12-10, so 500 covers every honest
+#                                 target while still bounding a forged entry well
+#                                 short of the ~9900-commit range above the floor)
 
 ROLLBACK_GUARD_DEFAULT_MAX_DISTANCE=50
 ROLLBACK_GUARD_DEFAULT_MIN_SHA="5bc09832367c530dbc9796c3efc90d29f54ae728"
+ROLLBACK_EXEMPT_MAX_DISTANCE_DEFAULT=500
 
 ROLLBACK_GUARD_MAX_DISTANCE="${ROLLBACK_GUARD_MAX_DISTANCE:-$ROLLBACK_GUARD_DEFAULT_MAX_DISTANCE}"
+ROLLBACK_EXEMPT_MAX_DISTANCE="${ROLLBACK_EXEMPT_MAX_DISTANCE:-$ROLLBACK_EXEMPT_MAX_DISTANCE_DEFAULT}"
 # Set explicitly to "" to disable the floor check; unset falls back to the default.
 if [ -z "${ROLLBACK_GUARD_MIN_SHA+x}" ]; then
   ROLLBACK_GUARD_MIN_SHA="$ROLLBACK_GUARD_DEFAULT_MIN_SHA"
@@ -115,6 +145,19 @@ _rg_validate_max() {
   esac
 }
 
+# Same reasoning as _rg_validate_max, for the exemption's own hard cap: a bad
+# value here must fall back to the default, never disable the cap (card 3fda34bc
+# fix round 1, F-2). "0" is rejected too -- the cap is a POSITIVE integer, "no
+# exemption ever reaches past zero commits" is not a sane cap, it is the
+# exemption silently doing nothing while looking configured.
+_rg_validate_exempt_max() {
+  case "$ROLLBACK_EXEMPT_MAX_DISTANCE" in
+    ''|*[!0-9]*|0)
+      echo "[rollback-guard] ervenytelen ROLLBACK_EXEMPT_MAX_DISTANCE=($ROLLBACK_EXEMPT_MAX_DISTANCE); vissza a(z) ${ROLLBACK_EXEMPT_MAX_DISTANCE_DEFAULT}-es alapertekre" >&2
+      ROLLBACK_EXEMPT_MAX_DISTANCE="$ROLLBACK_EXEMPT_MAX_DISTANCE_DEFAULT" ;;
+  esac
+}
+
 # A weakened control must never be silent: a permissive override (huge distance
 # limit, disabled floor) is exactly the configuration under which a bad rollback
 # would sail through, so it leaves a trace to read afterwards.
@@ -125,6 +168,8 @@ _rg_config_note() {
   if [ "$ROLLBACK_GUARD_MIN_SHA" != "$ROLLBACK_GUARD_DEFAULT_MIN_SHA" ]; then
     notes="${notes:+$notes }floor=${ROLLBACK_GUARD_MIN_SHA:-<kikapcsolva>}"
   fi
+  [ "$ROLLBACK_EXEMPT_MAX_DISTANCE" = "$ROLLBACK_EXEMPT_MAX_DISTANCE_DEFAULT" ] || \
+    notes="${notes:+$notes }exempt-max-distance=$ROLLBACK_EXEMPT_MAX_DISTANCE"
   printf '%s' "$notes"
 }
 
@@ -136,6 +181,7 @@ rollback_guard_reason() {
   local dir="$1" cur="$2" target="$3"
   local reason=""
   _rg_validate_max
+  _rg_validate_exempt_max
   local cfg; cfg="$(_rg_config_note)"
   [ -z "$cfg" ] || echo "[rollback-guard] NEM-ALAPERTELMEZETT konfig: $cfg" >&2
 
@@ -167,9 +213,12 @@ rollback_guard_reason() {
     printf '%s' "a tavolsag nem szamolhato ki ($target -> $cur)"; return 0
   fi
   if [ "$distance" -gt "$ROLLBACK_GUARD_MAX_DISTANCE" ]; then
-    if _rg_in_recent "$dir" "$target_full"; then
-      echo "[rollback-guard] TAVOLSAG-MENTESSEG: a cel ($(_rg_short "$dir" "$target_full")) $distance committal van hatra (max $ROLLBACK_GUARD_MAX_DISTANCE), de az utolso ${ROLLBACK_GUARD_RECENT_COUNT:-5} rogzitett verzio kozott van (store/.update-history) -- a tavolsag-ellenorzes nem all, az os- es padlo-ellenorzes igen" >&2
+    if _rg_in_recent "$dir" "$target_full" && [ "$distance" -le "$ROLLBACK_EXEMPT_MAX_DISTANCE" ]; then
+      echo "[rollback-guard] TAVOLSAG-MENTESSEG: a cel ($(_rg_short "$dir" "$target_full")) $distance committal van hatra (max $ROLLBACK_GUARD_MAX_DISTANCE), de az utolso ${ROLLBACK_GUARD_RECENT_COUNT:-5} rogzitett verzio kozott van (store/.update-history) es a mentesseg-plafonon (max $ROLLBACK_EXEMPT_MAX_DISTANCE) belul -- a tavolsag-ellenorzes nem all, az os- es padlo-ellenorzes igen" >&2
       # fall through to the floor check below -- distance alone is waived
+    elif _rg_in_recent "$dir" "$target_full"; then
+      printf '%s' "a cel $distance committal van hatra (max $ROLLBACK_GUARD_MAX_DISTANCE) -- az utolso ${ROLLBACK_GUARD_RECENT_COUNT:-5} rogzitett verzio kozott van, de tulhaladja a mentesseg-plafont (max $ROLLBACK_EXEMPT_MAX_DISTANCE)"
+      return 0
     else
       printf '%s' "a cel $distance committal van hatra (max $ROLLBACK_GUARD_MAX_DISTANCE) -- ez elavult rollback-cel, nem egy frissites visszavonasa, es nincs az utolso ${ROLLBACK_GUARD_RECENT_COUNT:-5} rogzitett verzio kozott sem"
       return 0
@@ -196,21 +245,51 @@ rollback_guard_reason() {
 _rg_short() { git -C "$1" rev-parse --short "$2" 2>/dev/null || printf '%s' "$2"; }
 
 # rollback_guard_recent_versions <install_dir> [count=5]
-# Prints up to <count> DISTINCT commit SHAs, newest first, drawn from the TO_SHA
-# column of store/.update-history -- the versions this install actually reached
-# (checkpoint/update/rollback rows), never a `rollback-refused` row (a refusal is
-# not a version anyone ran). One SHA per line; prints nothing if the file is
-# absent/empty. `tac` reverses the append-only (oldest-first) file so "newest
-# first" matches what the card asks for; `awk '!seen[$0]++'` dedupes while
-# keeping the first (= newest) occurrence of a repeated SHA.
+# Prints up to <count> DISTINCT commit SHAs, newest first BY ANCESTRY, drawn
+# from the TO_SHA column of store/.update-history -- but ONLY from rows that
+# represent a version the install is CONFIRMED to have run healthily on:
+#   - `checkpoint`  -- an explicit known-good mark (recovery-prev-version.sh)
+#   - `update`      -- a successful pull (update.sh), landed by definition
+#   - `rollback` whose note STARTS WITH "auto-walk landed, healthy" -- the
+#     walk itself confirmed health before writing this row
+# NEVER:
+#   - `rollback-refused`              -- a refusal, not a version anyone ran
+#   - a plain `rollback` row          -- written BEFORE the health check, by
+#                                        recovery-prev-version.sh's manual
+#                                        rollback or by the walk's own
+#                                        "exhausted, none healthy" row (fix
+#                                        round 1, card 3fda34bc: this was the
+#                                        defect CYBERSEC2 44397 F-1 and QA2
+#                                        44400 both found -- a stale, unhealthy
+#                                        rollback target was the NEWEST entry
+#                                        by file position and got exempted)
+# The current HEAD is dropped (rolling back to where you already are is not a
+# candidate), and the surviving list is ordered by DISTANCE FROM HEAD (fewest
+# commits first = newest), not by file position -- a file-position order can
+# start a walk at the oldest candidate and then find every newer one "not an
+# ancestor" once HEAD has moved there (CYBERSEC2 44397 F-1 observation P4). A
+# candidate git cannot measure a distance for (e.g. forged, off-history) sorts
+# last rather than being dropped here -- ancestry/floor are enforced by
+# rollback_guard_check, not by this ordering step.
+# One SHA per line; prints nothing if the file is absent/empty. `tac` reverses
+# the append-only (oldest-first) file so ties break newest-written-first;
+# `awk '!seen[$0]++'` dedupes keeping the first (file-order) occurrence.
 rollback_guard_recent_versions() {
   local dir="$1" count="${2:-${ROLLBACK_GUARD_RECENT_COUNT:-5}}"
   local hist="$dir/store/.update-history"
   [ -s "$hist" ] || return 0
-  tac "$hist" 2>/dev/null \
-    | awk -F'\t' 'NF>=5 && $2!="rollback-refused" && $5!=""{print $5}' \
-    | awk '!seen[$0]++' \
-    | head -n "$count"
+  local head; head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || echo "")"
+  local raw
+  raw="$(tac "$hist" 2>/dev/null \
+    | awk -F'\t' 'NF>=6 && (($2=="checkpoint"||$2=="update") || ($2=="rollback" && index($6,"auto-walk landed, healthy")==1)){print $5}' \
+    | awk -v h="$head" 'h=="" || $0!=h' \
+    | awk '!seen[$0]++')"
+  [ -n "$raw" ] || return 0
+  printf '%s\n' "$raw" | while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    local d; d="$(git -C "$dir" rev-list --count "${s}..${head}" 2>/dev/null)"
+    printf '%s %s\n' "${d:-999999}" "$s"
+  done | sort -n -s -k1,1 | awk '{print $2}' | head -n "$count"
 }
 
 # _rg_in_recent <install_dir> <target_sha> [count=5]
@@ -259,11 +338,18 @@ rollback_guard_check() {
   # The distance-exemption weakens a real control (same reasoning as the
   # non-default-config trace above), so an exempted ALLOW is logged exactly
   # like a weakened config would be -- never silent, even though the outcome
-  # is "allowed" rather than "refused" (card 3fda34bc).
-  if [ "$_rg_exempted" = "1" ]; then
+  # is "allowed" rather than "refused" (card 3fda34bc). Logged (and exposed to
+  # the caller via ROLLBACK_GUARD_LAST_EXEMPTED, fix round 1 JAVASLAT 1) only
+  # once the FINAL decision is known (reason empty = truly allowed) -- the
+  # exemption can still fire on the distance step and then be overridden by
+  # the floor check below it; that case is a refusal, not an exempted allow,
+  # and must not be logged or flagged as one.
+  ROLLBACK_GUARD_LAST_EXEMPTED=0
+  if [ "$_rg_exempted" = "1" ] && [ -z "$reason" ]; then
     mkdir -p "$dir/store" 2>/dev/null || true
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] DISTANCE-EXEMPT ($context) $cur -> $target :: recorded rollback point, distance rule waived" \
       >>"$dir/store/rollback-guard.log" 2>/dev/null || true
+    ROLLBACK_GUARD_LAST_EXEMPTED=1
   fi
   [ -z "$reason" ] && return 0
 
