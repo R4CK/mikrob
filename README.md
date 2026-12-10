@@ -447,39 +447,121 @@ A `scripts/monitor_agents.sh` egyetlen tmux `monitor` session-be fogja össze az
 ./store/fix-landed-check.sh --sweep         # mely "kész" kártyák kódja nincs élesben?
 ```
 
-**Landed-check (`store/fix-landed-check.sh`).** A „commitolva" nem azonos azzal, hogy „élesben van".
-Egy commitra négy kérdést válaszol meg: benne van-e az integrációs ágban (`origin/develop`), benne
-van-e az élő install HEAD-fájában, az általa érintett fájlok ott vannak-e a lemezen is, és a
-`dist/.built-commit` szerint tartalmazza-e a lefordított build. Első sora gép-olvasható
-(`LANDED` / `NOT-LANDED <ok-lista>` / `UNKNOWN <mit-nem-lehetett-ellenőrizni>` / `ERROR:<ok>`),
-exit 0/1/3/2. Az `UNKNOWN` azért kell, mert **egy le nem futott ellenőrzés nem sikeres ellenőrzés**:
-hiányzó `origin/develop` ref (friss klón) vagy hiányzó `dist/.built-commit` nem lehet néma zöld.
-Ugyanezért utasít el a `--sweep` érvénytelen `--limit`/`--status` értéket és a nulla lefedettséget
-(`ERROR:nothing-checked`, exit 2) — egy elgépelt paraméter nem jelenthet „minden landolt"-at.
-A `--sweep` a kanban REVIEW-kommentjeiből szedi ki a commitokat, és megmondja, mely késznek jelentett
-kártya kódja nincs valójában élesben.
-Szigorúan **csak olvas**: git plumbing, read-only SQLite, `stat` — nem mergel, nem checkoutol, nem
-indít újra semmit.
+#### Visszaállítási runbook (`./recovery-prev-version.sh`)
 
-A valós rollback újraindítja a szolgáltatást — éles visszaállást a tulajdonos futtat manuálisan.
+A valós rollback újraindítja a szolgáltatást -- éles visszaállást a tulajdonos futtat manuálisan, soha automata hívó. Minden lépés alább a tényleges script `--help`/`--list`/`--dry-run` kimenetével van ellenőrizve, élő rollback futtatása nélkül.
 
-**Rollback distance-guard (`store/rollback-guard.sh`).** Minden automatikus visszaállás átmegy rajta:
-az `update.sh` build-bukás ága, a `store/update-finalize.sh` health-check ága és a
-`recovery-prev-version.sh` is. A cél csak akkor fogadható el, ha (1) őse a jelenlegi HEAD-nek,
-(2) legfeljebb 50 committal van hátra, és (3) tartalmazza a padló-commitot (`5bc0983`, ez vezette ki a
-duplikált `update-health-watchdog.sh`-t). Minden más esetben a visszaállás **megtagadva**: a rendszer a
-jelenlegi verzión marad, a döntés bekerül a `store/.update-history`-ba (`rollback-refused`) és a
-`store/rollback-guard.log`-ba, és a tulajdonos értesítést kap. Tudatos, mélyebb visszaállás emberi
-kézzel továbbra is lehetséges: `./recovery-prev-version.sh --to <sha> --force` (automata hívónak nincs
-ilyen felülbírálása). Érvénytelen (nem numerikus) `ROLLBACK_GUARD_MAX_DISTANCE` az alapértékre esik
-vissza, nem kapcsolja ki az ellenőrzést; minden nem-alapértelmezett konfig nyomot hagy a
-`store/rollback-guard.log`-ban, mert egy gyengített biztonsági kontroll nem lehet néma.
+**1. Rollback-pontok listázása.** A `store/.update-history` minden checkpointot, update-et és visszaállítást sorban tart (ISO-időbélyeg, esemény, ág, FROM-sha, TO-sha, megjegyzés):
 
-Miért: 2026-08-06-án egy elavult rollback-cél 529 committal vitte vissza az élő installt, egymás után
-háromszor, mindannyiszor „sikeres" naplóbejegyzéssel — a visszaállított fa ugyanis újra magával hozta a
-régi `store/update-health-watchdog.sh`-t, ami ugyanazt az elavult célt olvasta. A `scripts/start.sh`
-ezért induláskor karanténba is teszi ezt a scriptet, ha bárhogy visszakerülne
-(`store/quarantine/`).
+```bash
+./recovery-prev-version.sh --list
+```
+
+```
+Jelenlegi verzió: 840c9761 (develop)
+Rögzített pontok (store/.update-history):
+  2026-12-10T15:11:34+0100  checkpoint develop  840c9761 -> 840c9761  pre-update auto
+  2026-12-10T15:48:16+0100  rollback-refused ... c29e70a1  a cel 382 committal van hatra (max 50) -- ez elavult rollback-cel
+  2026-12-10T15:48:22+0100  rollback   develop  840c9761 -> c29e70a1  recovery
+```
+
+Ha a napló üres, a script a legutóbbi 12 commitot listázza `git log --oneline`-nal, hogy abból válassz `--to <sha>`-val.
+
+**2. Egy konkrét verzió kiválasztása és dry-run.** A listából kimásolt (akár rövid) sha-val, változás nélkül:
+
+```bash
+./recovery-prev-version.sh --to <sha> --dry-run
+```
+
+Kimenet (mért, elfogadható célra): a rollback-guard verdiktje, a forrás- és célverzió, a store/ érintetlenségének jelzése, és a tényleges lépéslista, ami éles futáskor lezajlana (`git checkout` -> szükség esetén `npm ci` + `better-sqlite3` rebuild -> `npm run build` -> `dist/.built-commit` -> service-restart) -- de **semmi nem történik**, ez csak a terv.
+
+**3. Visszaállítás a kiválasztott verzióra.** Alapból megerősítést kér, mert a checkout + restart leállítja és újraindítja a futó szolgáltatást (a mikrob-channels session is újraindul vele):
+
+```bash
+./recovery-prev-version.sh --to <sha>
+# Biztosan visszaállítod és újraindítod a szolgáltatást? [y/N]
+```
+
+Automatizált/script hívásnál a kérdés kihagyható:
+
+```bash
+./recovery-prev-version.sh --to <sha> --yes
+```
+
+**4. Mikor tagadja meg a distance-guard, és a tudatos felülbírálás.** A `store/rollback-guard.sh` három feltételt ellenőriz: a cél őse-e a jelenlegi HEAD-nek, legfeljebb 50 committal van-e hátra, és tartalmazza-e a padló-commitot (`5bc0983`). Egy 143 committal régebbi célra (mért, `--dry-run`):
+
+```bash
+./recovery-prev-version.sh --to <sha> --dry-run
+```
+```
+[rollback-guard] Ezt a célt éles futáskor MEGTAGADNÁ: a cel 143 committal van hatra (max 50) -- ez elavult rollback-cel, nem egy frissites visszavonasa
+```
+
+Éles (nem dry-run) futásnál ugyanez exit 3-mal megáll, és a döntés bekerül a `store/.update-history`-ba (`rollback-refused`) + a `store/rollback-guard.log`-ba, a tulajdonos pedig értesítést kap. A tudatos, mélyebb visszaállás emberi kézzel továbbra is lehetséges:
+
+```bash
+./recovery-prev-version.sh --to <sha> --force
+```
+
+**Fontos:** a `--force` csak az interaktív operátor kezében létezik. Az `update.sh` és a `store/update-finalize.sh` minden automata rollback-ága kizárólag sima `rollback_guard_check`-et hív, `--force` nélkül -- ha a cél elavult vagy túl messze van, az automatizmus a jelenlegi verzión marad és megáll, nem erőszakolja át a visszaállást.
+
+**5. Alapértelmezett cél: visszaállás a frissítés előtti verzióra.** `--to` nélkül a script a `store/.update-history` legutóbbi `update` sorának FROM-sha-ját veszi célnak -- pontosan azt a verziót, amin a legutóbbi `./update.sh` előtt álltál:
+
+```bash
+./recovery-prev-version.sh
+# Biztosan visszaállítod és újraindítod a szolgáltatást? [y/N]
+```
+
+Ha a naplóban nincs `update` bejegyzés, a script hibát ad és a `--list` kimenetét mutatja, hogy kézzel válassz `--to <sha>`-t.
+
+**6. Checkpoint kockázatos munka előtt.** Nem-destruktív: csak egy sort ír a `store/.update-history`-ba, a HEAD-et nem mozdítja:
+
+```bash
+./recovery-prev-version.sh checkpoint "pre-risky-migration"
+```
+
+Ugyanezt hívja az `update.sh` is minden frissítés előtt (`pre-update auto` megjegyzéssel), így egy sikertelen frissítés előtti állapot mindig megtalálható a listában `--to` nélkül is.
+
+**7. Előre lépés újra, rollback után.** A rollback detached HEAD-en hagy a célcommiton; a branch-re visszatéréshez és a legfrissebb verzió felvételéhez:
+
+```bash
+git checkout develop && ./update.sh
+```
+
+**8. Mi éli túl a visszaállást, és mi nem.** A `store/` (SQLite DB, tokenek, memória, kanban, `.update-history` maga) `.gitignore`-ban van, ezért egy `git checkout` SOHA nem érinti -- a memóriák, kártyák és hitelesítő adatok a rollback előtt és után ugyanazok. Amit a checkout IGEN visszavisz: a tracked kód (`src/`, `web/`, scriptek), a `package.json`/`package-lock.json` (ha változott, a script `npm ci` + `better-sqlite3` rebuild-et futtat), és a `dist/` újrafordítása. Egy élő `operator`-hatókörű eszközkulcs külön figyelmeztetést kap, ha a célverzió kódja még nem ismeri a scope-fogalmat (ott minden kulcs `full`-ként viselkedne) -- ezt a visszaállás ELŐTT kell kezelni (`DELETE /api/auth/device-keys/<id>` vagy a dashboard).
+
+**9. Ellenőrzés visszaállítás után.** A script maga is leellenőrzi, hogy a HEAD tényleg a célon áll-e újraindítás után, és csak akkor írja ki a „✓ Visszaállítva" sort -- ha valami más mozdította közben a HEAD-et, `FIGYELEM` üzenettel exit 1-et ad, NEM jelent hamis sikert. Kézi utóellenőrzés:
+
+```bash
+curl -fsS -m 3 -o /dev/null http://127.0.0.1:3420/ && echo "dashboard válaszol"
+cat dist/.built-commit                          # melyik commitból épült a futó build
+./store/fix-landed-check.sh --commit <sha>      # ez a konkrét commit tényleg itt van-e, lefordítva
+```
+
+A `fix-landed-check.sh` négy kérdést válaszol meg egy commitra: benne van-e az integrációs ágban, benne van-e az élő install HEAD-fájában, az érintett fájlok a lemezen is megvannak-e, és a `dist/.built-commit` szerint a build tartalmazza-e. Gép-olvasható első sor (`LANDED` / `NOT-LANDED <okok>` / `UNKNOWN <mit nem lehetett ellenőrizni>` / `ERROR:<ok>`), exit 0/1/3/2 -- `UNKNOWN` azért külön állapot, mert egy le nem futott ellenőrzés nem lehet néma zöld.
+
+**10. Hibakeresés.**
+- **A dashboard nem jön vissza újraindítás után:** nézd meg a `store/recovery.log`-ot (a teljes `npm`/build kimenet is odaíródik) és futtasd kézzel `curl -fsS -m 3 http://127.0.0.1:3420/`-t. Ha a build a célcommiton elbukott, a script ezt jelzi és a régi, memóriában futó folyamatot érintetlenül hagyja -- válassz másik célt a `--list`-ből.
+- **A rollback-guard megtagadta a célt:** nézd meg a pontos okot (`a cel NEM ose`, `tul tavoli`, `padlo alatt`) a kimeneten vagy a `store/rollback-guard.log`-ban; vagy válassz közelebbi célt a `--list`-ből, vagy ha tudatosan mélyebbre mész, `--to <sha> --force`.
+- **A fa dirty (lokális módosítás van):** a script a checkout előtt automatikusan `git stash push`-ol, és sikeres build után visszateszi (`git stash pop`); build-hiba esetén is visszateszi, mielőtt kilép. Konfliktusos `stash pop` esetén a módosítás a `git stash list`-ben marad, kézi feloldás kell.
+- **`npm ci` sikertelen a célcommiton:** a script folytatja (a régi `node_modules` marad), de figyelmeztet -- futtasd kézzel `npm ci`-t a cél commithoz, majd `npm run build`-et.
+
+A `fix-landed-check.sh --sweep` a kanban REVIEW-kommentjeiből szedi ki a commitokat, és megmondja, mely
+késznek jelentett kártya kódja nincs valójában élesben; érvénytelen `--limit`/`--status` vagy nulla
+lefedettség esetén `ERROR:nothing-checked`-et ad (exit 2), nem jelent hamis "minden landolt"-ot. Mindkét
+script szigorúan **csak olvas**: git plumbing, read-only SQLite, `stat` -- nem mergel, nem checkoutol,
+nem indít újra semmit.
+
+A `ROLLBACK_GUARD_MAX_DISTANCE` és `ROLLBACK_GUARD_MIN_SHA` env-változóval felülírható (teszt/fork
+célra); érvénytelen (nem numerikus) `ROLLBACK_GUARD_MAX_DISTANCE` az 50-es alapértékre esik vissza, nem
+kapcsolja ki az ellenőrzést, és minden nem-alapértelmezett konfig nyomot hagy a
+`store/rollback-guard.log`-ban -- egy gyengített biztonsági kontroll nem lehet néma.
+
+**Miért van ez a guard.** 2026-08-06-án egy elavult rollback-cél 529 committal vitte vissza az élő
+installt, egymás után háromszor, mindannyiszor „sikeres" naplóbejegyzéssel -- a visszaállított fa
+ugyanis újra magával hozta a régi `store/update-health-watchdog.sh`-t, ami ugyanazt az elavult célt
+olvasta. A `scripts/start.sh` ezért induláskor karanténba is teszi ezt a scriptet, ha bárhogy
+visszakerülne (`store/quarantine/`).
 
 ### Ügynökönkénti költségkeret
 

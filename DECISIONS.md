@@ -48337,3 +48337,25 @@ guardot soha nem futtatta -- csak a land teljes-suite futása kapta el.
 **Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) a ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya 95b9cdb7, round-2 Gate-SHA 6e28ee1fc, CYBERSEC NO-GO 44233 B1.
+
+## 2026-12-10 -- README: reszletes visszaallitasi runbook (kartya d11c3a08, Peti Telegram 15638)
+
+**Mi tortent:** a README "Frissites es visszaallas" szakasza (korabban 4 tomor bekezdes) kibovult
+egy 10 pontos, sorszamozott runbookka: rollback-pontok listazasa, konkret verzio dry-run-ja,
+visszaallitas megerositessel/--yes-szel, a distance-guard megtagadasi okai + a --to <sha> --force
+tudatos felulbiralas (es hogy automata hivo ezt SOHA nem teheti meg), az alapertelmezett
+frissites-elotti cel, checkpoint kockazatos munka elott, elore lepes a rollback utan, mi eli tul a
+visszaallast (store/, DB, tokenek) es mi nem, ellenorzes utana (health-check, dist/.built-commit,
+fix-landed-check), es hibakereses (dashboard nem jon vissza, guard megtagadta, dirty fa, npm ci
+bukas).
+
+**Mertek, nem kitalalt:** minden parancs-kimenet a valos `./recovery-prev-version.sh --help/--list/
+--dry-run` es `store/rollback-guard.sh` futasabol van, egy dedikalt kartya-worktreeben
+(agent-worktree-marveen.sh backend --card d11c3a08), ELO rollback futtatasa nelkul. A
+disztancia-guard megtagadasat egy valodi 143 commitos tavolsagu cellal mertem (nem kitalalt
+szammal); a --list "nincs rogzitett pont" agat a friss worktree-ben mertem, a tablazat-formatumot
+pedig a valos elo install store/.update-history-jabol (csak olvasva, nem modositva).
+
+**Ki dontott:** backend.
+
+**Hivatkozas:** kartya d11c3a08, Peti Telegram 15638.
