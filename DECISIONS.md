@@ -48404,3 +48404,25 @@ DEVICE_NAME_RE-n (nincs benne kettospont) is elbukik, igy az altalanos "Invalid 
 a specifikusabb "agent: prefix tiltott" uzenet elott, amit a teszt vart. A ket ellenorzes
 sorrendjet megcsereltem (prefix elobb); viselkedes minden masik nevre valtozatlan.
 Gate-SHA: bc092f830810cd6676ab20a5ea5d43bbce6c13ab.
+
+**Javitasi kor 2 (kartya d0e35731, ugyanaz a kartya): CYBERSEC NO-GO 44419 (cybersec, F-1/F-2)
+nyomán.** F-1 (MEDIUM, valodi defektus az uj kodban): a `device-key:revoke` nem volt hatarolva --
+visszavonta egy `agent:`-prefixes fleet-identitaskulcsot is (azt az `agent-key-secret-guard` hook
+nem latja ilyen alakban), es egy Bridge-parositott kulcsnal (install_id kitoltve) csak a DB sort
+torolte, az SSH `authorized_keys` felet nem, mikozben "Revoked"-et irt ki. **Javitas:** a revoke
+most elutasitja az `agent:` prefixszel kezdodo nevet (agent-key:revoke-ra iranyitva), es elutasitja
+a Bridge-parositott (install_id-s) talalatot is, a HTTP `DELETE /api/auth/device-keys/<id>`
+vegpontra iranyitva, ami mindket felet torli. F-2 (MEDIUM a gate-nek, nincs eles defektus): a kor-1
+pinek vakmenek voltak -- a revoke teszt csak a kiirt szamlalot nezte (nem a DB-sort), a
+`--expires-days` sosem lett ellenorizve a tarolt `expires_at`-en, es a toast-pin regi szoveg
+mellett is zold maradt ("eszkozkulcs" resz-egyezes). **Javitas:** a tesztfajl most `initDatabase`-t
+hiv ugyanarra az izolalt sqlite-fajlra, amit a CLI aldirektoriumban irt, es a VALODI DB-sort
+olvassa vissza (revoke utan a sor eltunik; `--expires-days` utan az `expires_at` a varmezon
+belul van); a toast-pin most a `device-key:mint` szoveget keresi, amit a regi szoveg nem
+tartalmaz. Uj end-to-end teszt (`dashboard-user-device-key-cli.test.ts`): valodi CLI mint ->
+valodi `resolveAuth` -> valodi `tryHandleGameMode` (execFile mockolva): owner-kulcs 200 /on-on es
+/off-on; agent-kulcs, megosztott token, agent-token 403; revoke + cache-tisztitas utan a kulcs
+semmire nem oldodik fel. Mind a harom F-2 mutacio (revoke torles nelkul szamol, --expires-days
+nem ervenyesul, toast visszaallitva a regi szovegre) es az F-1 ket uj eset (agent-prefix,
+Bridge-parositott kulcs) kezzel lefuttatva: a javitas kikapcsolasaval piros, bekapcsolva zold.
+Gate-SHA: lasd a REVIEW komment Gate-SHA soraban.

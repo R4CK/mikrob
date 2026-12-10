@@ -262,9 +262,24 @@ async function main(): Promise<void> {
     case 'device-key:revoke': {
       const name = positional[0]
       if (!name) usage()
+      // CYBERSEC NO-GO 44419 F-1: mirror the mint-side check -- an agent: name is a fleet
+      // identity key (agent-key:revoke owns it, and the agent-key-secret-guard hook does not
+      // recognise this shape), not a human device key this command should ever touch.
+      if (name.startsWith(AGENT_KEY_PREFIX)) {
+        process.stderr.write(`Name must not start with "${AGENT_KEY_PREFIX}" -- that is a fleet agent identity key, revoke it with agent-key:revoke instead.\n`)
+        process.exit(1)
+      }
       const matches = listDeviceKeys().filter((k) => k.name === name)
       if (matches.length === 0) {
         process.stderr.write(`No device key found named "${name}".\n`)
+        process.exit(1)
+      }
+      // F-1: a Bridge-paired key (install_id set) has an SSH authorized_keys line this CLI has
+      // no way to remove -- only DELETE /api/auth/device-keys/<id> (routes/auth.ts) does both
+      // halves. Deleting just the DB row here would print "Revoked" while SSH access survives.
+      const bridgePaired = matches.filter((k) => k.installId)
+      if (bridgePaired.length > 0) {
+        process.stderr.write(`"${name}" is a Bridge-paired key (has an install id) -- this CLI only deletes the dashboard row and would leave its SSH authorized_keys line behind. Revoke it via DELETE /api/auth/device-keys/<id> instead, which removes both halves.\n`)
         process.exit(1)
       }
       let count = 0
