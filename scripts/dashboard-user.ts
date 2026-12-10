@@ -234,12 +234,14 @@ async function main(): Promise<void> {
     case 'device-key:mint': {
       const name = positional[0]
       if (!name) usage()
-      if (!DEVICE_NAME_RE.test(name)) {
-        process.stderr.write('Invalid name (1-64 letters/digits/space/._- , unicode letters allowed).\n')
-        process.exit(1)
-      }
+      // Checked BEFORE the shape regex: "agent:peti" also fails DEVICE_NAME_RE (no colon
+      // allowed), which would otherwise mask this more specific, more useful refusal reason.
       if (name.startsWith(AGENT_KEY_PREFIX)) {
         process.stderr.write(`Name must not start with "${AGENT_KEY_PREFIX}" -- that prefix is reserved for fleet agent identity keys (agent-key:mint) and reads as non-human everywhere isHumanCaller checks it.\n`)
+        process.exit(1)
+      }
+      if (!DEVICE_NAME_RE.test(name)) {
+        process.stderr.write('Invalid name (1-64 letters/digits/space/._- , unicode letters allowed).\n')
         process.exit(1)
       }
       const expiresArg = rest.find((a) => a.startsWith('--expires-days='))
