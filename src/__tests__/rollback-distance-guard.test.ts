@@ -184,6 +184,155 @@ describe('rollback-guard.sh (card 980454f7)', () => {
   })
 })
 
+// Distance-exemption for recorded rollback points (card 3fda34bc, Peti Telegram 15641):
+// auto-recovery must be able to walk the last 5 distinct versions in store/.update-history
+// even when one is >50 commits back, without weakening the ancestry/floor checks or the
+// "only the last 5" cap. Behavioural, same real-repo-plus-real-script approach as above.
+describe('rollback-guard.sh distance exemption (card 3fda34bc)', () => {
+  let repo: string
+  beforeAll(() => {
+    repo = makeRepo(70)
+  })
+  afterAll(() => {
+    if (repo) rmSync(repo, { recursive: true, force: true })
+  })
+
+  function writeHistory(dir: string, rows: Array<[string, string, string, string, string, string]>) {
+    writeFileSync(join(dir, 'store', '.update-history'), rows.map((r) => r.join('\t')).join('\n') + '\n')
+  }
+
+  it('rollback_guard_recent_versions returns the last 5 distinct TO_SHAs, newest first, skipping refusals', () => {
+    const head = sha(repo, 'HEAD')
+    const shas = [60, 50, 40, 30, 20, 10, 10, 5].map((n) => sha(repo, `HEAD~${n}`))
+    // written oldest-event-first, as a real file grows; one duplicate (two ~10 rows) and one
+    // rollback-refused row that must be excluded entirely.
+    writeHistory(repo, [
+      ['2020-01-01T00:00:00+0000', 'checkpoint', 'main', shas[0], shas[0], 'c'],
+      ['2020-01-02T00:00:00+0000', 'checkpoint', 'main', shas[1], shas[1], 'c'],
+      ['2020-01-03T00:00:00+0000', 'rollback-refused', 'x', head, shas[7], 'stale'], // excluded
+      ['2020-01-04T00:00:00+0000', 'checkpoint', 'main', shas[2], shas[2], 'c'],
+      ['2020-01-05T00:00:00+0000', 'checkpoint', 'main', shas[3], shas[3], 'c'],
+      ['2020-01-06T00:00:00+0000', 'checkpoint', 'main', shas[4], shas[4], 'c'],
+      ['2020-01-07T00:00:00+0000', 'update', 'main', shas[5], shas[5], 'auto'],
+      ['2020-01-08T00:00:00+0000', 'checkpoint', 'main', shas[6], shas[6], 'dup'], // duplicate of shas[5]
+    ])
+    const r = runGuard(`rollback_guard_recent_versions "${repo}" 5`)
+    expect(r.status).toBe(0)
+    const lines = r.out.trim().split('\n')
+    // newest-first (last-written wins), deduped, capped at 5, and the refused row never appears
+    expect(lines).toEqual([shas[5], shas[4], shas[3], shas[2], shas[1]])
+    expect(lines).not.toContain(shas[7])
+  })
+
+  it('exempts a recorded target from the distance check only', () => {
+    const head = sha(repo, 'HEAD')
+    const far = sha(repo, 'HEAD~60') // well past any sane default
+    writeHistory(repo, [['2020-01-01T00:00:00+0000', 'update', 'main', far, far, 'auto']])
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${far}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+    })
+    expect(r.status).toBe(0)
+    expect(r.out).toContain('TAVOLSAG-MENTESSEG')
+  })
+
+  it('does not exempt an equally old target that was never recorded', () => {
+    const head = sha(repo, 'HEAD')
+    const recorded = sha(repo, 'HEAD~60')
+    const notRecorded = sha(repo, 'HEAD~61')
+    writeHistory(repo, [['2020-01-01T00:00:00+0000', 'update', 'main', recorded, recorded, 'auto']])
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${notRecorded}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+    })
+    expect(r.status).not.toBe(0)
+    expect(r.out).toContain('nincs az utolso')
+  })
+
+  it('still refuses a recorded target below the floor -- the exemption never waives the floor', () => {
+    const head = sha(repo, 'HEAD')
+    const far = sha(repo, 'HEAD~60')
+    const floor = sha(repo, 'HEAD~30') // newer than `far`, so `far` sits below it
+    writeHistory(repo, [['2020-01-01T00:00:00+0000', 'update', 'main', far, far, 'auto']])
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${far}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+      ROLLBACK_GUARD_MIN_SHA: floor,
+    })
+    expect(r.status).not.toBe(0)
+    expect(r.out).toContain('padlo')
+  })
+
+  it('still refuses a recorded-looking target that is not an ancestor of HEAD -- forgery cannot grant an arbitrary rollback', () => {
+    const dir = makeRepo(5)
+    try {
+      const head = sha(dir, 'HEAD')
+      execFileSync('git', ['-C', dir, 'checkout', '-q', '-b', 'side', 'HEAD~2'], { stdio: 'pipe' })
+      writeFileSync(join(dir, 'g'), 'side')
+      execFileSync('git', ['-C', dir, 'add', 'g'], { stdio: 'pipe' })
+      execFileSync('git', ['-C', dir, 'commit', '-q', '-m', 'side'], { stdio: 'pipe' })
+      const forged = sha(dir, 'HEAD') // a real commit, but not on HEAD's line of history
+      writeHistory(dir, [['2020-01-01T00:00:00+0000', 'update', 'main', forged, forged, 'forged']])
+      const r = runGuard(`rollback_guard_check "${dir}" "${head}" "${forged}" "walk"`, {
+        ROLLBACK_GUARD_MAX_DISTANCE: '5',
+      })
+      expect(r.status).not.toBe(0)
+      expect(r.out).toContain('NEM ose')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not exempt a 6th-recorded (older) target even though it is genuinely in the history', () => {
+    const head = sha(repo, 'HEAD')
+    const sixth = sha(repo, 'HEAD~60')
+    // 6 distinct recorded versions, oldest-event-first (sixth is the OLDEST event -> written first).
+    writeHistory(
+      repo,
+      [60, 50, 40, 30, 20, 10].map((n, i) => {
+        const s = sha(repo, `HEAD~${n}`)
+        return [`2020-01-0${i + 1}T00:00:00+0000`, 'checkpoint', 'main', s, s, 'c'] as [
+          string,
+          string,
+          string,
+          string,
+          string,
+          string,
+        ]
+      }),
+    )
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${sixth}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+    })
+    expect(r.status).not.toBe(0)
+    expect(r.out).toContain('nincs az utolso')
+  })
+
+  it('logs every exempted allow to rollback-guard.log -- an exemption is never silent', () => {
+    const head = sha(repo, 'HEAD')
+    const far = sha(repo, 'HEAD~60')
+    writeHistory(repo, [['2020-01-01T00:00:00+0000', 'update', 'main', far, far, 'auto']])
+    const log = join(repo, 'store', 'rollback-guard.log')
+    rmSync(log, { force: true })
+    const r = runGuard(`rollback_guard_check "${repo}" "${head}" "${far}" "walk"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+    })
+    expect(r.status).toBe(0)
+    expect(readFileSync(log, 'utf-8')).toContain('DISTANCE-EXEMPT')
+  })
+
+  it('rollback_guard_reason (the dry-run-safe, non-mutating path) also exempts and stays side-effect-free', () => {
+    const head = sha(repo, 'HEAD')
+    const far = sha(repo, 'HEAD~60')
+    writeHistory(repo, [['2020-01-01T00:00:00+0000', 'update', 'main', far, far, 'auto']])
+    const log = join(repo, 'store', 'rollback-guard.log')
+    rmSync(log, { force: true })
+    const r = runGuard(`R="$(rollback_guard_reason "${repo}" "${head}" "${far}")"; echo "REASON=[$R]"`, {
+      ROLLBACK_GUARD_MAX_DISTANCE: '5',
+    })
+    expect(r.status).toBe(0)
+    expect(r.out).toContain('REASON=[]') // allowed -- empty reason, exemption applied
+    expect(existsSync(log)).toBe(false) // reason-only call never writes the log -- only check() does
+  })
+})
+
 describe('rollback-guard wiring (card 980454f7)', () => {
   // Every automated `git reset --hard <old>` must sit behind the guard. Unwiring one of these
   // reintroduces the incident silently, so the wiring is asserted rather than trusted.
@@ -196,8 +345,9 @@ describe('rollback-guard wiring (card 980454f7)', () => {
     const src = readFileSync(join(REPO, 'store', 'update-finalize.sh'), 'utf-8')
     expect(src).toMatch(/rollback_guard_check "\$INSTALL_DIR".*"update-health-check"/)
     // the reset must be INSIDE the guarded branch, not merely somewhere in the file
+    // (card 3fda34bc: the single OLD_FULL target became a walk over $CAND)
     const guardAt = src.indexOf('rollback_guard_check')
-    const resetAt = src.indexOf('git reset --hard "$OLD_FULL"')
+    const resetAt = src.indexOf('git reset --hard "$CAND"')
     expect(guardAt).toBeGreaterThan(-1)
     expect(resetAt).toBeGreaterThan(guardAt)
   })

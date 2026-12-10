@@ -20,22 +20,64 @@
 #   1. ANCESTRY   -- the target is an ancestor of the current HEAD. A target off
 #                    the current history is not "the previous version", it is a
 #                    different timeline; restoring it is a merge, not a revert.
-#   2. DISTANCE   -- at most $ROLLBACK_GUARD_MAX_DISTANCE commits back (50).
-#                    A legitimate "undo the update I just did" is a handful of
-#                    commits. Hundreds means the target came from stale state.
+#   2. DISTANCE   -- at most $ROLLBACK_GUARD_MAX_DISTANCE commits back (50),
+#                    UNLESS the target is one of the last 5 distinct versions
+#                    recorded in store/.update-history (card 3fda34bc, Peti
+#                    Telegram 15641) -- see EXEMPTION below. A legitimate
+#                    "undo the update I just did" is normally a handful of
+#                    commits; hundreds means the target came from stale state.
 #   3. FLOOR      -- the target contains $ROLLBACK_GUARD_MIN_SHA (5bc0983, the
 #                    commit that removed the duplicate update-health-watchdog).
 #                    Below that line, rolling back re-arms the very loop this
-#                    guard exists to stop.
+#                    guard exists to stop. The floor is NEVER exempted, even for
+#                    a recorded version -- Peti's request (15641) only relaxes
+#                    the distance rule.
 #
 # Anything else is REFUSED and escalated to the operator. Refusing is the safer
 # failure: a refused rollback leaves a visibly broken version that someone fixes
 # today, while a wrong rollback leaves a plausibly-working old version that
 # nobody notices for two weeks.
 #
+# DISTANCE EXEMPTION (card 3fda34bc)
+# -----------------------------------
+# Peti: auto-recovery should be able to walk back through the last 5 known-good
+# versions, not just one -- and the 50-commit distance rule must not refuse one
+# of those 5 just because the install went a long time between updates. The
+# exemption is narrow by design:
+#   - It waives DISTANCE ONLY. Ancestry and floor still apply to every target,
+#     recorded or not -- a recorded entry that points off-history or below the
+#     floor is refused exactly like an unrecorded one.
+#   - "Recorded" means: one of the most recent 5 DISTINCT values in the TO_SHA
+#     column of store/.update-history, among rows whose action is not
+#     `rollback-refused` (a refusal never represents a version the system
+#     actually ran on). See rollback_guard_recent_versions() below. A 6th or
+#     older entry gets no exemption even if it is otherwise identical to one
+#     of the 5.
+#   - store/.update-history is therefore the TRUST ROOT of this exemption.
+#     Today it is written only by local scripts running as the install's own
+#     OS user (update.sh, recovery-prev-version.sh, this file) -- there is no
+#     API route or network-reachable path that appends to it (grepped
+#     2026-12-10: only src/web/last-update.ts reads it, nothing writes it from
+#     a route). Its write access is therefore exactly as privileged as the
+#     scripts themselves and the filesystem permissions on store/, nothing
+#     looser. A local attacker able to write arbitrary lines into that file
+#     already has write access to every script this guard would also trust, so
+#     the exemption adds no NEW privilege boundary -- but see the forgery note
+#     below for the limit of what a crafted entry can actually buy.
+#   - Forging a line in the history does not grant an arbitrary deep rollback:
+#     the ancestry and floor checks are not exemptable, so a forged entry can
+#     at most unlock a target that genuinely is an ancestor of HEAD and at or
+#     above the floor -- i.e. a real old version of THIS install, never an
+#     unrelated commit. The exemption only removes the "how long ago" axis.
+#   - Every exemption that actually bypasses the distance check is logged (both
+#     store/rollback-guard.log and, via rollback_guard_check's normal refusal/
+#     allow trail, nothing in store/.update-history is silent) -- see
+#     rollback_guard_check() below.
+#
 # USAGE
 #   Library:  . store/rollback-guard.sh
 #             if rollback_guard_check "$INSTALL_DIR" "$CUR_SHA" "$TARGET_SHA"; then ... fi
+#             rollback_guard_recent_versions "$INSTALL_DIR" [count=5]   # newest-first SHAs, one per line
 #   CLI:      store/rollback-guard.sh --check <target> [current]   # exit 0 = allowed
 #             store/rollback-guard.sh --quarantine-stray [dir]     # boot hygiene
 #             store/rollback-guard.sh --selftest                   # no repo needed
@@ -46,6 +88,7 @@
 #   ROLLBACK_GUARD_MAX_DISTANCE   default 50 (non-numeric -> back to 50)
 #   ROLLBACK_GUARD_MIN_SHA        default 5bc0983 (empty string disables the floor)
 #   ROLLBACK_GUARD_NOTIFY         0 = do not send an operator notification
+#   ROLLBACK_GUARD_RECENT_COUNT   default 5 -- how many recorded versions are exempt
 
 ROLLBACK_GUARD_DEFAULT_MAX_DISTANCE=50
 ROLLBACK_GUARD_DEFAULT_MIN_SHA="5bc09832367c530dbc9796c3efc90d29f54ae728"
@@ -124,8 +167,13 @@ rollback_guard_reason() {
     printf '%s' "a tavolsag nem szamolhato ki ($target -> $cur)"; return 0
   fi
   if [ "$distance" -gt "$ROLLBACK_GUARD_MAX_DISTANCE" ]; then
-    printf '%s' "a cel $distance committal van hatra (max $ROLLBACK_GUARD_MAX_DISTANCE) -- ez elavult rollback-cel, nem egy frissites visszavonasa"
-    return 0
+    if _rg_in_recent "$dir" "$target_full"; then
+      echo "[rollback-guard] TAVOLSAG-MENTESSEG: a cel ($(_rg_short "$dir" "$target_full")) $distance committal van hatra (max $ROLLBACK_GUARD_MAX_DISTANCE), de az utolso ${ROLLBACK_GUARD_RECENT_COUNT:-5} rogzitett verzio kozott van (store/.update-history) -- a tavolsag-ellenorzes nem all, az os- es padlo-ellenorzes igen" >&2
+      # fall through to the floor check below -- distance alone is waived
+    else
+      printf '%s' "a cel $distance committal van hatra (max $ROLLBACK_GUARD_MAX_DISTANCE) -- ez elavult rollback-cel, nem egy frissites visszavonasa, es nincs az utolso ${ROLLBACK_GUARD_RECENT_COUNT:-5} rogzitett verzio kozott sem"
+      return 0
+    fi
   fi
 
   # 3. floor. Skipped (with a note on stderr) when the floor commit is not in
@@ -147,6 +195,34 @@ rollback_guard_reason() {
 
 _rg_short() { git -C "$1" rev-parse --short "$2" 2>/dev/null || printf '%s' "$2"; }
 
+# rollback_guard_recent_versions <install_dir> [count=5]
+# Prints up to <count> DISTINCT commit SHAs, newest first, drawn from the TO_SHA
+# column of store/.update-history -- the versions this install actually reached
+# (checkpoint/update/rollback rows), never a `rollback-refused` row (a refusal is
+# not a version anyone ran). One SHA per line; prints nothing if the file is
+# absent/empty. `tac` reverses the append-only (oldest-first) file so "newest
+# first" matches what the card asks for; `awk '!seen[$0]++'` dedupes while
+# keeping the first (= newest) occurrence of a repeated SHA.
+rollback_guard_recent_versions() {
+  local dir="$1" count="${2:-${ROLLBACK_GUARD_RECENT_COUNT:-5}}"
+  local hist="$dir/store/.update-history"
+  [ -s "$hist" ] || return 0
+  tac "$hist" 2>/dev/null \
+    | awk -F'\t' 'NF>=5 && $2!="rollback-refused" && $5!=""{print $5}' \
+    | awk '!seen[$0]++' \
+    | head -n "$count"
+}
+
+# _rg_in_recent <install_dir> <target_sha> [count=5]
+# True iff target_sha is literally one of rollback_guard_recent_versions' output.
+_rg_in_recent() {
+  local dir="$1" target="$2" count="${3:-${ROLLBACK_GUARD_RECENT_COUNT:-5}}" s
+  while IFS= read -r s; do
+    [ -n "$s" ] && [ "$s" = "$target" ] && return 0
+  done < <(rollback_guard_recent_versions "$dir" "$count")
+  return 1
+}
+
 # rollback_guard_check <install_dir> <current_sha> <target_sha> [context]
 # Returns 0 when the rollback may proceed. On refusal: returns 1, prints the
 # reason, records a `rollback-refused` row in store/.update-history, appends to
@@ -154,13 +230,39 @@ _rg_short() { git -C "$1" rev-parse --short "$2" 2>/dev/null || printf '%s' "$2"
 rollback_guard_check() {
   local dir="$1" cur="$2" target="$3" context="${4:-rollback}"
   local reason cfg
-  reason="$(rollback_guard_reason "$dir" "$cur" "$target")"
+  # rollback_guard_reason is invoked via `$(...)`, which runs it in a SUBSHELL --
+  # any variable it sets is gone the instant that subshell exits, so detecting
+  # "did the distance-exemption just fire" cannot use a shared variable. Instead,
+  # capture ITS stderr (where the advisory TAVOLSAG-MENTESSEG line is printed) to
+  # a scratch file, re-emit it (so the message still reaches the caller exactly
+  # as before), then grep that file for the marker. rollback_guard_reason() stays
+  # untouched and still prints nothing durable on its own -- the DRY-RUN path
+  # that calls it directly never goes through this relay and never writes a log.
+  local _rg_relay; _rg_relay="$(mktemp 2>/dev/null)" || _rg_relay=""
+  if [ -n "$_rg_relay" ]; then
+    reason="$(rollback_guard_reason "$dir" "$cur" "$target" 2>"$_rg_relay")"
+    cat "$_rg_relay" >&2
+  else
+    reason="$(rollback_guard_reason "$dir" "$cur" "$target")"
+  fi
+  local _rg_exempted=0
+  [ -n "$_rg_relay" ] && grep -q 'TAVOLSAG-MENTESSEG' "$_rg_relay" 2>/dev/null && _rg_exempted=1
+  [ -n "$_rg_relay" ] && rm -f "$_rg_relay"
   # Record a weakened configuration even when the rollback is ALLOWED -- that is
   # precisely the case where the trace matters afterwards.
   cfg="$(_rg_config_note)"
   if [ -n "$cfg" ]; then
     mkdir -p "$dir/store" 2>/dev/null || true
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] NON-DEFAULT-CONFIG ($context) $cfg" \
+      >>"$dir/store/rollback-guard.log" 2>/dev/null || true
+  fi
+  # The distance-exemption weakens a real control (same reasoning as the
+  # non-default-config trace above), so an exempted ALLOW is logged exactly
+  # like a weakened config would be -- never silent, even though the outcome
+  # is "allowed" rather than "refused" (card 3fda34bc).
+  if [ "$_rg_exempted" = "1" ]; then
+    mkdir -p "$dir/store" 2>/dev/null || true
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] DISTANCE-EXEMPT ($context) $cur -> $target :: recorded rollback point, distance rule waived" \
       >>"$dir/store/rollback-guard.log" 2>/dev/null || true
   fi
   [ -z "$reason" ] && return 0
@@ -266,6 +368,61 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
       _rg_case "ures cel megtagadva"        1 "ures SHA"    ""          50 ""
       _rg_case "padlo alatti cel megtagadva" 1 "padlo"      "$_rg_c1"   50 "$_rg_c10"
       _rg_case "padlo feletti cel elfogadva" 0 ""           "$_rg_head" 50 "$_rg_c10"
+
+      # ---- distance-exemption via recorded rollback points (card 3fda34bc) ----
+      mkdir -p "$_rg_tmp/store"
+      # Use "$_rg_head~N" (a literal sha + relative suffix), not "HEAD~N" --
+      # the "side" branch checkout above moved the working tree's HEAD, so a
+      # literal "HEAD~N" here would resolve against the WRONG ref.
+      _rg_c2="$(git -C "$_rg_tmp" rev-parse "${_rg_head}~9")"
+      # Only _rg_c1 is recorded (newest-first: a real `update` row, then two
+      # `checkpoint` rows -- a `rollback-refused` row must NOT count as recorded).
+      {
+        printf '%s\tcheckpoint\tmain\t%s\t%s\tc\n' "2020-01-01T00:00:00+0000" "$_rg_c1" "$_rg_c1"
+        printf '%s\trollback-refused\tx\t%s\t%s\tstale\n' "2020-01-02T00:00:00+0000" "$_rg_head" "$_rg_c2"
+        printf '%s\tupdate\tmain\t%s\t%s\tauto\n' "2020-01-03T00:00:00+0000" "$_rg_c1" "$_rg_head"
+      } > "$_rg_tmp/store/.update-history"
+
+      got="$(ROLLBACK_GUARD_MAX_DISTANCE=5 rollback_guard_reason "$_rg_tmp" "$_rg_head" "$_rg_c1")"
+      if [ -n "$got" ]; then echo "FAIL recordolt tavoli cel elfogadva (mentesseg): megtagadta ($got)"; _rg_fail=1
+      else echo "ok   recordolt tavoli cel elfogadva (mentesseg)"; fi
+
+      got="$(ROLLBACK_GUARD_MAX_DISTANCE=5 rollback_guard_reason "$_rg_tmp" "$_rg_head" "$_rg_c2")"
+      if [ -z "$got" ]; then echo "FAIL nem-recordolt tavoli cel tevesen engedve"; _rg_fail=1
+      elif ! printf '%s' "$got" | grep -q "nincs az utolso"; then echo "FAIL nem-recordolt tavoli cel: rossz indok ($got)"; _rg_fail=1
+      else echo "ok   nem-recordolt tavoli cel megtagadva (nincs listan)"; fi
+
+      got="$(ROLLBACK_GUARD_MAX_DISTANCE=5 ROLLBACK_GUARD_MIN_SHA="$_rg_c2" rollback_guard_reason "$_rg_tmp" "$_rg_head" "$_rg_c1")"
+      if [ -z "$got" ]; then echo "FAIL recordolt-de-padlo-alatti cel tevesen engedve (a padlo nem mentesithet)"; _rg_fail=1
+      elif ! printf '%s' "$got" | grep -q "padlo"; then echo "FAIL recordolt-de-padlo-alatti cel: rossz indok ($got)"; _rg_fail=1
+      else echo "ok   recordolt-de-padlo-alatti cel megtagadva (a mentesseg nem erinti a padlot)"; fi
+
+      got="$(ROLLBACK_GUARD_MAX_DISTANCE=5 rollback_guard_reason "$_rg_tmp" "$_rg_head" "$_rg_side")"
+      if [ -z "$got" ]; then echo "FAIL forgalt/nem-os cel tevesen engedve"; _rg_fail=1
+      elif ! printf '%s' "$got" | grep -q "NEM ose"; then echo "FAIL forgalt/nem-os cel: rossz indok ($got)"; _rg_fail=1
+      else echo "ok   forgalt/nem-os cel megtagadva (az os-ellenorzes nem mentesithet)"; fi
+
+      # 6th-and-older recorded entry gets no exemption even though it is genuinely recorded.
+      _rg_tmp2="$(mktemp -d)"
+      git -C "$_rg_tmp2" init -q
+      git -C "$_rg_tmp2" config user.email selftest@local
+      git -C "$_rg_tmp2" config user.name selftest
+      for _i in $(seq 1 70); do echo "$_i" > "$_rg_tmp2/f"; git -C "$_rg_tmp2" add f; git -C "$_rg_tmp2" commit -q -m "c$_i"; done
+      _rg2_head="$(git -C "$_rg_tmp2" rev-parse HEAD)"
+      _rg2_6th="$(git -C "$_rg_tmp2" rev-parse HEAD~60)"
+      mkdir -p "$_rg_tmp2/store"
+      # Written oldest-event-first (as a real history file grows): the earliest
+      # recorded checkpoint points to the OLDEST commit, the latest recorded
+      # checkpoint to the NEWEST -- so after tac reverses it, HEAD~10 comes out
+      # first (newest recorded) and HEAD~60 last (6th, oldest recorded).
+      for _n in 60 50 40 30 20 10; do
+        printf '%s\tcheckpoint\tmain\t%s\t%s\tc\n' "2020-01-01T00:00:0${_n: -1}+0000" "$(git -C "$_rg_tmp2" rev-parse "HEAD~$_n")" "$(git -C "$_rg_tmp2" rev-parse "HEAD~$_n")"
+      done > "$_rg_tmp2/store/.update-history"
+      got="$(ROLLBACK_GUARD_MAX_DISTANCE=5 rollback_guard_reason "$_rg_tmp2" "$_rg2_head" "$_rg2_6th")"
+      _rg_fail_cleanup() { rm -rf "$_rg_tmp2"; }
+      if [ -z "$got" ]; then echo "FAIL 6. (regi, nem a top-5-ben) recordolt cel tevesen mentesitve"; _rg_fail=1; _rg_fail_cleanup
+      else echo "ok   6. recordolt cel NEM mentesitve (csak az utolso 5)"; _rg_fail_cleanup; fi
+
       [ "$_rg_fail" = "0" ] && echo "[rollback-guard] selftest OK"
       exit "$_rg_fail"
       ;;

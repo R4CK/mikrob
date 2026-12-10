@@ -48191,3 +48191,45 @@ to `app-messages.js`) un-skipped, all 4 tests green.
 **Ki döntött:** fron-ted (card owner, Gate: QA + CYBERSEC pending).
 
 **Hivatkozás:** kártya 5720608c, REVIEW komment 44307.
+
+## 2026-12-10 -- Auto-recovery 5-verziós walk + rollback-guard distance-mentesseg (kártya 3fda34bc)
+
+**Döntés:** Peti kérésére (Telegram 15641) az automatikus visszaállás a sikertelen induláskor
+mostantól az utolsó 5 rögzített verziót próbálja végig (`store/.update-history`, legújabb elöl),
+health-checkkel mindegyik után, és az elsőnél, ami egészséges, megáll (`store/update-finalize.sh`,
+a heredocban `update.sh`-ba is szinkronizálva byte-azonosan). A `store/rollback-guard.sh` kapott egy
+`rollback_guard_recent_versions()` függvényt és egy TÁVOLSÁG-MENTESSÉGET: a legutóbbi 5 (distinct,
+nem `rollback-refused`) rögzített verzió a 50-commit távolság-szabály alól mentes, DE az ős- és
+padló-ellenőrzés alól nem -- ezt Peti direkt kérte ("az ős- és padló-ellenőrzés marad, csak a
+távolság enyhül, ha Peti máshogy nem dönt"), ezért a padló nyitva maradt kérdésként (ld. alant).
+
+**Bizalmi gyökér:** a `store/.update-history` -- grep-elve (2026-12-10): csak lokális szkriptek írják
+(`update.sh`, `recovery-prev-version.sh`, `rollback-guard.sh` maga), ugyanazon OS-felhasználóval, mint
+az éles telepítés; nincs API-útvonal vagy hálózati írási lehetőség (`src/web/last-update.ts` csak
+OLVASSA, egy dashboard-jelvényhez). Egy hamisított sor ezért NEM ad új jogosultságot: az ős- és
+padló-ellenőrzés nem mentesíthető, tehát egy hamis bejegyzés legfeljebb egy VALÓS, ősnek minősülő,
+padló-feletti célt tud feloldani -- idegen commitot nem.
+
+**"Legkevésbé káros végállapot" definíciója (a kártya ezt rám bízta):** ha mind az 5 jelölt
+egészségtelen marad, a rendszer NEM az utolsó megpróbált (legrégebbi) jelöltön áll meg, hanem
+visszatér az EREDETI, frissítés utáni állapotra -- mert egy bizonyítottan nem-segítő, találomra
+régebbi állapoton megállni csak további regressziót jelentene haszon nélkül; az eredeti állapoton
+az operátor pontosan azt látja, amit a frissítés eredményezett. Ez egy explicit, dokumentált döntés,
+nem a kód véletlen mellékhatása -- nyitott kérdés, ha Peti mást szeretne.
+
+**Hogyan ellenőrizve:** `store/rollback-guard.sh --selftest` 15/15 zöld eset (7 régi + 8 új, a
+mentesség mind a 4 ágára: recordolt-tavoli-elfogadva, nem-recordolt-megtagadva,
+recordolt-de-padlo-alatti-megtagadva, 6.-recordolt-nem-mentesitve). `src/__tests__/
+rollback-distance-guard.test.ts` 49/49 zöld (35 a kiterjesztett fájlban + 2 kapcsolódó badge/
+checkpoint teszt), beleértve a heredoc-byte-azonossági ellenőrzést `update.sh` és
+`store/update-finalize.sh` között. Nincs éles rollback vagy szolgáltatás-restart futtatva fejlesztés
+közben -- minden teszt dobható git repóban és sandbox hívással.
+
+**Nincs benne:** README futtatási dokumentáció (kártya d11c3a08, backend írja, saját kártyán);
+a gate-ugynok promptok vagy a `recovery-prev-version.sh --list` megjelenítés nem kapott UI-jelölést
+arra, mely verziók esnek a mentesség alá (nem kérte a kártya).
+
+**Ki döntött:** fullstack (kártya tulajdonos), a padló-nyitottság és a "legkevésbé káros végállapot"
+definíció MikroB/Peti felülbírálására nyitva.
+
+**Hivatkozás:** kártya 3fda34bc, Peti Telegram 15641, README-koordináció kártya d11c3a08.
