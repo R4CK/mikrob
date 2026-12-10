@@ -48233,3 +48233,15 @@ arra, mely verziók esnek a mentesség alá (nem kérte a kártya).
 definíció MikroB/Peti felülbírálására nyitva.
 
 **Hivatkozás:** kártya 3fda34bc, Peti Telegram 15641, README-koordináció kártya d11c3a08.
+
+## 2026-12-10 -- Kártya 3fda34bc fix round 1: recorded-candidate szemantika + exempt-distance sapka (CYBERSEC2 NO-GO 44397 / QA FAIL 44408 / QA2 FAIL 44400, ugyanaz a sha 01032b74a)
+
+**Mi törött el:** a `rollback_guard_recent_versions()` régi awk-szűrője (`NF>=5 && $2!="rollback-refused" && $5!=""`) BÁRMELY nem-refused `.update-history` sor TO-értékét jelöltnek fogadta el, beleértve egy sima, egészség-ellenőrzés ELŐTT írt `rollback` sort és a walk saját "exhausted, none healthy" sorát is -- mindkettő egy még nem igazolt vagy épp megbukott állapotot rögzít. Ez pontosan a 2026-08-06-i incidens (kártya 980454f7) osztálya, amit a guard megakadályozni hivatott. CYBERSEC2 P1/P2/P4 lelete, QA 44408 és QA2 44400 függetlenül reprodukálta ugyanazon a sha-n.
+
+**Javítás:** a jelölt-sorok szemantikus engedélyezőlistára szűkültek (checkpoint TO, update TO, vagy egy `rollback` sor, amelynek megjegyzése `"auto-walk landed, healthy"`-val kezdődik), a sorrend fájl-pozíció helyett ősiség szerint (`git rev-list --count <jelolt>..HEAD`, legújabb elöl), a jelenlegi HEAD kiszűrve. Kemény sapka a mentesség távolságára: `ROLLBACK_EXEMPT_MAX_DISTANCE` (alapérték 500, env-felülírható, érvénytelen érték -> alapérték, soha nem korlátlan). JAVASLAT 1/2 (cybersec2): a mentesség-jelölő a history-sor megjegyzésébe kerül és csak a VÉGSŐ döntés után íródik; a kimerült ágon a reset/npm ci/build/restart kimarad, ha egyetlen jelölt sem lett megpróbálva; egy összesítő értesítés megy, nem egy minden elutasításra.
+
+**Hogyan ellenőrizve:** `src/__tests__/rollback-distance-guard.test.ts` új describe-blokk -- a 3 MikroB-specifikált eset (élő-alakú tail nem mentesíti a régi célt; egy egészségtelen jelölt után a következő régebbi még elérhető; egy megbukott ORIG_HEAD nem jön vissza) + a QA/MikroB-kért kombinált eset (komment 44410: rollback-refused sor rögtön egy ugyanarra a célra mutató exhausted-walk rollback sor előtt -- a cél elutasítva marad, és nem jelenik meg a jelölt-listán). `store/rollback-guard.sh --selftest` a korábbi esetekkel változatlanul zöld. `store/fleet-test.sh` 72/72 teszt, 6 fájl, zöld a jelen commit sha-ján. Éles rollback és `update.sh` futtatás NEM történt.
+
+**Ki döntött:** fullstack (kártya tulajdonos), a fix tartalma MikroB fix-round dispatch-ja (üzenet 30828, 30845) szerint.
+
+**Hivatkozás:** kártya 3fda34bc, CYBERSEC2 NO-GO komment 44397, QA FAIL 44408, QA2 FAIL 44400, MikroB inter-agent üzenet 30828 és 30845.
