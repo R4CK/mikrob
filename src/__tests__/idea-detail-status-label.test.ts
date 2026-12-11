@@ -3,7 +3,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
+// openIdeaDetail/STATUS_LABELS live in app-ideas.js (app.js modularisation), not app.js.
+const APP = readFileSync(new URL('../../web/app-ideas.js', import.meta.url), 'utf-8')
 const DETAIL = (() => {
   const i = APP.indexOf('async function openIdeaDetail(')
   const j = i < 0 ? -1 : APP.indexOf("document.getElementById('ideaDetailMeta')", i)

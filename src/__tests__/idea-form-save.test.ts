@@ -4,7 +4,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
+// saveIdea lives in app-ideas.js (app.js modularisation), not app.js.
+const APP = readFileSync(new URL('../../web/app-ideas.js', import.meta.url), 'utf-8')
 const HU = readFileSync(new URL('../../web/lang/hu.js', import.meta.url), 'utf-8')
 const EN = readFileSync(new URL('../../web/lang/en.js', import.meta.url), 'utf-8')
 

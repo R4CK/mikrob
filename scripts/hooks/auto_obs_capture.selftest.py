@@ -201,7 +201,7 @@ sys.argv = [{script!r}]
 aoc.main()
 '''
     proc = subprocess.run(
-        [sys.executable, '-c', wrapper],
+        [sys.executable, '-I', '-S', '-c', wrapper],
         input=json.dumps(payload), capture_output=True, text=True, timeout=10, env=env,
     )
     return proc.returncode

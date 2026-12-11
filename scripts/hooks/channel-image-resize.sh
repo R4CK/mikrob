@@ -142,7 +142,7 @@ esac
 # mar garantaltan jelenlevo (a bemenet-parszolas feljebb mar ellenorizte, hogy
 # python3 van). Fail-closed, ha a fajl nem letezik; innentol MINDEN a kanonikus
 # utat hasznalja, nem az eredetit.
-REAL_FILE_PATH=$(python3 -c '
+REAL_FILE_PATH=$(python3 -I -S -c '
 import os, sys
 p = os.path.realpath(sys.argv[1])
 if os.path.exists(p):
