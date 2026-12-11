@@ -48658,3 +48658,109 @@ elrendezesen exit 0.
 **Ki dontott:** backend (MikroB dispatch msg_id:31031, CYBERSEC GO 44531 HC-1 feltetele).
 
 **Hivatkozas:** kartya 2b9a116e, CYBERSEC GO 44531, QA2 PASS 44530 (ugyanezt a elterest mérte).
+
+## 2026-12-10 -- Kártya 24777c8c: rule 4h biztonsági-szelep szöveg + round-check/round-decide wiring + label-jelölés parser-javítás (cybersec INFO + cybersec2 M1/M2, kártya d3ed36a4 komment 44321)
+
+**Mi történt:** a 98cd429e (F3) landolása után cybersec és cybersec2 két élő (nem-blokkoló, mert
+a FÁZIS-t MikroB már lezárta közben) hiányosságot mért a d3ed36a4 FÁZIS-on: (1) a 4h bullet 3
+("2-3. kör") az eredeti elemzés ("más esetben eszkaláció") biztonsági szelepét elvesztette landolás
+közben -- egy a kártya SAJÁT korábbi diffjében talált, kerek 1. körben kimaradt CRITICAL/HIGH lelet
+csendben követő-kártyára megy, nem eszkalálódik; (2) a `round-check`/`round-decide` subcommand
+(98cd429e-ben épült) soha nem kapott valódi hívót -- a 4. kör "automatikus" eszkalációja csak a
+szöveg szintjén létezett; (3) a BLOKKOLÓ/JAVASLAT jelölés-felismerő regex (`gate-dispatch-check.sh`)
+nem ismerte fel a számozott/behúzott/blockquote/félkövér jelölési formákat, és egy FEL NEM ismert
+jelölésű sor a `label elsewhere switches off the fail-safe` módon CSENDBEN eltűnt a számolásból
+(P4 minta: `1. BLOKKOLÓ: a / 2. BLOKKOLÓ: b / JAVASLAT: c` -> PREV-BLOCKING:0 a helyes 2 helyett).
+
+**Döntés és javítás:**
+1. `docs/rules/munkavegzesi-szabalyok.md` 4h bullet 3: egy mondat hozzáadva -- egy a kártya saját
+   korábbi diffjében talált, futtatható bizonyítékkal alátámasztott CRITICAL/HIGH biztonsági lelet
+   azonnal MikroB-hoz eszkalálódik, ugyanazon az úton mint a 4. kör kérése, nem megy csendben
+   követő-kártyára.
+2. `store/gate-dispatch-check.sh` `_round_decide`: `_LABEL_PREFIX` kiterjesztve (szám+pont/zárójel,
+   blockquote `>`, behúzás, félkövér `**` a kettőspont előtt is); strukturális fail-safe -- ha egy
+   sor tartalmazza a BLOKKOL/JAVASLAT tokent, de SEM a blocking SEM az advisory regex nem fogadta el
+   (sor-közi vagy máshogy el nem ismert alak), a teljes törzs visszaesik az "egy jelöletlen =
+   blokkoló" alapértelmezésre, a résszeleges elismerés helyett.
+3. `store/fleet-nudger.sh`: a dispatch-ciklus a verdikt-döntés UGYANAZON komment-törzsén meghívja
+   a `round-decide`-ot; ESCALATE (exit 9) esetén NEM nudgolja a gate-ügynököt ezen a kártyán, hanem
+   inter-agent üzenetet küld MikroB-nak, és a következő jelölt kártyával folytatja. `CHECK` env-
+   felülírható (`GATE_DISPATCH_CHECK`), a `DASH` mintáját követve, tesztelhetőségért.
+
+**Hogyan ellenőrizve:** `store/gate-dispatch-check.sh selftest` -- a meglévő 19 kör-sapka eset
+változatlanul zöld + 5 új mutációs eset (P4-számozott, behúzott, blockquote, félkövér, sor-közi
+orphan-token strukturális fail-safe). `store/fleet-nudger.selftest.sh` -- egy új `round4-due`
+fixtúra (cybersec 3 korábbi verdikttel a kártyán, cybersec2 ikertárs nulla verdikttel) két mezőn:
+GATE-WORK kizárja cybersec-et (a mentesített ikertárs cybersec2 helyesen benne marad), és
+GATE-ROUND4-ESCALATE ténylegesen jelez. "Piros a drótozás nélkül" bizonyítva: a wiring ELŐTTI
+`fleet-nudger.sh`-ra (ugyanaz a fájl, a jelen kártya diffje nélkül) futtatva a fixtúra MINDKÉT új
+esete FAIL-t adott (cybersec nudgolva lett volna, nem jelzett eszkaláció).
+
+**Nincs benne:** angol BLOCKING/ADVISORY jelölés felismerése (cybersec2 L2, külön, alacsonyabb
+prioritású lelet, nem kérte ez a kártya); a gate-ügynök promptok (prompty, külön jelzés); az 1
+hónapos körszám-visszamérés (56fdc5ba baseline, külön ütemezett ellenőrzés).
+
+**Ki döntött:** fullstack (kártya tulajdonos), a biztonsági-szelep szöveg pontos megfogalmazása
+MikroB/Peti felülbírálására nyitva (a kártya maga nem írt elő szó szerinti szöveget, csak a
+tartalmi követelményt).
+
+**Hivatkozás:** kártya 24777c8c, szülő d3ed36a4, 98cd429e (F3) utólagos lelet, cybersec INFO +
+cybersec2 M1/M2 komment 44321.
+
+## 2026-12-10 -- Kártya 24777c8c fix kör 1: label-token szemantikus szűkítés + eszkaláció-dedup (cybersec NO-GO 44449, Gate-SHA 7a3d58aa2d1ee15d7f9e53b33aed50bbfcfe49ec)
+
+**Mi törött el:** F-1 -- a `_LABEL_TOKEN_RX` (strukturális fail-safe a `_round_decide`-ban) egy
+sima, kis- és nagybetű-érzéketlen alsztring-illesztés volt (`BLOKKOL|JAVASLAT`), ami BÁRMELY,
+a jelölő szavakat PRÓZÁBAN megemlítő sorra (magyar "blokkolni"/"blokkol"/"javaslat", vagy egy
+angol/magyar bevezető mondat, amely a jelölő szavakat kettőspont nélkül idézi) lefutott, és egy
+helyesen jelölt verdiktet is egyetlen, egész-törzs blokkoló találattá omlasztott, az advisory-kat
+csendben elvesztve. Élő-korpusz mérés (olvasás-csak, teljes board DB, 4472 kártya/ügynök pár): 17
+pár eltér a régi és az új token-regex között, köztük a kártya SAJÁT cybersec NO-GO 44449 kommentje
+(a bevezető mondat "BLOKKOLÓ" és "JAVASLAT" prózai említése omlasztotta blocking=1/advisory=0-ra,
+holott a valódi tartalom blocking=2/advisory=4). F-2 -- a 4. kör eszkaláció a fleet-nudger.sh
+dispatch-ciklusában egyetlen, MINDEN gate-jelölt kártyára közös fingerprint-hez volt kötve: egy
+MÁSIK kártya bármely változása (akár egy skip-komment) újra beindította az egész ágat, és a 4.
+körben ragadt (ügynök, kártya) pár minden ilyen alkalommal újra megkapta MikroB-nál UGYANAZT az
+üzenetet, dedup kulcs nélkül.
+
+**Javítás:**
+1. `_LABEL_TOKEN_RX` szemantikus alakra szűkítve: a pontos nagybetűs jelölő-szó (BLOKKOLO/BLOKKOLÓ
+   vagy JAVASLAT), opcionális félkövér jelölés, majd kettőspont, kis-nagybetű ÉRZÉKENYEN -- ez
+   továbbra is elkapja a valódi, de rosszul behúzott/jelölt labelt (az mindig kettőspontot visel
+   közvetlenül a szó után), de a jelölő szót puszta prózában (kettőspont nélkül, vagy kisbetűvel)
+   említő sor már nem omlasztja a törzset.
+2. `store/fleet-nudger.sh`: a 4. kör eszkaláció dedup kulcsot kapott, `(ügynök, kártya, kártya
+   updated_at)` hármasra, a meglévő `pendingSeat`/`staleWarn` mintával (perzisztens state-kulcs,
+   csak megerősített 2xx után írva élőben; dry-run a megerősített kézbesítést szimulálja, hogy a
+   dedup tesztelhető legyen). Egy MÁSIK kártya változása többé nem küldi újra UGYANAZT az
+   eszkalációt egy még változatlan (ügynök, kártya) párra; a kártya saját `updated_at`-jának
+   változása (új komment/verdikt landolt) viszont újra kiváltja.
+3. J-1 (cybersec pin-rés): a `_LABEL_PREFIX` kiterjesztés `gate-dispatch-check.sh selftest`
+   behúzott és félkövér-jelölt eseteihez egy második, megkülönböztető leletet adtunk (egy
+   JAVASLAT sort), mert egyetlen blokkolóval a felismerés és a visszaesési ág ugyanazt az
+   blocking=1 eredményt adja -- a második lelet advisory-számában válnak el, és most tényleg
+   bizonyítják a felismerőt, nem csak a visszaesést.
+4. J-2 (MikroB döntés, komment 44450): a rule 4h bullet 3 biztonsági-szelep mondata a "biztonsági"
+   szót elhagyta -- a kártya saját szövege szerint "a late CRITICAL/HIGH finding" általánosan, nem
+   csak biztonsági lelet; a mondat ezt a szélesebb kártya-szöveget tükrözi most.
+
+**Hogyan ellenőrizve:** `store/gate-dispatch-check.sh selftest` -- a meglévő 24 eset (19 eredeti +
+5 korábbi kör) változatlanul zöld, plusz 1 új eset (a NO-GO 44449 bevezető-mondat alakja: RED a
+régi token-regexen -- mérve közvetlenül, blocking=0/advisory=0 helyett a helyes
+blocking=2/advisory=1 -- GREEN az új regexen), plusz a 2 pin-rés eset kiegészítve. Élő-korpusz
+differenciál (olvasás-csak SQLite SELECT a board DB-n, 4472 pár): 17 eltérő pár, mind a régi
+omlasztó viselkedés helyreállítása felé mutat (a kártya saját 44449 kommentje blocking=1/advisory=0
+-> blocking=2/advisory=4). `store/fleet-nudger.selftest.sh` -- 3 új eset: első futás eszkalál
+('cybersec:c1'), egy MÁSIK kártya (c2) belépése a fingerprintbe nem küld újra (ugyanaz az
+(ügynök, kártya, updated_at)), a kártya saját updated_at változása újra eszkalál. Mindhárom
+`store/fleet-test.sh`-n is lefut a teljes suite részeként.
+
+**Nincs benne:** J-3 (eszkaláció hatóköre csak a nudger loopra -- `check`/`decide` subcommand és
+explicit MikroB-dispatch nem megy át rajta) külön kártyára nyitva, MikroB döntése szerint; J-4
+(körszám GO és delta verdikteket is számol) szándék szerint hagyva, nincs változás.
+
+**Ki döntött:** fullstack (kártya tulajdonos) a Fix-Direction és J-1/J-3/J-4 tekintetében; MikroB
+(komment 44450) a J-2 szóhasználatban.
+
+**Hivatkozás:** kártya 24777c8c, cybersec NO-GO 44449, MikroB komment 44450, inter-agent üzenet
+30888.
