@@ -149,12 +149,13 @@ describe('owner gate (mayActAsOwnerOrFirstRun)', () => {
     await call('POST', '/api/claude-plans/login/cancel', SESSION_AUTH)
   })
 
-  // Card 49960046: no first-run exception in this fork -- the token is STILL refused, even
-  // before any dashboard user exists (unlike upstream's own mayIssueCredentials, which is NOT
-  // adopted; see src/web/routes/auth.ts's file-top comment).
-  it('before any login exists (first-run setup), the token is STILL refused -- no bootstrap exception in this fork', async () => {
+  // Card 49960046 / OWNERGATE4-1104: 'claude-plans-login' is one of the closed FIRST_RUN_PATHS
+  // (auth.ts), unlike upstream's own blanket mayIssueCredentials bootstrap (NOT adopted; see
+  // auth.ts's file-top comment) -- the shared token is the owner here ONLY while no plan at all
+  // exists yet (noPlanExistsYet), same posture as 'first-login' and the other whitelisted paths.
+  it('before any login exists (first-run setup), the token is the owner', async () => {
     const r = await call('GET', '/api/claude-plans/login/status', TOKEN_AUTH)
-    expect(r.status).toBe(403)
+    expect(r.status).toBe(200)
   })
 })
 
