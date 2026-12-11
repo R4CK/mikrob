@@ -78,14 +78,14 @@ describe('sched-worker self-heal is non-blocking (card abb5785b, guard 92e2bb1b)
   })
 
   it('returns to the tick before the async relaunch finishes', async () => {
-    const before = Date.now()
     ensureSchedWorkerSession()
-    const elapsed = Date.now() - before
-    // The relaunch chain (reap + tmux new-session + version probe) is mocked
-    // to take launchDelayMs PER call -- a synchronous block on it would make
-    // elapsed close to or exceed launchDelayMs by the time control returns
-    // here. A non-blocking fire-and-forget call returns in well under that.
-    expect(elapsed).toBeLessThan(h.launchDelayMs)
+    // Structural, not wall-clock (card 5ab9ec57, Fix-Direction): the relaunch
+    // reaches 'new-session' only after an `await` on the reap step, whose
+    // mocked execFile call resolves on a setTimeout macrotask. A macrotask
+    // callback cannot run before the current synchronous turn finishes, so
+    // this holds regardless of host load -- unlike a wall-clock margin, which
+    // a loaded CPU can blow through even with zero actual blocking.
+    expect(h.execFileCalls.some((c) => c.args.includes('new-session'))).toBe(false)
     const inFlight = schedWorkerSelfHealInFlightForTest()
     expect(inFlight).not.toBeNull()
     await inFlight
