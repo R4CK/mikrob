@@ -49061,3 +49061,41 @@ módosult, csak a két mért land-refusal hiba.
 CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.
+
+## 2026-12-11 -- fleet-test.sh notifier fires once per real run, not per nested invocation (kártya 39f52399)
+
+**Döntés:** `FLEET_TEST_CALLER_AGENT` exportált env-változó, amit egy nested fleet-test.sh hívás
+(pl. `fleet-test-relative-tree-is-root.test.ts` és testvérei, amik a saját lock/priority
+viselkedésüket úgy tesztelik, hogy VALÓS fleet-test.sh-t indítanak) örököl a külső valódi futástól,
+és a kilépési trap (`fleet_test_on_exit` -> `fleet_test_notify_finish`) a beágyazott hívásra is
+küldött egy önálló, hamis befejezés-üzenetet. Mérve a kártya leírásában: 48 önüzenet
+backend3->backend3 egy ablakban. Élőben reprodukálva 2026-12-11-én kétszer: a 40cfee40 kártya
+saját ellenőrző futása alatt (10+ téves üzenet), és ennek a kártyának a saját
+`store/fleet-test.sh` ellenőrzése közben is (31 üzenet egy percen belül). Javítás:
+`FLEET_TEST_ROOT_PID`, csak akkor `$$`-ra állítva ha még nincs beállítva, a szkript elején exportolva
+(a sandbox re-exec ELŐTT, mert az `exec` megtartja a pid-et). A kilépési trap feltétele
+`FLEET_TEST_CALLER_AGENT` megléte MELLETT `"$$" = "$FLEET_TEST_ROOT_PID"` -- egy beágyazott hívás
+mindig a KÜLSŐ pid-et örökli, sosem a sajátját, tehát az összehasonlítás elbukik és nem küld
+hálózati üzenetet (helyette a már meglévő `fleet_test_persist_failure_log` ágra esik, csak lokális
+log, nincs regresszió).
+
+**Hogyan ellenőrizve:** új guard teszt
+(`src/__tests__/fleet-test-nested-invocation-no-notify.test.ts`, 4 eset, PATH-stubbolt curl, nincs
+valódi hálózat) -- top-level hívás 1x értesít, szimulált beágyazott hívás 0x, CONTROL ami pontosan
+ezt a sort visszaállítja a javítás előttire 1x-re ugrik vissza (nem vákuum), CONTROL ami a
+`FLEET_TEST_ROOT_PID` tényleges jelenlétét pinneli. `npx vitest run` az új fájlra önállóan: 1/1
+fájl, 4/4 teszt zöld (451ms). Mind a 18 `fleet-test-*.test.ts` fájl együtt: 18/18, 132/132 zöld
+(13.63s), nincs regresszió. `store/fleet-test.sh` (a kötelező teljes-pipeline belépési pont) ugyanaz
+a 18 fájl, `--ref d941aa00c403a5a510cc4f8a9020b7446a156c9c`: 18/18 fájl, 132/132 teszt zöld (Start
+16:34:35, Duration 15.48s) -- a log tartalmát közvetlenül olvastam, nem az önüzenetre hagyatkoztam,
+mert a futás alatt is érkezett zaj (más, nem ehhez a futáshoz tartozó önüzenetek), amiket a pid
+egyeztetése után zajként zártam le.
+
+**Nincs benne:** a kártya saját Kész-ha metrikájának ("48 helyett pontosan 1 üzenet, mérve
+agent_messages-ből") élő, teljes-suite-ra vonatkozó újramérése -- a javítás szerkezeti (pid-azonosság
+ellenőrzés), és a guard teszt count-alapú bizonyítéka (0 vs 1) ugyanazt igazolja determinisztikusan,
+anélkül hogy egy teljes suite-futást kellene indítani csak a mérés megismétlésére.
+
+**Ki döntött:** backend (javítás + guard teszt + verifikáció), gate (QA) hátra van.
+
+**Hivatkozás:** kártya 39f52399, Gate-SHA d941aa00c403a5a510cc4f8a9020b7446a156c9c.
