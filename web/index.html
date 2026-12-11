@@ -2488,16 +2488,30 @@
         <summary class="gromzo-summary" data-i18n="gromzo.card.title">Gromzo (mobilapp)</summary>
         <p class="modal-desc" data-i18n="gromzo.card.desc">Itt adhatod hozzá a telefonodat a Gromzo apphoz. Először ezzel a kóddal regisztrálsz, később ezzel jelentkezik be egy új telefon ugyanabba a fiókba.</p>
         <p class="gromzo-status" id="gromzoStatus"></p>
+        <div class="gromzo-owner-info" id="gromzoOwnerInfo" role="status" hidden>
+          <p class="gromzo-owner-info-text" data-i18n="gromzo.owner_login.info">Az ügynökök kapcsolásához és a telefon hozzáadásához be kell lépned a dashboard-jelszavaddal: a tulajdonost csak a jelszó azonosítja, a Bridge vagy a hozzáférési kulcs nem. A belépés ebben az ablakban megmarad, amíg ki nem jelentkezel, vagy le nem jár.</p>
+          <button class="btn-primary btn-compact" id="gromzoLoginBtn" data-i18n="gromzo.btn.login">Belépés jelszóval</button>
+        </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn-primary btn-compact" id="gromzoAddPhoneBtn" data-i18n="gromzo.btn.add_phone">Telefon hozzáadása</button>
         </div>
         <p class="mobile-login-warn" id="gromzoError" hidden></p>
+        <div class="gromzo-owner-logout">
+          <button class="btn-secondary btn-compact" id="gromzoLogoutBtn" hidden data-i18n="gromzo.btn.logout">Tulajdonosi kijelentkezés</button>
+        </div>
         <div class="gromzo-qr-area" id="gromzoQrArea" hidden>
           <div id="gromzoQr" class="mobile-login-qr"></div>
           <p class="modal-desc" id="gromzoQrHint"></p>
           <p class="gromzo-countdown" id="gromzoCountdown"></p>
           <p class="mobile-login-warn" data-i18n="gromzo.qr.warn">A kód belépést ad a fiókodba. Csak a saját telefonoddal olvasd be, ne fotózd le és ne oszd meg.</p>
           <button class="btn-secondary btn-compact" id="gromzoQrClose" data-i18n="gromzo.btn.hide">Kód elrejtése</button>
+        </div>
+        <div class="gromzo-agents" id="gromzoAgents">
+          <h4 class="gromzo-agents-title" data-i18n="gromzo.agents.title">Ügynökök a Gromzóban</h4>
+          <p class="modal-desc" data-i18n="gromzo.agents.desc">Itt választod ki, melyik ügynököd érhető el a Gromzo appban. Bekapcsolás előtt a telefonodon, a Gromzo appban kell jóváhagynod.</p>
+          <p class="gromzo-agents-limit" data-i18n="gromzo.agents.limit">Óránként legfeljebb 3 változtatás. Minden változtatás után a chat-szolgáltatás néhány másodpercre újraindul.</p>
+          <ul class="gromzo-agent-list" id="gromzoAgentList"></ul>
+          <p class="mobile-login-warn" id="gromzoAgentsError" hidden></p>
         </div>
       </details>
       <!-- Sticky save bar -- shown only when there are unsaved changes -->
@@ -2736,7 +2750,7 @@
           </div>
           <div class="vault-field-group">
             <label class="vault-field-label" data-i18n="vault.field.desc_label">Leiras (opcionalis)</label>
-            <input type="text" id="vaultPageLabelInput" class="input" placeholder="pl. OpenAI production key">
+            <input type="text" id="vaultPageLabelInput" class="input" maxlength="200" placeholder="pl. OpenAI production key">
           </div>
           <div class="vault-field-group">
             <label class="vault-field-label" data-i18n="vault.field.value_label">Ertek</label>
@@ -4342,6 +4356,11 @@
 
         <!-- Tab: Team -->
         <div class="tab-panel" id="tabTeam" hidden>
+          <div class="form-group">
+            <label for="editTeamTagline" data-i18n="agents.team.tagline_label">Mivel foglalkozik</label>
+            <input type="text" id="editTeamTagline" maxlength="60" data-i18n-placeholder="agents.team.tagline_placeholder" placeholder="pl. P+R, JIRA ügyintéző">
+            <small style="display:block;margin-top:6px;color:var(--text-muted);font-size:12px" data-i18n="agents.team.tagline_hint">A csapatfán a név alatt jelenik meg. Üresen hagyva a szerep (vezető/beosztott) látszik.</small>
+          </div>
           <div class="form-group">
             <label for="editTeamRole" data-i18n="agents.team.role_label">Szerep</label>
             <select id="editTeamRole">

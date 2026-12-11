@@ -21,6 +21,12 @@ import { join } from 'node:path'
 const tmpHome = mkdtempSync(join(tmpdir(), 'sched-worker-self-heal-test-'))
 process.env.MARVEEN_SCHED_WORKER_DIR = tmpHome
 process.env.MARVEEN_SCHED_WORKER_SESSION = 'test-sched-worker-self-heal'
+// This fork's workerStartAllowed() also refuses a second-instance checkout (a worktree or a
+// temp-dir clone, card e30b6a0a merge finding) -- the fleet-test tree this suite actually runs
+// in (store/fleet-test.sh) IS such a checkout, so without the opt-in every call below would be
+// refused before reaching execFile, regardless of WEB_ONLY. The dedicated WEB_ONLY=true test
+// below still sees a refusal: shouldRunBackgroundServices checks webOnly first.
+process.env.MARVEEN_ALLOW_SECOND_INSTANCE_SERVICES = '1'
 
 const h = vi.hoisted(() => ({
   execFileCalls: [] as { file: string; args: string[] }[],

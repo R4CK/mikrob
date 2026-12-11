@@ -1143,6 +1143,7 @@ def main() -> int:
         "BOT_PID_FILE": m.BOT_PID_FILE, "read_token": m.read_token, "log": m.log,
         "kill_pid_holder": m.kill_pid_holder, "outage_loop": m.outage_loop,
         "mikrob_down": m.mikrob_down, "time": m.time, "clear_session_outage": m.clear_session_outage,
+        "send": m.send,
     }
     orig_argv8 = m.sys.argv
 
@@ -1190,10 +1191,12 @@ def main() -> int:
             m.read_token = lambda: "fake-token"
             m.log = lambda msg: None
             m.clear_session_outage = lambda: None
-            rec = {"kills": 0, "outages": 0}
+            rec = {"kills": 0, "outages": 0, "sends": 0}
 
             def _raise_stop():
                 raise _StopB3()
+
+            m.send = lambda token, chat_id, text: rec.__setitem__("sends", rec["sends"] + 1)
 
             clk = _FakeClock(t0, jump_after=jump_after, jump_by=jump_by,
                               max_sleeps=max_sleeps, on_max=_raise_stop)
@@ -1341,6 +1344,32 @@ def main() -> int:
         # pure-function level by quota-switchback.selftest.py's future-dated-entry case, not
         # here. D4 above pins a different thing: the load-time-prune regression, mutation-
         # verified by re-adding that call.
+
+        # C1 (card b5a02eb5, audit 9bdef0ee #1): a persisted phase=="outage" surviving a clean
+        # restart with no currently-confirmed outage (all fresh probes healthy) must self-correct
+        # to "healthy" -- the bug this card exists to fix: should_declare_outage() is False, so
+        # outage_loop()'s own recovery branch (the only place that used to clear the phase) never
+        # runs, and the stale label used to persist forever with no recovery message.
+        r_c1 = _run_real_main({"phase": "outage", "offset": 0, "notified_outage": True,
+                                "outage_probe_log": []}, [H], max_sleeps=1)
+        if r_c1["final_phase"] == "healthy" and r_c1["sends"] == 1 and r_c1["kills"] == 0:
+            ok("C1: a stale outage phase with no confirmed outage self-corrects to healthy on "
+               "restart, with exactly one recovery notice (card b5a02eb5)")
+        else:
+            bad("C1: a stale outage=phase + clean probes must recover to healthy with one "
+                "recovery send and no takeover", r_c1)
+
+        # C1 mutation check: a genuinely-confirmed outage (two down readings spaced by the real
+        # poll interval) starting from phase=="outage" must NOT hit the recovery branch -- proves
+        # the new code distinguishes "stale label, no outage" from "already in a real outage".
+        r_c1b = _run_real_main({"phase": "outage", "offset": 0, "notified_outage": True,
+                                 "outage_probe_log": []}, [D, D])
+        if r_c1b["outages"] == 1 and r_c1b["sends"] == 0:
+            ok("C1 control: phase==outage with a freshly-confirmed outage still enters "
+               "outage_loop(), not the stale-recovery branch")
+        else:
+            bad("C1 control: a genuinely confirmed outage must not be mistaken for a stale "
+                "label", r_c1b)
 
         # B3 wiring mutants, on the REAL main() this time (Cybered item 5): temporarily replace
         # should_declare_outage() with a bare True, and separately no-op record_outage_probe() --

@@ -36,6 +36,7 @@ import { containsPrivateData } from '../federation/capabilities.js'
 import { FEDERATION_MAX_CONTENT_BYTES } from '../federation/bridge.js'
 import { findSensitiveShape, truncateUtf8, type SensitiveShape } from '../federation/outbound-scrub.js'
 import { decidePriority, parsePriorityField } from '../message-priority.js'
+import { botLoopGuardEnabled, isBotLoopExempt, recordBotLoopEvent } from '../bot-loop-guard.js'
 import { rankedSenders } from '../../delivery-order.js'
 import type { RouteContext } from './types.js'
 
@@ -495,13 +496,17 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     // channel the moment this guard ships -- observed here: an external case
     // manager pushed 4182 messages, then every call 403'd for nine days while
     // its fail-soft caller logged nothing.
-    const isOwnerSender = sanitizeAgentIdent(from) === sanitizeAgentIdent(OWNER_NAME)
+    // Card 95b9cdb7 (CYBERSEC NO-GO 44233, B1): computed ONCE, the same value isKnownAgent
+    // checks below -- the bot-loop guard reuses this validated identity (not from.trim()) so a
+    // punctuation-only variant of an agent id cannot get its own budget, exemption or notice text.
+    const fromId = sanitizeAgentIdent(from.trim())
+    const isOwnerSender = fromId === sanitizeAgentIdent(OWNER_NAME)
     // The voice channel is the OWNER speaking, not a fleet agent: it has no
     // agents/<id>/ directory, so isKnownAgent alone would 403 it. It is already
     // device-key gated above, which is a STRONGER check than this one.
-    const isVoiceChannelSender = sanitizeAgentIdent(from) === VOICE_CHANNEL_AGENT_ID
-    const isSystemSender = SYSTEM_SENDERS.has(sanitizeAgentIdent(from))
-    if (!isOwnerSender && !isSystemSender && !isVoiceChannelSender && !isKnownAgent(sanitizeAgentIdent(from))) {
+    const isVoiceChannelSender = fromId === VOICE_CHANNEL_AGENT_ID
+    const isSystemSender = SYSTEM_SENDERS.has(fromId)
+    if (!isOwnerSender && !isSystemSender && !isVoiceChannelSender && !isKnownAgent(fromId)) {
       logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST from unregistered agent')
       json(res, { error: `unknown agent '${from.trim()}' -- from must be a registered fleet agent id` }, 403)
       return true
@@ -636,7 +641,33 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
         ? { priority: parsedPriority.level === 'high' ? 1 as const : 0 as const, downgraded: false }
         : decidePriority(parsedPriority.level, from.trim(), storedTo, Math.floor(Date.now() / 1000))
     const drainId = typeof drain_id === 'string' ? drain_id.trim() : null
-    const msg = createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, drainId })
+    // Card 95b9cdb7: the bot-loop guard, OFF by default (botLoopGuardEnabled()). Only evaluated
+    // for an ordinary local agent-to-agent pair -- never for a federated/qualified `to`, the
+    // voice mailbox, or a SYSTEM_SENDER_IDS recipient, none of which are a "bot pair" in the
+    // guard's sense, and never for a self-message (already handled elsewhere). Exempt senders
+    // (system, system-directive, the main agent) are carved out inside isBotLoopExempt.
+    let heldUntil: number | null = null
+    if (
+      botLoopGuardEnabled() &&
+      fromId !== storedTo &&
+      !isQualifiedId(storedTo) &&
+      !isVoiceMailbox &&
+      !isBotLoopExempt(fromId, storedTo)
+    ) {
+      // CYBERSEC NO-GO 44233 (B3): this is an additive loop BRAKE, not an authorization control --
+      // a store error here (missing table, SQLITE_BUSY, I/O) must not take the whole message path
+      // down. Fail OPEN: deliver the message unheld, and log a warning so the outage is visible.
+      try {
+        const guardDecision = recordBotLoopEvent(fromId, storedTo, Math.floor(Date.now() / 1000))
+        if (guardDecision.hold) heldUntil = guardDecision.heldUntil
+      } catch (err) {
+        logger.warn(
+          { errClass: err instanceof Error ? err.constructor.name : typeof err, from: fromId, to: storedTo },
+          'bot-loop guard store error -- delivering unheld (fail-open)',
+        )
+      }
+    }
+    const msg = createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, drainId, heldUntil })
     // Card cbeccdfc R3: the boot side's contract (fleet-drain-state.json) is written here, at the
     // same moment the structural tag is stored, so the two halves of the drain never disagree
     // about whether a given drain_id is "live" for this agent. Only for a qualified single

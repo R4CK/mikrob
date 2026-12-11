@@ -79,6 +79,33 @@ export interface SettingDefinition {
    * control constrains could switch it off for itself (BASHSANDBOX1022 security review).
    */
   loosens?: (oldValue: string, newValue: string) => boolean
+  /**
+   * Optional: the key is OVERRIDES-ONLY (ENVRELAXGATE1104 step 2). Its value comes from the owner's override, else
+   * the registry default; a `.env` line counts only when it TIGHTENS (`loosens(default, envValue)` is false). The
+   * `.env` is a file a process can write without the dashboard's owner check, so it must never loosen a control.
+   * Every key with `loosens`, and every `module: 'security'` key, is overrides-only without this flag (isOverridesOnly).
+   */
+  overridesOnly?: boolean
+  /**
+   * Optional (NETTARGETENV1104): ANY change of this key through the Settings route needs the owner (an owner session or
+   * a full-scope device key), not the shared fleet token. Unlike `loosens` it does NOT make the key overrides-only: its
+   * .env line keeps working. For keys that choose a TARGET (where the token, a prompt or memory text is sent) and whose
+   * .env form is documented and used by remote installs.
+   */
+  ownerGated?: boolean
+}
+
+// ENVRELAXGATE1104 step 2: the keys whose `.env` value may only tighten. A `loosens` function marks a security
+// control, and the `security` module holds them by definition; the explicit flag covers a control with no loosens.
+export function isOverridesOnly(def: SettingDefinition): boolean {
+  return def.overridesOnly === true || typeof def.loosens === 'function' || def.module === 'security'
+}
+
+// Does this `.env` value count for an overrides-only key? Only when it does not loosen the registry default. A key
+// with no `loosens` function cannot tell a tightening from a loosening, so its `.env` value never counts.
+export function envValueTightens(def: SettingDefinition, envValue: string): boolean {
+  if (typeof def.loosens !== 'function') return false
+  return !def.loosens(String(def.default), envValue)
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -435,6 +462,8 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'system',
     secret: false,
     requiresRestart: true,
+    // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
+    ownerGated: true,
   },
   {
     key: 'AGENT_API_ORIGIN',
@@ -444,6 +473,8 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'system',
     secret: false,
     requiresRestart: true,
+    // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
+    ownerGated: true,
   },
   {
     key: 'FLEET_PYTHON_VENV',
@@ -483,6 +514,8 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'system',
     secret: false,
     requiresRestart: true,
+    // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
+    ownerGated: true,
   },
   // --- Knowledge graph (MT, card c65add5a / MT-05 card c991508f) ---
   {
@@ -649,6 +682,8 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'system',
     secret: false,
     requiresRestart: true,
+    // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
+    ownerGated: true,
   },
   {
     key: 'EMBED_MODEL',
@@ -678,6 +713,8 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'system',
     secret: false,
     requiresRestart: true,
+    // NETTARGETENV1104: a network target (where the token, a prompt or memory text goes): owner-gated on the route.
+    ownerGated: true,
   },
   {
     key: 'MEMORY_VECTOR_MIN_MARGIN',
@@ -795,6 +832,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'system',
     secret: false,
     requiresRestart: false,
+    // Where the owner's deliverables go: any change re-routes them, so it is overrides-only and a .env line never
+    // counts (ENVRELAXGATE1104 follow-up, Samu 68119).
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   // --- Heartbeat module (hot-reload via settings-store) ---
   {
@@ -913,6 +953,22 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim() === 'enforce' && newValue.trim() !== 'enforce',
   },
   {
+    // SKILLAPPROVALOFF1101 (upstream owner, Slack 2026-11-01 22:35) shipped this switchable and OFF by default.
+    // This fork keeps it ON by default (CYBERED NO-GO 44199, card e30b6a0a): with OFF, the shared dashboard
+    // token every agent holds is enough to make POST /api/skills/propose go live in the global skills root
+    // with no owner session (src/web/skill-quarantine.ts goLiveUnquarantined) -- every agent loads that root,
+    // so an untrusted-text-fed agent could persist instructions fleet-wide with no human step. Turning this
+    // OFF for this install is Peti's explicit decision (ell 8), recorded in DECISIONS.md, not an upstream default.
+    key: 'SKILL_QUARANTINE',
+    type: 'boolean',
+    default: '1',
+    description: 'Skill-karantén. Bekapcsolva (alapértelmezés ebben a forkban) minden új skill a gazda jóváhagyásáig karanténban vár; a scan, a hash-kötés és az auditsor ilyenkor is lefut. Kikapcsolva az új vagy javított skill (javaslat, generálás, import) azonnal élesedik -- ezt csak a gazda explicit döntése kapcsolhatja ki, a dashboard-belépéssel. Kikapcsolni (lazítás) csak a dashboard-belépéssel lehet.',
+    module: 'audit',
+    secret: false,
+    requiresRestart: false,
+    loosens: (oldValue: string, newValue: string) => ['1', 'true', 'yes', 'on'].includes(oldValue.trim().toLowerCase()) && !['1', 'true', 'yes', 'on'].includes(newValue.trim().toLowerCase()),
+  },
+  {
     key: 'AGENT_TOKENS',
     type: 'boolean',
     default: '0',
@@ -1008,6 +1064,8 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'system',
     secret: false,
     requiresRestart: true,
+    // Switching it ON removes the curl/wget denies: a loosening (ENVRELAXGATE1104 step 2, EGM M4).
+    loosens: (oldValue: string, newValue: string) => !['1', 'true', 'yes', 'on'].includes(oldValue.trim().toLowerCase()) && ['1', 'true', 'yes', 'on'].includes(newValue.trim().toLowerCase()),
   },
   {
     key: 'BASH_SANDBOX_AGENTS',
@@ -1028,10 +1086,12 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'NOTIFY_SLACK_TARGET',
     type: 'string',
     default: '',
-    description: 'A tulajdonosnak szóló értesítések (heartbeat-összefoglaló, biztonsági és egyéb gazda-értesítések) Slack-célja: "dm" (a gazda DM-je), egy csatorna neve a store/slack-channels.json térképből, vagy egy C/G/D-vel kezdődő Slack-azonosító. Üresen (alapértelmezés) nincs Slack-küldés. A küldés a fő ágens Slack-bot tokenjével megy.',
+    description: 'A tulajdonosnak szóló értesítések (heartbeat-összefoglaló, biztonsági és egyéb gazda-értesítések) Slack-célja: "dm" (a gazda DM-je), egy csatorna neve a store/slack-channels.json térképből, vagy egy C/G/D-vel kezdődő Slack-azonosító. Üresen (alapértelmezés) nincs Slack-küldés. A küldés a fő ágens Slack-bot tokenjével megy. Egy D-vel kezdődő azonosítóra a jóváhagyás-kérések is közvetlenül ide mennek; minden változásáról a RÉGI cél értesítést kap.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    // APPROVALSLACK1030 (Samu 66026): the owner's approval requests go here, so ANY change needs the owner's session.
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
     key: 'NOTIFY_SLACK_ALERT_TARGET',
@@ -1041,6 +1101,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    // Where every alert goes FIRST (slack-notify.mjs): any change re-routes them, like NOTIFY_SLACK_TARGET (Dani's #2500
+    // review). So it is overrides-only, and a .env line never counts.
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
     key: 'NOTIFY_TELEGRAM',
@@ -1078,10 +1141,37 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'SLACK_OWNER_USER_ID',
     type: 'string',
     default: '',
-    description: 'A gazda Slack user-azonosítója (U...), a "dm" cél ehhez nyit DM-et. Üresen a fő ágens Slack access.json-jából veszi, ha ott pontosan egy engedélyezett felhasználó áll.',
+    description: 'A gazda Slack user-azonosítója (U...), a "dm" cél ehhez nyit DM-et. Üresen a fő ágens Slack access.json-jából veszi, ha ott pontosan egy engedélyezett felhasználó áll. Ha a Slack-reakciós jóváhagyás be van kapcsolva, ennek a felhasználónak a ✅/❌ reakciója dönt; minden változásáról a RÉGI azonosító DM-et kap.',
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    // APPROVALSLACK1030 (2), Samu 65935: this id names whose Slack reaction approves, so ANY change of it needs the
+    // owner's session; with the shared token an agent could make itself the approver.
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
+  },
+  {
+    key: 'APPROVAL_SLACK_REACTIONS',
+    type: 'string',
+    default: 'off',
+    description: 'Slack-reakciós jóváhagyás (APPROVALSLACK1030): bekapcsolva (on) a jóváhagyás-kérés a gazda Slack-DM-jébe EGY üzenetként megy, és a gazda ✅ (jóváhagy) vagy ❌ (elutasít) reakcióját a szerver maga ellenőrzi. Csak kifejezett SLACK_OWNER_USER_ID mellett, és csak olyan kérésre, amelynek tartalmát a szerver ellenőrizni tudja (levélnél a teljes boríték, a horgonnyal egyezően); minden más kérésnél a döntés a dashboardon marad. Alapból KI.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
+    // Switching it ON opens one more way to approve: that needs the owner's session.
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
+    key: 'APPROVAL_SLACK_REPLIES',
+    type: 'string',
+    default: 'off',
+    description: 'Slack-válaszos jóváhagyás (APPROVALSLACK1030 B): bekapcsolva (on) a jóváhagyás-kérés a gazda Slack-DM-jébe EGY üzenetként megy, és a gazda beírt "mehet" (jóváhagy) vagy "nem" (elutasít) válaszát a szerver maga olvassa el: a kérés szálában, vagy közvetlenül a kérés után, ha közben senki más nem írt. Csak kifejezett SLACK_OWNER_USER_ID mellett. Leírás-alapú kérésnél a gazda a kérő ügynök leírását hagyja jóvá (vállalt kockázat). Az állandó kategóriák, a data_delete és a boríték nélküli levél a dashboardon marad. Alapból KI; a bekapcsolás a gazda döntése.',
+    module: 'channels',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
+    // Switching it ON opens one more way to approve: that needs the owner's session (Samu 67693: the owner's own step).
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
   {
     key: 'SCHEDULED_DELIVERY_CHANNEL',
@@ -1091,6 +1181,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    // Where the main agent's scheduled results go: any change re-routes them, so it is overrides-only and a .env line
+    // never counts (ENVRELAXGATE1104 follow-up, Samu 68119).
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() !== newValue.trim(),
   },
   {
     key: 'MAIN_AGENT_CONFIG_DIR',

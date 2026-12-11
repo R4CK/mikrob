@@ -14,6 +14,15 @@ CONTENT check (_copy_check) and the Refused exception, against this fork's own
 outgoing-copy-gate.py (unchanged, already present). A future card porting the
 full upstream sender_check.py (for an email sender) should fold this in, not
 duplicate it.
+
+Re-measured this round (upstream wave 29-31/2, 939502615): upstream's own
+sender_check.py grew the full check(letter)/_gate() entry point this file's
+scoped-port decision above already declined (_gate() alone references STORE/
+DEFAULT_WINDOW_S, neither defined in this fork's scoped copy) plus
+ENVRELAXGATE1104 (dropping the COPY_RULES_ENV test-override pop in
+_copy_gate() below) -- NOT adopted, same standing decision, for the same
+reason the sibling outgoing-copy-gate.py entry declines ENVRELAXGATE1104
+there: this fork's test-only override still exists and is still exercised.
 """
 import os
 

@@ -2977,7 +2977,20 @@ export const ACKNOWLEDGED_CONFLICTS = {
     "any local user, NOT adopted. ADOPTED, orthogonal: upstream's PORT resolution chain " +
     "(MARVEEN_WEB_PORT -> WEB_PORT -> .env -> 3420 default, issue #1869) replacing the fork's old " +
     "literal localhost:3420 -- additive port-configurability, same chain this fork's own sibling " +
-    "scripts/agent-msg.sh already partially uses. Verified: bash -n clean.",
+    "scripts/agent-msg.sh already partially uses. Verified: bash -n clean." +
+    " SUPERSEDED 2026-12-07 (backend3, card e30b6a0a): this decision compared the fork's header-file " +
+    "form only against upstream's OLDER bare-argv form, not against upstream's later " +
+    "VOICETOKENLEAK1101 round-3 process-substitution form (-H @<(printf ...)), which the " +
+    "also-merged-in src/__tests__/agent-msg-token-argv.test.ts now asserts against and which card " +
+    "e30b6a0a already adopted fleet-wide for doctor.sh/migrate.sh/watchdog.sh/" +
+    "install-prod-tree-guard-hook.sh (commit 10a189bed). Process substitution has the identical " +
+    "security property (never touches curl's argv) while also never touching disk at all, so it is " +
+    "not a security regression -- it is strictly the newer form of the SAME fix this entry already " +
+    "chose. Moved agent-msg-get.sh and agent-msg.sh to it too, closing the inconsistency the " +
+    "original entry's own \"every other recipe in this codebase\" comment no longer described " +
+    "accurately once the four siblings above moved. Verified: bash -n clean + " +
+    "npx vitest run agent-msg-token-argv.test.ts token-off-argv-scripts.test.ts " +
+    "token-argv-doc-sweep.test.ts.",
 
   // scripts/supabase-q.sh (card 4aa87fdf, 2026-10-17, plan-grilled per K3). Both sides solve the
   // SAME problem (the dashboard bearer token must not reach curl's argv/ps view) with a DIFFERENT
@@ -5085,14 +5098,20 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
   // no-functional-difference, self-referential test content, or already escalated to their own card
   // -- went to UNANCHORED_BACKLOG in that same test file instead, with the reasoning per item).
   'scripts/install-prod-tree-guard-hook.sh': {
-    needle: 'hdr_file',
+    needle: "printf 'Authorization: Bearer",
     file: 'scripts/install-prod-tree-guard-hook.sh',
     expect: 'present',
     because:
-      "this entry keeps the fork's -H @\"$hdr_file\" 0600-temp-file pattern instead of upstream's " +
-      "argv-embedded Authorization header (the token-in-argv vulnerability, /proc/<pid>/cmdline is " +
-      "world-readable -- same class as watchdog.sh's b267df80 fix). hdr_file's disappearance means " +
-      "the call site reverted to the insecure form.",
+      "UPDATED 2026-12-08 (backend3, card e30b6a0a): the needle moved from 'hdr_file' to this " +
+      "process-substitution fragment because card e30b6a0a's own agent-msg-get.sh entry (this " +
+      "file, above) already superseded the 0600-temp-file form fleet-wide with VOICETOKENLEAK1101 " +
+      "round-3 process substitution (-H @<(printf 'Authorization: Bearer %s\\n' \"$(cat " +
+      "\"$TOKEN_FILE\")\"), commit 10a189bed) -- identical security property (never touches curl's " +
+      "argv), and additionally never touches disk at all. This entry's OWN needle was not updated " +
+      "in that same commit, so this anchor kept pinning the retired form. The original guard's " +
+      "intent is unchanged: if THIS needle disappears, the call site has reverted to an " +
+      "argv-embedded or disk-based Authorization header (the token-in-argv vulnerability, " +
+      "/proc/<pid>/cmdline is world-readable -- same class as watchdog.sh's b267df80 fix).",
   },
   'scripts/limit-monitor.sh': {
     needle: 'session-limit-pattern.sh',

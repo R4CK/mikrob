@@ -20,8 +20,9 @@ passes LOUDLY.
 
 Also carries a regression pass over the checks this task must NOT touch:
 accents, em dash, double-hyphen, mixed-script (homoglyph). Drives the hook as
-a subprocess against an isolated OUTGOING_COPY_GATE_RULES file so the real
-store/outgoing-copy-gate-rules.json is never touched. Run:
+a subprocess from a tmp install per rules file (copy_gate_install.py), so the
+real store/outgoing-copy-gate-rules.json is never touched; since ENVRELAXGATE1104
+no environment variable picks the rules file. Run:
   python3 scripts/__tests__/outgoing-copy-gate.test.py
 Exit 0 = all pass; non-zero = a failure (message on stderr).
 """
@@ -38,6 +39,9 @@ from email.mime.text import MIMEText
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(os.path.dirname(HERE), "hooks", "outgoing-copy-gate.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from copy_gate_install import copy_gate_install, bare_install  # noqa: E402
+_BARE_PARENT = tempfile.mkdtemp(prefix="copy-gate-bare-")
 
 CLEAN_HU = "Szia! Koszonom szepen, holnap kuldom at a szamlat es a reszleteket."
 # proper accents, no dash, no homoglyph, no bad name -- a payload that should
@@ -57,12 +61,9 @@ def write_rules(path, data):
 def run_hook(payload, rules_file=None, cwd=None, extra_env=None):
     env = dict(os.environ)
     env.update(extra_env or {})
-    if rules_file is not None:
-        env["OUTGOING_COPY_GATE_RULES"] = rules_file
-    else:
-        env.pop("OUTGOING_COPY_GATE_RULES", None)
+    hook = copy_gate_install(rules_file)[0] if rules_file is not None else bare_install(_BARE_PARENT)[0]
     p = subprocess.run(
-        [sys.executable, HOOK],
+        [sys.executable, hook],
         input=json.dumps(payload),
         capture_output=True, text=True, env=env, timeout=20, cwd=cwd,
     )
@@ -385,6 +386,25 @@ def main():
 
         code, out, err = run_hook(telegram_payload(bad_body), rules_file=active)
         check("active rule, bad name present: telegram blocks (exit 2)", code, 2)
+
+        # KEEP FORK (outgoing-copy-gate.py, resolve_rules_path): upstream's ENVRELAXGATE1104
+        # removed the OUTGOING_COPY_GATE_RULES escape hatch; this fork declined that for THIS
+        # file (documented at the resolve_rules_path call site -- the env var is immediately
+        # overwritten by that call's own fallback chain anyway, and card 934dc104's
+        # worktree-fallback behaviour depends on the var staying live). So an environment
+        # rules path DOES still replace the install's rules here -- the opposite of what the
+        # upstream-shaped assertion below used to expect.
+        sanctioned_empty = rules_path(tmp, "env-empty.json")
+        # STATE_EMPTY (sanctioned, silent) is an explicit `bad_name_patterns: []`, not a
+        # `no_name_rule` flag -- that key does not exist anywhere in outgoing-copy-gate.py.
+        write_rules(sanctioned_empty, {"bad_name_patterns": [], "no_name_rule_reason": "teszt: env-bol adott ures szabaly"})
+        # name-only bad body: bad_body also trips the (unrelated, always-on) accent check via
+        # its unaccented "Udvozlettel" -- isolate the name-rule effect by correcting that word.
+        name_only_bad_body = CLEAN_HU_OK + " Üdvözlettel, Teszt Elek"
+        code, out, err = run_hook(email_payload(name_only_bad_body), rules_file=active,
+                                  extra_env={"OUTGOING_COPY_GATE_RULES": sanctioned_empty})
+        check("the environment rules path DOES replace the install's rules (exit 0, kept escape hatch)", code, 0)
+        check_true("the install's name rule does not fire: the env-named empty rule set won", "HELYTELEN NEV" not in err, err)
 
         # --- 5. Regression: checks this task must not touch -----------------
         # 5a. em dash

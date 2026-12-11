@@ -830,7 +830,8 @@ def main():
             kill_pid_holder()
             outage_loop(token, state)   # returns when recovered
             return
-        record_outage_probe(state, mikrob_down())
+        down = mikrob_down()
+        record_outage_probe(state, down)
         save_state(state)
         if should_declare_outage(state, confirm_probes_in, min_gap_sec_in,
                                   max_age_sec=OUTAGE_PROBE_MAX_AGE_SEC, now=time.time()):
@@ -840,6 +841,22 @@ def main():
                 kill_pid_holder()
             outage_loop(token, state)   # returns when recovered
         else:
+            # Card b5a02eb5 (audit 9bdef0ee #1): a persisted phase=="outage" surviving a clean
+            # restart with no currently-confirmed outage never reaches outage_loop()'s own
+            # recovery branch (the only place that used to clear it), so the stale label and the
+            # missing recovery notice would otherwise persist forever. Run the same transition
+            # here -- but ONLY when THIS pass's own probe is healthy: a down reading that simply
+            # has not yet accumulated enough confirmations (e.g. a restart mid-genuine-outage,
+            # before should_declare_outage() re-confirms it) must not be mistaken for "recovered".
+            if state.get("phase") == "outage" and not down:
+                log("stale outage phase with no confirmed outage -> recovering")
+                send(token, PETI_CHAT_ID,
+                     "✅ A valódi MikroB visszatért (kvóta feloldva), MikroB Ghost visszavonul. "
+                     "Most átnézem, amit Ghost módban megoldottunk, és a normál gate-eken átvezetem.")
+                state["phase"] = "healthy"; state["banner_streak"] = 0
+                state["notified_outage"] = False; state["probe_log"] = []
+                state["outage_probe_log"] = []
+                save_state(state)
             time.sleep(POLL_HEALTHY_SEC)
 
 

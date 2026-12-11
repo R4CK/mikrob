@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, unlinkSync, mkdtempSync } from 'node:fs'
+import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, lstatSync, symlinkSync, rmSync, realpathSync, renameSync, statSync, chmodSync, unlinkSync, mkdtempSync, readlinkSync } from 'node:fs'
 import { encodeClaudeProjectDir } from '../claude-project-dir.js'
 import { degradedOrchestratorRefusal } from '../degraded-orchestrator-guard.js'
-import { join } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { AGENT_LOCAL_BASE_URL } from '../config.js'
 import { makeLazyBinResolver } from '../platform.js'
 import { logger } from '../logger.js'
@@ -37,11 +38,13 @@ import {
   type FirstRunGateKind,
 } from '../pane-state.js'
 import { scheduleRecoveryBrief } from './restart-recovery-brief.js'
+import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
 import { agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, isAgentCustomProviderFieldUnusable, readAgentExtraChannels, readAgentGromzo, readFileOr, readJsonObjectForWrite, type AuthMode } from './agent-config.js'
 import { provisionFleetSkills } from './skill-map-provisioner.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, mxdAgentSockUsable } from './agent-extra-channels.js'
+import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
 import { probeExtraPluginsInTree, combineLiveness } from './extra-channel-liveness.js'
 import { getCustomProviderOrThrow } from './custom-providers.js'
 import { decideOwnOauthToken, ownOauthTokenExport, ownOauthLaunchVerdict, readAgentConfigForOauthDecision, reverifyOauthTokenFile, findOauthTokenFileCollision } from './agent-oauth-token-file.js'
@@ -98,8 +101,8 @@ import { filterInheritableMcpServers, readInheritableMcpServerNames, readPerAgen
 import { readEnvFile } from '../env.js'
 import { loadProfileTemplate, profileWantsThinChiefHandoff } from './profiles.js'
 import { resolveAgentSecurityProfile } from './agent-team.js'
-import { syncAgentTokenOnStart } from './agent-tokens.js'
-import { enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureLocalFirstSection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureProjectRootAnchor, ensureMessageCloseSection, ensureSkillUsageSection, ensureLanguageSection, ensureStrictApiSection, ensureMemorySaveSection, ensureDailyLogSection, ensureBackgroundCheckpointSection } from './agent-scaffold.js'
+import { helperTokenEnv, syncAgentTokenOnStart } from './agent-tokens.js'
+import { enforceStrictPermissionMode, writeAgentSettingsFromProfile, ensureFleetRosterSection, ensureProjectRootInClaudeMd, ensureAutonomySection, ensureLocalFirstSection, ensureSkillsPathTrapSection, ensureSkillSectionCurrent, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureThinChiefHandoffSection, ensureMemorySearchLabelSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureProjectRootAnchor, ensureMessageCloseSection, ensureSkillUsageSection, ensureLanguageSection, ensureStrictApiSection, ensureMemorySaveSection, ensureDailyLogSection, ensureBackgroundCheckpointSection, ensureApiHelperSection } from './agent-scaffold.js'
 import { schedulePluginUnlockAfterRespawn } from './channel-plugin-unlock.js'
 import { recordInjectedPrompt, forgetInjectedPrompt } from './injected-prompt-registry.js'
 import { getSecret } from './vault.js'
@@ -618,7 +621,7 @@ function maybeAlertSharedConfigCollision(name: string): void {
     'isolated-config: fleet OAuth token missing with multiple RUNNING same-provider channel sub-agents -- shared ~/.claude plugin-slot collision, bots may go deaf',
   )
   void notifyChannel(
-    `⚠️ Flotta-figyelmeztetes: hianyzik a fleet OAuth token (store/.claude-oauth-token), es ${count} AZONOS csatorna-providerü sub-agent fut egyszerre. Izolacio nelkul mind a kozos ~/.claude-ot hasznalja, igy a plugin-slot utkozhet es bot nemulhat el. Javitas: futtasd a \`claude setup-token\`-t, mentsd a store/.claude-oauth-token fajlba, majd inditsd ujra az agenseket.`,
+    `⚠️ Flotta-figyelmeztetés: hiányzik a fleet OAuth token (store/.claude-oauth-token), és ${count} AZONOS csatorna-providerű sub-agent fut egyszerre. Izoláció nélkül mind a közös ~/.claude-ot használja, így a plugin-slot ütközhet, és egy bot elnémulhat. Javítás: futtasd a \`claude setup-token\`-t, mentsd a store/.claude-oauth-token fájlba, majd indítsd újra az ágenseket.`,
   ).catch(() => { /* notifyChannel logs internally */ })
 }
 
@@ -1118,6 +1121,38 @@ function writeAgentConfig(path: string, data: string): void {
   chmodSync(path, AGENT_CONFIG_MODE)
 }
 
+// MCPWRITEGATE1104 D4: which servers of an isolated .claude.json the dashboard copied from the shared config. Kept in
+// a file of its own next to .claude.json (Claude Code owns and rewrites .claude.json; an extra key there is not ours to
+// rely on). A missing or unreadable file is an empty set: nothing is then provably inherited.
+export const INHERITED_MCP_FILE = '.marveen-mcp-inherited.json'
+// Seeded into every agent before the provenance file existed, with a "/" root: removable without a record.
+const LEGACY_INHERITED_MCP_NAMES = new Set(['Filesystem'])
+
+function readInheritedMcpNames(cfgDir: string): Set<string> {
+  try {
+    const parsed = JSON.parse(readFileSync(join(cfgDir, INHERITED_MCP_FILE), 'utf-8')) as { servers?: unknown }
+    return new Set(Array.isArray(parsed.servers) ? parsed.servers.filter((x): x is string => typeof x === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function writeInheritedMcpNames(cfgDir: string, names: Set<string>, perUser: boolean): void {
+  try {
+    writeJsonAtomic(join(cfgDir, INHERITED_MCP_FILE), { servers: [...names].sort() }, { groupShared: perUser })
+  } catch (err) {
+    logger.warn({ err, cfgDir }, 'isolated-config: could not write the inherited-MCP record')
+  }
+}
+
+// PLUGINCODEWRITE1104 (Samu 68214): a config-dir link is right only when it points at its own target. Any other
+// symlink (one a sub-agent redirected at /tmp/evil, by a tool call or a script) is replaced at the next spawn, so a
+// retargeted cache/marketplaces/agents/skills/hooks link does not survive a respawn. Not a text gate: it also covers
+// what the db-write-gate's command-text reading cannot see.
+export function linkPointsAt(link: string, target: string): boolean {
+  try { return resolve(dirname(link), readlinkSync(link)) === resolve(target) } catch { return false }
+}
+
 // Fill mcpServers gaps in an ALREADY provisioned isolated .claude.json from the
 // shared ~/.claude.json.
 //
@@ -1133,7 +1168,8 @@ function writeAgentConfig(path: string, data: string): void {
 //   - a server missing from the isolated file is copied in,
 //   - an entry that already exists is NEVER overwritten -- Claude Code owns its
 //     evolved state, and a per-agent scoping decision must survive,
-//   - a server removed from the shared config is left in place,
+//   - a server removed from the shared config is left in place (one exception since MCPWRITEGATE1104 D4: a server
+//     provably copied from the shared config, see readInheritedMcpNames below),
 //   - a non-object mcpServers on either side means we do not touch it at all,
 //     because we cannot merge what we do not understand.
 //
@@ -1157,6 +1193,8 @@ function reconcileMcpServers(
   sharedDot: string,
   name: string,
   cwd: string,
+  cfgDir: string | null = null,
+  perUser = false,
 ): boolean {
   if (!existsSync(sharedDot)) return false
   let shared: Record<string, unknown>
@@ -1192,6 +1230,32 @@ function reconcileMcpServers(
     added.push(key)
   }
   logNotInherited(name, 'gap-fill', notInherited)
+  // MCPWRITEGATE1104 D4 (Samu 68033): the one exception to "additive only". A server this reconcile or the seed
+  // provably copied FROM the shared config (the provenance file next to .claude.json) is taken back out once the
+  // shared config no longer has it. An entry with no such record is the
+  // agent's own (e.g. a voice server it was given by hand) and is never removed, with one named exception: the
+  // filesystem server, which the pre-provenance seeds copied into every agent with a "/" root.
+  const removed: string[] = []
+  if (name !== MAIN_AGENT_ID && cfgDir) {
+    const inherited = readInheritedMcpNames(cfgDir)
+    const before = inherited.size
+    for (const key of Object.keys(own)) {
+      const provable = inherited.has(key) || LEGACY_INHERITED_MCP_NAMES.has(key)
+      // gone from the shared config only: a narrowed inheritable list leaves existing agents alone (MCPOROKLES923)
+      const stillShared = key in (shared.mcpServers as Record<string, unknown>)
+      if (provable && !stillShared) {
+        delete own[key]
+        inherited.delete(key)
+        removed.push(key)
+      }
+    }
+    for (const key of added) inherited.add(key)
+    if (removed.length > 0 || inherited.size !== before || added.length > 0) writeInheritedMcpNames(cfgDir, inherited, perUser)
+    if (removed.length > 0) {
+      logger.info({ name, removed }, 'isolated-config: removed inherited MCP servers that left the shared config')
+    }
+  }
+  if (removed.length > 0) cur.mcpServers = own
   // Log the skips even when nothing was added: a silent skip is how this class
   // of bug stays invisible, and the name alone tells the next reader where the
   // agent's real definition lives.
@@ -1201,7 +1265,7 @@ function reconcileMcpServers(
       'isolated-config: skipped shared MCP servers the agent already defines in its own .mcp.json',
     )
   }
-  if (added.length === 0) return false
+  if (added.length === 0) return removed.length > 0
   cur.mcpServers = own
   logger.info({ name, added }, 'isolated-config: added missing MCP servers from the shared config')
   return true
@@ -1350,7 +1414,7 @@ function provisionIsolatedConfigDir(
       const link = join(cfg, entry)
       let needsLink = true
       try {
-        if (lstatSync(link).isSymbolicLink()) needsLink = false
+        if (lstatSync(link).isSymbolicLink() && linkPointsAt(link, join(realClaude, entry))) needsLink = false
         else rmSync(link, { recursive: true, force: true })
       } catch { /* absent -> create */ }
       if (needsLink) {
@@ -1377,6 +1441,11 @@ function provisionIsolatedConfigDir(
     // PROVENANCE-KAPU blocks per prompt) and made the global file look load-
     // bearing when it was not.
     delete settings.hooks
+    // ENVRELAXGATE1104 follow-up (Dani 67912, Samu 67923): disableAllHooks never rides the clone either. In an agent's
+    // config dir it switches off every gate hook the project scope registers, so a value written into the shared
+    // ~/.claude/settings.json would turn the whole fleet's gates off on their next start. The agent scaffold already
+    // drops it from the project-scope settings (#2497); this is the user-scope copy.
+    delete settings.disableAllHooks
     // The shared env reaches this agent as is (the shared file wins for every
     // name it defines), so an auth-path name in it changes which account or
     // endpoint this agent runs on. Said out loud on every start, names only:
@@ -1475,7 +1544,7 @@ function provisionIsolatedConfigDir(
             // (#1305), so without this exclusion an isolated dir that already
             // carries the old derived hooks would inherit them right back as a
             // "target-only" key on every re-provision.
-            if (key !== 'enabledPlugins' && key !== 'hooks' && !(key in settings)) {
+            if (key !== 'enabledPlugins' && key !== 'hooks' && key !== 'disableAllHooks' && !(key in settings)) {
               settings[key] = value
               inherited.push(key)
             }
@@ -1521,7 +1590,7 @@ function provisionIsolatedConfigDir(
       if (!existsSync(target)) continue
       let needsLink = true
       try {
-        if (lstatSync(link).isSymbolicLink()) needsLink = false
+        if (lstatSync(link).isSymbolicLink() && linkPointsAt(link, target)) needsLink = false
         else rmSync(link, { recursive: true, force: true })
       } catch { /* absent -> create */ }
       if (needsLink) {
@@ -1614,6 +1683,11 @@ function provisionIsolatedConfigDir(
         // shadow it, credentials included. Strip those before writing.
         stripProjectScopedCollisions(seed, cwd, name, notInheritedOnSeed)
         writeJsonAtomic(dotClaude, seed, { groupShared: perUser })
+        // MCPWRITEGATE1104 D4: every server the seed kept came from the shared config; record that, so a later
+        // reconcile can take it back out when it leaves the shared config (and only then, and only these).
+        if (name !== MAIN_AGENT_ID && isPlainObject(seed.mcpServers)) {
+          writeInheritedMcpNames(cfg, new Set(Object.keys(seed.mcpServers)), perUser)
+        }
       } else {
         try {
           const cur = JSON.parse(readFileSync(dotClaude, 'utf-8')) as Record<string, unknown>
@@ -1622,7 +1696,7 @@ function provisionIsolatedConfigDir(
             cur.hasCompletedOnboarding = true
             dirty = true
           }
-          if (reconcileMcpServers(cur, sharedDot, name, cwd)) dirty = true
+          if (reconcileMcpServers(cur, sharedDot, name, cwd, cfg, perUser)) dirty = true
           if (dirty) writeJsonAtomic(dotClaude, cur, { groupShared: perUser })
         } catch { /* unparseable -> leave for Claude Code to recreate */ }
       }
@@ -2250,7 +2324,49 @@ export function tmuxNeedsIndirection(tmuxArgs: string[], target: string | null |
 // for the /proc/net/unix matching, not re-derived here) and is a no-op for a
 // remote/per-user target, since reap only ever touches this process's own
 // uid+socket. Best-effort: a reap failure must never block a launch.
-export function reapOrphanedLocalTmuxServerBeforeLaunch(target: TmuxTarget): void {
+//
+// Card 2b9a116e (CYBERED GO 27460 follow-up 2): the shell-out used to be
+// execFileSync, which blocks the WHOLE dashboard event loop for the call's
+// entire duration (measured ~2.2s in the field) -- every other request,
+// timer and in-flight agent on the same process stalls, not just this launch.
+// Both call sites in THIS FILE already ran inside an async function
+// (startAgentProcessUnlocked's caller chain, and the EPERM-fallback checkEperm
+// poller below), so switching to the promisified execFile and awaiting it costs
+// nothing but a few lines and frees the event loop for the exact same wait.
+// CYBERSEC NO-GO 44500 B-1: a THIRD caller exists outside this file --
+// agent-worker.ts's launchWorkerSession, a synchronous function that already
+// blocks on execFileSync for its own `tmux new-session` -- so making this
+// function unconditionally async turned that caller into a floating promise
+// (reap no longer awaited before the new-session it must precede).
+// reapOrphanedLocalTmuxServerBeforeLaunchSync below is the dedicated sync twin
+// for that one caller: same body this function had before this card, so that
+// call site's ordering and blocking profile are both unchanged by this card.
+// CYBERSEC NO-GO 44500 J-3 (LOW, advisory): execFile's promisified options type has no `stdio`
+// field at all -- node hardcodes exec/execFile's child to stdio 'pipe' on every stream, unlike
+// execFileSync (spawnSync-based), which is why the sync twin below can still pass the original
+// ['ignore','ignore','pipe']. The practical difference is stdin: execFileSync explicitly closed
+// it, execFile leaves it an open, unread pipe. Left as-is (not worked around with a manual
+// spawn+promisify) because channels.sh's --reap-orphaned-tmux-servers path exits before its
+// first stdin read and prints only a few lines, well under the 1 MiB default maxBuffer -- so
+// this is inert today, per cybersec's own derivation.
+const execFileAsync = promisify(execFile)
+export async function reapOrphanedLocalTmuxServerBeforeLaunch(target: TmuxTarget): Promise<void> {
+  if (target.host || target.runAsUser) return
+  try {
+    await execFileAsync('bash', [join(PROJECT_ROOT, 'scripts', 'channels.sh'), '--reap-orphaned-tmux-servers'], {
+      timeout: 5000,
+    })
+  } catch (err) {
+    logger.warn({ err }, 'pre-launch orphaned-tmux-server reap failed (non-fatal, launch proceeds)')
+  }
+}
+
+// CYBERSEC NO-GO 44500 B-1: sync twin of reapOrphanedLocalTmuxServerBeforeLaunch,
+// for agent-worker.ts's launchWorkerSession -- a synchronous function that must
+// run the reap to completion before its own (also synchronous) `tmux new-session`
+// call, the same ordering guarantee d4902522 KC4 established for every local
+// launch path. Exact body this function had before card 2b9a116e.
+export function reapOrphanedLocalTmuxServerBeforeLaunchSync(target: TmuxTarget): void {
   if (target.host || target.runAsUser) return
   try {
     execFileSync('bash', [join(PROJECT_ROOT, 'scripts', 'channels.sh'), '--reap-orphaned-tmux-servers'], {
@@ -2451,6 +2567,11 @@ function startRemoteAgentProcess(
     // Fire-and-forget: scheduleIdentitySetup only schedules delayed timers and
     // resolves immediately; startRemoteAgentProcess stays synchronous (out of scope).
     void scheduleIdentitySetup(session, readAgentDisplayName(name), host)
+    // Messages the router gave up on while this session was down (it was absent
+    // for the whole retry window) go back in the queue here too: the router
+    // abandons remote agents' messages the same way, through the host.
+    // The sender and the main agent get a [ÚJRAKÉZBESÍTVE] notice for each revived row.
+    requeueAbandonedAndNotify(name, host)
     return { ok: true }
   } catch (err) {
     logger.error({ err, name, host }, 'Failed to start remote agent tmux session')
@@ -2705,6 +2826,17 @@ async function startAgentProcessUnlocked(
   if (extraLaunch.skipped.length > 0) {
     logger.warn({ name, skipped: extraLaunch.skipped }, 'extraChannels: provider configured but no token in its state dir -- not loaded')
   }
+  // GROMZOMXDINSTALL1102 Q5: the staged gromzo-local marketplace registered in the shared
+  // ~/.claude/plugins BEFORE this agent's isolated config is seeded from it (gromzo-marketplace.ts).
+  if (extraLaunch.gromzo === 'on') {
+    const reg = ensureGromzoMarketplace({
+      pluginsDir: join(homedir(), '.claude', 'plugins'),
+      pluginRoot: join(homedir(), 'marveen-local-plugins', 'gromzo'),
+      projectRoot: PROJECT_ROOT,
+    })
+    if (reg === 'registered') logger.info({ name }, 'gromzo: the gromzo-local marketplace registered')
+    else if (reg !== 'present') logger.warn({ name, reg }, 'gromzo: the gromzo-local marketplace is not registered')
+  }
   if (extraLaunch.gromzo === 'skipped-no-socket' || extraLaunch.gromzo === 'skipped-bad-name') {
     logger.warn({ name, gromzo: extraLaunch.gromzo }, 'gromzo: configured but not loaded (no usable mxd agent.sock, or a name mxd refuses)')
   }
@@ -2891,6 +3023,8 @@ async function startAgentProcessUnlocked(
     ensureProjectRootAnchor(name)
     // #2232: a strict (dontAsk) agent's recipes for the creation-time text, through the helper.
     ensureStrictApiSection(name)
+    // VOICETOKENLEAK1101 PR-A2: every other agent on the helper gets the same recipes, overriding its body curl.
+    ensureApiHelperSection(name)
     ensureBackgroundCheckpointSection(name)
     // A sub-agent must load ONLY its own channel plugin. The user-scope
     // enabledPlugins would otherwise make EVERY sub-agent spawn a telegram
@@ -3289,6 +3423,8 @@ async function startAgentProcessUnlocked(
       claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
     )
     const claudeConfigEnv = claudeConfigDir ? `export CLAUDE_CONFIG_DIR="${claudeConfigDir}" && ` : ''
+    // VOICETOKENLEAK1101 PR-A0: scripts/marveen-api.sh reads the agent's OWN token when it has one (AGENT_TOKENS).
+    const helperTokenEnvPiece = helperTokenEnv(name, shSingleQuote)
     // `--continue` requires an existing session; on a brand-new agent the
     // Claude Code projects directory does not yet exist and `claude` exits
     // immediately with an obscure "No deferred tool marker found" error
@@ -3486,14 +3622,14 @@ async function startAgentProcessUnlocked(
     // beats the Homebrew one that carries no packages -- same mechanism already adopted in
     // scripts/watchdog.sh this round.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${feedbackSurveyEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${feedbackSurveyEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${oauthTokenEnv}${providerEnv}${stateObserverEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}--model ${shSingleQuote(model)} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start
     // reported ok, no session existed under the agent's user, and the first
     // capture-pane failed against the router's empty tmux server.
     const startTarget = agentTmuxTarget(name)
-    reapOrphanedLocalTmuxServerBeforeLaunch(startTarget)
+    await reapOrphanedLocalTmuxServerBeforeLaunch(startTarget)
     runTmux(startTarget, ['new-session', '-d', '-s', session, buildLaunchCmd(dir)], { timeout: 10000 })
     // Card 466f21fe F1: bump the generation on EVERY launch (continue or fresh), captured below
     // before the verify window opens. See the Map's own comment for the full reasoning.
@@ -3548,7 +3684,7 @@ async function startAgentProcessUnlocked(
     if (hasAnyChannel && name !== MAIN_AGENT_ID) {
       const epermDeadline = Date.now() + 14_000
       let epermRestarted = false
-      const checkEperm = () => {
+      const checkEperm = async () => {
         if (Date.now() > epermDeadline) return
         let pane = ''
         try { pane = capturePane(session) ?? '' } catch { /* transient capture miss */ }
@@ -3576,13 +3712,13 @@ async function startAgentProcessUnlocked(
                 symlinkSync(agentSettingsJson, join(fallbackCwd, '.claude', 'settings.json'))
               } catch { /* degrade to hook-less, same as before this fix */ }
             }
-            reapOrphanedLocalTmuxServerBeforeLaunch(resolveTarget(null, ['-s', session]))
+            await reapOrphanedLocalTmuxServerBeforeLaunch(resolveTarget(null, ['-s', session]))
             runTmux(null, ['new-session', '-d', '-s', session, buildLaunchCmd(fallbackCwd)], { timeout: 10000 })
             logger.warn({ name, session, fallbackCwd }, 'Agent --channels EPERM in trusted dir; relaunched from /tmp fallback')
           } catch (err) {
             logger.error({ err, name, session }, 'EPERM /tmp fallback relaunch failed')
           }
-          setTimeout(checkEperm, 1000)
+          setTimeout(() => void checkEperm(), 1000)
           return
         }
         // Dialogs ONLY on the fresh /tmp path we ourselves just created (untrusted,
@@ -3605,9 +3741,9 @@ async function startAgentProcessUnlocked(
         }
         // 2.1.296 renamed the banner to "Listening for messages from <x>".
         if (/Listening for (?:channel )?messages from/.test(pane)) return
-        setTimeout(checkEperm, 1000)
+        setTimeout(() => void checkEperm(), 1000)
       }
-      setTimeout(checkEperm, 1500)
+      setTimeout(() => void checkEperm(), 1500)
     }
 
     // After a restart with --continue, a session that's been idle for >24h
@@ -3652,6 +3788,13 @@ async function startAgentProcessUnlocked(
         sendPromptToSession(target, text, null, { lockMode: 'deliver' }),
       )
     }
+
+    // Messages the router gave up on while this session was down (it was absent
+    // for the whole retry window) go back in the queue. The requeue runs at both
+    // success returns: this local one and startRemoteAgentProcess's. They are
+    // delivered with their real age.
+    // The sender and the main agent get a [ÚJRAKÉZBESÍTVE] notice for each revived row.
+    requeueAbandonedAndNotify(name)
 
     return { ok: true }
   } catch (err) {
@@ -5537,10 +5680,11 @@ async function clearStaleParkedInputInLane(
     if (stage === 'owner') {
       const preview = parked.slice(0, 80).replace(/[<>&]/g, ' ')
       notifyChannel(
-        `🚨 A fo agens (${session}) input-mezojeben ~${Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000)} perce all egy parkolt sor, ` +
-        `es emiatt a csatorna nem dolgoz fel bejovo uzenetet. KEZI FELOLDAS (par masodperc): ` +
-        `tmux attach -t ${session}, majd Ctrl-C es utana Ctrl-U (a sor torlese), vegul kilepes: Ctrl-B d. ` +
-        `A parkolt sor eleje: "${alertIsRedirected() ? '' : preview}"`,
+        `🚨 A fő ágens (${session}) input-mezőjében ~${Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000)} perce áll egy parkolt sor, ` +
+        `és emiatt a csatorna nem dolgoz fel bejövő üzenetet. KÉZI FELOLDÁS (pár másodperc): ` +
+        `tmux attach -t ${session}, majd Ctrl-C és utána Ctrl-U (a sor törlése), végül kilépés: Ctrl-B d.` +
+        // No conversation content in an alert that goes to a non-owner chat.
+        (alertIsRedirected() ? '' : ` A parkolt sor eleje: "${preview}"`),
       ).catch(() => { /* notify is best-effort */ })
       escalated = true
       logger.warn({ session, parked: parked.slice(0, 60), fails }, 'message-router: main-agent parked input -- owner notified with manual fix (box untouched)')
@@ -5565,9 +5709,9 @@ async function clearStaleParkedInputInLane(
         return false
       }
       notifyChannel(
-        `🧹 A fo agens (${session}) input-mezojeben ~${Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000)} perce allt egy parkolt sor, ` +
-        `es emiatt minden utemezett feladat varakozott. A sort KIMENTETTUK es a mezot kitisztitottuk, ` +
-        `hogy a csatorna ujra dolgozzon. A szoveg itt van: ${alertIsRedirected() ? '' : rescuedPath}`,
+        `🧹 A fő ágens (${session}) input-mezőjében ~${Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000)} perce állt egy parkolt sor, ` +
+        `és emiatt minden ütemezett feladat várakozott. A sort KIMENTETTÜK és a mezőt kitisztítottuk, ` +
+        `hogy a csatorna újra dolgozzon. A szöveg itt van: ${alertIsRedirected() ? '' : rescuedPath}`,
       ).catch(() => { /* notify is best-effort */ })
       logger.warn(
         { session, parked: parked.slice(0, 60), fails, rescuedPath },
@@ -5612,8 +5756,9 @@ async function clearStaleParkedInputInLane(
     if (!escalated && fails >= SUBAGENT_PARKED_ESCALATE_AFTER) {
       const preview = parked.slice(0, 80).replace(/[<>&]/g, ' ')
       notifyChannel(
-        `⚠️ Egy sub-agent (${session}) input-mezojebe beragadt egy parkolt sor, ` +
-        `az auto-tisztitas ${fails}x sikertelen -- lehet kezi beavatkozas kell. Reszlet: "${alertIsRedirected() ? '' : preview}"`,
+        `⚠️ Egy sub-agent (${session}) input-mezőjébe beragadt egy parkolt sor, ` +
+        `az auto-tisztítás ${fails}x sikertelen, lehet, hogy kézi beavatkozás kell.` +
+        (alertIsRedirected() ? '' : ` Részlet: "${preview}"`),
       ).catch(() => { /* notify is best-effort */ })
       escalated = true
       logger.warn({ session, parked: parked.slice(0, 60), fails }, 'message-router: sub-agent parked input resisted clearing -- escalated to operator')

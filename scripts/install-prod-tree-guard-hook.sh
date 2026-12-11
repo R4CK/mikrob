@@ -265,13 +265,6 @@ IFS="$_ifs_saved"
 # ITSELF -- a mailbox with no reader, the silent loss this guard exists to
 # prevent. MARVEEN_GUARD_ALERT_TO redirects WHO IS TOLD, and only that.
 ALERT_TO="${MARVEEN_GUARD_ALERT_TO:-$MAIN_ID}"
-# SECURITY: 0600 temp header file instead of a curl argv Authorization header --
-# /proc/<pid>/cmdline is world-readable, so a bare -H "Authorization: Bearer $(...)"
-# leaks the dashboard token to any local user (same class as gate-ops-scripts-token-in-argv,
-# b267df80; pattern matches weekly-usage-panel-read.sh).
-hdr_file="$(mktemp)"; chmod 600 "$hdr_file"
-trap 'rm -f "$hdr_file"' EXIT
-printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" > "$hdr_file"
 # Honest delivery (NOTIFYVAKSWEEP826): the alert POST used to be fire-and-
 # forget -- a failed send left the branch-switch alert lost with no trace.
 # The hook stays exit-0 (a guard must not break git), but a delivery failure
@@ -301,8 +294,10 @@ if [ -z "$GUARD_BODY" ]; then
   echo "[prod-tree-guard] FIGYELEM: a branch-valtas riasztas NEM ert celba (a JSON payload nem allt elo -- python3 hianyzik?) -- a koordinator nem tud a valtasrol" >&2
   exit 0
 fi
+# VOICETOKENLEAK1101 round 3: the token reaches curl from a process substitution (printf is a builtin: nothing on
+# any argv, nothing on disk); the body is already on stdin.
 GUARD_HTTP="$(printf '%s' "$GUARD_BODY" | curl -s -m 5 -X POST "$ORIGIN/api/messages" \
-  -H @"$hdr_file" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")") \
   -H "Content-Type: application/json" \
   -o /dev/null -w '%{http_code}' \
   --data-binary @- 2>/dev/null)" || GUARD_HTTP="000"

@@ -123,11 +123,16 @@ const EXPECTED: Record<string, string[]> = {
     'live-checkout-write-guard.py @ Bash|Write|Edit|MultiEdit|NotebookEdit',
     // APPROVALDBGATE1030 (upstream #2364 batch, card a9417631): security tables, the database
     // file, the install's gate wiring -- adopted this round, wired into the repo-root
-    // .claude/settings.json (verified: line 96, same matcher).
-    'db-write-gate.mjs @ Bash|Write|Edit|MultiEdit|NotebookEdit',
+    // .claude/settings.json (verified: line 99). The mcp__.* alternative widens coverage to
+    // MCP tool calls too, not only the 5 built-ins.
+    'db-write-gate.mjs @ ^(?:Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$',
     // Card 6d68add3 -- same registration as the UserPromptSubmit entry above, matching tool
     // calls instead of prompts. Never a deny decision, see rule-trigger-inject.py's own header.
     'rule-trigger-inject.py @ Bash|Write|Edit|MultiEdit',
+    // Refuses a Bash command whose own text the shell would re-scan (a backtick
+    // in double quotes, $( ) in an inline interpreter payload, ...). Fail-open on
+    // any internal error, so it cannot wedge a session.
+    'shell-rescan-guard.py @ Bash',
   ],
   Stop: [
     'marveen-commands.py', 'telegram-reply-guard.py', 'telegram_progress_clear.py',
@@ -220,7 +225,12 @@ const EXPECTED_PRETOOLUSE_PAIRS: HookPair[] = [
   // APPROVALDBGATE1030 (upstream #2364 batch, card a9417631): security tables, the database
   // file, the install's gate wiring -- adopted this round, wired into the repo-root
   // .claude/settings.json (verified: line 96, same matcher).
-  { script: 'db-write-gate.mjs', matcher: 'Bash|Write|Edit|MultiEdit|NotebookEdit' },
+  // The matcher was anchored and widened to also cover mcp__* tool calls (.claude/settings.json
+  // line 99: '^(?:Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$') after this entry was
+  // written -- a DB-write gate that only watched Bash/Write/Edit/MultiEdit/NotebookEdit would
+  // miss an MCP tool writing to the DB directly. A widened trigger is the safe direction for
+  // Cybersec F1 (narrowing is the dangerous one); updated to match the live file.
+  { script: 'db-write-gate.mjs', matcher: '^(?:Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$' },
   { script: 'channel-image-resize.sh', matcher: 'Read' },
   { script: 'egress-gate.mjs', matcher: 'WebFetch' },
   { script: 'secret-write-guard.py', matcher: 'Write|Edit|MultiEdit' },
@@ -242,6 +252,11 @@ const EXPECTED_PRETOOLUSE_PAIRS: HookPair[] = [
   { script: 'memory-frontmatter-gate.py', matcher: 'Write|Edit|MultiEdit' },
   { script: 'memory-frontmatter-bash-gate.py', matcher: 'Bash' },
   { script: 'rule-trigger-inject.py', matcher: 'Bash|Write|Edit|MultiEdit' },
+  // Refuses a Bash command whose own text the shell would re-scan (a backtick in double
+  // quotes, $( ) in an inline interpreter payload, ...). Present in the top-level EXPECTED
+  // map above but missing from this stricter (script, matcher)-pair list until now -- the
+  // two lists drifted out of sync when the hook was added.
+  { script: 'shell-rescan-guard.py', matcher: 'Bash' },
 ]
 
 // One descriptor per handler, in the EXPECTED form: '<script>' or '<script> @ <matcher>'.

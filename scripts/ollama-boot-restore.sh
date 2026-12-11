@@ -250,7 +250,7 @@ main() {
     hint="$(mask_restore_hint)"
     log "Ollama down, but gpu-crashloop-guard has it MASKED -- deferring, not restarting (restore: ${hint:-see .gpu-crashloop-guard-masked.json})"
     if [ -n "$detected_at" ] && [ "$detected_at" != "$alerted_at" ]; then
-      alert_owner "Ollama helyi-LLM leallva maradt: gpu-crashloop-guard MASZKOLTA (visszakapcsolashoz: ${hint:-lasd .gpu-crashloop-guard-masked.json}). Nem inditom automatikusan ujra."
+      alert_owner "Ollama helyi-LLM leállva maradt: gpu-crashloop-guard MASZKOLTA (visszakapcsolásához: ${hint:-lásd .gpu-crashloop-guard-masked.json}). Nem indítom automatikusan újra."
       mkdir -p "$STATE_DIR"
       echo "$detected_at" > "$MASK_ALERTED_STAMP"
     fi

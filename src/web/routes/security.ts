@@ -25,6 +25,7 @@ import { isSshDirGuardError } from '../../ssh-dir.js'
 import { checkEnrollHost } from '../../remote-enroll-core.js'
 import { DEVICE_NAME_RE } from '../auth-device-keys.js'
 import { isIP } from 'node:net'
+import { bridgeOwner } from './auth.js'
 import type { RouteContext } from './types.js'
 
 const BODY_MAX_BYTES = 8 * 1024
@@ -44,7 +45,7 @@ export async function tryHandleSecurity(ctx: RouteContext): Promise<boolean> {
 
   if (path !== '/api/security/bridge-enroll' || method !== 'POST') return false
 
-  if (auth === undefined || !ENROLL_KINDS.includes(auth.kind as (typeof ENROLL_KINDS)[number])) {
+  if (auth === undefined || (!ENROLL_KINDS.includes(auth.kind as (typeof ENROLL_KINDS)[number]) && !bridgeOwner(auth, req))) {
     json(res, { error: 'Forbidden for this credential type', code: 'forbidden_credential' }, 403)
     return true
   }

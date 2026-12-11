@@ -818,90 +818,35 @@ if [ "${1:-}" = "--reap-orphaned-tmux-servers" ]; then
   exit 0
 fi
 
-# Self-healing guard: ensure PLUGIN_ID is enabled in the PROJECT settings.json
-# before launch. A PR review-reset or branch-switch that reverts
-# .claude/settings.json can silently drop the entry and disable the channel
-# plugin, leaving Claude running with no active channel; this re-adds it.
-#
-# Deliberately PROJECT-SCOPED only ($INSTALL_DIR/.claude/settings.json). We do
-# NOT force-enable in the user-global ~/.claude/settings.json: that would make
-# EVERY Claude context (all sub-agent sessions) load the channel plugin, and a
-# provider that opens a single Socket-Mode connection (Slack) would then have
-# multiple sessions fighting over one workspace socket -- a duplicate-socket /
-# 409 hazard.
-_ensure_plugin_enabled() {
-  local settings_file="$1"
-  [ -f "$settings_file" ] || return 0
-  python3 - "$settings_file" "$PLUGIN_ID" <<'PYEOF'
-import json, os, sys, tempfile
-
-path, plugin_id = sys.argv[1], sys.argv[2]
-
-# SKIP-ON-PARSE-FAILURE: if the file is unreadable or not valid JSON (e.g. a
-# concurrent writer caught mid-write, or a genuinely corrupt file), NEVER fall
-# back to an empty object and write it back -- that would clobber the user's
-# hooks / model / permissions. Leave the file untouched; the next launch retries.
-try:
-    with open(path, "r") as f:
-        data = json.load(f)
-except (OSError, ValueError):
-    print("channels.sh: settings.json unreadable/invalid, guard skipped: %s" % path,
-          file=sys.stderr, flush=True)
-    sys.exit(0)
-
-if not isinstance(data, dict):
-    sys.exit(0)
-
-plugins = data.get("enabledPlugins")
-if not isinstance(plugins, dict):
-    plugins = {}
-    data["enabledPlugins"] = plugins
-
-if plugins.get(plugin_id) is True:
-    sys.exit(0)  # already enabled -> no write, no needless churn
-
-plugins[plugin_id] = True
-
-# ATOMIC write: serialize to a temp file in the SAME directory, then os.replace
-# (atomic rename on POSIX). A reader -- or the hook-registration guard (#565)
-# running concurrently -- never observes a half-written settings.json.
-dir_name = os.path.dirname(path) or "."
-fd, tmp = tempfile.mkstemp(dir=dir_name, prefix=".settings-", suffix=".tmp")
-try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
-except BaseException:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    raise
-
-print("channels.sh: enabled %s in %s" % (plugin_id, path), flush=True)
-PYEOF
-}
-_ensure_plugin_enabled "$INSTALL_DIR/.claude/settings.json"
-unset -f _ensure_plugin_enabled
+# INSTALLDIRTYTREE1103: the primary channel plugin is enabled through the same
+# launch-time --settings file as the co-listen extras (main_extra_settings_flag
+# below), NOT by writing the TRACKED .claude/settings.json. The self-healing
+# guard that used to live here rewrote that file with json.dump(indent=2) --
+# ~500 lines of reformatting on every Slack install -- so every customer tree
+# came up dirty and every update went down the stash path (marveen2, 11-03:
+# the stash pop conflicted inside settings.json). A --settings file outranks the
+# project scope (measured, SLACKDMVESZT1006) and only this session reads it, so
+# the review-reset / branch-switch case the guard covered is covered too: the
+# flag file is rewritten on every launch.
 
 # Build the extra --channels args from CHANNEL_PLUGINS_EXTRA (space-separated
 # plugin IDs). Each becomes an additional `plugin:<id>` token appended to the
 # --channels list. `claude --channels` accepts a space-separated plugin list,
 # so one session can co-listen on several providers (e.g. Telegram + Discord).
-# NOTE: co-listen also requires each extra plugin to be enabled in
-# .claude/settings.json enabledPlugins (true) -- CHANNEL_PLUGINS_EXTRA alone is
-# not enough; Claude Code only starts plugins marked true there.
+# NOTE: co-listen also requires each extra plugin to be ENABLED --
+# CHANNEL_PLUGINS_EXTRA alone is not enough; Claude Code only starts plugins
+# marked true. The --settings file below carries that true for the primary and
+# every extra.
 EXTRA_CHANNELS=""
 for _p in $CHANNEL_PLUGINS_EXTRA; do
   [ -n "$_p" ] && EXTRA_CHANNELS="$EXTRA_CHANNELS plugin:$_p"
 done
 unset _p
-# SLACKDMVESZT1006: enable the extras for THIS session only, via a --settings
-# file (see the helper's header for why not a settings layer).
+# SLACKDMVESZT1006: enable the primary and the extras for THIS session only,
+# via a --settings file (see the helper's header for why not a settings layer).
 . "$INSTALL_DIR/scripts/main-extra-plugins-settings.sh"
 # shellcheck disable=SC2086 # word-split on purpose: space-separated plugin ids
-EXTRA_SETTINGS_FLAG="$(main_extra_settings_flag "$INSTALL_DIR" $CHANNEL_PLUGINS_EXTRA)"
+EXTRA_SETTINGS_FLAG="$(main_extra_settings_flag "$INSTALL_DIR" "$PLUGIN_ID" $CHANNEL_PLUGINS_EXTRA)"
 
 # ROOT-CAUSE NOTE (kali-linux WSL, claude-code 2.1.152, 2026-05-27):
 # Inbound MCP notifications from the `--channels` plugin go through a SECOND
@@ -2069,7 +2014,17 @@ _answer_accept_dialog() {
 }
 
 _eperm_restarted=0
-for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+# #2389: the guard watches the pane for CHANNELS_BOOT_GUARD_S seconds (default
+# 90, was a fixed 12). REPORTED (2026-10-31, Linux/Discord): on a lagging boot
+# the trust dialog was drawn after the 12 s window, nobody answered it, and the
+# session sat on it until the /rename step. The loop still leaves at once on the
+# ready banner, so a normal boot does not wait longer. Not a positive integer ->
+# the default.
+_boot_guard_s="${CHANNELS_BOOT_GUARD_S:-90}"
+case "$_boot_guard_s" in ''|*[!0-9]*|0) _boot_guard_s=90 ;; esac
+i=0
+while [ "$i" -lt "$_boot_guard_s" ]; do
+  i=$((i + 1))
   sleep 1
   pane=$($TMUX capture-pane -t "=$SESSION:" -p 2>/dev/null || true)
   case "$pane" in
@@ -2115,19 +2070,22 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
       sleep 1
       continue
       ;;
+    # 2.1.296 dropped "channel" and the colon from the ready banner
+    # ("Listening for messages from <x>"); match both wordings.
+    # Before the welcome branch (Dani 63870, #2389): a pane that shows the ready
+    # banner is never answered with the welcome's blind Enter, which would land
+    # in the live input box.
+    *"Listening for channel messages"*|*"Listening for messages from"*)
+      break
+      ;;
     *"Welcome to Claude Code"*)
       $TMUX send-keys -t "=$SESSION:" Enter
       sleep 1
       continue
       ;;
-    # 2.1.296 dropped "channel" and the colon from the ready banner
-    # ("Listening for messages from <x>"); match both wordings.
-    *"Listening for channel messages"*|*"Listening for messages from"*)
-      break
-      ;;
   esac
 done
-unset _eperm_restarted
+unset _eperm_restarted _boot_guard_s
 
 # Set agent name once the session is ready. (/remote-control dropped: the operator no
 # longer uses Remote Control.)

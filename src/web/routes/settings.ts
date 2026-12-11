@@ -1,13 +1,17 @@
 import { readBody, readBodyOrRefuse, json } from '../http-helpers.js'
 import { logger } from '../../logger.js'
 import { SETTINGS_REGISTRY, validateSettingValue } from '../../config-registry.js'
-import { clearOverride, getEffectiveSettingSource, getEffectiveSettingValue, getSettingFallback, setOverride } from '../../settings-store.js'
+import {
+  clearOverride, getEffectiveSettingSource, getEffectiveSettingValue, getOverridesFileState, getSettingFallback, isEnvValueIgnored, setOverride,
+} from '../../settings-store.js'
 import { logConfigChange } from '../../db.js'
 import { setStoreWriteActor } from '../../store-watcher.js'
 import { syncRotationHeartbeatTask } from '../claude-rotation-heartbeat.js'
 import { rejectIfNotHumanAuth } from './auth.js'
 import type { RouteContext } from './types.js'
-import { mayIssueCredentials, OWNER_SESSION_REQUIRED } from './auth.js'
+import { mayActAsOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { noticeTargetDrift } from '../../notify.js'
+import { announceSlackOwnerChange } from '../../notify.js'
 
 // A change the registry marks as loosening a security control (SettingDefinition.loosens) needs the
 // owner. The shared fleet token is held by every agent, so it cannot be told apart from the agent
@@ -15,12 +19,18 @@ import { mayIssueCredentials, OWNER_SESSION_REQUIRED } from './auth.js'
 // (mayIssueCredentials, #2163): the owner's session, also when the browser sends the stored token
 // alongside it; the bare token only before the first dashboard login exists.
 function ownerCredential(ctx: RouteContext): boolean {
-  return mayIssueCredentials(ctx.auth, ctx.req)
+  return mayActAsOwner(ctx.auth, ctx.req)
 }
 const LOOSEN_FORBIDDEN = {
   ...OWNER_SESSION_REQUIRED,
   error: 'This change loosens a security control: it needs the dashboard login (an owner session), not the shared token. ' +
     'The token alone can do it only before the first login exists.',
+}
+
+const OWNER_GATED_FORBIDDEN = {
+  ...OWNER_SESSION_REQUIRED,
+  error: 'This setting chooses where the token, a prompt or memory text is sent: any change needs the dashboard login ' +
+    '(an owner session), not the shared token.',
 }
 
 export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
@@ -48,8 +58,12 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
       valueSet: def.valueSet,
       min: def.min,
       max: def.max,
+      // ENVRELAXGATE1104 step 2: a .env line for this security key that the overrides-only rule ignores (it would
+      // loosen). A marker only: the .env value itself never leaves the server.
+      envIgnored: isEnvValueIgnored(def.key),
     }))
-    json(res, { settings })
+    // The state of config-overrides.json: 'unreadable' means every override, a tightening one too, is dropped.
+    json(res, { settings, overridesFile: getOverridesFileState() })
     return true
   }
 
@@ -92,6 +106,11 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
         json(res, LOOSEN_FORBIDDEN, 403)
         return true
       }
+      // NETTARGETENV1104: a target key needs the owner for ANY change, tightening or not.
+      if (def.ownerGated && !ownerCredential(ctx)) {
+        json(res, OWNER_GATED_FORBIDDEN, 403)
+        return true
+      }
 
       const resolvedActor = typeof actor === 'string' && actor ? actor : 'dashboard'
       setStoreWriteActor(resolvedActor)
@@ -104,6 +123,10 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
 
       logConfigChange(key, oldValue, validation.value!, resolvedActor)
       logger.info({ key, oldValue, newValue: validation.value }, 'Setting updated')
+      // APPROVALSLACK1030: where the owner's requests go changed -> the OLD target is told (Samu 66026).
+      if (key === 'NOTIFY_SLACK_TARGET') void noticeTargetDrift(String(validation.value), { fallbackOld: String(oldValue) })
+      // APPROVALSLACK1030 (2): the approving Slack id changed -> the OLD one is told (Dani 65925).
+      if (key === 'SLACK_OWNER_USER_ID') void announceSlackOwnerChange(String(oldValue), String(validation.value))
 
       // The rotation switch also wires its heartbeat, in both directions: on
       // creates or re-enables it (otherwise the switch is inert, measured
@@ -156,6 +179,10 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
         json(res, LOOSEN_FORBIDDEN, 403)
         return true
       }
+      if (def.ownerGated && !ownerCredential(ctx)) {
+        json(res, OWNER_GATED_FORBIDDEN, 403)
+        return true
+      }
       setStoreWriteActor(actor)
       const oldValue = getEffectiveSettingValue(key)
       const result = clearOverride(key)
@@ -167,6 +194,8 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
       if (result.removed) {
         logConfigChange(key, oldValue, now.value, actor)
         logger.info({ key, oldValue, newValue: now.value, source: now.source }, 'Setting override removed')
+        if (key === 'NOTIFY_SLACK_TARGET') void noticeTargetDrift(String(now.value), { fallbackOld: String(oldValue) })
+        if (key === 'SLACK_OWNER_USER_ID') void announceSlackOwnerChange(String(oldValue), String(now.value))
         if (key === 'CLAUDE_ROTATION_ENABLED') syncRotationAfterChange()
       }
       json(res, { ok: true, key, removed: result.removed, value: now.value, source: now.source, requiresRestart: def.requiresRestart })

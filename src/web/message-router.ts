@@ -8,8 +8,10 @@ import {
   markMessageDelivered,
   markMessageDone,
   markMessageFailed,
+  ABANDONED_SESSION_ABSENT,
   markPendingFederatedFailed,
   closeMessagesWithoutDelivery,
+  markPendingMessageFailed,
   setMessageResult,
   createAgentMessage,
   getKanbanCardStateByIdPrefix,
@@ -43,7 +45,8 @@ import {
 } from './agent-process.js'
 import { detectPaneState, detectQuotaWall, detectsBlockingMenu, detectsFeedbackDraftModal, detectsFirstRunGate, detectsHeldPeerMessage, detectsPermissionDialog, permissionPromptSummary, type FirstRunGateKind, type PaneState, type PermissionPromptSummary, type QuotaWall } from '../pane-state.js'
 import { setLastInboundModality } from './voice-modality.js'
-import { classifyAgentMessage, isChannelInboundSender, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
+import { classifyAgentMessage, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
+import { shouldNotifySenderOfFailure } from './requeue-notice.js'
 import { composeBatchInjection, batchInjectCapFor } from './batch-inject.js'
 import { maybeWakeSubAgentsForTelegram } from './telegram-inbox-wake.js'
 import { messageWakesReceiver } from './message-wake.js'
@@ -232,21 +235,10 @@ function notifyOrchestratorOfPullStale(msg: AgentMessage, ageMs: number): void {
   }
 }
 
-/**
- * Card 71263d15 (A), 01603e03: may the SENDER of a failed message get a notice?
- *
- * The sender got an id back when it posted, so on its side the send looks done;
- * until now only the main agent heard about the failure. The exceptions keep the
- * notice from looping or doubling: 'system' rows get no receipt (a failed notice
- * cannot beget another), the main agent already gets the orchestrator notice, a
- * channel-inbound sender is a person on a channel rather than an agent inbox, and a
- * federated sender is notifyDelegationFailed's job.
- */
-export function shouldNotifySenderOfFailure(fromAgent: string, mainAgentId: string): boolean {
-  if (!fromAgent || fromAgent === 'system' || fromAgent === mainAgentId) return false
-  if (isQualifiedId(fromAgent) || fromAgent.includes('/')) return false
-  return !isChannelInboundSender(fromAgent)
-}
+// Moved to ./requeue-notice.ts (the requeue notices need it, and importing it
+// back from here would have been the cycle); re-exported so existing importers
+// of this module keep working.
+export { shouldNotifySenderOfFailure } from './requeue-notice.js'
 
 /** The sender's notice. The preview says how much it cut, so nobody answers half a message (15060).
  *  It also names where the FULL text is (GET /api/messages/<id>): the preview stops at 220
@@ -1375,15 +1367,16 @@ export async function runMessageRouterTick(): Promise<void> {
       const absentForMs = continuousAbsenceMs(msg.to_agent, sessionExists, now)
       if (!worksourceServing && shouldAbandon(sessionExists, absentForMs, MESSAGE_ABANDON_WINDOW_MS)) {
         logger.warn({ id: msg.id, from: msg.from_agent, to: msg.to_agent, ageMs, absentForMs }, 'Agent message abandoned: target session absent for full retry window')
-        const closed = markMessageFailed(msg.id, 'Abandoned: target session absent for full retry window')
-        if (!closed) {
-          logger.warn({ id: msg.id }, 'markMessageFailed affected 0 rows (deleted concurrently?)')
+        const closed = markPendingMessageFailed(msg.id, ABANDONED_SESSION_ABSENT)
+        // Only the row this call closed earns the failure notices: a row closed concurrently
+        // was not failed by us, and must not be reported as failed to anyone.
+        if (closed) {
+          notifyOrchestratorOfFailedHandoff(msg, 'target session was absent for the entire retry window')
+          notifySenderOfFailedHandoff(msg, 'a címzett munkamenete a teljes türelmi ablakban (60 perc) folyamatosan hiányzott')
+        } else {
+          logger.warn({ id: msg.id }, 'markPendingMessageFailed affected 0 rows (closed or deleted concurrently?)')
         }
         closeRouterSpanOnFailure(msg.trace_id, msg.span_id)
-        notifyOrchestratorOfFailedHandoff(msg, 'target session was absent for the entire retry window')
-        // Only the row this call closed earns a sender notice: a row closed concurrently
-        // was not failed by us, and must not be reported as failed.
-        if (closed) notifySenderOfFailedHandoff(msg, 'a címzett munkamenete a teljes türelmi ablakban (60 perc) folyamatosan hiányzott')
         routerInjectFailures.delete(msg.id)
         routerLoggedMisses.delete(msg.id)
         continue

@@ -6,7 +6,7 @@ import { findConsumableApproval, consumeApproval, findPendingApproval } from '..
 import { createAndNotifyApproval } from './approvals.js'
 import { agentKeyToAgentId } from '../auth-device-keys.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
-import { mayIssueCredentials, OWNER_SESSION_REQUIRED, rejectIfNotHumanAuth } from './auth.js'
+import { mayActAsOwner, OWNER_SESSION_REQUIRED, rejectIfNotHumanAuth } from './auth.js'
 import type { RouteContext } from './types.js'
 
 // Card 68254bd7 (RedHat NO-GO 14837, MikroB decision 14841): the 'session'/'device' kind-check
@@ -59,7 +59,7 @@ export function fleetImportApprovalDescription(bodyBytes: number, allowRiskyFiel
   return `${base} INCLUDING risky fields: toolDeny, securityProfile, capabilities, customProvider, settings.hooks.`
 }
 
-// FLEETIMPORTGATE1022: two of these calls take the owner's session (mayIssueCredentials, the
+// FLEETIMPORTGATE1022: two of these calls take the owner's session (mayActAsOwner, the
 // predicate that guards issuing credentials), because the fleet's one shared token reaches
 // them from every agent. An export with a vault password hands out the vault's master key and
 // every secret, encrypted with a password the caller chose. An applied import overwrites
@@ -94,7 +94,7 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `X-Vault-Password must be at least ${MIN_VAULT_PASSWORD_LEN} characters.` }, 400)
       return true
     }
-    if (vaultPassword && !mayIssueCredentials(ctx.auth, req)) {
+    if (vaultPassword && !mayActAsOwner(ctx.auth, req)) {
       json(res, OWNER_SESSION_REQUIRED, 403)
       return true
     }
@@ -135,6 +135,12 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
       json(res, {
         error: 'Fleet import (apply=true) is disabled until a non-forgeable approval channel ships (card 3fb0ef97). Use apply=false (dry-run) for now.',
       }, 403)
+      return true
+    }
+    // Before the body is read: a refused apply does no work at all. Unreachable while
+    // FLEET_IMPORT_APPLY_FAIL_CLOSED is true (see above); kept UPDATED for when it is removed.
+    if (apply && !mayActAsOwner(ctx.auth, req)) {
+      json(res, OWNER_SESSION_REQUIRED, 403)
       return true
     }
 
