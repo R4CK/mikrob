@@ -143,13 +143,11 @@ describe('channels.sh: a new-session that creates the server gets no key off key
   })
 })
 
-describe('a key-only fleet agent runs on the very key it is stamped for', () => {
-  it('the host key is exported by reference and stamped, only for agents that keep the key', () => {
-    const src = readFileSync(join(REPO, 'src', 'web', 'agent-process.ts'), 'utf-8')
-    expect(src).toContain("if (!stampKey && keyMode === 'keyonly' && needsFleetOauth && !configuredConfigDir && !ownTokenFile) {")
-    expect(src).toMatch(/apiKeyEnv = `export ANTHROPIC_API_KEY=\$\{launchSecretRef\(`agent-\$\{name\}-api-key`, hostKey\)\} && `\n\s+stampKey = hostKey/)
-  })
-})
+// NOT ADOPTED (card e3639e67, DEFERRED in acknowledged-conflicts.ts): the key-only fleet-agent
+// stamping mechanism (stampKey/hostKey, gated on keyMode==='keyonly' && needsFleetOauth &&
+// !configuredConfigDir && !ownTokenFile) is a separate, larger caller-side restructuring already
+// flagged NOT ADOPTED by an earlier round (see the "Upstream 6a8f7d254 carries the same
+// customApiKeyForApproval/stampKey mechanism" comment in agent-process.ts) -- not wired here.
 
 describe('the approval stamp: never the shared ~/.claude.json on a subscription install', () => {
   it('stampAllowed by mode and path; a symlink to the shared file counts as the shared file', () => {

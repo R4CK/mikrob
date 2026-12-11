@@ -3383,6 +3383,13 @@ async function startAgentProcessUnlocked(
       }
       claudeConfigDir = isolated
     }
+    if (isClaude && authMode === 'api') {
+      const target = claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json')
+      if (!stampAllowed(target, keyMode)) {
+        logger.error({ name, target, keyMode }, 'authMode=api: not stamped allowed by the current auth-key mode -- agent NOT started')
+        return { ok: false, error: 'authMode=api: no API key (vault agent-<name>-api-key or .env ANTHROPIC_API_KEY)' }
+      }
+    }
     if (ownTokenFile && isClaude && !claudeConfigDir) {
       logger.error(
         { name, path: ownTokenFile },
