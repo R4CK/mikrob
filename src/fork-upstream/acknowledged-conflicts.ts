@@ -4572,7 +4572,7 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
   // line disappears, 3026a591 (or something else) already replaced it with the resolver, and the
   // CHATID0 test section should be re-evaluated for adoption alongside it, not left refused.
   'scripts/__tests__/limit-monitor-signals.test.sh': {
-    needle: 'resolve_owner_chat_id "$INSTALL_DIR/.env"',
+    needle: 'resolve_alert_chat_id "$INSTALL_DIR/.env"',
     file: 'scripts/limit-monitor.sh',
     expect: 'present',
     because:
@@ -4588,7 +4588,11 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
       "owner-chat.sh added to new_case()'s copied libs. Mutation-proof: reverted limit-monitor.sh " +
       "to the pre-fix raw-read shape, confirmed exactly the 3 new CHATID0 cases went red for the " +
       "expected reason (chat_id=0 sent, or no refusal-reason logged), restored, re-confirmed all " +
-      "green.",
+      "green. " +
+      "RENAMED 2026-12-11 (backend3, card e3639e67): a later OWNER_ALERT_CHAT_ID override card " +
+      "wrapped resolve_owner_chat_id into resolve_alert_chat_id (which falls back to it) and " +
+      "limit-monitor.sh's call site moved to the wrapper; needle updated to the current call " +
+      "name, same reasoning unchanged.",
   },
   // Card 14284837 (backend2, 2026-09-25): project-settings-hook-anchor.test.ts's entry above
   // refuses upstream's simplified EXPECTED map -- keeping the fork's test means it keeps pinning
@@ -5063,7 +5067,7 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
       "back to the false 'possible hang' alerts the 45-minute value was measured to fix.",
   },
   'scripts/notify.sh': {
-    needle: 'resolve_owner_chat_id "$ENV_FILE"',
+    needle: 'resolve_alert_chat_id "$ENV_FILE"',
     file: 'scripts/notify.sh',
     expect: 'present',
     because:
@@ -5076,7 +5080,11 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
       "strictly stronger, not a regression: it still refuses the bare \"0\"/empty placeholder, AND " +
       "additionally recovers a real owner chat from the main install's access.json when one is " +
       "paired. The needle moved to the resolver call so this guard tracks the actual current " +
-      "protection instead of a literal that no longer exists in the file.",
+      "protection instead of a literal that no longer exists in the file. " +
+      "RENAMED 2026-12-11 (backend3, card e3639e67): a later OWNER_ALERT_CHAT_ID override card " +
+      "wrapped resolve_owner_chat_id into resolve_alert_chat_id (which falls back to it) and " +
+      "notify.sh's call site moved to the wrapper; needle updated to the current call name, same " +
+      "reasoning unchanged.",
   },
   'scripts/github-pr-monitor.sh': {
     needle: 'AUTH_ALERT_COOLDOWN=21600',
