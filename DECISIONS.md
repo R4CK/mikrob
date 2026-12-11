@@ -48759,7 +48759,8 @@ transientUserUnitAllowed) portolta:
    `eval`/`sh -c`/`$(...)` testek rekurzív ítéletéhez is (`X=crontab; eval '$X -r'` eset).
 
 **Ellenőrzés:** a teljes `self-pace-*.test.ts` suite (15 fájl, 820 teszt) lefuttatva a változás után:
-819/820 zöld. `node --check scripts/self-pace-gate.mjs` OK.
+819/820 zöld (az 1 bukó eset lásd lent, DEFERRED #3 -> kártya `2c871532` -- parkolva, a suite most
+teljes egészében zöld). `node --check scripts/self-pace-gate.mjs` OK.
 
 **DEFERRED #3 (per-file, NEM az upstream patch része, ÖNÁLLÓ, korábban is meglévő fork-hiba, amit
 az új teszt fedett fel):** `self-pace-quoted-scheduler-name.test.ts`'s "ALLOWS ... a heredoc body"
@@ -48774,11 +48775,22 @@ crontab -r; at now\nEOF\n)` -- egy process-substitution-ön át forrásolt hered
 `dataSinkHeredocRanges` "nincs tovább pipe-olva" kritériuma helytelenül adatnak minősített, miközben
 az valóban végrehajtódik). A kísérletet VISSZAVONVA (nincs commitban): ez egy önálló, körültekintő,
 mutáció-teszteléssel igazolt javítást igénylő biztonsági munka, nem egy gyors patch -- ugyanolyan
-fegyelemmel, mint a fájl saját, korábbi CYBERSEC-körei. Flagged MikroB-nek.
+fegyelemmel, mint a fájl saját, korábbi CYBERSEC-körei. Flagged MikroB-nek (üzenet 31550).
+
+**MikroB döntés (üzenet 31551, 2026-12-11):** follow-up kártya `2c871532` (QA + CYBERSEC gate),
+NEM ebben a kártyában -- a jelenlegi viselkedés fail-closed (hamis deny, nincs biztonsági lyuk), a
+javítás saját mutáció-tesztelt kört igényel. Az egy "ALLOWS a heredoc body" eset parkolva
+(`if (false)`, a `2c871532` és ez a bejegyzés hivatkozva a kommentben); a fájl többi 10 esete
+(a loop-ból kivéve ezt az egyet) zöld marad. A `self-pace-quoted-scheduler-name.test.ts` és a
+`self-pace-repo-copy-of-task-dir.test.ts` MEGERŐSÍTVE új ebben a merge-hullámban: `git cat-file -e
+origin/develop:src/__tests__/self-pace-quoted-scheduler-name.test.ts` és a másik fájlra is nem-nulla
+kilépéssel bukik (nincs a fájl a develop-on) -- develop (bc71a7768) saját teljes suite-futása 0
+bukással zárt, tehát ez a teszt nem ott volt rejtve, hanem ez a kártya hozta be, upstream `44d7c919e`-vel
+együtt.
 
 **Ki döntött:** backend3 (a port saját hatáskör, karpathy-guidelines szerinti sebészi portolás a
 fork jelenlegi segédfüggvényeire, NEM gépi patch-alkalmazás); a DEFERRED #3 gap MikroB-nek jelezve,
-saját kártyát igényel.
+MikroB döntése szerint saját kártyát kapott (`2c871532`).
 **Hivatkozás:** kártya e3639e67; `scripts/self-pace-gate.mjs`;
 `src/__tests__/self-pace-quoted-scheduler-name.test.ts`;
 `src/__tests__/self-pace-repo-copy-of-task-dir.test.ts`; upstream commit `44d7c919e` (#2552).
