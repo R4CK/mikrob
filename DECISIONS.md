@@ -49061,3 +49061,36 @@ módosult, csak a két mért land-refusal hiba.
 CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.
+
+## 2026-12-11 -- i18n: hianyzo ideas.* kulcsok, unaccented HU sweep a #vault-on (kartya b2794428)
+
+**Döntés:** a dashboard-audit FIND-03/04 (QA 44628) ket lelete: `ideas.scope.munka/szemelyes/all`
+es `ideas.upload.button` hianyzott `hu.js`/`en.js`-bol, bar `index.html` data-i18n attributumai
+hivatkoztak rajuk -- felvettem mind a ket szotarba, teljes ekezettel (Munka/Szemelyes/Mind,
+Feltoltes). Ellenoriztem `fork-hu.js`/`fork-en.js`-t is: 0 `ideas.*` es 0 `vault.*` kulcs
+mindketton -- a fork build nem rendereli sem a #ideas, sem a #vault lapot, tehat ott nincs mit
+felvenni. A #vaultPage teljes blokkjat (index.html:2688-3112) megsepertem ekezet nelkuli magyar
+szovegert: 34 talalat (page subtitle, mind a 4 stat-label, panel-cim, mezo-cimkek, ures-allapot
+uzenet+hint, kereses-placeholder, env-var mezo-cimke, az SSH-kulcs tablazat be-nem-kotott
+"Cimke" cimkeje ket helyen) -- mindet javitottam. Ahol mar volt data-i18n/-title/-placeholder
+kotes a helyes szotar-ertekkel, csak a statikus HTML fallback-szoveget igazitottam hozza. Ahol
+nem volt semmilyen i18n kotes (az SSH-kulcs tablazat "Cimke" oszlopfejlece es a kulcsgeneralo
+urlap mezo-cimkeje), uj kulcsot vettem fel (`vault.ssh.label_col`, HU: Cimke -> helyesen Címke,
+EN: Label) es mindket helyet ratettem.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref card/b2794428` a `lang-parity.test.ts`,
+`i18n-nav-module.test.ts`, `bridge-pairing-i18n.test.ts` fajlokra (plusz a fleet-test.sh
+teljes-suite viselkedese): 1678 passed | 3 skipped (1681) test file, 60290 passed | 163 skipped
+(60453) teszt, exit code 0. `node --check` tiszta mindket szotarfajlon. Böngészoben, statikusan
+kiszolgalt web/ gyokerrel, hash-routing-gal (#ideas, #vault) es `window.setLang('hu'/'en')`
+valtassal elleno rizve mindket lapon mindket nyelven -- screenshotok a REVIEW-ban.
+
+**Nincs benne:** a #vault EN "Szinkron" gomb, a "Helyi" stat-ertek es a teljes SSH Key Store
+szekcio (cim, alcim, ures-allapot) meg nincs EN-re forditva -- ez korabban is hianyzo,
+FIND-03/04-tol fuggetlen teljes-parity res, nem ekezet-hiba, kulon kartyara jelezve. A #ideas
+status-szuro legordulo "Kanbanban"/"Mind" opcioi nem renderelodnek ujra nyelvvaltaskor -- ez is
+korabban is meglevo, kulonallo rendereles-ut hiany, nem a kert 4 kulcs.
+
+**Ki döntött:** fron-ted (i18n javitas + sweep), gate (QA) az UJ sha-ra var.
+
+**Hivatkozás:** kártya b2794428, Gate-SHA c0e5604d5126c16a2f2f15b6a1cbf7c2eff012e0.
