@@ -79,11 +79,13 @@ describe('CONTENT_SECURITY_POLICY', () => {
     const jsFiles = readdirSync(webDir).filter((f) => f.endsWith('.js') && !f.includes('.test.'))
     // CYBERSEC J-1 (card 807d6afb, round 1): the original fixed event-name list, exact-'='
     // match missed onmouseenter=/onpointerdown=, a spaced "onclick = " and ONCLICK=. Widened
-    // to any on<letters>, case-insensitive, optional whitespace around '=' -- but the match
-    // must be followed by a quote, so a real HTML-attribute shape (onclick="...") is flagged
-    // while a plain JS property assignment (el.onclick = fn, allowed by CSP) is not, since
-    // that is never followed by a quote. The negative lookbehind excludes `x.onclick=` too.
-    const eventAttr = /(?<!\.)\bon[a-zA-Z]+\s*=\s*['"]/i
+    // to any on<letters>, optional whitespace around '=', followed by a quote (a real
+    // HTML-attribute shape like onclick="...", not el.onclick = fn which is never followed
+    // by a quote -- the negative lookbehind also excludes `x.onclick=`). round-2 fix: the
+    // letters after "on" must be all-lowercase OR all-uppercase (onclick/ONCLICK), never
+    // mixed-case -- a plain camelCase identifier like `onboardingChannelProvider` is not an
+    // event-handler attribute and must not match just because it happens to start with "on".
+    const eventAttr = /(?<!\.)\bon(?:[a-z]+|[A-Z]+)\s*=\s*['"]/
     const offenders: string[] = []
     for (const file of jsFiles) {
       const src = readFileSync(join(webDir, file), 'utf-8')
