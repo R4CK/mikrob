@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll } from 'vitest'
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, existsSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, existsSync, readdirSync, statSync, chmodSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -56,6 +56,9 @@ function conflicted(opts: { upstream?: string, deleteUpstream?: boolean, stashMs
   const dir = mkdtempSync(join(SANDBOX, 'repo-'))
   mkdirSync(join(dir, 'scripts'))
   writeFileSync(join(dir, GATE), BASE)
+  // Set the "install's usual mode" explicitly: the process umask (this sandbox runs under 0077) must
+  // not decide what "readable as before" means for the guard's own mode-preservation assertion below.
+  chmodSync(join(dir, GATE), 0o644)
   writeFileSync(join(dir, 'scripts/other.py'), 'X = 1\n')
   writeFileSync(join(dir, '.gitignore'), '__pycache__/\n*.pyc\nstore/\n')
   expect(sh(dir, 'git init -q && git add -A && git commit -qm base').code).toBe(0)
@@ -333,7 +336,7 @@ describe('the dashboard side: the report and the banner text', () => {
   })
 
   it('the banner is rendered from /api/updates with textContent, and dismissed per guard run', () => {
-    const app = readFileSync(join(__dirname, '..', '..', 'web', 'app.js'), 'utf-8')
+    const app = readFileSync(join(__dirname, '..', '..', 'web', 'app-updates.js'), 'utf-8')
     const fn = app.slice(app.indexOf('function updateConflictGuardUI('), app.indexOf('function wireUpdateConflictBanner('))
     expect(fn).toContain("textEl.textContent = t('update_conflict.banner.' + g.state")
     expect(fn).not.toContain('innerHTML')

@@ -145,11 +145,16 @@ if [ "$backup_ok" != 1 ]; then
   exit 0
 fi
 
-# The repair: only the unmerged paths.
+# The repair: only the unmerged paths. The umask restore above is not enough on its own -- a
+# restrictive invoking umask (e.g. 0077, hardened shells) governs any file git checkout has to CREATE,
+# and the conflicted working-tree copy itself may already have been written owner-only under the same
+# umask when the pop first failed, so there is no trustworthy "before" mode to copy from. chmod a+r
+# explicitly instead: adds group/other read without touching owner bits or any executable bit git set.
 while IFS= read -r p; do
   [ -n "$p" ] || continue
   if g cat-file -e "HEAD:$p" 2>/dev/null; then
     g checkout HEAD -- "$p" >/dev/null 2>&1 || say "WARNING: could not restore $p"
+    chmod a+r "$DIR/$p" 2>/dev/null
   else
     g rm -q -f --cached -- "$p" >/dev/null 2>&1; rm -f -- "$DIR/$p"
   fi
