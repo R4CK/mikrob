@@ -51,12 +51,22 @@ describe('a multi-line secret through vault-env-wrapper.sh (VAULTWRAPMULTI1108)'
     expect(r.stderr).toBe('')
   })
 
-  it('a missing label still starts the server with the resolved subset, and stderr names labels only', async () => {
+  // Card e3639e67 / MikroB (flag for CYBERSEC): upstream's own test name/assumption here ("still
+  // starts the server with the resolved subset") contradicts this fork's documented, EARLIER
+  // security decision (card 42fadae5, src/__tests__/vault-env-wrapper-fail-closed.test.ts):
+  // vault-env-wrapper.sh refuses to start at ALL on any unresolved vault: reference, specifically
+  // so a literal "vault:<id>" placeholder can never reach the wrapped server's env and go out as
+  // a credential-shaped string. Measured directly against the real script (exit=1, empty stdout,
+  // stderr names only the var/label, never FIXTUREONLY): kept the fork's fail-closed behavior,
+  // adjusted the assertions to match it, rather than weakening card 42fadae5's protection to match
+  // upstream's softer assumption.
+  it('a missing label refuses to start (card 42fadae5 fail-closed), and stderr names labels only', async () => {
     const r = await run('bash', [join(ROOT, 'scripts', 'vault-env-wrapper.sh'), process.execPath, '-e', DUMP],
       { PEM: 'vault:PEM-LABEL', PLAIN: 'vault:NO-SUCH-LABEL' })
-    expect(r.code).toBe(0)
-    expect(JSON.parse(r.stdout).PEM).toBe(PEM)
+    expect(r.code).toBe(1)
+    expect(r.stdout).toBe('')
     expect(r.stderr).toContain('NO-SUCH-LABEL')
+    expect(r.stderr).toContain('refusing to start')
     expect(r.stderr).not.toContain('FIXTUREONLY')
   })
 
