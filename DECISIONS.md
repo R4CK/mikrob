@@ -49061,3 +49061,42 @@ módosult, csak a két mért land-refusal hiba.
 CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.
+
+## 2026-12-11 -- local-LLM call "100%-os" bukása board-reconcile/daily-log-nál: selftest ledger pollution, nem valós kiesés (kártya 14e32b11, Peti 15765 fix-lista)
+
+**Döntés:** a dashboard-audit (Telegram 15763) mért 7563/7563 ill. 546/546 `llm_ledger`
+fail-aránya board-reconcile/daily-log-nál NEM valós local-LLM kiesés. Gyökér-ok
+(sp-systematic-debugging): `local-llm-model-routing.selftest.sh` és
+`local-llm-freellm-first.selftest.sh` szándékosan fake modellnévvel hívja a
+`local-llm.sh`-t ÉPP ezekre a task-típusokra, a hibaágat tesztelve -- de a `log_usage()`
+feltétel nélkül hívja az `llm-ledger-append.py`-t, ami `LLM_LEDGER_DB` hiányában a LIVE
+`store/claudeclaw.db`-be ír. A meglévő `LOCAL_LLM_USAGE_LOG` izoláció (kártya 35ca2aae) csak
+az egyik sinket fedte, ezt a másodikat nem. Mért: 7660/7663 all-time board-reconcile bukás és
+mind az 560 daily-log bukás a selftestek saját fake modellneveivel egyezett. Egy élő, kézi
+hívás (`CALLER=debug-14e32b11`) sikeres volt, megerősítve, hogy a valós call path működik.
+
+**Javítás:** mindkét selftest `LLM_LEDGER_DB`-t egy eldobható sqlite fájlra állítja, előre
+létrehozott `llm_ledger` sémával (az `offload-dispatch.selftest.sh` `GC_LEDGER_DB`-mintája),
+nem-vacuous regresszióval az override tényleges hatására. `local-llm.sh` `log_usage()` kapott
+egy opcionális 6. paramétert (ledger fail_reason override) és egy `fail_reason_for_rc()`
+mappert (dns/conn_refused/http_error/timeout/err_`<code>`), mindkét valós GEN_CMD/GATEWAY_CMD
+hibaágon alkalmazva -- a USAGE_LOG `$1` státuszoszlopa szándékosan változatlan, mert
+`src/web/routes/local-llm.ts` `buildUsage()`-je bármilyen nem-literális-"err" státuszt ok-nak
+számol, egy szélesebb `$1` hamisan felpumpálta volna a dashboard-statot.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref 147d0c2322a6a8a7c8fb5e30629f7b1ca8ff70fa`
+a 5 célzott fájlon (`local-llm-busy-status-log`, `local-llm-model-usage-swimlane`,
+`local-llm-gateway-mode`, `local-llm-sh-task-allowlist`, `store-selftests-all-run`):
+`Test Files 5 passed (5)`, `Tests 268 passed (268)`, exit 0. A két selftest külön futtatva
+(korábbi menet): routing 8/8, freellm-first 19/20 (1 bukás pre-existing, nem kapcsolódik).
+
+**Nincs benne:** `morning-brief` (571/576 bukás) és `summarize` (297/299 bukás) a dashboard
+auditban hasonló tünetalakot mutatott, de ebben a kártyában nem mértük meg, hogy ugyanez a
+selftest-pollution okozza-e -- külön kártya kell hozzá, ha indokolt. A friss 1 órás valós
+forgalom `ok>0` száma még nincs mérve, azt a kártya `Kész, ha:` sora is kéri, és a REVIEW-ban
+jelezve lesz, ha nem fér bele a gate előtti időbe.
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) hátravan.
+
+**Hivatkozás:** kártya 14e32b11, Peti 15765 (dashboard-audit fix-lista jóváhagyás), audit
+evidencia `/home/neon/marveen/store/research/dashboard-audit/02-data-validity.md` 2. szakasz.
