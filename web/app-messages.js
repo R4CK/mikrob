@@ -422,6 +422,16 @@ async function fetchChatPage(agentName, beforeId, limit, mode) {
     const res = await fetch(url)
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const msgs = await res.json()
+    // Stale-response guard (card 6a7dda6d LOW-1): the owner may have switched to
+    // a different thread while this fetch was in flight (loadChatThread resets
+    // chatThreadState.agent synchronously, before awaiting its own load). Without
+    // this check a late response for the OLD agent would still render into the
+    // now-current #chatBubbles container and overwrite the new thread's pane,
+    // healing only on the next poll (~5s later).
+    if (chatThreadState.agent !== agentName) {
+      if (loadingIndicator) loadingIndicator.style.display = 'none'
+      return
+    }
     const sorted = Array.isArray(msgs) ? chatSortAsc(msgs) : []
 
     if (mode === 'replace') {
