@@ -1098,10 +1098,8 @@ async function startWorkerSessionForAsync(ctx: WorkerCtx): Promise<void> {
     notifyWorkerModelFallback(decision, Date.now())
   }
   const launch = buildWorkerLaunchCommand(ctx, workerModel)
-  /* MUTATION-PROOF PROBE (card 5ab9ec57, temporary, reverted before commit): issue
-   * new-session before the reap await, to prove the structural test catches it. */
-  execFileAsync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', launch], { timeout: 8000 })
   await reapOrphanedLocalTmuxServerBeforeLaunchAsync()
+  await execFileAsync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', launch], { timeout: 8000 })
   logger.info({ session: ctx.session, cwd: ctx.home }, 'agent-worker: launched interactive worker session')
   logger.info({ session: ctx.session, model: workerModel, source: decision.source }, 'agent-worker: launch model resolved')
   await logWorkerClaudeVersionAsync(ctx)
