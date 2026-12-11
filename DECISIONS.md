@@ -48764,3 +48764,84 @@ explicit MikroB-dispatch nem megy át rajta) külön kártyára nyitva, MikroB d
 
 **Hivatkozás:** kártya 24777c8c, cybersec NO-GO 44449, MikroB komment 44450, inter-agent üzenet
 30888.
+
+## 2026-12-10 -- Auto-recovery 5-verziós walk + rollback-guard distance-mentesseg (kártya 3fda34bc)
+
+**Döntés:** Peti kérésére (Telegram 15641) az automatikus visszaállás a sikertelen induláskor
+mostantól az utolsó 5 rögzített verziót próbálja végig (`store/.update-history`, legújabb elöl),
+health-checkkel mindegyik után, és az elsőnél, ami egészséges, megáll (`store/update-finalize.sh`,
+a heredocban `update.sh`-ba is szinkronizálva byte-azonosan). A `store/rollback-guard.sh` kapott egy
+`rollback_guard_recent_versions()` függvényt és egy TÁVOLSÁG-MENTESSÉGET: a legutóbbi 5 (distinct,
+nem `rollback-refused`) rögzített verzió a 50-commit távolság-szabály alól mentes, DE az ős- és
+padló-ellenőrzés alól nem -- ezt Peti direkt kérte ("az ős- és padló-ellenőrzés marad, csak a
+távolság enyhül, ha Peti máshogy nem dönt"), ezért a padló nyitva maradt kérdésként (ld. alant).
+
+**Bizalmi gyökér:** a `store/.update-history` -- grep-elve (2026-12-10): csak lokális szkriptek írják
+(`update.sh`, `recovery-prev-version.sh`, `rollback-guard.sh` maga), ugyanazon OS-felhasználóval, mint
+az éles telepítés; nincs API-útvonal vagy hálózati írási lehetőség (`src/web/last-update.ts` csak
+OLVASSA, egy dashboard-jelvényhez). Egy hamisított sor ezért NEM ad új jogosultságot: az ős- és
+padló-ellenőrzés nem mentesíthető, tehát egy hamis bejegyzés legfeljebb egy VALÓS, ősnek minősülő,
+padló-feletti célt tud feloldani -- idegen commitot nem.
+
+**"Legkevésbé káros végállapot" definíciója (a kártya ezt rám bízta):** ha mind az 5 jelölt
+egészségtelen marad, a rendszer NEM az utolsó megpróbált (legrégebbi) jelöltön áll meg, hanem
+visszatér az EREDETI, frissítés utáni állapotra -- mert egy bizonyítottan nem-segítő, találomra
+régebbi állapoton megállni csak további regressziót jelentene haszon nélkül; az eredeti állapoton
+az operátor pontosan azt látja, amit a frissítés eredményezett. Ez egy explicit, dokumentált döntés,
+nem a kód véletlen mellékhatása -- nyitott kérdés, ha Peti mást szeretne.
+
+**Hogyan ellenőrizve:** `store/rollback-guard.sh --selftest` 15/15 zöld eset (7 régi + 8 új, a
+mentesség mind a 4 ágára: recordolt-tavoli-elfogadva, nem-recordolt-megtagadva,
+recordolt-de-padlo-alatti-megtagadva, 6.-recordolt-nem-mentesitve). `src/__tests__/
+rollback-distance-guard.test.ts` 49/49 zöld (35 a kiterjesztett fájlban + 2 kapcsolódó badge/
+checkpoint teszt), beleértve a heredoc-byte-azonossági ellenőrzést `update.sh` és
+`store/update-finalize.sh` között. Nincs éles rollback vagy szolgáltatás-restart futtatva fejlesztés
+közben -- minden teszt dobható git repóban és sandbox hívással.
+
+**Nincs benne:** README futtatási dokumentáció (kártya d11c3a08, backend írja, saját kártyán);
+a gate-ugynok promptok vagy a `recovery-prev-version.sh --list` megjelenítés nem kapott UI-jelölést
+arra, mely verziók esnek a mentesség alá (nem kérte a kártya).
+
+**Ki döntött:** fullstack (kártya tulajdonos), a padló-nyitottság és a "legkevésbé káros végállapot"
+definíció MikroB/Peti felülbírálására nyitva.
+
+**Hivatkozás:** kártya 3fda34bc, Peti Telegram 15641, README-koordináció kártya d11c3a08.
+
+## 2026-12-10 -- Kártya 3fda34bc fix round 1: recorded-candidate szemantika + exempt-distance sapka (CYBERSEC2 NO-GO 44397 / QA FAIL 44408 / QA2 FAIL 44400, ugyanaz a sha 01032b74a)
+
+**Mi törött el:** a `rollback_guard_recent_versions()` régi awk-szűrője (`NF>=5 && $2!="rollback-refused" && $5!=""`) BÁRMELY nem-refused `.update-history` sor TO-értékét jelöltnek fogadta el, beleértve egy sima, egészség-ellenőrzés ELŐTT írt `rollback` sort és a walk saját "exhausted, none healthy" sorát is -- mindkettő egy még nem igazolt vagy épp megbukott állapotot rögzít. Ez pontosan a 2026-08-06-i incidens (kártya 980454f7) osztálya, amit a guard megakadályozni hivatott. CYBERSEC2 P1/P2/P4 lelete, QA 44408 és QA2 44400 függetlenül reprodukálta ugyanazon a sha-n.
+
+**Javítás:** a jelölt-sorok szemantikus engedélyezőlistára szűkültek (checkpoint TO, update TO, vagy egy `rollback` sor, amelynek megjegyzése `"auto-walk landed, healthy"`-val kezdődik), a sorrend fájl-pozíció helyett ősiség szerint (`git rev-list --count <jelolt>..HEAD`, legújabb elöl), a jelenlegi HEAD kiszűrve. Kemény sapka a mentesség távolságára: `ROLLBACK_EXEMPT_MAX_DISTANCE` (alapérték 500, env-felülírható, érvénytelen érték -> alapérték, soha nem korlátlan). JAVASLAT 1/2 (cybersec2): a mentesség-jelölő a history-sor megjegyzésébe kerül és csak a VÉGSŐ döntés után íródik; a kimerült ágon a reset/npm ci/build/restart kimarad, ha egyetlen jelölt sem lett megpróbálva; egy összesítő értesítés megy, nem egy minden elutasításra.
+
+**Hogyan ellenőrizve:** `src/__tests__/rollback-distance-guard.test.ts` új describe-blokk -- a 3 MikroB-specifikált eset (élő-alakú tail nem mentesíti a régi célt; egy egészségtelen jelölt után a következő régebbi még elérhető; egy megbukott ORIG_HEAD nem jön vissza) + a QA/MikroB-kért kombinált eset (komment 44410: rollback-refused sor rögtön egy ugyanarra a célra mutató exhausted-walk rollback sor előtt -- a cél elutasítva marad, és nem jelenik meg a jelölt-listán). `store/rollback-guard.sh --selftest` a korábbi esetekkel változatlanul zöld. `store/fleet-test.sh` 72/72 teszt, 6 fájl, zöld a jelen commit sha-ján. Éles rollback és `update.sh` futtatás NEM történt.
+
+**Ki döntött:** fullstack (kártya tulajdonos), a fix tartalma MikroB fix-round dispatch-ja (üzenet 30828, 30845) szerint.
+
+**Hivatkozás:** kártya 3fda34bc, CYBERSEC2 NO-GO komment 44397, QA FAIL 44408, QA2 FAIL 44400, MikroB inter-agent üzenet 30828 és 30845.
+
+## 2026-12-10 -- Kártya 3fda34bc fix kör 2: update-rebuild-gated.test.sh MIN_CALLS 5 -> 6 (MikroB üzenet 30892)
+
+**Mi törött el:** a kártya SAJÁT első commitja (`01032b74a`) a `native_module_loads`-gated
+`npm rebuild better-sqlite3` hívások számát 5-ről 6-ra emelte (az új auto-walk jelölt-sorhoz
+tartozó egészség-ellenőrzés saját hívási helye). A `scripts/__tests__/update-rebuild-gated.test.sh`
+`MIN_CALLS=5` küszöbe ettől elavult: a `lost-call`/`pkg-boundary` önteszt egy hívást távolít el
+(6 -> 5), de 5 még mindig `>= 5`, tehát a saját manipulációját többé nem fogta el -- a `store/
+fleet-test.sh` ezen a kártyán pirosat adott. Téves első értékelés (REVIEW 44451): "előzőleg
+létező" volt, mert a kártya KORÁBBI commitjához (`01032b74a`) hasonlítottam, nem az `origin/
+develop`-hoz -- MikroB mérése szerint `origin/develop`-on ÉLŐBEN 5 valódi hívás van (a mai
+landolás, 022d9b89, zöld suite-tal), tehát ez a piros a kártya landolásakor számít, nem előzőleg
+létező hiba.
+
+**Javítás:** `MIN_CALLS` 5 -> 6, a kártya saját, legitim 6. hívási helyéhez igazítva. Statikus
+padló marad (nem a fájl jelenlegi tartalmából levezetett szám), hogy a jövőbeli valódi
+regresszió (akár egyetlen hívás elvesztése) továbbra is elkapja -- csak a BASELINE mozdult, a
+védelem szigorúsága nem csökkent.
+
+**Hogyan ellenőrizve:** `bash scripts/__tests__/update-rebuild-gated.test.sh` -- mind a 2 fő
+ellenőrzés (`calls_ok`, `finalize_ok`) és mind a 9 önteszt zöld, a `lost-call`/`pkg-boundary`
+önteszt ismét elkapja a saját egy-hívás-eltávolítását (mutáns bizonyítva: 6->5 < 6, piros a
+`calls_ok`-on, amit az önteszt helyesen PASS-nak jelent).
+
+**Ki döntött:** MikroB (üzenet 30892, mérve origin/develop-on), fullstack a végrehajtásban.
+
+**Hivatkozás:** kártya 3fda34bc, MikroB inter-agent üzenet 30892, REVIEW 44451/44452.

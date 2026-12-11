@@ -2463,23 +2463,63 @@ if _health; then
   _finish success restart 0 ""
 fi
 
-# Restart did not bring the dashboard back -> auto-rollback to the pre-update
-# commit (safe: ff-only ancestor, no force-push, no local-change discard) and
-# restart that, so the box ends on a WORKING old version.
-# Gated by the rollback distance-guard (card 980454f7). Incident 2026-08-06: a
-# stale OLD_FULL sent the live install back 529 commits, three times, each run
-# reported as a successful rollback. A refused rollback is the safer failure --
-# it leaves a visibly broken version instead of a plausible two-week-old one.
+# Restart did not bring the dashboard back -> auto-rollback. Walks UP TO 5
+# candidates, newest first, health-checking after each, and stops at the first
+# one that comes back healthy (card 3fda34bc, Peti Telegram 15641): OLD_FULL
+# (the authoritative immediate-pre-update version for THIS run) first, then the
+# rest of the last 5 distinct versions recorded in store/.update-history, so a
+# bad version two updates ago doesn't strand the install just because the most
+# recent pre-update point also happens to be bad.
+# Every candidate still goes through the SAME rollback distance-guard (card
+# 980454f7). Incident 2026-08-06: a stale target sent the live install back 529
+# commits, three times, each run reported as a successful rollback. A refused
+# candidate is simply skipped (next one tried); a refused rollback is always
+# the safer failure than a wrong one.
 ROLLED_BACK=0
+ROLLBACK_LANDED_SHA=""
+ORIG_HEAD="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 _stage rollback
 if [ -n "$OLD_FULL" ]; then
   if [ -r "$INSTALL_DIR/store/rollback-guard.sh" ]; then
     . "$INSTALL_DIR/store/rollback-guard.sh"
   else
     rollback_guard_check() { echo "[rollback-guard] MEGTAGADVA: store/rollback-guard.sh hianyzik, a rollback-cel nem ellenorizheto" >&2; return 1; }
+    rollback_guard_recent_versions() { :; }
   fi
-  if rollback_guard_check "$INSTALL_DIR" "$(git rev-parse HEAD 2>/dev/null || echo unknown)" "$OLD_FULL" "update-health-check"; then
-    git reset --hard "$OLD_FULL" >/dev/null 2>&1 || true
+
+  # Build the candidate list: OLD_FULL first, then up to 5 distinct recorded
+  # versions (store/.update-history), excluding the currently-checked-out
+  # (broken) HEAD and any duplicate, capped at 5 attempts total.
+  # rollback_guard_recent_versions now orders by ancestry and excludes a plain
+  # (unhealthy-until-proven) rollback row itself (fix round 1, card 3fda34bc) --
+  # this candidate build only needs to drop ORIG_HEAD and dedupe.
+  CANDIDATES=""
+  _rf_add_candidate() {
+    local s="$1"
+    [ -n "$s" ] && [ "$s" != "$ORIG_HEAD" ] || return 0
+    case " $CANDIDATES " in *" $s "*) return 0 ;; esac
+    CANDIDATES="$CANDIDATES $s"
+  }
+  _rf_add_candidate "$OLD_FULL"
+  while IFS= read -r _rf_s; do _rf_add_candidate "$_rf_s"; done \
+    < <(rollback_guard_recent_versions "$INSTALL_DIR" 5)
+  CANDIDATES="$(printf '%s\n' $CANDIDATES | head -n 5)"
+
+  # Fix round 1 JAVASLAT 2 (CYBERSEC NO-GO 44397): one guard refusal per
+  # candidate used to notify the operator up to 4 times for a single failed
+  # update. The per-candidate refusal is still logged and recorded in
+  # .update-history -- only the operator PING is deferred to the single
+  # end-of-walk summary _finish() already sends.
+  export ROLLBACK_GUARD_NOTIFY=0
+  ATTEMPTED=0
+  for CAND in $CANDIDATES; do
+    ATTEMPTED=1
+    _stage "rollback-try-${CAND:0:9}"
+    if ! rollback_guard_check "$INSTALL_DIR" "$(git rev-parse HEAD 2>/dev/null || echo unknown)" "$CAND" "update-health-check"; then
+      continue
+    fi
+    CAND_EXEMPTED="$ROLLBACK_GUARD_LAST_EXEMPTED"
+    git reset --hard "$CAND" >/dev/null 2>&1 || continue
     # --include=dev: same reason as the main npm ci above, and it matters MORE here.
     # Without it the rollback re-creates the very pruned tree it is trying to escape,
     # and it does so silently (`|| true`), so the recovery path would report success on
@@ -2491,17 +2531,64 @@ if [ -n "$OLD_FULL" ]; then
     npm ci --silent --include=dev 2>/dev/null || true
     native_module_loads || npm rebuild better-sqlite3 --silent 2>/dev/null || true
     npm run build --silent 2>/dev/null || true
-    [ -d "$INSTALL_DIR/dist" ] && echo "$OLD_FULL" > "$BUILT"
-    ROLLED_BACK=1
+    [ -d "$INSTALL_DIR/dist" ] && echo "$CAND" > "$BUILT"
     _restart
+    if _health; then
+      ROLLED_BACK=1
+      ROLLBACK_LANDED_SHA="$CAND"
+      ROLLBACK_LANDED_EXEMPTED="$CAND_EXEMPTED"
+      break
+    fi
+  done
+
+  if [ "$ROLLED_BACK" = "0" ]; then
+    _stage rollback-walk-exhausted
+    if [ "$ATTEMPTED" = "1" ]; then
+      # None of the (up to 5) candidates came back healthy. Landing on whichever
+      # one the walk happened to stop at would regress the install further with
+      # no proven benefit, so the LEAST harmful end state is defined here as the
+      # ORIGINAL post-update commit: an operator inspecting the box then sees
+      # exactly what the update produced, not a leftover of a failed walk.
+      # (Documented decision, card 3fda34bc -- open to revisiting if Peti wants
+      # a different definition.) The note deliberately does NOT start with
+      # "auto-walk landed, healthy" -- rollback_guard_recent_versions excludes
+      # it on purpose (fix round 1): ORIG_HEAD is exactly the state that just
+      # failed, and must not be offered as a recorded candidate on the NEXT run.
+      printf '%s\trollback\tauto-walk-finalize\t%s\t%s\texhausted after %s candidate(s), none healthy -- restored original post-update state\n' \
+        "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ORIG_HEAD" "$ORIG_HEAD" "$(printf '%s\n' $CANDIDATES | sed -n '$=')" \
+        >>"$INSTALL_DIR/store/.update-history" 2>/dev/null || true
+      git reset --hard "$ORIG_HEAD" >/dev/null 2>&1 || true
+      npm ci --silent --include=dev 2>/dev/null || true
+      native_module_loads || npm rebuild better-sqlite3 --silent 2>/dev/null || true
+      npm run build --silent 2>/dev/null || true
+      _restart
+    else
+      # Fix round 1 JAVASLAT 2: no candidate existed to try (empty history,
+      # nothing recorded yet) -- the install is already sitting on ORIG_HEAD,
+      # so reset/npm ci/build/restart would repeat work for no reason.
+      printf '%s\trollback\tauto-walk-finalize\t%s\t%s\tno recorded candidates to try -- staying on current state\n' \
+        "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ORIG_HEAD" "$ORIG_HEAD" \
+        >>"$INSTALL_DIR/store/.update-history" 2>/dev/null || true
+    fi
+  else
+    # Fix round 1 JAVASLAT 1 (CYBERSEC NO-GO 44397): mark the history note
+    # itself when the landed candidate only passed via the distance exemption
+    # -- rollback_guard_recent_versions matches on an "auto-walk landed,
+    # healthy" PREFIX, so appending here still keeps this row eligible as a
+    # future recorded candidate.
+    ROLLBACK_NOTE="auto-walk landed, healthy"
+    [ "${ROLLBACK_LANDED_EXEMPTED:-0}" = "1" ] && ROLLBACK_NOTE="auto-walk landed, healthy, distance-exempt"
+    printf '%s\trollback\tauto-walk-finalize\t%s\t%s\t%s\n' \
+      "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$ORIG_HEAD" "$ROLLBACK_LANDED_SHA" "$ROLLBACK_NOTE" \
+      >>"$INSTALL_DIR/store/.update-history" 2>/dev/null || true
   fi
 fi
 if [ "$ROLLED_BACK" = "0" ]; then
-  _finish failed health-check 1 "A dashboard a frissites utan nem valaszol a ${PORT} porton, a visszaallitast pedig a rollback-guard megtagadta (elavult vagy tul tavoli cel). A rendszer a jelenlegi verzion maradt. Kezi dontes kell: ./recovery-prev-version.sh --list"
+  _finish failed health-check 1 "A dashboard a frissites utan nem valaszol a ${PORT} porton. Automatikus visszaallas vegigprobalta az utolso rogzitett verziokat (max 5), mind sikertelen volt vagy a rollback-guard megtagadta -- a rendszer visszaallt az eredeti, frissites utani allapotra. Kezi dontes kell: ./recovery-prev-version.sh --list"
 elif _health; then
-  _finish rolled-back health-check 6 "A frissites utan a dashboard nem indult el; visszaalltunk a korabbi mukodo verziora (${OLD_SHORT}). A frissites nem ment ki."
+  _finish rolled-back health-check 6 "A frissites utan a dashboard nem indult el; automatikus visszaallas egy korabbi, egeszseges verziot talalt (${ROLLBACK_LANDED_SHA}) a rogzitett pontok kozul. A frissites nem ment ki."
 else
-  _finish failed health-check 1 "A dashboard a frissites es a visszaallitas utan sem valaszol a ${PORT} porton. Kezi beavatkozas szukseges."
+  _finish failed health-check 1 "A dashboard a frissites es a visszaallitasi probalkozasok utan sem valaszol a ${PORT} porton. Kezi beavatkozas szukseges."
 fi
 FINALIZE_EOF
 chmod +x "$FINALIZE_SCRIPT"
