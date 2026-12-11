@@ -48540,3 +48540,121 @@ MikroB 30880 instrukciója szerint.
 **Hivatkozás:** kártya e30b6a0a; follow-up kártya 5720608c; CYBERSEC GO 44404; CYBERED GO
 44406; `src/__tests__/messages-live-poll-order.test.ts`.
 Gate-SHA: lásd a kártya e30b6a0a új REVIEW kommentjét
+
+## 2026-12-10 -- orphan-tmux-server reap goes async, no longer blocks the dashboard event loop (kártya 2b9a116e, CYBERED GO 27460 follow-up 2)
+
+**Döntés:** `reapOrphanedLocalTmuxServerBeforeLaunch()` (src/web/agent-process.ts) mostantól a
+promisify-olt `execFile`-t hívja `await`-tel, nem a szinkron `execFileSync`-et. Mindkét hívási
+hely (`startAgentProcessUnlocked`, és az EPERM-fallback `checkEperm` poller) már eleve async
+függvényen belül volt, ezért a váltás csak a hívás elé egy `await`-et és a `checkEperm`
+deklarációhoz egy `async` kulcsszót igényelt (`setTimeout(checkEperm, ...)` -> `setTimeout(() =>
+void checkEperm(), ...)`, az ESLint `no-misused-promises` mintájára, a fájlban már meglévő
+`setTimeout(() => void ...())` konvenciót követve).
+
+**Miért:** a korábbi `execFileSync` hívás a TELJES Node event loopot blokkolta a hívás teljes
+idejére (mért ~2,2 mp a mezőn, CYBERED GO 27460 komment 27363) -- minden más kérés, timer és
+agent-indítás UGYANAZON a processzen állt, nem csak az adott indítás.
+
+**Mérés:** egy önálló Node-szkripttel (ugyanaz a `channels.sh --reap-orphaned-tmux-servers`
+hívás, valós orphan tmux-szerverrel) a szinkron hívás 2544 ms-ot vett igénybe, teljesen fagyasztva
+a processzt. Az async hívás 1449 ms-ot vett igénybe (hasonló nagyságrend, a reap tényleges munkája
+nem lett gyorsabb), DE egy párhuzamosan futó 5 ms-os `setInterval` eközben 283 alkalommal tiktakolt
+-- az event loop a hívás teljes ideje alatt szabad maradt.
+
+**Teszt:** `src/__tests__/agent-process-reap-before-launch.test.ts` -- a két meglévő tesztet
+`await`-re állítottam (a függvény visszatérési típusa `void` -> `Promise<void>`), és egy ÚJ
+tesztet adtam hozzá (`does not block the event loop while the reap subprocess runs`), amely egy
+5 ms-os `setInterval`-lel méri, hogy ticket-e az event loop a valós reap-hívás alatt. Mutáció-
+ellenőrzés: a hívást ideiglenesen visszaállítva `execFileSync`-re (a worktree fájlon, backup +
+restore ciklussal) a teszt PIROSRA vált (`expected 0 to be greater than 0`), vissza az async
+hívással ZÖLD (3/3 teszt).
+
+**Ki döntött:** backend (a kártya "async, vagy boot-onkénti" választási lehetőségéből az aszinkron
+utat választva -- a boot-onkénti variáns nem fedte volna a kártya saját komment-idézte incidens-
+mintát, ahol a socket bármely két tick között elévülhet, nem csak boot-kor).
+
+**Hivatkozás:** kártya 2b9a116e, kártya d4902522 (az eredeti KC4 reap), CYBERED GO 27460 komment
+27363 (a ~2,2 mp mérés forrása).
+
+## 2026-12-11 -- korrekcio + 2 regresszio-javitas a 2b9a116e round-2 CYBERSEC NO-GO-ra (kartya 2b9a116e)
+
+**Korrekcio a 2026-12-10-es bejegyzeshez:** a "Mindkent hivasi hely" mondat csak az
+agent-process.ts KET hivasi helyere igaz volt (startAgentProcessUnlocked, checkEperm poller).
+Egy HARMADIK hivo letezett agent-worker.ts launchWorkerSession-jeben (szinkron fuggveny), amit a
+round-1 REVIEW (44493) nem vett eszre -- CYBERSEC NO-GO 44500 B-1 talalta meg.
+
+**B-1 (MEDIUM regresszio) javitasa:** reapOrphanedLocalTmuxServerBeforeLaunch() async-ra
+valtasa ota launchWorkerSession bare statementkent hivta -- lebego promise, a reap mar nem
+futott le a sajat execFileSync `new-session` hivasa ELOTT (merve: cybersec probeja szerint a
+new-session ~11-12 ms-mal tert vissza, kb. 1,4 mp-cel a reap vege ELOTT). Javitas:
+reapOrphanedLocalTmuxServerBeforeLaunchSync() uj, dedikalt szinkron iker
+(src/web/agent-process.ts) -- pontosan az eredeti (kartya elotti) fuggvenytest -- es
+agent-worker.ts:724 ezt hivja. Uj pin: src/__tests__/agent-worker-reap-sync-call-site.test.ts,
+ami a sync iker hivasat ES a sorrendet (reap < new-session) is ellenorzi; mutacio-ellenorzott
+(bare async hivasra visszaalllitva piros, sorrend megcserelve piros, a javitassal zold).
+
+**B-2 (MEDIUM regresszio) javitasa:** src/__tests__/eperm-dialog-scope.test.ts ket literal
+locatora ('const checkEperm = () => {' es 'setTimeout(checkEperm, 1500)') a round-1 diff utan
+mar nem egyezett (checkEperm async lett, az utolso setTimeout `() => void checkEperm()`
+alakura valt) -- mind a 3 teszt pirosra valt. Javitas: a ket locator a jelenlegi forrasalakra
+frissult, a tenyleges dialog-scope assertion valtozatlan.
+
+**J-3 (LOW, advisory, nem javitva -- magyarazva):** execFile (promisify-olt) opcio-tipusa nem
+ismeri a `stdio` mezot (tsc hiba igazolta: csak execFileSync/spawnSync tamogatja) -- a
+sync ikernel visszakerult az eredeti `stdio: ['ignore','ignore','pipe']`, az async verzion
+NEM, mert ott nincs API ra. Inert marad (cybersec sajat levezetese szerint channels.sh
+--reap-orphaned-tmux-servers kilep az elso stdin-olvasas elott es kevés sort ir).
+
+**Mertek:** npx tsc --noEmit tiszta; npx eslint src/web/agent-worker.ts src/web/agent-process.ts
+tiszta (a 721:3 no-floating-promises hiba eltunt); a 4 erintett tesztfajl (12 teszt) kulon
+vitest run-nal zold; mutacio-ellenorzes mindharom uj/modositott guardra lefutott es pirosra
+valt a hiba visszaallitasakor.
+
+**Hivatkozas:** kartya 2b9a116e, CYBERSEC NO-GO 44500 (round 1 of 3).
+
+## 2026-12-11 -- full-suite regression on the merged sha: kanban-route-dispatch-wiring.test.ts mock missing execFile (kartya 2b9a116e)
+
+**Dontes:** src/__tests__/kanban-route-dispatch-wiring.test.ts `vi.mock('node:child_process', ...)`
+factory-ja most `execFile: vi.fn()`-t is ad, nem csak `spawn`-t.
+**Miert:** ez a teszt `importOriginal`-lal tolti be a VALOS agent-process.js-t (csak `isAgentRunning`-ot
+csereli ki), es annak modul-betoltes-ideju `const execFileAsync = promisify(execFile)` sora (lasd a
+2026-12-10-es CYBERED GO 27460 follow-up 2 bejegyzest) a mock node:child_process-en kerneszte `execFile`
+exportot -- a hianya miatt a `store/fleet-test.sh --ref 3dea4338d...` teljes-suite futasa ezt az
+EGY fajlt pirosra forditotta (58611 passed | 163 skipped, 1 failed tesztfajl), a tobbi 1608 fajl es
+az osszes tobbi teszt zold volt. Ez a card EGY KORABBI koreben bekerult `execFile` import
+kovetkezmenye, nem a round-2 CYBERSEC NO-GO 44500 B-1/B-2/J-3 javitasaie -- a teszt sosem hivja meg
+tenylegesen a reap-et (isAgentRunning mockolva), csak a modul-import pillanataban kell egy letezo
+fuggveny a promisify()-nak.
+**Teszt:** `npx vitest run src/__tests__/kanban-route-dispatch-wiring.test.ts` a javitas elott piros
+("No execFile export is defined on the node:child_process mock"), utana 5/5 zold. `npx tsc --noEmit`
+es `npx eslint` a 3 erintett fajlon tiszta.
+**Ki dontott:** backend.
+
+**Hivatkozas:** kartya 2b9a116e, a round-2 CYBERSEC NO-GO 44500 utani teljes-suite futas sajat lelete.
+
+## 2026-12-11 -- re-merge of origin/develop into card/2b9a116e: DECISIONS.md tail-append order repaired (CYBERSEC GO 44531, HC-1)
+
+**Dontes:** a korabbi `3dea4338d` merge (0d44ec1da bedolgozasa card/2b9a116e-be) a kartya sajat ket
+bejegyzeset (az orphan-tmux round-1/round-2 bejegyzes es a kanban-route-dispatch-wiring execFile-mock
+bejegyzes) a develop `b5a02eb5` (quota-bridge) sajat tail-bejegyzese ELE illesztette, nem utana --
+git sorszintu 3-way merge-je mindket oldalt "ugyanonnan" (df13f32a7) nezte, agak fuggetlenul, es a ket
+uj blokkot a kozos pont utan, nem egymas utan rendezte. A `store/decisions-tail-append-guard.sh
+--check-branch` ezt elutasitotta (CYBERSEC GO 44531 HC-1 feltetele, QA2 44530 fuggetlenul ugyanezt
+merte). A `ffe82d4db`-re tortent ujra-merge soran a fajl most [origin/develop TELJES tartalma
+ffe82d4db-ig, valtozatlanul] + [a kartya sajat ket bejegyzese, eredeti sorrendben, a VEGEN] sorrendben
+all -- byte-pontosan ellenorizve (`cmp` ffe82d4db tartalmara mint prefixre). Az elozo probalkozas
+(0d44ec1da tartalmat prefixkent hasznalva, a kartya bejegyzeseit MOGE, utana develop tovabbi
+bejegyzeseit) HELYTELEN volt: a guard a LANDOLASKOR aktualis merge-base-re (ami mar ffe82d4db, mert
+ez a commit mar bedolgozta) ellenoriz, es ffe82d4db teljes tartalmanak kell prefixkent allnia, nem
+csak 0d44ec1da-nak.
+**Miert:** a tail-append konvencio (project-decisions-log skill, root CLAUDE.md dontesnaplo szabaly)
+azt kivanja, hogy minden uj bejegyzes a fajl VEGEN alljon, a bazis tartalmat byte-pontosan
+erintetlenul hagyva -- ez teszi lehetove, hogy a guard egy egyszeru `cmp` prefix-ellenorzessel
+bizonyitsa, semmi nem tunt el vagy cserelt helyet.
+**Teszt:** `store/decisions-tail-append-guard.sh --check-branch` a tenyleges uj merge-base-re
+(ffe82d4db) futtatva: az elso (0d44ec1da-alapu) probalkozason exit 1 (divergencia azonnal
+ffe82d4db sajat tartalmanak vege utan); a vegleges, ffe82d4db-t teljes egeszeben prefixkent tarto
+elrendezesen exit 0.
+**Ki dontott:** backend (MikroB dispatch msg_id:31031, CYBERSEC GO 44531 HC-1 feltetele).
+
+**Hivatkozas:** kartya 2b9a116e, CYBERSEC GO 44531, QA2 PASS 44530 (ugyanezt a elterest mérte).

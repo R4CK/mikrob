@@ -19,9 +19,14 @@ import { join } from 'node:path'
 const SRC = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
 
 function epermWatcherBody(): string {
-  const start = SRC.indexOf('const checkEperm = () => {')
+  // Card 2b9a116e (CYBERED GO 27460 follow-up 2): checkEperm became `async` (its own
+  // reap call is now awaited), and its outer scheduling call became
+  // `setTimeout(() => void checkEperm(), 1500)` (the file's existing
+  // setTimeout-plus-void convention for an async callback) -- the two locators below
+  // track that shape, not the control flow this test actually asserts.
+  const start = SRC.indexOf('const checkEperm = async () => {')
   expect(start, 'checkEperm not found in agent-process.ts').toBeGreaterThan(-1)
-  const end = SRC.indexOf('setTimeout(checkEperm, 1500)', start)
+  const end = SRC.indexOf('setTimeout(() => void checkEperm(), 1500)', start)
   expect(end, 'checkEperm scheduling tail not found').toBeGreaterThan(start)
   return SRC.slice(start, end)
 }
