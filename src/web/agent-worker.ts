@@ -18,7 +18,7 @@ import {
   sessionExistsOnHost,
   hasFleetOauthToken,
   FLEET_OAUTH_TOKEN_PATH,
-  reapOrphanedLocalTmuxServerBeforeLaunch,
+  reapOrphanedLocalTmuxServerBeforeLaunchSync,
 } from './agent-process.js'
 import { withSessionSendLock } from './session-send-lock.js'
 import { readClaudeCodeOauthJson } from './claude-credentials.js'
@@ -717,8 +717,11 @@ function launchWorkerSession(ctx: WorkerCtx, decision: WorkerModelDecision): voi
   const launch = buildWorkerLaunchCommand(ctx, workerModel)
   // D4902522 KC4: worker sessions bind to the same shared default tmux socket
   // as the main agent launch -- reap any orphan there first (see
-  // reapOrphanedLocalTmuxServerBeforeLaunch's comment in agent-process.ts).
-  reapOrphanedLocalTmuxServerBeforeLaunch({ host: null, runAsUser: null })
+  // reapOrphanedLocalTmuxServerBeforeLaunchSync's comment in agent-process.ts).
+  // CYBERSEC NO-GO 44500 B-1: this function is synchronous and already blocks
+  // on the execFileSync `new-session` call right below -- the SYNC twin keeps
+  // the reap finishing before that call, not the async version unawaited.
+  reapOrphanedLocalTmuxServerBeforeLaunchSync({ host: null, runAsUser: null })
   execFileSync(tmuxBin(), ['new-session', '-d', '-s', ctx.session, '-c', ctx.home, 'bash', '-lc', launch], { timeout: 8000 })
   logger.info({ session: ctx.session, cwd: ctx.home }, 'agent-worker: launched interactive worker session')
   // APRO920 (c)(2): same rationale as startAgentProcess's model-resolved log --

@@ -80,17 +80,24 @@ describe('agent-process.ts never spawns a process just to wait (card 873c48df)',
   // card d4902522's reapOrphanedLocalTmuxServerBeforeLaunch() USED to be the sixth reviewed call
   // here (channels.sh --reap-orphaned-tmux-servers via execFileSync). Card 2b9a116e (CYBERED GO
   // 27460 follow-up 2) moved it to a promisified, awaited execFile -- it no longer matches this
-  // regex, and the count below dropped from 8 to 7 to match. The call still runs on every local
-  // `new-session`, with the same timeout and the same no-op-for-remote behaviour; it just no
-  // longer blocks the event loop while it waits (see agent-process-reap-before-launch.test.ts).
+  // regex, and the count briefly dropped from 8 to 7.
+  //
+  // EIGHTH call, justified (CYBERSEC NO-GO 44500 B-1, card 2b9a116e round 2):
+  // reapOrphanedLocalTmuxServerBeforeLaunchSync() -- a dedicated sync twin of the function above,
+  // for agent-worker.ts's launchWorkerSession. That caller is itself synchronous (it already
+  // blocks on its own execFileSync `tmux new-session` right after), and making the reap
+  // unconditionally async turned that one call site into an unawaited floating promise, breaking
+  // the reap-before-new-session ordering d4902522 KC4 requires. The sync twin's body is the exact
+  // one this function had before this card: same bounded timeout, same no-op-for-remote
+  // behaviour, so the count returns to 8.
   it('the remaining synchronous children stay at the reviewed count', () => {
     const matches = code().match(/\b(?:spawnSync|execSync|execFileSync)\(/g) ?? []
     expect(
       matches.length,
-      'agent-process.ts changed its number of synchronous child calls. Seven are reviewed (five tmux/ssh ' +
-        'wrappers and probes, the once-per-process-per-root memoized git toplevel lookup, and the ' +
-        'remote-transcript-mtime ssh read); an EIGHTH needs justification, and a smaller number means ' +
-        'this pin is stale.',
-    ).toBe(7)
+      'agent-process.ts changed its number of synchronous child calls. Eight are reviewed (five tmux/ssh ' +
+        'wrappers and probes, the once-per-process-per-root memoized git toplevel lookup, the ' +
+        'remote-transcript-mtime ssh read, and the agent-worker.ts sync-launch reap twin); a NINTH needs ' +
+        'justification, and a smaller number means this pin is stale.',
+    ).toBe(8)
   })
 })

@@ -48424,3 +48424,39 @@ mintát, ahol a socket bármely két tick között elévülhet, nem csak boot-ko
 
 **Hivatkozás:** kártya 2b9a116e, kártya d4902522 (az eredeti KC4 reap), CYBERED GO 27460 komment
 27363 (a ~2,2 mp mérés forrása).
+
+## 2026-12-11 -- korrekcio + 2 regresszio-javitas a 2b9a116e round-2 CYBERSEC NO-GO-ra (kartya 2b9a116e)
+
+**Korrekcio a 2026-12-10-es bejegyzeshez:** a "Mindkent hivasi hely" mondat csak az
+agent-process.ts KET hivasi helyere igaz volt (startAgentProcessUnlocked, checkEperm poller).
+Egy HARMADIK hivo letezett agent-worker.ts launchWorkerSession-jeben (szinkron fuggveny), amit a
+round-1 REVIEW (44493) nem vett eszre -- CYBERSEC NO-GO 44500 B-1 talalta meg.
+
+**B-1 (MEDIUM regresszio) javitasa:** reapOrphanedLocalTmuxServerBeforeLaunch() async-ra
+valtasa ota launchWorkerSession bare statementkent hivta -- lebego promise, a reap mar nem
+futott le a sajat execFileSync `new-session` hivasa ELOTT (merve: cybersec probeja szerint a
+new-session ~11-12 ms-mal tert vissza, kb. 1,4 mp-cel a reap vege ELOTT). Javitas:
+reapOrphanedLocalTmuxServerBeforeLaunchSync() uj, dedikalt szinkron iker
+(src/web/agent-process.ts) -- pontosan az eredeti (kartya elotti) fuggvenytest -- es
+agent-worker.ts:724 ezt hivja. Uj pin: src/__tests__/agent-worker-reap-sync-call-site.test.ts,
+ami a sync iker hivasat ES a sorrendet (reap < new-session) is ellenorzi; mutacio-ellenorzott
+(bare async hivasra visszaalllitva piros, sorrend megcserelve piros, a javitassal zold).
+
+**B-2 (MEDIUM regresszio) javitasa:** src/__tests__/eperm-dialog-scope.test.ts ket literal
+locatora ('const checkEperm = () => {' es 'setTimeout(checkEperm, 1500)') a round-1 diff utan
+mar nem egyezett (checkEperm async lett, az utolso setTimeout `() => void checkEperm()`
+alakura valt) -- mind a 3 teszt pirosra valt. Javitas: a ket locator a jelenlegi forrasalakra
+frissult, a tenyleges dialog-scope assertion valtozatlan.
+
+**J-3 (LOW, advisory, nem javitva -- magyarazva):** execFile (promisify-olt) opcio-tipusa nem
+ismeri a `stdio` mezot (tsc hiba igazolta: csak execFileSync/spawnSync tamogatja) -- a
+sync ikernel visszakerult az eredeti `stdio: ['ignore','ignore','pipe']`, az async verzion
+NEM, mert ott nincs API ra. Inert marad (cybersec sajat levezetese szerint channels.sh
+--reap-orphaned-tmux-servers kilep az elso stdin-olvasas elott es kevés sort ir).
+
+**Mertek:** npx tsc --noEmit tiszta; npx eslint src/web/agent-worker.ts src/web/agent-process.ts
+tiszta (a 721:3 no-floating-promises hiba eltunt); a 4 erintett tesztfajl (12 teszt) kulon
+vitest run-nal zold; mutacio-ellenorzes mindharom uj/modositott guardra lefutott es pirosra
+valt a hiba visszaallitasakor.
+
+**Hivatkozas:** kartya 2b9a116e, CYBERSEC NO-GO 44500 (round 1 of 3).

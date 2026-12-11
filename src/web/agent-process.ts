@@ -2256,16 +2256,49 @@ export function tmuxNeedsIndirection(tmuxArgs: string[], target: string | null |
 // execFileSync, which blocks the WHOLE dashboard event loop for the call's
 // entire duration (measured ~2.2s in the field) -- every other request,
 // timer and in-flight agent on the same process stalls, not just this launch.
-// Both call sites already run inside an async function (startAgentProcessUnlocked's
-// caller chain, and the EPERM-fallback checkEperm poller below), so switching to
-// the promisified execFile and awaiting it costs nothing but a few lines and
-// frees the event loop for the exact same wait.
+// Both call sites in THIS FILE already ran inside an async function
+// (startAgentProcessUnlocked's caller chain, and the EPERM-fallback checkEperm
+// poller below), so switching to the promisified execFile and awaiting it costs
+// nothing but a few lines and frees the event loop for the exact same wait.
+// CYBERSEC NO-GO 44500 B-1: a THIRD caller exists outside this file --
+// agent-worker.ts's launchWorkerSession, a synchronous function that already
+// blocks on execFileSync for its own `tmux new-session` -- so making this
+// function unconditionally async turned that caller into a floating promise
+// (reap no longer awaited before the new-session it must precede).
+// reapOrphanedLocalTmuxServerBeforeLaunchSync below is the dedicated sync twin
+// for that one caller: same body this function had before this card, so that
+// call site's ordering and blocking profile are both unchanged by this card.
+// CYBERSEC NO-GO 44500 J-3 (LOW, advisory): execFile's promisified options type has no `stdio`
+// field at all -- node hardcodes exec/execFile's child to stdio 'pipe' on every stream, unlike
+// execFileSync (spawnSync-based), which is why the sync twin below can still pass the original
+// ['ignore','ignore','pipe']. The practical difference is stdin: execFileSync explicitly closed
+// it, execFile leaves it an open, unread pipe. Left as-is (not worked around with a manual
+// spawn+promisify) because channels.sh's --reap-orphaned-tmux-servers path exits before its
+// first stdin read and prints only a few lines, well under the 1 MiB default maxBuffer -- so
+// this is inert today, per cybersec's own derivation.
 const execFileAsync = promisify(execFile)
 export async function reapOrphanedLocalTmuxServerBeforeLaunch(target: TmuxTarget): Promise<void> {
   if (target.host || target.runAsUser) return
   try {
     await execFileAsync('bash', [join(PROJECT_ROOT, 'scripts', 'channels.sh'), '--reap-orphaned-tmux-servers'], {
       timeout: 5000,
+    })
+  } catch (err) {
+    logger.warn({ err }, 'pre-launch orphaned-tmux-server reap failed (non-fatal, launch proceeds)')
+  }
+}
+
+// CYBERSEC NO-GO 44500 B-1: sync twin of reapOrphanedLocalTmuxServerBeforeLaunch,
+// for agent-worker.ts's launchWorkerSession -- a synchronous function that must
+// run the reap to completion before its own (also synchronous) `tmux new-session`
+// call, the same ordering guarantee d4902522 KC4 established for every local
+// launch path. Exact body this function had before card 2b9a116e.
+export function reapOrphanedLocalTmuxServerBeforeLaunchSync(target: TmuxTarget): void {
+  if (target.host || target.runAsUser) return
+  try {
+    execFileSync('bash', [join(PROJECT_ROOT, 'scripts', 'channels.sh'), '--reap-orphaned-tmux-servers'], {
+      timeout: 5000,
+      stdio: ['ignore', 'ignore', 'pipe'],
     })
   } catch (err) {
     logger.warn({ err }, 'pre-launch orphaned-tmux-server reap failed (non-fatal, launch proceeds)')
