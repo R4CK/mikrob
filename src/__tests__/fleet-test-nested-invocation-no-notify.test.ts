@@ -78,16 +78,23 @@ function runPath(source: string, env: NodeJS.ProcessEnv): string {
   writeCurlStub(binDir, hitsDir)
   const tokenFile = join(freshDir(), 'token')
   writeFileSync(tokenFile, 'guardtest-token-not-a-real-secret\n')
-  execFileSync('bash', [script, '--path'], {
-    encoding: 'utf-8',
-    env: {
-      ...process.env,
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
-      FLEET_TEST_LOG_DIR: logDir,
-      FLEET_TEST_NOTIFY_TOKEN_FILE: tokenFile,
-      ...env,
-    },
-  })
+  const mergedEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${binDir}:${process.env.PATH ?? ''}`,
+    FLEET_TEST_LOG_DIR: logDir,
+    FLEET_TEST_NOTIFY_TOKEN_FILE: tokenFile,
+    ...env,
+  }
+  // QA FAIL (comment 44725, Gate-SHA de6db016f): {...process.env} above carries forward an
+  // AMBIENT FLEET_TEST_ROOT_PID whenever this guard test itself runs as a child of a real
+  // fleet-test.sh invocation (every sanctioned run, rule 17) -- the "top-level/unset" case below
+  // never actually left it unset, it inherited the OUTER run's pid and got treated as nested.
+  // `env` is this helper's own per-call override, not the ambient process.env, so a case that
+  // doesn't mention the var in `env` means "simulate unset", not "inherit whatever happens to be
+  // ambient" -- delete it from the merged object to make that true regardless of how this test
+  // file itself was invoked.
+  if (!('FLEET_TEST_ROOT_PID' in env)) delete mergedEnv.FLEET_TEST_ROOT_PID
+  execFileSync('bash', [script, '--path'], { encoding: 'utf-8', env: mergedEnv })
   return hitsDir
 }
 
