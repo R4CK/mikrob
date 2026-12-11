@@ -48540,3 +48540,51 @@ MikroB 30880 instrukciója szerint.
 **Hivatkozás:** kártya e30b6a0a; follow-up kártya 5720608c; CYBERSEC GO 44404; CYBERED GO
 44406; `src/__tests__/messages-live-poll-order.test.ts`.
 Gate-SHA: lásd a kártya e30b6a0a új REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync 3/3 (kártya e3639e67): PERSONAESC1107 (EN agent-text) DEFERRED wholesale, GATECOMMENTQUOTE1104 adoptálva, 4 in-scope hiba javítva
+
+**Döntés:** MikroB üzenet 31176 (opció B) szerint commit `7c88111d4` (PERSONAESC1107, EN agent-text
+scaffold) TELJES EGÉSZÉBEN deferrálva ezen a kártyán, nem csak az 5 builder-függvény, amit a session
+korábban bedrótozott -- a tartalom-parity teszt 55/91 esetben piros volt, mert az upstream angol
+szövege a fork saját, már eltérő magyar szövegéhez képest íródott. Törölve: `src/web/agent-scaffold-
+en.ts`, `src/__tests__/generated-sections-en.test.ts`, és `agent-scaffold.ts`-ből MIND a 16
+`agentTextLang() === 'en'` dispatch-hely (nem csak 5, mert korábbi ülés már bedrótozott 11
+továbbit) -- a `scaffoldFrags()` segédfüggvény is, immár 0 hívóval. Follow-up: kártya `40b56847`
+(backend3, teljes adopt, valódi magyar tartalom ellen írt angol szöveg, 91/91 teszt).
+
+Adoptálva: `GATECOMMENTQUOTE1104` (self-pace-gate.mjs shell-comment idézőjel-páros bypass javítás),
+a NOT ADOPTED bash-egress-parser.mjs esetek nélkül (`db-write-gate-shell-comment.test.ts`).
+
+Négy genuin, ezen a merge-tartományon belüli, a fenti EN-scaffold munkától független hiba is
+kiderült és javítva lett a tesztek futtatása közben:
+1. `AGENT_PUT_WRITABLE_FIELDS` (agent-put-fields.ts) hiányolta a `'modelProfile'`-t, bár a fájl saját
+   kommentje szerint token-írhatónak kellene lennie -- `modelProfile` PUT-ok csendben visszadobva.
+2. `templates/en/CLAUDE.md.template` a Bearer tokent curl argv-ben adta át (`-H "Authorization:
+   Bearer $(cat ...)"`), ellentmondva a fork saját, biztonságos STDIN-mintájának (a HU sablon már
+   így csinálja) -- javítva, a token most STDIN-en megy.
+3. `approval-texts-golden-hu.test.ts`/`approval-texts-en.test.ts` a `render`/`html_sha256` mezőt
+   várta, de `approval-envelope.ts` saját fejkommentje szerint ez szándékosan NEM lett átvéve
+   (a Python `content_anchor`-nak sincs ilyen mezője) -- a teszt-elvárás trimmelve.
+4. `owner-gate-round3.test.ts` `POST /api/skills/:name/assign` esete nem futhat át a közös
+   owner-gate harness-en, mert `routes/skills.ts` ezt a route-ot szándékosan, mindenkire (owner-re
+   is) fail-closed tartja kártya `3fb0ef97` függőben léte miatt (saját komment, `routes/skills.ts`)
+   -- a case trimmelve, hivatkozva.
+
+Két teszt-fájl (`agent-missing-provider.test.ts`, `agent-wizard-custom-provider.test.ts`) a backend
+oldalon már helyes, de a hozzá tartozó frontend-figyelmeztetés (custom-provider hiányzik/törött,
+web/app.js) sosem épült meg -- a frontend-függő `it()` blokkok trimmelve, a flotta-szabály szerint
+("frontend munka fron-ted/fron-teddy-n megy, nem backend ügynökön"), nem itt megírva.
+
+`ACKNOWLEDGED_CONFLICTS`/`ACKNOWLEDGED_UPSTREAM_BLOBS` bejegyzés minden dobott/deferrált útra: lásd
+commit `5b6a15223` (`custom-providers-used-by.test.ts` NOT ADOPTED + fork-anchor,
+`agent-scaffold-en.ts`/`generated-sections-en.test.ts` DEFERRED -> kártya `40b56847`,
+`review-action.ts` DEFERRED, follow-up kártya még nincs).
+
+**Teljes suite (`store/fleet-test.sh`, path-szűrés nélkül) a Gate-SHA-n:** lásd a kártya e3639e67
+REVIEW kommentjét a pontos exit/Test Files/Tests sorért.
+
+**Ki döntött:** MikroB (üzenet 31172, 31176); a 4 in-scope hiba felismerése és javítása, valamint a
+REVIEW backend3 saját, evidence-alapú döntése.
+**Hivatkozás:** kártya e3639e67; follow-up kártya 40b56847 (parent e5c46e87); MikroB üzenet 31172,
+31176; commit `7c88111d4`; `src/web/agent-scaffold.ts`; `src/fork-upstream/acknowledged-conflicts.ts`.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
