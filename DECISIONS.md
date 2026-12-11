@@ -48588,3 +48588,56 @@ REVIEW backend3 saját, evidence-alapú döntése.
 **Hivatkozás:** kártya e3639e67; follow-up kártya 40b56847 (parent e5c46e87); MikroB üzenet 31172,
 31176; commit `7c88111d4`; `src/web/agent-scaffold.ts`; `src/fork-upstream/acknowledged-conflicts.ts`.
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync 3/3 (kártya e3639e67): CHATIDASYM1211 -- install-linux.sh/install-macos.sh scheduled-task seedje most kapja a valódi chat id-t, update.sh shadow-ja DEFERRED
+
+**A hiba:** a scheduled-task seeding loop (install-linux.sh, install-macos.sh) a SEEDRENDERLITERAL1108
+(#2625) refaktor óta a megosztott, tiszta-bash `scripts/lib/seed-refresh.sh` `render_seed_template()`-
+en megy, ami a `{{CHAT_ID}}`-t csak akkor helyettesíti, ha a hívó ELŐTTE beállítja a
+`RENDER_CHAT_ID`-t (opt-in, `${RENDER_CHAT_ID+x}` teszttel) -- a két installer ezt nem tette meg a
+scheduled-task hívásoknál (csak a CLAUDE.md persona-render-nél, egy másik, egyszeri hívásnál). Egy
+friss install ezért literál `{{CHAT_ID}}`-t írt ki a 4 fleet-orchestration promptba
+(agent-skill-drift-sync-heartbeat, fleet-nudger, heartbeat-consolidated,
+vendored-skill-integrity-heartbeat) -- elveszett eszkalációs cél, és `seed_copy_is_untouched` örökre
+"operator-módosítottnak" minősítette volna azokat (ugyanaz a defektcsalád, mint card d041760b, most
+az installer oldalán, nem update.sh-ban).
+
+**MikroB döntése (üzenet 31441 -> 31442, opció (a)):** egy friss install literál `{{CHAT_ID}}`-je
+korrekciós hiba, nem termékdöntés, tehát a 44660-as scope-ban van. (a) [installer-oldali export]
+javítja ezt update.sh működő útjának érintése nélkül (kód 5. szabály); (b) [update.sh saját,
+sed-alapú `render_seed_template()` shadow-jának törlése, egy közös mechanizmusért] egy MEGLÉVŐ,
+működő szkriptet csak dedupe-ért változtatna meg, kívül esik ezen a hullámon.
+
+**Javítás (install-linux.sh, install-macos.sh):** `[ -n "$CHAT_ID" ] && export RENDER_CHAT_ID="$CHAT_ID"`
+a scheduled-task scaffold-loop ELŐTT (ugyanaz az érték, amit a persona-render már használ); fail-closed:
+üres `CHAT_ID`-nál NEM exportál (a placeholder literál marad, nincs kitalált azonosító).
+
+**Tesztek:**
+1. `src/__tests__/install-seed-chat-id.test.ts` (ÚJ, viselkedési, nem grep): a valódi
+   `render_seed_template()`-et (scripts/lib/seed-refresh.sh) és a valódi export-sort (mindkét
+   installerből kiszeletelve, nem újraírva) együtt futtatja bash-ben egy `{{CHAT_ID}}`-t tartalmazó
+   fixture-sablonon. Nem-vákuum igazolva: az export-sor kézi eltávolítása (mutáns) 2/6 esetet pirosra
+   fordított ("the export line near CHATIDASYM1211 is missing or changed shape"), visszaállítás után
+   6/6 zöld.
+2. `src/__tests__/seed-render-parity.test.ts` / `seed-placeholder-substitution.test.ts`: a korábbi,
+   SEEDRENDERLITERAL1108 óta elavult sed-sor-kereső kinyerés (`-e "s/{{X}}/.../"` whole-file grep)
+   átírva a `src/__tests__/helpers/seed-render-sites.ts` közös segédre, ami a render_seed_template
+   HÍVÁSI HELYET követi (saját shadow -> a shadow törzse; megosztott lib -> a lib törzse + az adott
+   hívási hely előtt tényleg EXPORTÁLT RENDER_* set), nem egy karakterlánc-mintát, ami a refaktor
+   után a scheduled-task hívási helyen már nem létezik. `seed-render-parity.test.ts`-ben a
+   "gives every CHAT_ID substitution its own default" teszt küszöbe 3-ról 1-re csökkent: a refaktor
+   a korábban több, egymástól független sed-sort EGY közös függvénybe vonta össze, a "redundancia a
+   védőháló" indoklás emiatt nem áll többé, de az egyetlen hely `:-` defaultja ugyanúgy kötelező.
+
+**DEFERRED (per-file, MikroB nyit follow-up kártyát):** `update.sh` -- a saját, sed-alapú
+`render_seed_template()` shadow (1179. sor körül) törlése a megosztott `scripts/lib/seed-refresh.sh`
+függvény javára. Ma CHAT_ID-t helyesen szubsztituál (saját `${SCHED_CHAT_ID:-0}` sed-során), tehát NEM
+hibás -- a dedupe tisztán karbantartási nyereség (egy implementáció helyett kettő), nem korrekció,
+így ezen a kártyán kívül esik (MikroB döntés, üzenet 31442, pont 4).
+
+**Ki döntött:** MikroB (üzenet 31441, 31442); a javítás és a tesztek backend3 saját munkája.
+**Hivatkozás:** kártya e3639e67; MikroB üzenet 31441, 31442; `install-linux.sh`, `install-macos.sh`,
+`scripts/lib/seed-refresh.sh`, `update.sh`; `src/__tests__/install-seed-chat-id.test.ts`,
+`src/__tests__/helpers/seed-render-sites.ts`, `src/__tests__/seed-render-parity.test.ts`,
+`src/__tests__/seed-placeholder-substitution.test.ts`.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét

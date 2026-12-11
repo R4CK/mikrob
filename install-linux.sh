@@ -1874,6 +1874,13 @@ elif [ ! -f "$INSTALL_DIR/templates/SOUL.md.template" ] && [ ! -f "$INSTALL_DIR/
   warn "SOUL.md.template nem talalhato, SOUL.md nem generalhato"
 fi
 
+# CHATIDASYM1211: the same value the persona render above already uses, so a fresh install's
+# seeded scheduled tasks get the real chat id instead of a literal "{{CHAT_ID}}" (MikroB decision
+# on msg 31441: this is a correctness bug -- lost escalation destination, seed_copy_is_untouched
+# misclassification -- not a product choice). Guarded on non-empty so an unset CHAT_ID keeps
+# today's behaviour (no invented id) rather than exporting an empty RENDER_CHAT_ID.
+[ -n "$CHAT_ID" ] && export RENDER_CHAT_ID="$CHAT_ID"
+
 # Default scheduled tasks scaffoldolasa ~/.claude/scheduled-tasks/ ala. A
 # template-ek {{MAIN_AGENT_ID}} placeholdert hasznalnak, igy a felhasznalo
 # valasztott agent slugja kerul be a hardcoded "marveen" helyett. Letezo task
