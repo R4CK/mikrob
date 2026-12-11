@@ -163,7 +163,13 @@ describe('GET /api/cli-inventory (handler, fixture tree)', () => {
   const OWNER = { kind: 'session', user: 'owner' } as const
   const SHARED_TOKEN = { kind: 'token' } as const
   const AGENT_TOKEN = { kind: 'token', agent: 'helper', tokenAgent: 'helper' } as const
-  type Auth = typeof OWNER | typeof SHARED_TOKEN | typeof AGENT_TOKEN
+  // Bare device keys (no owner cookie beside them, per mayActAsOwner's doc comment): a full-scope
+  // Bridge key never counts as owner on its own, and neither does an operator-scope key. CYBERSEC
+  // NO-GO 44733 J-2: mutant R11 (a device key also counts as owner) survived because no device-kind
+  // auth was ever exercised here -- only SHARED_TOKEN and AGENT_TOKEN.
+  const DEVICE_FULL = { kind: 'device', device: 'bridge', deviceId: 1, scope: 'full' } as const
+  const DEVICE_OPERATOR = { kind: 'device', device: 'bridge', deviceId: 1, scope: 'operator' } as const
+  type Auth = typeof OWNER | typeof SHARED_TOKEN | typeof AGENT_TOKEN | typeof DEVICE_FULL | typeof DEVICE_OPERATOR
 
   async function get(query = '', method = 'GET', auth: Auth = OWNER): Promise<{ handled: boolean; status: number; body: any }> {
     let status = 200
@@ -304,10 +310,15 @@ describe('GET /api/cli-inventory (handler, fixture tree)', () => {
     expect(stub.runs()).toBe(2)
   })
 
-  for (const [label, auth] of [['the shared token without the owner\'s cookie', SHARED_TOKEN], ['a sub-agent token', AGENT_TOKEN]] as const) {
+  for (const [label, slug, auth] of [
+    ['the shared token without the owner\'s cookie', 'shared', SHARED_TOKEN],
+    ['a sub-agent token', 'agent', AGENT_TOKEN],
+    ['a bare full-scope device key (no owner cookie beside it)', 'device-full', DEVICE_FULL],
+    ['an operator-scope device key', 'device-operator', DEVICE_OPERATOR],
+  ] as const) {
     describe(`${label} never starts the generator`, () => {
       it('?refresh=1 is a 403 (owner_session_required), and nothing runs', async () => {
-        const stub = stubGenerator(`stub-refresh-${auth === SHARED_TOKEN ? 'shared' : 'agent'}`)
+        const stub = stubGenerator(`stub-refresh-${slug}`)
         _setCliInventoryPathsForTest({ script: stub.script, agentsDir, skillsDir, out: stub.out })
         const r = await get('?refresh=1', 'GET', auth)
         expect(r.status).toBe(403)
@@ -316,7 +327,7 @@ describe('GET /api/cli-inventory (handler, fixture tree)', () => {
       })
 
       it('a missing file is { pending: true }, not a run and not a 500', async () => {
-        const stub = stubGenerator(`stub-missing-${auth === SHARED_TOKEN ? 'shared' : 'agent'}`)
+        const stub = stubGenerator(`stub-missing-${slug}`)
         _setCliInventoryPathsForTest({ script: stub.script, agentsDir, skillsDir, out: stub.out })
         const r = await get('', 'GET', auth)
         expect(r.status).toBe(200)
@@ -325,7 +336,7 @@ describe('GET /api/cli-inventory (handler, fixture tree)', () => {
       })
 
       it('a stale file is served as it is, marked, without a run; a fresh one as usual', async () => {
-        const stub = stubGenerator(`stub-stale-${auth === SHARED_TOKEN ? 'shared' : 'agent'}`)
+        const stub = stubGenerator(`stub-stale-${slug}`)
         _setCliInventoryPathsForTest({ script: stub.script, agentsDir, skillsDir, out: stub.out })
         expect((await get()).body.cache.regenerated).toBe(true)
         expect(stub.runs()).toBe(1)
