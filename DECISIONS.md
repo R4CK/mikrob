@@ -48837,3 +48837,34 @@ méréséhez használt).
 **Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) az ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya a8022881, CYBERSEC NO-GO 44387 (cybersec2), QA FAIL 44395.
+
+## 2026-12-11 -- pre-dispatch-check/quota-check round 3: land-refusal fix, executable sibling + test-fixture copy (kártya a8022881, LAND REFUSED 359fb1f72)
+
+**Döntés:** a round 2 landolási kísérlet elbukott (marveen-land exit 4, fleet-test a merge
+eredményén, 3 fájl / 20 teszt a 60357-ből). Két mért gyökér-ok, mindkettő javítva. Elsőként:
+`store/limit-banner-reset.sh` 100644 módban lett commitolva (nem futtatható), ami a
+`shebang-files-executable.test.ts`-t buktatta -- javítva `chmod +x`-szel, a git indexben ÉS a
+working tree-n is (egy index-only `git update-index --chmod=+x` a valódi fájlt futtathatatlanul
+hagyta volna a diszken, ezt egy `ls -l` utóellenőrzés fogta meg). Másodikként: a
+`pre-dispatch-check.sh` a round 2-ben bevezetett `limit-banner-reset.sh` sibling-et forrás-hívással
+(`source`) tölti be (41. sor), de a két izolált temp-dir teszt-fixture
+(`pre-dispatch-check-newdevstop-activation.test.ts`, `pre-dispatch-warnings.test.ts`) csak a
+`session-limit-pattern.sh`/`.json` fájlokat másolta át, nem az új siblinget -- a `source`
+`set -euo pipefail` alatt elhal, amikor a temp-másolatból fut (pontosan a mért 14+5=19 bukás, a
+20. a chmod-hiba saját tesztje volt). Javítva mindkét fixture `beforeEach`-ében egy-egy
+`copyFileSync(...)` sorral, a meglévő sibling-másolások mellé. Nem adtam hozzá külön script-szintű
+"hangosan hibázz, ha hiányzik a sibling" védelmet: a meglévő `set -euo pipefail` már ezt teszi
+(nem-nulla exit, stderr-üzenet), ami pontosan az, amit MikroB land-refusal logja mutatott.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref` a javító commitra (9ceda32e5) és a
+re-merge-elt commitra (147e48326) egyaránt: a 3 korábban bukó fájl (`shebang-files-executable`,
+`pre-dispatch-check-newdevstop-activation`, `pre-dispatch-warnings`) mindkét sha-n 3/3 fájl,
+24/24 teszt zöld. `npx tsc --noEmit` a merge után tiszta.
+
+**Nincs benne:** a round 2 banner-staleness logikája (stale-ablak, sor-pontos kinyerés) nem
+módosult, csak a két mért land-refusal hiba.
+
+**Ki döntött:** backend (land-refusal javítás + re-merge origin/develop c80d782b7), gate (QA +
+CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.
