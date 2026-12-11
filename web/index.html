@@ -3273,6 +3273,16 @@
         <span id="kgOllamaBannerText" data-i18n="kg.banner.fts_only">Ollama nem elérhető -- csak szöveges (FTS) keresés fut, a hibrid rangsor kikapcsolva.</span>
       </div>
 
+      <!-- Card 9be531e3 (dashboard audit 03-retired-unused-features.md section 3): the
+           kg-backfill-heartbeat schedule has been disabled since 2026-12-01 (kanban card
+           0c9727f0, self-audit 1e1ba781, Peti 15014), pending keeps growing, and nothing on the
+           page said so. Persistent like kgOllamaBanner above -- always shown while backfill is
+           paused, regardless of the search box's state (kgLoadStats runs unconditionally). -->
+      <div class="kg-banner kg-banner-info" id="kgBackfillPausedBanner" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <span id="kgBackfillPausedBannerText"></span>
+      </div>
+
       <div class="kg-stats" id="kgStats"></div>
 
       <div class="kg-toolbar">

@@ -407,6 +407,39 @@ function llmRouteCoverageHtml() {
   return `<div class="llm-route-coverage-gap" role="status">${parts.map(p => `<span class="llm-route-coverage-item">${escapeHtml(p)}</span>`).join('')}</div>`
 }
 
+// Card 9be531e3 (dashboard audit 03-retired-unused-features.md section 1, FIND: the top-50 rows'
+// "last N hrs" spread reads as freshness when it is really just the width of a stale cluster --
+// once the router stopped making NEW decisions, that spread stays small forever while the whole
+// cluster drifts further into the past). Pure and unit-testable on its own: hours while under a
+// day, days to one decimal once past it (matches the dashboard audit's own "9.7 days" phrasing).
+function llmDecisionAgeParts(ageMs) {
+  if (!Number.isFinite(ageMs) || ageMs < 0) return null
+  const hours = ageMs / 3600000
+  if (hours < 24) return { unit: 'hours', value: Math.round(hours) }
+  return { unit: 'days', value: Math.round((hours / 24) * 10) / 10 }
+}
+
+// The router + per-card local draft loop was retired 2026-12-01 (self-audit 1e1ba781, Peti
+// 15014) -- kanban card e41f45ee IS that decision, so its created_at is the live, real date
+// instead of a string baked into this file. null while loading/unreachable/not-yet-retired: the
+// decisions panel then falls back to the pre-retirement "last N hrs" gap note unchanged.
+let _llmRouterRetirement = null // { atMs: number } | null
+
+async function llmLoadRouterRetirement() {
+  try {
+    const res = await fetch('/api/kanban/e41f45ee')
+    if (!res.ok) { _llmRouterRetirement = null; return null }
+    const card = await res.json()
+    _llmRouterRetirement = (card && card.status === 'done' && Number.isFinite(card.created_at))
+      ? { atMs: card.created_at * 1000 }
+      : null
+    return _llmRouterRetirement
+  } catch {
+    _llmRouterRetirement = null
+    return null
+  }
+}
+
 function llmRoutingDecisionsHtml() {
   if (!_llmRouting) return `<div class="llm-empty">${t('localLlm.routing.endpoint_missing_short')}</div>`
   if (!_llmRouting.decisionsLogAvailable) return `<div class="llm-empty">${t('localLlm.routing.decisions_unavailable')}</div>`
@@ -420,7 +453,17 @@ function llmRoutingDecisionsHtml() {
   const onlineCount = rows.length - localCount
   const tsList = rows.map(r => r.ts).filter(ts => typeof ts === 'number')
   let windowNote = ''
-  if (tsList.length >= 2) {
+  if (_llmRouterRetirement) {
+    const notes = []
+    if (tsList.length >= 1) {
+      const parts = llmDecisionAgeParts(Date.now() - Math.max(...tsList))
+      if (parts) notes.push(t(parts.unit === 'days' ? 'localLlm.routing.decisions_age_days' : 'localLlm.routing.decisions_age_hours', { n: parts.value }))
+    }
+    const dateLocale = window._lang === 'en' ? 'en-US' : 'hu-HU'
+    const retiredDate = new Date(_llmRouterRetirement.atMs).toLocaleDateString(dateLocale)
+    notes.push(t('localLlm.routing.router_retired', { date: retiredDate }))
+    windowNote = notes.join(' · ')
+  } else if (tsList.length >= 2) {
     const hrs = Math.round((Math.max(...tsList) - Math.min(...tsList)) / 3600000)
     if (hrs > 0) windowNote = t('localLlm.routing.decisions_window', { hrs })
   }
@@ -462,9 +505,10 @@ async function llmRefreshCategories() {
   const alwaysEl = document.getElementById('llmRoutingAlwaysOnline')
   const decisionsEl = document.getElementById('llmRoutingDecisions')
   try {
-    const [res, , offloadRes] = await Promise.all([
+    const [res, , , offloadRes] = await Promise.all([
       fetch('/api/local-llm/categories'),
       llmLoadRouting(),
+      llmLoadRouterRetirement(),
       fetch('/api/local-llm/offload-config').catch(() => null),
     ])
     if (!res.ok) throw new Error('HTTP ' + res.status)
