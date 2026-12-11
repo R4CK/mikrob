@@ -48694,12 +48694,16 @@ felhasználó-néző funkció, nem fájl-mozgás vagy `confirm()`->`confirmDialo
 "frontend-ügynök bevonása minden új fejlesztésnél" szabálya szerint ez fron-ted/Pair-FE kártyára
 tartozik, nem egy backend ügynök improvizációjára egy teszt-fixup közben. A kapcsolódó
 `confirm-dialog.test.ts` tesztek `if (false)` alá kerültek, ezzel a fenti indoklással fejben.
+**Követő kártya: `d9425eee`** (fron-ted, Pair-BE backend3; MikroB üzenet 31477) -- ez a kártya
+veszi vissza az `if (false)`-t, ha a frontend megépül.
 
 **DEFERRED #2 (per-file):** custom AI provider delete (`data-provider-delete`, usedBy-listázás) --
 itt MÉG a BACKEND is hiányzik (`src/web/custom-providers.ts`-ben nincs DELETE route, `usedBy` fogalom
 sehol a kódban), tehát ez egy a #1-nél is nagyobb, teljesen net-new funkció. A teljes leíró blokk
 `if (false)` alá került (egy mindig futó `it('deferred -- ...')` teszttel, hogy a suite ne legyen
 üres), ugyanazzal a fron-ted/Pair-FE indoklással.
+**Követő kártya: `1fa4a9d9`** (backend3, Pair-FE fron-ted, contract-first; MikroB üzenet 31477) --
+ez veszi vissza az `if (false)`-t, ha a funkció (backend + frontend) megépül.
 
 **Tesztek:** `env -C <worktree> npx vitest run src/__tests__/confirm-dialog.test.ts --no-coverage
 --reporter=dot` -> 131/131 zöld (korábban 55 bukás). Minden JS-fájl `node --check`-elve

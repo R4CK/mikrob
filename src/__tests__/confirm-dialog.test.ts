@@ -821,8 +821,8 @@ describe('the pending retry cancel and the background task stop use it', () => {
 // confirmed: src/web/custom-providers.ts has no DELETE route, and no 'data-provider-delete' /
 // usedBy concept exists anywhere in web/*.js. Unlike the Claude-plan/idea cases above (frontend
 // wiring missing, backend already there), here BOTH sides are missing: a bigger net-new feature,
-// not a file-move or a confirm()->confirmDialog() port. Flagged to MikroB for its own follow-up
-// card (same CLAUDE.md "frontend-ügynök bevonása" reasoning as the idea-attachment deferral).
+// not a file-move or a confirm()->confirmDialog() port. Owner: card 1fa4a9d9 (backend3, Pair-FE
+// fron-ted, contract-first; MikroB msg 31477) -- that card re-enables this block.
 describe('the custom provider delete uses it', () => {
   it('deferred -- see the DEFERRED comment above this describe block', () => {
     expect(true).toBe(true)
@@ -918,7 +918,8 @@ describe('the idea and idea attachment deletes use it', () => {
   // hits, confirmed). This is a net-new user-facing feature, not a file that moved or a
   // confirm()->confirmDialog() port -- CLAUDE.md's "frontend-ügynök bevonása minden új
   // fejlesztésnél" rule puts building it with fron-ted/a Pair-FE card, not improvised here by a
-  // backend agent mid test-fixup. Not silently dropped: flagged to MikroB, own follow-up card.
+  // backend agent mid test-fixup. Owner: card d9425eee (fron-ted, Pair-BE backend3, MikroB msg
+  // 31477) -- that card re-enables this block when the frontend is built.
   if (false) {
   it('the attachment delete: a danger confirmDialog naming the file, no native confirm()', () => {
     const ATTACH = between('async function deleteIdeaAttachmentItem(', '\n}\n')
