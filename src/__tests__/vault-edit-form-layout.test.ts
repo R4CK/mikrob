@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 
 const CSS = readFileSync(new URL('../../web/style.css', import.meta.url), 'utf-8')
-const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
+// The vault card's edit-form markup lives in app-connectors.js, not app.js.
+const APP = readFileSync(new URL('../../web/app-connectors.js', import.meta.url), 'utf-8')
 
 const rule = (selector: string) => {
   const i = CSS.indexOf(`${selector} {`)

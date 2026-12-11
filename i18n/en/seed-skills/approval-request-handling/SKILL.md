@@ -54,9 +54,9 @@ your message must not contradict it.
 ### 3. Closing a rejection (only `rejected` or `timeout`)
 ```bash
 PORT="$(sed -n 's/^WEB_PORT=//p' <install>/.env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
-curl -s -X PATCH "http://localhost:$PORT/api/approvals/<id>" \
+printf 'Authorization: Bearer %s\n' "$(cat <install>/store/.dashboard-token)" | curl -s -X PATCH "http://localhost:$PORT/api/approvals/<id>" \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $(cat <install>/store/.dashboard-token)" \
+  -H @- \
   -d '{"status":"rejected","resolved_by":"telegram_text","telegram_message_id":<int|null>}'
 ```
 - `status`: with the token, `rejected` | `timeout`. `approved` with the token is 403 (see above), any other value is 400.
@@ -90,7 +90,7 @@ afterwards, so the old id cannot be "handed over".
 PORT="$(sed -n 's/^WEB_PORT=//p' <install>/.env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
 curl -s -X POST "http://localhost:$PORT/api/approvals" \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $(cat <install>/store/.dashboard-token)" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$(cat <install>/store/.dashboard-token)") \
   --data-binary @- <<'JSON'
 {"agent_id":"<your name>","category":"<key>","action_description":"<what is done and by whom>","content_hash":"<the requester's hash, if there was one>","for_agent":"<sub-agent name>"}
 JSON

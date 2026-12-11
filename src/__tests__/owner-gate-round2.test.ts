@@ -227,24 +227,13 @@ type Case = {
   // An owner-lane call: either the write is measured, or (when that would need a CLI/network) only "not the owner gate".
   ownerCheck?: (r: { status: number; body: any }) => void
 }
+// POST/PUT/DELETE /api/claude-plans are NOT in CASES below: they use rejectIfNotHumanAuth
+// (card 93ed929a WhiteHat F1 + 6eca461e RedHat N2/N3, fork-upstream/acknowledged-conflicts.ts
+// 'src/web/routes/claude-plans.ts' entry -- upstream's mayActAsOwner/refuseOwner swap for this
+// route is explicitly NOT adopted), not the mayActAsOwner gate this table's ownerCheck/refusedByOwnerGate
+// machinery assumes for every other route here. Covered instead by claude-plans-probe-route.test.ts
+// and this file's own 'controls: what stays token-callable' describe below.
 const CASES: Case[] = [
-  {
-    label: 'POST /api/claude-plans', handler: tryHandleClaudePlans, method: 'POST', path: () => '/api/claude-plans',
-    body: { id: 'og2new', label: 'New', configDir: '~/.og2-new-plan-dir', planType: 'team', channelsAllowed: false },
-    snapshot: planFiles,
-    ownerCheck: (r) => { expect(r.status).toBe(201); expect(read(CLAUDE_PLANS_PATH)).toContain('og2new') },
-  },
-  {
-    label: 'PUT /api/claude-plans/:id', handler: tryHandleClaudePlans, method: 'PUT', path: () => `/api/claude-plans/${PLAN_CFG.id}`,
-    body: { ...PLAN_CFG, label: 'Renamed by caller' },
-    snapshot: planFiles,
-    ownerCheck: (r) => { expect(r.status).toBe(200); expect(read(CLAUDE_PLANS_PATH)).toContain('Renamed by caller') },
-  },
-  {
-    label: 'DELETE /api/claude-plans/:id', handler: tryHandleClaudePlans, method: 'DELETE', path: () => `/api/claude-plans/${PLAN_CFG.id}`,
-    snapshot: planFiles,
-    ownerCheck: (r) => { expect(r.status).toBe(200); expect(read(CLAUDE_PLANS_PATH)).not.toContain(PLAN_CFG.id) },
-  },
   {
     // A body that stops at the name check right after the gate: rawModel is given (no CLI probe for the default),
     // no name -> 400 before the CLI gate and the scaffold.
@@ -576,19 +565,24 @@ describe('OWNERGATE2-1104: first-run branch details (zero dashboard users)', () 
 
 describe('controls: what stays token-callable', () => {
   it('rotate to an unregistered plan id is 400, a raw configDir in the body is ignored, nothing written', async () => {
+    // Session auth (passes rejectIfNotHumanAuth, see the describe-level comment below) so this
+    // exercises the body-validation path, not the gate itself.
     const before = planFiles()
-    const r = await hit(tryHandleClaudePlans, 'POST', '/api/claude-plans/rotate', TOKEN, { targetPlanId: 'og2-not-registered', configDir: '/tmp/og2-evil' })
+    const r = await hit(tryHandleClaudePlans, 'POST', '/api/claude-plans/rotate', SESSION, { targetPlanId: 'og2-not-registered', configDir: '/tmp/og2-evil' })
     expect(r.status).toBe(400)
     expect(r.body.error).toBe('Unknown target plan id: og2-not-registered')
     expect(planFiles()).toEqual(before)
     expect(hardRestartMarveenChannels).not.toHaveBeenCalled()
     expect(restartAgentProcess).not.toHaveBeenCalled()
   })
-  it('rotate with the bare token to a registered plan is not refused by the owner gate (stops at the isolation check)', async () => {
+  it('rotate with the bare token to a registered plan IS refused -- card 93ed929a/9abaa619 (WhiteHat F1) gates POST /rotate behind rejectIfNotHumanAuth, unlike probe', async () => {
+    // rejectIfNotHumanAuth's refusal shape ({ error }) is not the mayActAsOwner gate's
+    // ({ code: 'owner_session_required' }) that refusedByOwnerGate() checks for -- this is
+    // a genuinely different gate (see the CASES comment above), so assert its own shape.
     const before = planFiles()
     const r = await hit(tryHandleClaudePlans, 'POST', '/api/claude-plans/rotate', TOKEN, { targetPlanId: PLAN_CFG.id })
-    expect(refusedByOwnerGate(r)).toBe(false)
-    expect(r.status).toBe(409)
+    expect(r.status).toBe(403)
+    expect(typeof r.body.error).toBe('string')
     expect(planFiles()).toEqual(before)
     expect(hardRestartMarveenChannels).not.toHaveBeenCalled()
   })

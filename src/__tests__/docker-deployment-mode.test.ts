@@ -94,7 +94,9 @@ describe('the scripts and the page', () => {
     const app = src('web/app.js')
     expect(app).toContain("if (data.deployment === 'docker') {")
     expect(app).toContain("summary.textContent = t('updates.docker_managed')")
-    expect(app).toContain("if (d.deployment === 'docker') { box.hidden = true; return }")
+    // The CLI offer box is rendered by renderCliUpdateOffer in app-updates.js
+    // (app.js modularisation slice 25), not app.js itself.
+    expect(src('web/app-updates.js')).toContain("if (d.deployment === 'docker') { box.hidden = true; return }")
     for (const lang of ['hu', 'en']) expect(src(`web/lang/${lang}.js`)).toContain("'updates.docker_managed':")
   })
 })

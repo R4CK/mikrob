@@ -30,7 +30,7 @@ Output: 0-2 concrete skill suggestions. For each: title + 1 sentence of reasonin
 # Vectorization check
 sqlite3 {{INSTALL_DIR}}/store/claudeclaw.db "SELECT COUNT(*) as total, COUNT(embedding) as with_emb FROM memories"
 # If NOT 100%, call the backfill endpoint (it embeds the missing IDs with Ollama):
-curl -s -X POST http://localhost:{{WEB_PORT}}/api/memories/backfill -H "Authorization: Bearer $(cat {{INSTALL_DIR}}/store/.dashboard-token)"
+printf 'Authorization: Bearer %s\n' "$(cat {{INSTALL_DIR}}/store/.dashboard-token)" | curl -s -X POST http://localhost:{{WEB_PORT}}/api/memories/backfill -H @-
 
 # Stale hot tier (hot older than 7 days, not referenced via memories_fts in the last 24h)
 # WARNING -- the CAST and the COALESCE are BOTH MANDATORY, do not remove them:

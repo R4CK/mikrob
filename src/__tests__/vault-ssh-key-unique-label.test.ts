@@ -96,7 +96,8 @@ describe('an SSH key label names one key', () => {
 })
 
 describe('the keygen modal says why', () => {
-  const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
+  // The SSH keygen modal's handler lives in app-connectors.js, not app.js.
+  const APP = readFileSync(new URL('../../web/app-connectors.js', import.meta.url), 'utf-8')
   const HU = readFileSync(new URL('../../web/lang/hu.js', import.meta.url), 'utf-8')
   const EN = readFileSync(new URL('../../web/lang/en.js', import.meta.url), 'utf-8')
 

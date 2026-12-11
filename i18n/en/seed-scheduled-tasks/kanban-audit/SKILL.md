@@ -40,7 +40,7 @@ If the config is missing, unreadable, or the key is not in it (the command above
 
 2. **Cleanup**: archive done cards older than 7 days (list them first, then archive them one by one):
    ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban" | python3 -c "
+   curl -s -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "http://localhost:$PORT/api/kanban" | python3 -c "
 import json,sys,time
 cut=int(time.time())-7*86400
 d=[c for c in json.load(sys.stdin) if c.get('status')=='done' and not c.get('archived_at')]
@@ -48,13 +48,13 @@ o=[c for c in d if (c.get('updated_at') or 0) < cut]
 print(f'Cleanup: examined={len(d)}, hits={len(o)}' + ('' if d else ' (could not measure)'))
 for c in o: print(c['id'])
 " | tail -n +2 | while read -r id; do
-     curl -s -X POST -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban/$id/archive" >/dev/null
+     curl -s -X POST -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "http://localhost:$PORT/api/kanban/$id/archive" >/dev/null
    done
    ```
 
 3. **Stuck task detection** (started and not moved since, not only `in_progress`; the logic lives in `/api/kanban/stuck`):
    ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban/stuck?planned_days=7&active_days=3" | python3 -c "
+   curl -s -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "http://localhost:$PORT/api/kanban/stuck?planned_days=7&active_days=3" | python3 -c "
 import json,sys,time
 d=json.load(sys.stdin)
 print(f\"Stuck: examined={d['examined']}, hits={len(d['stuck'])}\" + ('' if d['examined'] else ' (could not measure)'))
@@ -198,7 +198,7 @@ except Exception: print(0)
    (according to the CHECK in the `kanban_cards` schema, `testing` is also valid). Such a card does not show up in ANY
    detector (measured case 2026-09-16: `17d07456`, `testing`, since 2026-09-05); for the audit it does not exist.
    ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban" | python3 -c "
+   curl -s -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "http://localhost:$PORT/api/kanban" | python3 -c "
 import json,sys,time
 COVERED={'planned','in_progress','waiting','done'}
 for c in json.load(sys.stdin):
@@ -219,7 +219,7 @@ for c in json.load(sys.stdin):
    (measured case: 17 cards, from +16 minutes to +189 minutes). `updated_at` is authoritative, the time copied into the title is not:
    this is denormalization, and the copy can drift.
    ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/kanban" | python3 -c "
+   curl -s -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "http://localhost:$PORT/api/kanban" | python3 -c "
 import json,sys,datetime,re
 # IMPORTANT: the pattern must ALSO match the 'HH:1x' form, otherwise you get a silent zero
 pat=re.compile(r'(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d)[\dxX]')

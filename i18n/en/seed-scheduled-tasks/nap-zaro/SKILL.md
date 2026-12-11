@@ -33,7 +33,7 @@ not a documentation fix.)
 PORT="$(sed -n 's/^WEB_PORT=//p' {{INSTALL_DIR}}/.env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
 TOKEN="$(cat {{INSTALL_DIR}}/store/.dashboard-token)"
 TODAY="$(date +%F)"
-curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/api/daily-log?agent={{MAIN_AGENT_ID}}&date=$TODAY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "http://localhost:$PORT/api/daily-log?agent={{MAIN_AGENT_ID}}&date=$TODAY" \
   | python3 -c "import json,sys; rows=json.load(sys.stdin); print('MAR_LEFUTOTT' if any('Napzáró' in r['content'] or 'Day close' in r['content'] for r in rows) else 'last_ts=%d' % max([r['created_at'] for r in rows] or [0]))"
    ```
    ALWAYS give the date (`date=`): the default of the endpoint is the UTC day, which between 22:00 and midnight
@@ -138,7 +138,7 @@ for name, st, n, first, last in sqlite3.connect('{{INSTALL_DIR}}/store/claudecla
    anything that is not in the memories or on the cards.
    ```bash
 python3 -c "import json,sys; print(json.dumps({'agent_id':'{{MAIN_AGENT_ID}}','content':sys.stdin.read()}))" <<'TXT' \
-  | curl -s -X POST "http://localhost:$PORT/api/daily-log" -H "Content-Type: application/json" -H "Authorization: Bearer $TOKEN" -d @-
+  | curl -s -X POST "http://localhost:$PORT/api/daily-log" -H "Content-Type: application/json" -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") -d @-
 ## HH:MM -- Day close (since the last entry: HH:MM)
 <summary grouped by topic>
 TXT

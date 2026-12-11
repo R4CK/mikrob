@@ -32,9 +32,9 @@ Look through what happened **since the previous memory round**. Do two things:
 If there was an important decision, preference, lesson or anything that will be useful later, save it:
 
 ```bash
-curl -s -X POST http://localhost:{{WEB_PORT}}/api/memories \
+printf 'Authorization: Bearer %s\n' "$(cat {{INSTALL_DIR}}/store/.dashboard-token)" | curl -s -X POST http://localhost:{{WEB_PORT}}/api/memories \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $(cat {{INSTALL_DIR}}/store/.dashboard-token)" \
+  -H @- \
   -d '{"agent_id":"SAJAT_NEVED","content":"...","category":"warm","keywords":"..."}'
 ```
 

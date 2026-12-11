@@ -1039,6 +1039,12 @@ async function loadUpdates() {
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const data = await res.json()
     window._updatesStatus = data
+    if (data.deployment === 'docker') {
+      summary.className = 'updates-summary'
+      summary.textContent = t('updates.docker_managed')
+      applyBtn.hidden = true
+      return
+    }
     renderUpdatesBadge(data)
     renderUpdatesVersion(data)
     updateBranchDriftUI(data)
