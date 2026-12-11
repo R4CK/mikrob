@@ -48460,3 +48460,25 @@ vitest run-nal zold; mutacio-ellenorzes mindharom uj/modositott guardra lefutott
 valt a hiba visszaallitasakor.
 
 **Hivatkozas:** kartya 2b9a116e, CYBERSEC NO-GO 44500 (round 1 of 3).
+
+## 2026-12-10 -- quota-bridge: stale phase=outage self-corrects on a clean restart (kartya b5a02eb5, audit 9bdef0ee #1)
+
+**Dontes:** store/quota-bridge.py main()-jenek "else" (nem-megerositett) agaba egy uj feltetelt
+raktam: ha a betoltott state["phase"] == "outage", DE a jelen pillanat probe-ja egeszseges (not
+down), akkor ugyanazt a visszaallitast futtatjuk, amit addig csak outage_loop() sajat
+switchback-aga csinalt meg (phase=healthy, banner_streak=0, notified_outage=False, probe_log es
+outage_probe_log urites, egyetlen felvetel-uzenet Petinek). A felteteles "and not down" resz
+szandekos: egy valodi, folyamatban levo kimaradas kozepen torteno restart eseten az első friss
+probe meg nem ad elegendo megerositest (should_declare_outage() meg False), de az aktualis probe
+maga is "down" -- ezt NEM szabad "visszaallt"-nak tekinteni, kulonben Peti egy hamis
+helyreallt-uzenetet kapna meg mikozben MikroB tenylegesen meg mindig nem valaszol.
+**Miert:** a gyokerok: quota-bridge-state.json a 15:47-es restart utan phase=outage maradt 20/20
+egeszseges probe mellett is, mert outage_loop() sosem futott (should_declare_outage() False volt),
+tehat a phase-t soha senki nem allitotta vissza, es a helyreallt-uzenet sem ment ki.
+**Teszt:** ket uj eset a store/quota-bridge.selftest.py B3-harnessaban (C1: stale outage + tiszta
+probe -> healthy, egy kuldes; C1 control: valodi, frissen megerositett outage phase==outage mellett
+is tovabbra is outage_loop()-ba megy, nem a stale-recovery agba). Mutacioval igazolva: a felteteles
+blokk kikapcsolasaval a C1 piros lesz (final_phase marad "outage"), a kontroll zold marad.
+**Ki dontott:** backend.
+
+**Hivatkozas:** kartya b5a02eb5, audit 9bdef0ee komment 44353 finding 1 (qa2).
