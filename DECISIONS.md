@@ -49061,3 +49061,42 @@ módosult, csak a két mért land-refusal hiba.
 CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.
+
+## 2026-12-11 -- land-run-stale-check.sh legacy-dedup trust rule + CYBERSEC NO-GO fix (kártya 40cfee40)
+
+**Döntés:** egy `started` journal-sor, amiből hiányzik a `pid` KULCS (nem `null` érték, hanem a
+kulcs teljes hiánya), a pid-tracking BEVEZETÉSE ELŐTTI land-run-journal.sh verzió jele -- ilyenkor
+sosem lesz megbízható pid, amivel egy későbbi `finished` sort ellenőrizni lehetne, tehát a futás
+egyszeri LEGACY/LEGACY-SEEN dedup alá eshet (a korábbi viselkedés minden körben újra ALERT:yes-t
+adott, örökre). Ez SZÁNDÉKOSAN KÜLÖNBÖZIK a jelenlegi formátumú, explicit `"pid": null` sortól
+(CYBERSEC NO-GO 40025 F-2c), ami továbbra is minden körben riaszt, mert az még lehet egy be nem
+azonosítható, de élő land.
+
+A bizalmi szabály SZIGORÚ HATÁRA (CYBERSEC NO-GO 44692, B-1, MEDIUM lelet, 1. kör/3): a legacy
+besorolás csak akkor állhat, ha EGY run_id-hez PONTOSAN EGY `started` sor tartozik, és az nem
+tartalmazza a pid kulcsot. Az első verzió ezt soronként (az utolsó `started` sor dönt) számolta,
+ami lehetővé tette, hogy egy VALÓDI pid-del induló futáshoz utólag hozzáfűzött, pid nélküli
+duplikált `started` sor a futást legacy-vé tegye, és a legacy ág ETTŐL FOGVA bármilyen `finished`
+sort megbízhatónak fogadott el -- egy hamisító tehát a valódi pid ismerete NÉLKÜL, egyetlen sor
+hozzáfűzésével kijátszhatta volna az UNTRUSTED-FINISH védelmet (sérti a kártya 2. Kész-ha pontját:
+rossz pid-ű finish mindig UNTRUSTED marad). Javítva: a legacy flag a run_id ÖSSZES `started`
+sorának száma alapján dől el (pontosan 1 ÉS az a sor pid-kulcs nélküli), nem az utolsóként látott
+soron.
+
+**Hogyan ellenőrizve:** új selftest-eset (12. eset): egy pid-viselő `started` sor, egy duplikált,
+pid nélküli `started` sor UGYANARRA a run_id-re, majd egy rossz pid-ű `finished` sor -- az
+elvárás UNTRUSTED-FINISH count=1 + ALERT:yes + NINCS LEGACY-címke. Mutáció-bizonyíték: a javítást
+egy scratch-másolaton visszaállítva a soronkénti (per-record) logikára, az új eset PIROSRA vált
+(ALERT:no, a hamisított finish csendben elfogadva) -- pontosan reprodukálva a CYBERSEC mért B-1
+leletét. `bash store/land-run-stale-check.sh --selftest`: 16/16 PASS a javított szkripten, a
+korábbi 15 eset is zöld marad (nincs regresszió).
+
+**Nincs benne:** a CYBERSEC J-3 advisory (store/restart-recovery-note.sh csak STALE/STALE-SEEN
+sorokat olvas, a LEGACY/LEGACY-SEEN sorokat nem jeleníti meg) -- csak olvasással megerősítve, nem
+javítva ebben a körben (LOW súlyú, nem blokkoló advisory, külön döntés kell, mutassa-e a recovery
+note a legacy riportot).
+
+**Ki döntött:** backend (B-1 javítás + selftest + mutáció-bizonyíték), gate (QA + CYBERSEC, 2.
+kör/3) hátra van.
+
+**Hivatkozás:** kártya 40cfee40, CYBERSEC NO-GO komment 44692, Gate-SHA 22606bd2be4eb84487e2f97cabec386b6dff6e1c.
