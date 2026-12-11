@@ -1734,7 +1734,8 @@ export function initDatabase(dbPathOverride?: string): void {
   // UNBLOCKS925: the one named case besides STOP/urgent that may reach a busy pane. NULL for every older row and for
   // every row whose sender did not ask; the only stored value is 'unblocks' (src/web/unblocks-interrupt.ts). Unlike
   // urgent, the flag is the main agent's own explicit field on POST /api/messages, never inferred from the text.
-  try { db.exec('ALTER TABLE agent_messages ADD COLUMN affects_current_work TEXT') } catch { /* exists */ }
+  // affects_current_work is also in AGENT_MESSAGES_ALTER_COLUMNS above (card e3639e67 merge: it was
+  // added inline here instead, which is exactly the drift class this file exists to prevent).
 
   // INVARIANT: a row that says 'delivered' must carry a delivered_at.
   //

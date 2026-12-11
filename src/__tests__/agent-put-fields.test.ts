@@ -63,7 +63,7 @@ describe('checkAgentPutFields', () => {
     // A field added to this list widens what the endpoint can change, so the
     // list is pinned: growing it should require editing this test too.
     expect([...AGENT_PUT_WRITABLE_FIELDS]).toEqual([
-      'claudeMd', 'soulMd', 'mcpJson', 'model',
+      'claudeMd', 'soulMd', 'mcpJson', 'model', 'modelProfile',
       'authMode', 'apiKey', 'claudePlan', 'memoryIsolation', 'customProvider',
     ])
     expect(AGENT_PUT_WRITABLE_FIELDS).not.toContain('securityProfile')
