@@ -48482,3 +48482,23 @@ blokk kikapcsolasaval a C1 piros lesz (final_phase marad "outage"), a kontroll z
 **Ki dontott:** backend.
 
 **Hivatkozas:** kartya b5a02eb5, audit 9bdef0ee komment 44353 finding 1 (qa2).
+
+## 2026-12-11 -- full-suite regression on the merged sha: kanban-route-dispatch-wiring.test.ts mock missing execFile (kartya 2b9a116e)
+
+**Dontes:** src/__tests__/kanban-route-dispatch-wiring.test.ts `vi.mock('node:child_process', ...)`
+factory-ja most `execFile: vi.fn()`-t is ad, nem csak `spawn`-t.
+**Miert:** ez a teszt `importOriginal`-lal tolti be a VALOS agent-process.js-t (csak `isAgentRunning`-ot
+csereli ki), es annak modul-betoltes-ideju `const execFileAsync = promisify(execFile)` sora (lasd a
+2026-12-10-es CYBERED GO 27460 follow-up 2 bejegyzest) a mock node:child_process-en kerneszte `execFile`
+exportot -- a hianya miatt a `store/fleet-test.sh --ref 3dea4338d...` teljes-suite futasa ezt az
+EGY fajlt pirosra forditotta (58611 passed | 163 skipped, 1 failed tesztfajl), a tobbi 1608 fajl es
+az osszes tobbi teszt zold volt. Ez a card EGY KORABBI koreben bekerult `execFile` import
+kovetkezmenye, nem a round-2 CYBERSEC NO-GO 44500 B-1/B-2/J-3 javitasaie -- a teszt sosem hivja meg
+tenylegesen a reap-et (isAgentRunning mockolva), csak a modul-import pillanataban kell egy letezo
+fuggveny a promisify()-nak.
+**Teszt:** `npx vitest run src/__tests__/kanban-route-dispatch-wiring.test.ts` a javitas elott piros
+("No execFile export is defined on the node:child_process mock"), utana 5/5 zold. `npx tsc --noEmit`
+es `npx eslint` a 3 erintett fajlon tiszta.
+**Ki dontott:** backend.
+
+**Hivatkozas:** kartya 2b9a116e, a round-2 CYBERSEC NO-GO 44500 utani teljes-suite futas sajat lelete.

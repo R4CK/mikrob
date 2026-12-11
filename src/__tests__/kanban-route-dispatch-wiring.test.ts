@@ -21,7 +21,11 @@ const { mockSpawn } = vi.hoisted(() => ({
   }),
 }))
 
-vi.mock('node:child_process', () => ({ spawn: mockSpawn }))
+// Card 2b9a116e: agent-process.js's module-load-time `promisify(execFile)` (the reap helper's
+// async twin) needs `execFile` to exist on this mock even though this test never exercises it --
+// isAgentRunning is separately mocked below, so no real reap call happens; this is just satisfying
+// the import.
+vi.mock('node:child_process', () => ({ spawn: mockSpawn, execFile: vi.fn() }))
 
 vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
