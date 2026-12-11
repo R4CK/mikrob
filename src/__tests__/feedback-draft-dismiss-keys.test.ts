@@ -156,13 +156,15 @@ describe('dismissFeedbackDraftModalIfPresent', () => {
 
   // Card 16e5cf0a (813eeee9 follow-up, items 2+4: "cross-call wedged" handling and a
   // restart-needed signal when the modal truly cannot be dismissed by any keystroke). The
-  // card predates this file's own fix (which never sends a digit at all) and Koteg 24's
-  // upstream sync. Re-verified here rather than assumed: a pane where the dismiss keys do
-  // NOT clear the modal (the keystroke itself is not safe/effective on this content) must
-  // (a) send the plan's keys exactly once, never loop or retry within the call, and never a
-  // digit, and (b) behave IDENTICALLY on a second, independent call -- no escalating side
-  // effect (no growing key sequence, no digit creeping in) across repeated calls from the
-  // four not-ready injectors hitting the same wedged pane one after another. That bounded,
+  // card predates Koteg 24's upstream sync and the later #2521/#2551 fixes (995d523aa,
+  // 304dd3e8c), which replaced the C-u/Down recipe with a single "0" as the normal dismiss
+  // keystroke (feedbackDraftDismissPlan's own doc comment measures why Down never closed the
+  // card). Re-verified here rather than assumed: a pane where the dismiss keys do NOT clear
+  // the modal (the keystroke itself is not safe/effective on this content) must (a) send the
+  // plan's keys exactly once, never loop or retry within the call, and (b) behave IDENTICALLY
+  // on a second, independent call -- no escalating side effect (no growing key sequence)
+  // across repeated calls from the four not-ready injectors hitting the same wedged pane one
+  // after another. That bounded,
   // idempotent behaviour is what lets the GENERIC, cause-agnostic session-stuck escalation
   // in message-router.ts (STUCK_ESCALATE_MS, "has been not-ready for N min ... restart the
   // agent if it is wedged") serve as the restart-needed signal for this case too, instead of
@@ -171,15 +173,17 @@ describe('dismissFeedbackDraftModalIfPresent', () => {
   it('wedged: the modal survives the dismiss keys -- sent exactly once, no retry within the call', async () => {
     panes.queue = [withInput(''), modalPane(['❯ '])] // still shows the modal after the keys
     await dismissFeedbackDraftModalIfPresent(SUB)
-    expect(sent).toEqual([['C-u'], ['Down']])
+    expect(sent).toEqual([['0']])
   })
 
-  it('wedged: three separate consecutive calls on a pane that never clears stay identical, no escalation', async () => {
+  // Each call's digit send is followed by a real (unmocked) FEEDBACK_OPTOUT_WAIT_MS=3000ms poll
+  // for the opt-out follow-up, since the modal never clears here; three calls need more than
+  // vitest's 5000ms default.
+  it('wedged: three separate consecutive calls on a pane that never clears stay identical, no escalation', { timeout: 15000 }, async () => {
     for (let i = 0; i < 3; i++) {
       panes.queue = [withInput(''), modalPane(['❯ '])]
       await dismissFeedbackDraftModalIfPresent(SUB)
     }
-    expect(sent).toEqual([['C-u'], ['Down'], ['C-u'], ['Down'], ['C-u'], ['Down']])
-    expect(sent.flat().some((k) => /\d/.test(k))).toBe(false)
+    expect(sent).toEqual([['0'], ['0'], ['0']])
   })
 })
