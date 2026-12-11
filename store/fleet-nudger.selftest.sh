@@ -189,6 +189,48 @@ ENG_ALWAYS_CARD_VERDICT = {
     ]},
 }
 
+# ROUND-4 ESCALATION (card 24777c8c, wiring the dormant round-check/round-decide subcommand).
+# cybersec has already posted 3 verdicts on c1 (NO-GO, NO-GO, GO) -- round-decide on this body
+# gives ROUND:4, ESCALATE:yes. The card is designated to cybersec only, so this fixture isolates
+# the one agent whose next dispatch would be the 4th blind round.
+ROUND4_DUE = {
+    'cards': [{'id': 'c1', 'status': 'waiting', 'title': 'plain card', 'assignee': 'backend',
+               'description': 'Gate: Cybersec', 'updated_at': 1000}],
+    'comments': {'c1': [
+        {'author': 'backend', 'created_at': 100, 'content': 'REVIEW -- kesz'},
+        {'author': 'cybersec', 'created_at': 200, 'content': 'CYBERSEC NO-GO\nBLOKKOLO: elso kor'},
+        {'author': 'backend', 'created_at': 300, 'content': 'REVIEW -- javitva'},
+        {'author': 'cybersec', 'created_at': 400, 'content': 'CYBERSEC NO-GO\nBLOKKOLO: masodik kor'},
+        {'author': 'backend', 'created_at': 500, 'content': 'REVIEW -- megegyszer javitva'},
+        {'author': 'cybersec', 'created_at': 600, 'content': 'CYBERSEC NO-GO\nBLOKKOLO: harmadik kor'},
+        {'author': 'backend', 'created_at': 700, 'content': 'REVIEW -- negyedszer is javitva'},
+    ]},
+}
+
+# F-2 (cybersec NO-GO 44449 on card 24777c8c): the outer no-change fingerprint hashes (id,
+# updated_at) over EVERY gate-candidate card, so any OTHER card entering/changing re-arms the whole
+# dispatch loop even though c1 (and its updated_at) never moved -- this is the exact shape of the
+# bug (one unrelated card change re-sends the same escalation). c2 is fully answered by all five
+# gate roles so it never becomes work of its own; it exists only to move the outer fingerprint.
+ROUND4_DUE_REFIRE = {
+    'cards': ROUND4_DUE['cards'] + [{'id': 'c2', 'status': 'waiting', 'title': 'unrelated card',
+                                      'assignee': 'backend', 'updated_at': 1}],
+    'comments': dict(ROUND4_DUE['comments'], c2=[
+        {'author': 'qa', 'created_at': 100, 'content': 'QA PASS'},
+        {'author': 'qa2', 'created_at': 101, 'content': 'QA2 PASS'},
+        {'author': 'cybersec', 'created_at': 102, 'content': 'CYBERSEC GO'},
+        {'author': 'cybersec2', 'created_at': 103, 'content': 'CYBERSEC GO'},
+        {'author': 'cybered', 'created_at': 104, 'content': 'CYBERED GO'},
+    ]),
+}
+
+# F-2: c1 itself changes updated_at (a new comment/verdict actually landed) -- the escalation must
+# fire again for the new state, not stay suppressed forever by the first dedupe marker.
+ROUND4_DUE_CHANGED = {
+    'cards': [dict(ROUND4_DUE['cards'][0], updated_at=2000)],
+    'comments': ROUND4_DUE['comments'],
+}
+
 FIX = {
     'all-answered': ALL_ANSWERED, 'one-open': ONE_OPEN, 'no-review': NO_REVIEW,
     'designated': DESIGNATED, 'labeled': LABELED, 'out-of-scope': OUT_OF_SCOPE,
@@ -197,6 +239,9 @@ FIX = {
     'eng-planned-moved': ENG_PLANNED_MOVED,
     'eng-always-one-card': ENG_ALWAYS_ONE_CARD,
     'eng-always-card-verdict': ENG_ALWAYS_CARD_VERDICT,
+    'round4-due': ROUND4_DUE,
+    'round4-due-refire': ROUND4_DUE_REFIRE,
+    'round4-due-changed': ROUND4_DUE_CHANGED,
 }[SCENARIO]
 
 
@@ -276,8 +321,8 @@ start_board() { # $1 = scenario -> BOARD_PORT, BOARD_PID
 # and GATE-TIER-MISSING), which is exactly the collision that comment warns about.
 case_n=0
 
-run_case() { # $1 = scenario, $2 = expected gate agents, $3 = field (default GATE-WORK)
-  local scen="$1" want="$2" field="${3:-GATE-WORK}" pid got port
+run_case() { # $1 = scenario, $2 = expected gate agents, $3 = field (default GATE-WORK), $4 = GATE_DISPATCH_CHECK override
+  local scen="$1" want="$2" field="${3:-GATE-WORK}" check_override="${4:-}" pid got port
   case_n=$((case_n + 1))
   # An unreachable board makes the nudger exit early and print nothing, which would look exactly
   # like "nobody was woken" and pass two of the three cases for the wrong reason.
@@ -292,7 +337,7 @@ run_case() { # $1 = scenario, $2 = expected gate agents, $3 = field (default GAT
   # corrupting the real cron job's persisted state AND letting one case's fingerprint silently
   # suppress the next case's decision (measured: identical placeholder card ids + absent
   # updated_at across these fixtures made every case after the first look like a no-op).
-  got="$(DASH="http://127.0.0.1:$port" NUDGER_STATE_FILE="$TMP/state-$scen-$case_n.json" bash "$NUDGER" --dry-run 2>/dev/null | sed -n "s/^${field}://p")"
+  got="$(DASH="http://127.0.0.1:$port" NUDGER_STATE_FILE="$TMP/state-$scen-$case_n.json" GATE_DISPATCH_CHECK="$check_override" bash "$NUDGER" --dry-run 2>/dev/null | sed -n "s/^${field}://p")"
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   [ "$(echo $got)" = "none" ] && got=""
   got="$(echo $got | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ *$//')"
@@ -318,6 +363,48 @@ run_case designated "qa qa2"    # designation: Gate: QA. excludes cybersec/cyber
 # "cybersec" designation widens to "cybersec cybersec2" there too, exactly like "qa" -> "qa qa2"
 # two lines up. Updated to match; it was never stale by design, only by a missed second edit.
 run_case out-of-scope "cybersec cybersec2"
+
+# ROUND-4 ESCALATION, end-to-end through the real call path (card 24777c8c): "Gate: Cybersec"
+# widens to the cybersec/cybersec2 twin pair (same widening as "qa" -> "qa qa2" above), but only
+# cybersec has 3 prior verdicts on c1 -- cybersec2 has none, so it is a legitimate round-1 ALLOW
+# and must still be nudged. cybersec itself would otherwise be nudged for a blind 4th round;
+# without the wiring it stays in GATE-WORK, with it, it is excluded and the escalation fires
+# instead. GATE_DISPATCH_CHECK points at THIS worktree's own copy (carrying the M1 parser fix
+# from this same card), not $MAIN's, so the control exercises the code under review.
+run_case round4-due "cybersec2" "GATE-WORK" "$HERE/gate-dispatch-check.sh"
+run_case round4-due "cybersec:c1" "GATE-ROUND4-ESCALATE" "$HERE/gate-dispatch-check.sh"
+
+# F-2 (cybersec NO-GO 44449): the round-4 escalation must be deduped per (agent, card, card
+# updated_at), not re-sent on every outer fingerprint change. Needs the SAME state file across
+# three separate nudger invocations, which run_case cannot do (it mints a fresh state file per
+# call for isolation) -- so this is a dedicated sequence, sharing ESC_STATE throughout.
+ESC_STATE="$TMP/state-escalation-dedupe.json"
+# NOT called as `x="$(esc_run ...)"` -- that would run the WHOLE function (including its
+# start_board call) in a subshell, so the global board_n counter start_board relies on for a
+# unique portfile would never persist back here: every call would reuse the SAME stale port-N
+# file, racing a just-killed server's leftover port number into the next call (measured: this
+# exact shape silently reused port-1 three times and made every call after the first time out).
+# Setting a global instead keeps start_board's own increment in this shell.
+esc_run() { # $1 = scenario -> sets ESC_OUT to the GATE-ROUND4-ESCALATE value (or "")
+  local scen="$1"
+  if ! start_board "$scen"; then
+    echo "  FAIL escalation-dedupe/$scen -- fake board never came up (the control would be vacuous)"
+    kill "$BOARD_PID" 2>/dev/null; fail=1; ESC_OUT=""; return
+  fi
+  ESC_OUT="$(DASH="http://127.0.0.1:$BOARD_PORT" NUDGER_STATE_FILE="$ESC_STATE" GATE_DISPATCH_CHECK="$HERE/gate-dispatch-check.sh" bash "$NUDGER" --dry-run 2>/dev/null | sed -n 's/^GATE-ROUND4-ESCALATE://p')"
+  kill "$BOARD_PID" 2>/dev/null; wait "$BOARD_PID" 2>/dev/null
+}
+esc_run round4-due; esc1="$ESC_OUT"
+if [ "$esc1" = "cybersec:c1" ]; then echo "  ok   escalation dedupe: first run fires -> 'cybersec:c1'"
+else echo "  FAIL escalation dedupe: first run -> got '$esc1', expected 'cybersec:c1'"; fail=1; fi
+
+esc_run round4-due-refire; esc2="$ESC_OUT"
+if [ -z "$esc2" ]; then echo "  ok   escalation dedupe: unrelated card changes the outer fingerprint, same (agent,card,updated_at) -> no resend"
+else echo "  FAIL escalation dedupe: second run -> got '$esc2', expected no GATE-ROUND4-ESCALATE line"; fail=1; fi
+
+esc_run round4-due-changed; esc3="$ESC_OUT"
+if [ "$esc3" = "cybersec:c1" ]; then echo "  ok   escalation dedupe: card's own updated_at changed -> resends"
+else echo "  FAIL escalation dedupe: third run -> got '$esc3', expected 'cybersec:c1'"; fail=1; fi
 
 # MISSING TIER DECISION -> LOUD (card 50d75b47). Rule 4 makes the gate set a per-card DECISION; a
 # card with neither a label nor a Gate: line never had one made, and the pipeline used to be unable
