@@ -29,10 +29,10 @@
 // writeAgentSettingsFromProfile() (agent-scaffold.ts), guarded by
 // name !== MAIN_AGENT_ID, re-applied on every spawn (respawn-safe).
 
-import { readFileSync, appendFileSync, statSync, realpathSync, lstatSync, readlinkSync } from 'node:fs'
+import { readFileSync, appendFileSync, statSync, realpathSync, lstatSync, readlinkSync, readdirSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { allow, deny, isInvokedDirectly } from './hook-lib.mjs'
@@ -4666,6 +4666,249 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
 // as SCHEDULE_DIR_REF_RX, see there).
 const SCHEDULE_DIR_PATH_RX = /scheduled-tasks([/\\]|$)/i
 
+// Ported from upstream #2552 (44d7c919e), adapted to this fork's STORE_PARENTS/realDeep (the
+// upstream hunk's own STORE_PARENT_SEGMENTS/isStoreTaskPath duplicated what this fork already
+// tracks under different names -- card e3639e67, upstream-sync batch 23). The base denied EVERY
+// path through a *scheduled-tasks dir; the one exception is a REPO COPY: a fleet config repo's
+// own common/scheduled-tasks/... copy, edited in a git worktree and deployed only through review,
+// is not the runner's store. isStoreTaskPath names the store itself (and every symlinked store
+// parent of HOME or of any agent of this install) so the repo-copy exemption below can never
+// apply to it; isRepoCopyPath is the ONLY allowing branch.
+function isStoreTaskPath(canonical, root = PROJECT_ROOT) {
+  const segs = canonical.split(/[\\/]+/).map((s) => s.toLowerCase())
+  const firstParent = segs.findIndex((s) => STORE_PARENTS.includes(s))
+  const lastTaskDir = segs.map((s) => s.endsWith('scheduled-tasks')).lastIndexOf(true)
+  if (firstParent >= 0 && lastTaskDir > firstParent) return true
+  const lower = canonical.toLowerCase()
+  for (const name of STORE_PARENTS) {
+    const real = realDeep(join(homedir(), name)).toLowerCase()
+    if (lower.startsWith(real + sep) && SCHEDULE_DIR_PATH_RX.test(lower.slice(real.length))) return true
+  }
+  let agentNames
+  try { agentNames = readdirSync(join(root, 'agents')) } catch (e) {
+    if (!e || e.code !== 'ENOENT') return true
+    agentNames = []
+  }
+  for (const agent of agentNames) {
+    for (const name of STORE_PARENTS) {
+      const real = realDeep(join(root, 'agents', agent, name)).toLowerCase()
+      if (lower.startsWith(real + sep) && SCHEDULE_DIR_PATH_RX.test(lower.slice(real.length))) return true
+    }
+  }
+  for (const d of ['scheduled-tasks', 'seed-scheduled-tasks']) {
+    const dir = realDeep(join(root, d)).toLowerCase()
+    if (lower === dir || lower.startsWith(dir + sep)) return true
+  }
+  return false
+}
+// The ONLY allowing branch (the base denies EVERY task dir path by default): a repo copy. R is
+// the nearest ancestor of the canonical path that holds a `.git` (a directory, or a FILE for a
+// git worktree -- the file system is read, no git process runs in a hook), and the path below R
+// is exactly common/scheduled-tasks/... (letter case ignored) with no store-parent segment in it.
+function isRepoCopyPath(canonical) {
+  let cur = canonical
+  for (;;) {
+    const up = dirname(cur)
+    if (up === cur) return false
+    cur = up
+    try { lstatSync(join(cur, '.git')); break } catch { /* no .git here: walk up */ }
+  }
+  const segs = relative(cur, canonical).split(/[\\/]+/).map((x) => x.toLowerCase())
+  if (segs.length < 3 || segs[0] !== 'common' || segs[1] !== 'scheduled-tasks') return false
+  return !segs.some((x) => STORE_PARENTS.includes(x))
+}
+function scheduleDirPathDenied(fp, cwd, root = PROJECT_ROOT) {
+  if (!SCHEDULE_DIR_PATH_RX.test(fp)) return false
+  const abs = fp.startsWith('~/') ? homedir() + sep + fp.slice(2) : isAbsolute(fp) ? fp : (cwd || process.cwd()) + sep + fp
+  const forms = [realDeep(abs), realDeep(resolve(abs)), resolve(abs)]
+  if (forms.some((c) => isStoreTaskPath(c, root))) return true
+  return !forms.every((c) => isRepoCopyPath(c))
+}
+
+// Ported from upstream #2552 (44d7c919e): a scheduler command word the shell builds from quotes
+// or a backslash ('crontab' -r, cr''ontab, c\rontab) reads as the same command, but the
+// OS-scheduler rule above matches the MASKED text (quoted = data), so a quoted or escaped name
+// passed. The command word of each code segment is judged in its dequoted form too; a plain
+// $VAR / "$VAR" / ${VAR} command word is resolved when the SAME command assigned it a literal in
+// an earlier assignment-only segment (X=crontab; $X -r). Arguments, quoted messages and heredoc
+// bodies are not command words and stay data. PARTIAL by design: a name glued from several
+// variables or copied through another variable is not resolved (accepted limit). Only a name
+// that matches BECAUSE of the dequoting or the resolution is judged here: the plain spelling's
+// read-listing exemption is decided above, by the existing SCHEDULER_RX/SCHEDULER_READ_RX pair.
+const LITERAL_VALUE = '[^$`(){}<>;&|*[\\\\\\s]*'
+const LITERAL_ASSIGNMENT_RX = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*)=(${LITERAL_VALUE})$`)
+const ANSI_ASSIGNMENT_RX = /^([A-Za-z_][A-Za-z0-9_]*)=\$'([A-Za-z0-9_./-]*)'$/
+const ANY_ASSIGNMENT_RX = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/
+const VARIABLE_WORD_RX = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/
+const DEFAULT_WORD_RX = new RegExp(`^\\$\\{([A-Za-z_][A-Za-z0-9_]*)(:?)[-=](${LITERAL_VALUE})\\}$`)
+const MAX_WORD_COMBINATIONS = 256
+const DECLARATION_BUILTINS = new Set(['export', 'declare', 'readonly', 'local', 'typeset'])
+const literalAssignment = (w) => {
+  const m = w.ansi ? ANSI_ASSIGNMENT_RX.exec(w.value) : LITERAL_ASSIGNMENT_RX.exec(w.value)
+  return m ? [m[1], m[2]] : null
+}
+// `text` with the code of every backtick or $( ) substitution blanked: that code is decided on
+// its own (the bodies/scan.codes recursion already does this), so a scheduler name inside it
+// must not stand for the command word of the OUTER segment.
+function blankSubstitutions(text) {
+  let out = ''
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') { out += text.slice(i, i + 2); i++; continue }
+    if (text[i] === '`') {
+      const e = text.indexOf('`', i + 1)
+      const end = e === -1 ? text.length - 1 : e
+      out += ' '.repeat(end - i + 1)
+      i = end
+      continue
+    }
+    if (text[i] === '$' && text[i + 1] === '(') {
+      let depth = 0
+      let j = i + 1
+      for (; j < text.length; j++) {
+        if (text[j] === '(') depth++
+        else if (text[j] === ')' && --depth === 0) break
+      }
+      const end = j >= text.length ? text.length - 1 : j
+      out += ' '.repeat(end - i + 1)
+      i = end
+      continue
+    }
+    out += text[i]
+  }
+  return out
+}
+// The command without its heredocs: each operator (with its fd prefix) and each body with its
+// terminator are cut, using the ranges maskInertLiterals resolved. Without the heredoc operator
+// the quoting around it is plain again, so the dequoted check can split the command the way the
+// shell actually reads it. A mask that cannot resolve (null) leaves the command as it is.
+function withoutHeredocs(command) {
+  let cur = String(command ?? '')
+  for (let round = 0; round < 4; round++) {
+    const next = cutHeredocsOnce(cur)
+    if (next === cur) break
+    cur = next
+  }
+  return cur
+}
+function cutHeredocsOnce(command) {
+  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const heredocs = []
+  if (maskInertLiterals(src, heredocs) == null || heredocs.length === 0) return command
+  const cuts = []
+  for (const h of heredocs) {
+    const op = /^<<-?\s*(?:'[^']*'|"[^"]*"|[A-Za-z_]\w*)/.exec(src.slice(h.opStart))
+    if (!op) return command
+    const fd = /(?:^|[\s;&|(])(\d+|\{[A-Za-z_]\w*\})$/.exec(src.slice(0, h.opStart))
+    cuts.push([fd ? h.opStart - fd[1].length : h.opStart, h.opStart + op[0].length, ' '])
+    cuts.push([h.bodyStart, h.end, ''])
+  }
+  cuts.sort((x, y) => x[0] - y[0])
+  let out = ''
+  let at = 0
+  for (const [from, to, fill] of cuts) {
+    if (from < at) return command // overlapping ranges: not understood
+    out += src.slice(at, from) + fill
+    at = to
+  }
+  return out + src.slice(at)
+}
+// One code segment the way the OS-scheduler rule reads it: a heredoc operator dropped, quoted =
+// data and substitution code blanked (that code is decided on its own). If the segment still
+// does not resolve, '' gives no exemption and the dequoted word is judged.
+function schedulerRuleView(own) {
+  const masked = maskInertLiterals(own.replace(/<<-?\s*(?:'[^']*'|"[^"]*"|[A-Za-z_]\w*)/g, ' '))
+  return masked == null ? '' : blankSubstitutions(masked)
+}
+// Both readings of the command are judged -- the text as written and the text without its
+// heredocs -- and either one denies: the cut only ever ADDS what the first reading could not
+// parse (maskInertLiterals can read a `<<` that is no operator, e.g. inside $((1<<2)), as one, so
+// the cut can also remove real code; the first reading still sees that code).
+function dequotedSchedulerDeny(command, inherited) {
+  const plainView = scanDequoted(command, inherited)
+  const cut = withoutHeredocs(command)
+  if (cut === command) return plainView
+  const cutView = scanDequoted(cut, inherited)
+  const vars = new Map()
+  for (const [name, set] of [...plainView.vars, ...cutView.vars]) {
+    if (!vars.has(name)) vars.set(name, new Set())
+    for (const value of set) vars.get(name).add(value)
+  }
+  return { deny: plainView.deny || cutView.deny, vars }
+}
+function scanDequoted(command, inherited) {
+  const addTo = (map, name, value) => {
+    if (!map.has(name)) map.set(name, new Set())
+    map.get(name).add(value)
+  }
+  const vars = new Map() // name -> the set of literal values it was ever given
+  for (const [name, v] of inherited ?? []) for (const value of typeof v === 'string' ? [v] : v) addTo(vars, name, value)
+  const childEnv = new Map() // NAME=literal prefixes of a command: its child shell inherits them
+  let deny = false
+  for (const seg of codeSegments(command)) {
+    const words = splitCodeWords(seg.own)
+    if (words == null) continue
+    let args = argWords(words)
+    if (args.length === 4 && args[0].value === 'for' && args[2].value === 'in' && !args[3].ansi && new RegExp(`^${LITERAL_VALUE}$`).test(args[3].value)) {
+      addTo(vars, args[1].value, args[3].value)
+      continue
+    }
+    const declaration = args.length > 0 && DECLARATION_BUILTINS.has(args[0].value)
+    if (declaration) {
+      let k = 1
+      while (args[k] && /^[-+]/.test(args[k].value)) k++
+      args = args.slice(k)
+    }
+    if ((declaration || args.length > 0) && args.every((w) => ANY_ASSIGNMENT_RX.test(w.value))) {
+      for (const w of args) {
+        const lit = literalAssignment(w)
+        if (lit) addTo(vars, lit[0], lit[1])
+      }
+      continue
+    }
+    const noEmpty = (v) => (v === '' ? null : v)
+    const candidates = args.map((w) => {
+      if (w.ansi) return [w.value]
+      const ref = VARIABLE_WORD_RX.exec(w.value)
+      const name = ref ? ref[1] ?? ref[2] : null
+      if (name != null && vars.has(name)) return [...vars.get(name)].map(noEmpty)
+      const dflt = DEFAULT_WORD_RX.exec(w.value)
+      if (dflt) {
+        const [, dname, colon, lit] = dflt
+        if (!vars.has(dname)) return [noEmpty(lit)]
+        return [...new Set([...vars.get(dname)].map((v) => (v === '' ? noEmpty(colon ? lit : '') : v)))]
+      }
+      return [w.value]
+    })
+    const prefixLike = (v) => v == null || CMD_WRAPPERS.has(v) || RESERVED_LEAD.has(v) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(v)
+    const cmdAt = candidates.findIndex((options) => !options.some(prefixLike))
+    if (cmdAt >= 0) for (let k = cmdAt + 6; k < candidates.length; k++) candidates[k] = [candidates[k][0]]
+    for (let k = 0; k < args.length && ANY_ASSIGNMENT_RX.test(args[k].value); k++) {
+      const lit = literalAssignment(args[k])
+      if (lit) addTo(childEnv, lit[0], lit[1])
+    }
+    let combinations = [[]]
+    for (const options of candidates) {
+      combinations = combinations.flatMap((prefix) => options.map((v) => [...prefix, v]))
+      if (combinations.length > MAX_WORD_COMBINATIONS) {
+        deny = true
+        combinations = []
+        break
+      }
+    }
+    const plain = schedulerRuleView(seg.own.trim())
+    for (const reading of combinations) {
+      const values = reading.filter((v) => v != null)
+      let lead = 0
+      while (values.length - lead > 1 && RESERVED_LEAD.has(values[lead])) lead++
+      const joined = values.slice(lead).map((v) => v.replace(/[\s;&|(`]/g, '_')).join(' ')
+      if (SCHEDULER_RX.test(joined) && !SCHEDULER_RX.test(plain)) deny = true
+    }
+  }
+  const out = new Map()
+  for (const [name, set] of [...vars, ...childEnv]) for (const value of set) addTo(out, name, value)
+  return { deny, vars: out }
+}
+
 // MCP filesystem write route (card 2e04a52e round 2, RedHat Finding 1 HIGH / WhiteHat2 F2):
 // upstream's MCPWRITEGATE1104 (commit b9dadf48d) judges an MCP tool's path arguments with the
 // SAME rules as a native Write -- this fork had no branch for mcp__ tool names at all, so the
@@ -5951,11 +6194,21 @@ function decide(toolName, toolInput, opts = {}) {
   // Native file tools writing the self-schedule store would bypass any Bash regex.
   if (name === 'Write' || name === 'Edit' || name === 'MultiEdit' || name === 'NotebookEdit') {
     const fp = String(toolInput?.file_path ?? toolInput?.notebook_path ?? '')
-    if (SCHEDULE_STORE_RX.test(fp)) return { deny: true }
+    // ...and the dashboard's schedule store, which the runner turns into turns. Computed before
+    // SCHEDULE_STORE_RX below (card e3639e67, upstream-sync batch 23, ported from #2552/44d7c919e):
+    // SCHEDULE_STORE_RX is this fork's OWN, broader addition (any scheduled-tasks/<name>/ path, not
+    // only the store) and upstream's base never had it, so upstream's repo-copy exemption alone did
+    // not reach it -- a repo copy's own scheduled-tasks/<task>/ subdirectory matched SCHEDULE_STORE_RX
+    // and denied before scheduleDirPathDenied ever ran. isRepoCopy is true only when the path is
+    // THROUGH a *scheduled-tasks dir (SCHEDULE_DIR_PATH_RX) AND scheduleDirPathDenied cleared it (a
+    // path outside any schedule dir at all leaves isRepoCopy false, so SCHEDULE_STORE_RX's unrelated
+    // scheduled_tasks.json branch is unaffected).
+    const scheduleDenied = scheduleDirPathDenied(fp, opts.cwd, opts.projectRoot ?? PROJECT_ROOT)
+    const isRepoCopy = SCHEDULE_DIR_PATH_RX.test(fp) && !scheduleDenied
+    if (!isRepoCopy && SCHEDULE_STORE_RX.test(fp)) return { deny: true }
     if (fileToolTargetsAllowlist(toolInput, opts.allowlistPath, opts.cwd)) return { deny: true, reason: 'egress-allowlist' }
     if (fileToolTargetsProtectedStoreFile(toolInput, opts.storeDir, opts.cwd)) return { deny: true, reason: 'protected-store-file' }
-    // ...and the dashboard's schedule store, which the runner turns into turns
-    if (SCHEDULE_DIR_PATH_RX.test(fp)) return { deny: true }
+    if (scheduleDenied) return { deny: true }
   }
   if (name === 'Bash') {
     // The schedule surface is judged on the RAW command, before the payload and
@@ -6007,12 +6260,25 @@ function decide(toolName, toolInput, opts = {}) {
     // The RAW command is used (not safeCommand, which blanks heredoc bodies and data payloads).
     const rawCommand = String(toolInput?.command ?? '')
     const depth = opts.depth ?? 0
+    // Moved up from its old spot below (card e3639e67, upstream-sync batch 23): the dequoted/
+    // variable-resolved scheduler check needs this exemption BEFORE it runs, same as the plain
+    // scheduler checks it is additive to, and its resolved `vars` map needs to reach the recursive
+    // decide() calls right below -- a literal assigned in THIS segment (X=crontab; eval '$X -r')
+    // must be visible when the eval/sh -c/$(...) body is judged as a command of its own.
+    const transientUnitOk = transientUserUnitAllowed(String(toolInput?.command ?? ''))
+    // Ported from upstream #2552 (44d7c919e, see dequotedSchedulerDeny above): the OS-scheduler
+    // rule elsewhere in this function matches the MASKED text (quoted = data), so a quoted or
+    // escaped scheduler name ('crontab' -r, cr""ontab -l) or a plain $VAR/${VAR}/${VAR:-lit}
+    // command word resolved from an earlier literal assignment in the SAME command (X=crontab;
+    // $X -r) passed every one of them. Additive: it can only deny more than the checks below.
+    const dequoted = dequotedSchedulerDeny(rawCommand, opts.vars)
+    if (!transientUnitOk && dequoted.deny) return { deny: true }
     const bodies = []
     if (substitutionInCommandPosition(rawCommand, { bodies })) return { deny: true, reason: 'dynamic-command' }
     // the code of each outermost substitution is a command of its own (scanShellCode does not look inside one)
     for (const body of bodies) {
       if (depth >= 4) return { deny: true, reason: 'shell-code-depth' }
-      const inner = decide('Bash', { command: body }, { ...opts, depth: depth + 1 })
+      const inner = decide('Bash', { command: body }, { ...opts, depth: depth + 1, vars: dequoted.vars })
       if (inner.deny) return { deny: true, reason: inner.reason ?? 'shell-code' }
     }
     const scan = scanShellCode(rawCommand)
@@ -6027,7 +6293,7 @@ function decide(toolName, toolInput, opts = {}) {
       // above), which also handles a piece mixed with ordinary bare/quoted text. Decode, then judge
       // the DECODED content like any other code, instead of denying blind.
       const value = code.ansi ? unquoteWord(code.value) : code.value
-      const inner = decide('Bash', { command: value }, { ...opts, depth: depth + 1 })
+      const inner = decide('Bash', { command: value }, { ...opts, depth: depth + 1, vars: dequoted.vars })
       if (inner.deny) return { deny: true, reason: inner.reason ?? 'shell-code' }
     }
     if (scan.bad) return { deny: true, reason: 'shell-code' }
@@ -6164,11 +6430,11 @@ function decide(toolName, toolInput, opts = {}) {
     //
     // Upstream addition: the transient-unit exemption (card efb9be785) lifts ONLY the
     // scheduler-binary deny for one single transient-unit invocation; every OTHER check still
-    // runs. Computed once and threaded through every scheduler-deny return point below --
-    // systemd-run is one of the binaries SCHEDULER_CMDWORD_RX/pairedSegments already match, so
-    // without this the fork's own richer command-word model would deny the exact shape upstream's
-    // exemption exists to allow, and the new feature would be dead on arrival.
-    const transientUnitOk = transientUserUnitAllowed(String(toolInput?.command ?? ''))
+    // runs. Computed once (moved up above, near rawCommand) and threaded through every
+    // scheduler-deny return point below -- systemd-run is one of the binaries
+    // SCHEDULER_CMDWORD_RX/pairedSegments already match, so without this the fork's own richer
+    // command-word model would deny the exact shape upstream's exemption exists to allow, and the
+    // new feature would be dead on arrival.
     //
     // The READ exemption is tested against BOTH the masked segment AND its RAW
     // (unmasked) counterpart (card 40704cb1, backend's own finding, msg 19221:

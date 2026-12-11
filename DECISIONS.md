@@ -48716,3 +48716,61 @@ nyit.
 `web/app-ideas.js`, `web/app-schedules.js`, `web/app-bg-tasks.js`, `web/app-connectors.js`;
 `src/web/routes/ideas.ts`, `src/web/custom-providers.ts`.
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync batch 23 (kártya e3639e67): self-pace-gate.mjs -- dequoted/
+literal-variable scheduler-name judging + fleet config repo task-dir copy exemption portolva
+
+**Gyökér-ok:** upstream commit `44d7c919e` (#2552, scope: `2f5ab62f4..6a8f7d254`) két új teszt-fájlt
+hozott: `self-pace-quoted-scheduler-name.test.ts` és `self-pace-repo-copy-of-task-dir.test.ts`
+(megerősítve: `git cat-file -e origin/develop:...` -> NOT_ON_DEVELOP mindkettőre, tehát ez a kártya
+hozza be őket). Az upstream commit SAJÁT `scripts/self-pace-gate.mjs` implementációját (299 sor) is
+hozta, de ez a fork ugyanazt a fájlt 90+ saját, biztonsági commitban külön fejlesztette tovább
+(`git log 44d7c919e..HEAD -- scripts/self-pace-gate.mjs`), és a fájl merge-je közben az upstream
+implementáció elveszett, míg a tesztek bekerültek -- 18 bukás (`npx vitest run` a két fájlra + a
+gromzo/persona-template-en/self-pace fájlokra, batch eredmény: 6 self-pace-quoted-scheduler-name,
+5 self-pace-repo-copy-of-task-dir hiba).
+
+**Mit csinált backend3:** a 44d7c919e diffjét elolvasva (`git show 44d7c919e -- scripts/self-pace-gate.mjs`),
+a logikát NEM gépi patch-ként vette át, hanem a FORK jelenlegi segédfüggvényeire (STORE_PARENTS,
+realDeep, codeSegments, splitCodeWords, argWords, CMD_WRAPPERS, RESERVED_LEAD, SCHEDULER_RX,
+transientUserUnitAllowed) portolta:
+1. `isStoreTaskPath`/`isRepoCopyPath`/`scheduleDirPathDenied` -- a `*scheduled-tasks` útvonalak
+   eddig FELTÉTEL NÉLKÜL denied voltak natív Edit/Write-nál; az egyetlen megengedő ág egy repo-másolat
+   (`<repo>/common/scheduled-tasks/...`, git worktree-ben szerkesztve, review-n át deploy-olva).
+2. `dequotedSchedulerDeny`/`scanDequoted` + segédek -- a `SCHEDULER_RX` a MASZKOLT szöveget nézi
+   (idézett = adat), így `'crontab' -r`, `cr""ontab -l`, `X=crontab; $X -r`, `${X:-crontab} -r`
+   mind átment; a dequote-olt/változó-feloldott parancsszó most ÚJ, additív ellenőrzést kap.
+3. **Mért, saját hiba, javítva ugyanitt:** a fork SAJÁT, szélesebb `SCHEDULE_STORE_RX`-e (bármely
+   `scheduled-tasks/<név>/` útvonal, nem csak a store) a natív Edit/Write ágban a `scheduleDirPathDenied`
+   ELŐTT futott, tehát egy valódi repo-másolat `scheduled-tasks/<task>/` alútvonala ettől denied
+   maradt volna az új kivétel ellenére is -- a sorrendet megfordítva (`isRepoCopy` előre számítva)
+   javítva.
+4. A `transientUnitOk` és a `dequotedSchedulerDeny` hívás feljebb húzva (a rekurzív `decide()`
+   hívások elé), hogy a `vars` map (az adott parancsban korábban kiosztott literálok) eljusson az
+   `eval`/`sh -c`/`$(...)` testek rekurzív ítéletéhez is (`X=crontab; eval '$X -r'` eset).
+
+**Ellenőrzés:** a teljes `self-pace-*.test.ts` suite (15 fájl, 820 teszt) lefuttatva a változás után:
+819/820 zöld. `node --check scripts/self-pace-gate.mjs` OK.
+
+**DEFERRED #3 (per-file, NEM az upstream patch része, ÖNÁLLÓ, korábban is meglévő fork-hiba, amit
+az új teszt fedett fel):** `self-pace-quoted-scheduler-name.test.ts`'s "ALLOWS ... a heredoc body"
+eset (`cat <<'EOF' > /tmp/notes.txt\ncrontab -r\nEOF`) a MÓDOSÍTÁS ELŐTTI, eredeti fájlon IS denied
+(mérve: a `44d7c919e` előtti self-pace-gate.mjs-re lefuttatva ugyanaz a parancs -> `{"deny":true}`,
+tehát ez nem backend3 regresszió). A gyökér-ok: a "scheduler binaries hidden in a heredoc body" ág
+(kártya 46c4ad4a) minden heredoc body-t egyformán szkennel, nem különbözteti meg a tiszta
+data-sink heredocot (bare `cat`/`tee` egy fájlba) attól, amit egy interpreter kap meg. Megpróbáltam
+a már létező `dataSinkHeredocRanges` (allowlist/protected-store ág) kivételét újrahasznosítani itt
+is -- ez 45 ÚJ bukást okozott a `self-pace-proc-sub-sibling-shapes.test.ts`-ben (`. <(cat <<'EOF'
+crontab -r; at now\nEOF\n)` -- egy process-substitution-ön át forrásolt heredoc, amit a
+`dataSinkHeredocRanges` "nincs tovább pipe-olva" kritériuma helytelenül adatnak minősített, miközben
+az valóban végrehajtódik). A kísérletet VISSZAVONVA (nincs commitban): ez egy önálló, körültekintő,
+mutáció-teszteléssel igazolt javítást igénylő biztonsági munka, nem egy gyors patch -- ugyanolyan
+fegyelemmel, mint a fájl saját, korábbi CYBERSEC-körei. Flagged MikroB-nek.
+
+**Ki döntött:** backend3 (a port saját hatáskör, karpathy-guidelines szerinti sebészi portolás a
+fork jelenlegi segédfüggvényeire, NEM gépi patch-alkalmazás); a DEFERRED #3 gap MikroB-nek jelezve,
+saját kártyát igényel.
+**Hivatkozás:** kártya e3639e67; `scripts/self-pace-gate.mjs`;
+`src/__tests__/self-pace-quoted-scheduler-name.test.ts`;
+`src/__tests__/self-pace-repo-copy-of-task-dir.test.ts`; upstream commit `44d7c919e` (#2552).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
