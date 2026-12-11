@@ -127,6 +127,7 @@ function recordAstDivergence(src, walkerSpan, astSpan, walkerSays, astSays) {
     // A logging failure must never change a gate decision, and must never wedge a Bash call.
   }
 }
+import { mcpFileTargets } from './hooks/mcp-file-targets.mjs'
 
 // The allowlist this install's egress-gate.mjs reads (scripts/ -> repo root -> store/).
 const DEFAULT_ALLOWLIST_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'store', 'egress-allowlist.json')
@@ -1343,9 +1344,24 @@ export function protectedMention(text, ctx) {
 // as a mention.
 const DIR_WRITERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'tar', 'bsdtar', 'gtar', 'unzip', 'cpio', 'patch', 'ditto', '7z', '7za'])
 
+// A curl header argument, `-H "Name: value"`, is a header, never a path, so what its
+// value expands to cannot name a protected file. The fleet's documented dashboard call,
+// `-H "Authorization: Bearer $(cat store/.dashboard-token)"`, was denied from the project
+// root: the substitution stood for any text, and there `*` could be local-hooks. The
+// argument POSITION decides, not the file's content (reading the content at gate time
+// races a command that rewrites the file before its own substitution runs, review on
+// #2495). Only a double-quoted value that opens with a fixed header name, and whose
+// expansions are plain variables or a `$(cat PATH)` / `$(< PATH)` read: a substitution
+// that runs anything else keeps the whole argument unresolved.
+const CURL_HEADER_ARG_RX = /(^|\s)(?:-H|--header)(?:\s+|=)"[A-Za-z][\w-]*:(?:[^"`$\\]|\$\(\s*(?:cat\s+|<\s*)[\w./@+-]+\s*\)|\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*)*"(?=\s|$)/g
+function inertCurlHeaders(src) {
+  const first = src.trim().split(/\s+/).find((w) => !/^[A-Za-z_]\w*=/.test(w)) ?? ''
+  return first.replace(/^.*\//, '') === 'curl' ? src.replace(CURL_HEADER_ARG_RX, '$1-H HEADER') : src
+}
+
 // A glob, brace or unresolved word that can expand onto a protected name.
 function protectedPatternWord(text, ctx) {
-  const src = String(text).replace(/\\\r?\n/g, '').replace(/\$\{IFS\}|\$IFS\b/g, '')
+  const src = inertCurlHeaders(String(text).replace(/\\\r?\n/g, '').replace(/\$\{IFS\}|\$IFS\b/g, ''))
   // An unresolved expansion is read as any text. One that STARTS a word may be an
   // absolute path, so that word has no known parent directory.
   const words = src.replace(UNRESOLVED_EXPANSION_RX, UNRESOLVED).replace(/[\\'"]/g, '').split(/[\s;&|<>()]+/).filter(Boolean)
@@ -2797,7 +2813,9 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // audit trail, the login sessions and users, the device keys, the SSH vault.
 // Used by scripts/hooks/db-write-gate.mjs through scheduleSurfaceDeny's
 // `surface: 'security'` mode, for every agent including the main one.
-export const SECURITY_TABLES = ['approvals', 'approval_events', 'auth_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys']
+// approval_slack_posts (APPROVALSLACK1030 (2)): the posted Slack request the server checks the owner's reaction
+// against; an agent that could write it could point a request at a message it controls.
+export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'auth_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys']
 // An SQL write on one of them. The table name is read wherever the statement
 // names its target: after a schema prefix (`main.approvals`, an ATTACHed
 // `x.approvals`), in [brackets], with SQL comments or line breaks between the
@@ -3850,7 +3868,9 @@ function resolveFlatSubst(cmd, opts) {
 // quotes or heredoc bodies do not split (maskInertLiterals decides that), and
 // a heredoc body is handed back to the segment whose `<<` owns it. Returns null
 // when the quoting cannot be resolved -- the caller then denies.
-const SEGMENT_SEP_RX = /\|\||&&|\|&|;;|[;|\n]|(?<![<>])&(?!>)/g
+// A `|` right after a `>` is the `>|` (noclobber-override) redirection, not a pipe (ENVRELAXGATE1104, measured: the
+// db-write-gate read `echo x >| <protected>` as `echo x >` piped into running the protected path, and let it through).
+const SEGMENT_SEP_RX = /\|\||&&|\|&|;;|[;\n]|(?<!>)\||(?<![<>])&(?!>)/g
 export function shellSegments(command, opts) {
   const src = resolveFlatSubst(resolveCatSubst(resolveLiteralHeredocSubst(String(command ?? '')), opts), opts)
     .replace(/\\\r?\n/g, ' ')
@@ -4157,9 +4177,12 @@ const READ_ONLY_FS = new Set([
 ])
 const TEXT_FILTERS = new Set(['grep', 'egrep', 'fgrep', 'head', 'tail', 'wc', 'cut', 'tr', 'nl', 'cat', 'uniq', 'column', 'sort', 'sed'])
 const FIND_ACTION_RX = /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/
-// sed: only -n/-E/-r and line-range print/delete scripts (`1,60p`, `$d`) -- no
-// `w file`, no `e command`, no -i.
-const SED_SCRIPT_RX = /^(?:(?:\d+|\$)(?:,(?:\d+|\$))?[pd];?)+$/
+// sed: only -n/-E/-r and print/delete scripts -- a line range (`1,60p`, `$d`), a /regex/ address (`/^X=/p`), or a
+// substitution printing its result (`s/^WEB_PORT=//p`, the seed skills' port read, ENVRELAXGATE1104) with only the
+// g/p/I/i/number flags -- no `w file`, no `e command`, no second command, no -i.
+const SED_ADDR = String.raw`(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)`
+const SED_PART = String.raw`(?:[^/\\\n]|\\.)*`
+const SED_SCRIPT_RX = new RegExp(String.raw`^(?:(?:${SED_ADDR}(?:,${SED_ADDR})?)?(?:[pd]|s/${SED_PART}/${SED_PART}/[gpIi0-9]*);?)+$`)
 function sedIsPrintOnly(words) {
   let script = 0
   for (const w of words.slice(1)) {
@@ -4629,27 +4652,6 @@ const SCHEDULE_DIR_PATH_RX = /scheduled-tasks([/\\]|$)/i
 // four write-shaped tools named in the dispatch (msg 19775); the filesystem MCP's read/list/search
 // tools are out of scope here (same open residual upstream's non-'write' MCP classes have, not a
 // regression this card introduces). Each tool's path argument(s) go through the EXISTING native
-// Write-tool deny logic (decide('Write', ...)) so a protected path added there is covered here too,
-// without a second list to keep in sync. A missing or non-string path argument denies (fail
-// closed): the gate cannot judge a path it was not given, and the MCP server would see it too.
-const MCP_FS_PATH_FIELDS = Object.freeze({
-  mcp__filesystem__write_file: ['path'],
-  mcp__filesystem__edit_file: ['path'],
-  mcp__filesystem__create_directory: ['path'],
-  mcp__filesystem__move_file: ['source', 'destination'],
-})
-function mcpDecide(name, toolInput, opts) {
-  const fields = MCP_FS_PATH_FIELDS[name]
-  if (!fields) return { deny: false }
-  for (const field of fields) {
-    const p = toolInput?.[field]
-    if (typeof p !== 'string' || !p) return { deny: true, reason: 'mcp-path' }
-    const v = decide('Write', { file_path: p }, opts)
-    if (v.deny) return { deny: true, reason: v.reason ? `mcp-${v.reason}` : 'mcp-schedule' }
-  }
-  return { deny: false }
-}
-
 // Pure decision: does this tool call set up self-pace / self-injection?
 // Any exception inside the decision is a DENY: a gate that throws must never
 // be read as "nothing to block" (see also the hook entry below).
@@ -5846,10 +5848,78 @@ export function tmuxInjectsPane(words) {
   return false
 }
 
+// --- MCP tools (MCPWRITEGATE1104) -------------------------------------------------------------------------------
+// An MCP tool reaches local paths through its own arguments (hooks/mcp-file-targets.mjs names them, by the TOOL's
+// name, never the server's). Each path is judged by this gate's own native Write branch, so a protected name added
+// there is covered here without a second list. A mover's path, and a directory a file lands in under a name the call
+// does not fix, is also denied when it IS, or is above, a directory this gate guards: the store, local-hooks/, a
+// scheduled-tasks directory, a Claude config directory (where the self-schedule store lives). A relative path is
+// measured against the payload cwd AND the project dir (an MCP server resolves it against its own start cwd).
+// This gate runs for sub-agents only; the 'other' class (read, send) is judged as a file (D1, Samu 68033).
+function mcpDirDeny(raw, base, opts) {
+  const w = String(raw)
+  const abs = resolve(base, w === '~' || w.startsWith('~/') ? expandHome(w === '~' ? '~/' : w) : w)
+  const key = pathKey(abs)
+  const allowlistPath = opts.allowlistPath ?? DEFAULT_ALLOWLIST_PATH
+  const localHooks = join(dirname(allowlistPath), '..', 'local-hooks')
+  const guarded = [opts.storeDir ?? DEFAULT_STORE_DIR, dirname(allowlistPath), localHooks, join(homedir(), '.claude')]
+  for (const g of guarded) {
+    const gk = pathKey(g)
+    if (sameKey(key, gk) || underKey(gk, key)) return true
+  }
+  if (underKey(key, pathKey(localHooks))) return true
+  return nameForms(abs).some((f) => SCHEDULE_DIR_PATH_RX.test(f) || STORE_PARENTS.includes(basename(f)))
+}
+
+function mcpDecide(name, toolInput, opts) {
+  const m = mcpFileTargets(name, toolInput)
+  if (!m) return { deny: false }
+  // CYBERSEC NO-GO 44201 point 3: 'other' is NOT "every tool in it is read-only" -- toolClass puts
+  // write-capable names like upload_file, extract_archive and chmod in 'other' too, so this is
+  // narrower than it sounds: never denied HERE, mirroring db-write-gate.mjs's split (that gate
+  // still judges 'other' for a sub-agent's DB-exfil risk, this one has no equivalent concern, only
+  // self-scheduling writes into its own protected store). Today's exposure is bounded by a
+  // different layer -- the hook matcher this gate is wired to is the narrow
+  // SELF_PACE_GATE_MATCHER (agent-scaffold.ts), which never routes those 'other'-class tool names
+  // here at all -- not by this skip being a general "other never writes" guarantee.
+  if (m.cls === 'other') return { deny: false }
+  if (m.missingPath || m.truncated) return { deny: true, reason: 'mcp-path' }
+  const cwd = opts.cwd ? resolve(String(opts.cwd)) : process.cwd()
+  const bases = [...new Set([cwd, opts.projectDir ? resolve(String(opts.projectDir)) : null].filter(Boolean))]
+  for (const t of m.targets) {
+    for (const base of bases) {
+      const v = decide('Write', { file_path: t.path }, { ...opts, cwd: base })
+      if (v.deny) return { deny: true, reason: v.reason ? `mcp-${v.reason}` : 'mcp-schedule' }
+      // a mover's paths come marked dir (mcp-file-targets.mjs)
+      if (m.cls !== 'other' && t.dir && mcpDirDeny(t.path, base, opts)) return { deny: true, reason: 'mcp-dir' }
+    }
+  }
+  // A base INSIDE a directory this gate guards (Dani 68255): there every bare name is a path into it, so the bare
+  // leaves the classifier left out go through the native Write branch too. Outside one this costs nothing.
+  if (m.bare?.length) {
+    for (const base of bases) {
+      if (!mcpBaseInsideGuarded(base, opts)) continue
+      for (const b of m.bare) {
+        const v = decide('Write', { file_path: b }, { ...opts, cwd: base })
+        if (v.deny) return { deny: true, reason: v.reason ? `mcp-${v.reason}` : 'mcp-schedule' }
+      }
+    }
+  }
+  return { deny: false }
+}
+
+function mcpBaseInsideGuarded(base, opts) {
+  const key = pathKey(base)
+  const allowlistPath = opts.allowlistPath ?? DEFAULT_ALLOWLIST_PATH
+  const guarded = [opts.storeDir ?? DEFAULT_STORE_DIR, dirname(allowlistPath), join(dirname(allowlistPath), '..', 'local-hooks')]
+  if (guarded.some((g) => underKey(key, pathKey(g)))) return true
+  return nameForms(base).some((f) => SCHEDULE_DIR_PATH_RX.test(f) || f.split('/').some((s) => STORE_PARENTS.includes(s)))
+}
+
 function decide(toolName, toolInput, opts = {}) {
   const name = String(toolName ?? '')
   if (SELF_PACE_TOOLS.has(name)) return { deny: true }
-  if (name in MCP_FS_PATH_FIELDS) return mcpDecide(name, toolInput, opts)
+  if (/^mcp__/i.test(name)) return mcpDecide(name, toolInput, opts)
   // Measured on the BYTE length, not String.length: a non-ASCII command can be up to three times
   // its UTF-16 length in bytes, and the thing being bounded is work over bytes.
   const rawCommand = name === 'Bash' ? String(toolInput?.command ?? '') : ''
@@ -6231,6 +6301,13 @@ const ALLOWLIST_GATE_MSG =
 // gates -- see hook-lib.mjs (imported at the top of this file -- upstream's
 // duplicate local definitions of the same three names are NOT adopted: a
 // redeclaration of an imported binding is a SyntaxError, not a style choice).
+const MCP_GATE_MSG =
+  'MCP-eszkoz ut-argumentuma TILTOTT (MCPWRITEGATE1104, sub-agensre): a hivas egy utja az utemezo store-t, a ' +
+  'scheduled-tasks/ vagy egy Claude config-konyvtarat, az egress-allowlistet, a local-hooks/-t vagy egy vedett store-fajlt ' +
+  'eri el (irva, mozgatva, vagy ismeretlen nevu fajlt teve bele), vagy egy ismert fajl-iro MCP-eszkoz ut nelkul a szerver ' +
+  'alapertelmezett helyere irna. Adj meg kifejezett, a munkakonyvtaradon beluli celutat es egyszeru fajlnevet; ha vedett ' +
+  'fajl kell, kerd a fo agenst.'
+
 const PROTECTED_STORE_GATE_MSG =
   'Vedett store-fajl TILTOTT (governance hard-gate). Sub-agentkent NEM irhatod a ' +
   'store/egress-vendor-hosts.json, store/config-overrides.json, store/bash-sandbox-write-paths.json, ' +
@@ -6301,13 +6378,17 @@ if (!isMainThread && workerData?.selfPaceGateWorker) {
   // looking for the wrong bug.
   try {
     const selfAgent = selfAgentFromProjectDir(process.env.CLAUDE_PROJECT_DIR)
-    const verdict = await decideInWorker(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd, selfAgent })
+    // MCP fast path: a call that names no local path (and is not a known writer missing one) needs no worker
+    const mcp = mcpFileTargets(payload?.tool_name, payload?.tool_input)
+    if (mcp && mcp.targets.length === 0 && !mcp.missingPath && !mcp.truncated && !mcp.bare.length) allow()
+    const verdict = await decideInWorker(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd, selfAgent, projectDir: process.env.CLAUDE_PROJECT_DIR || null })
     if (verdict.error) deny(FAIL_CLOSED_MSG(verdict.error.split('\n')[0]))
     if (verdict.deny) {
       deny(verdict.reason === 'oversized' ? OVERSIZE_MSG
         : verdict.reason === 'egress-allowlist' ? ALLOWLIST_GATE_MSG
         : verdict.reason === 'dynamic-command' ? DYNAMIC_COMMAND_GATE_MSG
-        : verdict.reason === 'protected-store-file' ? PROTECTED_STORE_GATE_MSG : GATE_MSG)
+        : verdict.reason === 'protected-store-file' ? PROTECTED_STORE_GATE_MSG
+        : String(verdict.reason ?? '').startsWith('mcp-') ? MCP_GATE_MSG : GATE_MSG)
     }
     allow()
   } catch (err) {

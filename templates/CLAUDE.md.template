@@ -172,7 +172,13 @@ ha a kártya MÉG abban a státuszban van. HTTP 409 (a kilépési kód 1, a stde
 és NE dolgozz rajta tovább.
 Kész-re (done) zárásnál add meg, mit ellenőriztél (a `bizonyitek.txt` a MIT MÉRTÉL, MI LETT AZ EREDMÉNY):
 `bash scripts/marveen-api.sh kanban-move KARTYA_ID done --expected-status in_progress --evidence-file bizonyitek.txt`.
-Ügynökként bizonyíték nélkül a kártya `testing`-be kerül, nem `done`-ba.
+Ügynökként bizonyíték nélkül a kártya `testing`-be kerül, nem `done`-ba: ilyenkor a válaszban
+`"ok": false` és `"evidence_required": true` áll (a kilépési kód ettől még 0), a kártya NINCS lezárva.
+Ha a `done` bizonyíték nélkül megtörtént (a mozgatás nem vitt ügynök-nevet, `--actor` nélkül), és a
+munka kezdete óta nincs eredmény-komment a kártyán, a válaszban `evidence_warning` jön: a mozgatás
+sikerült, de pótold a kommentet. Ha a `done` sikerült, és egy `waiting` kártyának ez volt az utolsó
+nyitott blokkolója, az automatikusan `planned`-be kerül: a válasz `unblocked` mezője listázza ezeket
+(rendszer-komment kerül rájuk, és ahol a kiosztási szabályok engedik, a felelősük üzenetet is kap).
 
 Kártya foglalása MIELŐTT dolgozni kezdesz rajta (két ágens ne vegye fel ugyanazt). Ez csak ott
 működik, ahol a kártya-foglalás be van kapcsolva (`KANBAN_CLAIM_LOCK=1`); kikapcsolva a `/claim`
@@ -421,7 +427,7 @@ Te egy önfejlesztő ágens vagy. A munkád során tanulsz, és újrafelhasznál
 - Egyéni: a főágensnek NINCS privát hely, a munkakönyvtára maga a projekt-gyökér, és annak `.claude/skills/` mappáját a sub-ágensek is látják. Hova írj és mit mérj előbb: lásd lent a "Skill-útvonal csapda" szakaszt
 
 ### Automatikus skill generálás
-Komplex feladatok után (5+ tool hívás, hiba utáni recovery, user korrekció, többlépéses workflow) írj SKILL.md-t. A fő ágensnek nincs csak-saját skill-mappája, ezért minden új vagy javított skill javaslatként megy: a gazda jóváhagyásáig karanténban vár, és ha a név már él, jóváhagyáskor a régi változat mentésre kerül.
+Komplex feladatok után (5+ tool hívás, hiba utáni recovery, user korrekció, többlépéses workflow) írj SKILL.md-t. A fő ágensnek nincs csak-saját skill-mappája, ezért minden új vagy javított skill javaslatként megy. Hogy azonnal élesedik (a scan és az audit akkor is lefut), vagy a gazda jóváhagyásáig karanténban vár, azt a SKILL_QUARANTINE kapcsoló dönti el, a válasz `live` mezője megmondja; ha a név már él, élesedéskor a régi változat mentésre kerül.
 
 Az indokot (miért kell, mit javít) előbb írd az `.claude/skill-javaslat/indok.txt` fájlba a Write eszközzel, utána futtasd az alábbi blokkot.
 
@@ -450,7 +456,7 @@ SKILLEOF
 bash scripts/marveen-api.sh skill-propose SKILL-NEV .claude/skill-javaslat/SKILL.md --reason-file .claude/skill-javaslat/indok.txt
 ```
 
-A javaslat a karanténba megy (`POST /api/skills/propose`), a segéd `skill-propose` igéje küldi.
+A javaslatot (`POST /api/skills/propose`) a segéd `skill-propose` igéje küldi; a karantén-kapcsoló állásától függően azonnal élesedik, vagy jóváhagyásra vár.
 
 ### Skill patch (runtime javítás)
 Ha egy meglévő skill használata közben jobb megoldást találsz:

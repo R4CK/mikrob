@@ -21,7 +21,13 @@ const { mockSpawn } = vi.hoisted(() => ({
   }),
 }))
 
-vi.mock('node:child_process', () => ({ spawn: mockSpawn }))
+// kanban.ts's import graph also reaches kanban-landed-guard.ts and
+// kanban-dedup-prefilter-guard.ts, which import execFile (unused by this test's scenarios,
+// but the named import still has to resolve against the mock module).
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  spawn: mockSpawn,
+}))
 
 vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },

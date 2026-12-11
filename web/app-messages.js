@@ -493,9 +493,12 @@ async function sendChatMessage(toAgent) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ from, to: toAgent, content }),
     })
-    if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Hiba') }
+    const reply = await readActionReply(res)
+    if (!reply.ok) throw new Error(refusalReason(res, reply.body))
     if (textarea) textarea.value = ''
-    showToast(t('messages.sent'))
+    // A stopped target (#2426): the server stores the message as pending and says
+    // queued; it is delivered when the agent starts, so "sent" would be wrong.
+    showToast(reply.body.queued === true ? t('messages.queued', { agent: toAgent }) : t('messages.sent'), reply.body.queued === true ? 6000 : 3000)
     await loadChatThread(toAgent)
     await loadChatAgentList()
   } catch (e) {
@@ -512,6 +515,7 @@ document.getElementById('chatRefreshBtn')?.addEventListener('click', () => {
 
 function renderTeamEditor(agent, allAgents) {
   const team = agent.team || { role: 'member', reportsTo: null, delegatesTo: [], autoDelegation: false, trustFrom: [] }
+  document.getElementById('editTeamTagline').value = agent.tagline || ''
   document.getElementById('editTeamRole').value = team.role || 'member'
   const reportsSel = document.getElementById('editTeamReportsTo')
   reportsSel.innerHTML = ''
@@ -561,6 +565,7 @@ function renderTeamEditor(agent, allAgents) {
 document.getElementById('saveTeamBtn').addEventListener('click', async () => {
   if (!currentAgent || currentAgent.role === 'main') return
   const btn = document.getElementById('saveTeamBtn')
+  const tagline = document.getElementById('editTeamTagline').value
   const role = document.getElementById('editTeamRole').value
   const reportsToRaw = document.getElementById('editTeamReportsTo').value
   const delegates = Array.from(document.querySelectorAll('#editTeamDelegatesList input[type=checkbox]:checked')).map(cb => cb.value)
@@ -574,6 +579,7 @@ document.getElementById('saveTeamBtn').addEventListener('click', async () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        tagline,
         role,
         reportsTo: reportsToRaw || null,
         delegatesTo: role === 'leader' ? delegates : [],

@@ -9,7 +9,33 @@
 function showToast(msg, duration = 3000) {
   toast.textContent = msg
   toast.classList.add('visible')
-  setTimeout(() => toast.classList.remove('visible'), duration)
+  setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
+}
+
+// A long message (a refusal with its reason and the steps to fix it) needs more
+// than the default 3 s to be read: about 60 ms per character, at most 15 s. Never
+// shorter than the duration the caller asked for.
+function toastDuration(msg, duration) {
+  return Math.max(duration, Math.min(15000, String(msg ?? '').length * 60))
+}
+
+// The server's answer decides what an action toast says (#2424-#2427): a refused
+// request is never shown as done. readActionReply() keeps the status and the JSON
+// body (an empty object when there is none). refusalReason() is the text for a
+// refusal: the owner-session refusal in the page language (the server's English
+// text is written for API callers), otherwise the server's own reason, otherwise
+// the HTTP status.
+async function readActionReply(res) {
+  const body = await res.json().catch(() => null)
+  return { ok: res.ok, status: res.status, body: body && typeof body === 'object' ? body : {} }
+}
+
+function ownerSessionText(body) {
+  return body && body.code === 'owner_session_required' ? t('common.owner_session_required') : ''
+}
+
+function refusalReason(res, body) {
+  return ownerSessionText(body) || (body && typeof body.error === 'string' && body.error) || ('HTTP ' + res.status)
 }
 
 function pauseIcon() {

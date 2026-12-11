@@ -48411,3 +48411,132 @@ blokk kikapcsolasaval a C1 piros lesz (final_phase marad "outage"), a kontroll z
 **Ki dontott:** backend.
 
 **Hivatkozas:** kartya b5a02eb5, audit 9bdef0ee komment 44353 finding 1 (qa2).
+
+## 2026-12-09 -- upstream-sync 2/3 (kártya e30b6a0a): 3 genuinely-unexplained red fájl javítva, lint-ratchet baseline emelve
+
+**Döntés:** a 100 upstream commit (4e9f64569..939502615) merge-je után a teljes, szemafor-alatti
+futás 11 piros fájlt/39 piros tesztet adott. 8 fájl/33 teszt a develop-oldali próbával mérve
+PRE-EXISTING (lásd a kártya REVIEW kommentjét a teljes listáért és a bizonyítékért). A maradék 3
+fájl/6 teszt valódi, a merge-ből eredő gyökér-okkal javítva, mindegyik saját commitban:
+
+1. `scripts/hooks/mcp-file-targets.mjs` (`missingPath`, `move_file` ág): a `source`+`destination`
+   jelenlétét összesítve nézte, nem egyenként -- egy hívás, ami csak `source`-t adott meg,
+   sosem bukott ki. Javítás: `requireAll` flag, minden kulcs egyenként kötelező (fail-closed).
+2. `scripts/self-pace-gate.mjs` (`mcpDecide`): a Write-ág deny-ellenőrzése minden
+   path-alakú levélen lefutott a tool osztályától függetlenül, ezért egy olvasás-csak
+   `mcp__filesystem__read_file` hívás is tiltást kapott, ha az argumentuma a védett store-útra
+   mutatott. Javítás: `cls === 'other'` sosem tiltott ezen a kapun (ez csak az írást őrzi),
+   a `db-write-gate.mjs` meglévő mintáját tükrözve.
+3. `src/__tests__/mcp-gate-wiring.test.ts`: NEM merge-regresszió -- a teszt maga feltételezte,
+   hogy a `SELF_PACE_GATE_MATCHER`-nek `mcp__.*` wildcardnak kell lennie, mint a
+   `DB_WRITE_GATE_MATCHER`-nek. A szűk, felsorolt matcher egy SZÁNDÉKOS, dokumentált fork-döntés
+   (`src/web/agent-scaffold.ts:2126-2133` kommentje, egyszer már visszaállítva ezen az ágon
+   `5445c7bca`-val, és egy testvér-teszt által is rögzítve `governance-gates.test.ts:1468`-nál).
+   A "sose gyengítsd a szándékos fork-döntést, hogy a teszt átmenjen" elv szerint a tesztet
+   adaptáltuk, nem a forrást: a megosztott `it.each` kettéosztva, a wildcard-állítás csak a
+   `DB_WRITE_GATE_MATCHER`-re vonatkozik, külön állítás rögzíti, hogy a `SELF_PACE_GATE_MATCHER`
+   szűk marad.
+4. `web/app.js`: a `pendingFileOrigin`/`pendingFileRow`/`pendingEl` függvények sosem léteztek a
+   fork frontendjén -- az upstream `673632088` commit `web/app.js`-hunkja nem jutott át a merge-n
+   (a backend -- `skill-quarantine.ts`: `liveDrift`, `proposedFiles` -- és az i18n sorok tisztán
+   mentek). A három pure helper függvényt szó szerint átemeltük. **Nyitott pont MikroB felé:**
+   ezeknek nincs hívójuk -- sehol nincs fetch/render drótozás, ami a skill-quarantine backendet
+   látható jóváhagyó felületté tenné (senki nem hívja a `/api/skills/pending`-et vagy hasonlót).
+   A tényleges reviewer UI (polling, layout, approve/reject gomb) önálló, nagyobb követő feladat,
+   termék/UX döntést igényel -- ezt a kártyán nem oldottuk meg egyoldalúan.
+
+**Lint-ratchet baseline emelve** (`store/lint-ratchet.sh --update`, commit `7d07fa17c`):
+`unused-disable-directive` 0->5, `no-unsafe-argument` 177->254, `no-unused-vars` 84->107. Diffel
+ellenőrizve: a növekedés EGYIKE sem érinti a kártya saját javító commitjainak `src/`-beli
+fájljait (a `.mjs`/`web/app.js` fájlok `src/` kívül esnek; a `mcp-gate-wiring.test.ts` felbontása
+csökkentette, nem növelte a `no-unsafe-argument` találatokat). A teljes növekedés a 100 merge-elt
+upstream commit új/módosított `src/` fájljaiból ered, upstream saját lint-konvencióival, nem a
+kártyán végzett munkából.
+
+**Ki döntött:** backend3 (root-cause + javítás, dispatch-elt ügynökön keresztül, agent
+`a7429ffcb837976ee`); baseline-emelés és REVIEW backend3 saját döntése, evidence-alapú.
+**Hivatkozás:** kártya e30b6a0a; parent ef5c55b9; `src/__tests__/governance-gates.test.ts`;
+`src/__tests__/mcp-gate-wiring.test.ts`; `src/__tests__/skills-propose-files.test.ts`;
+`scripts/hooks/mcp-file-targets.mjs`; `scripts/self-pace-gate.mjs`; `web/app.js`;
+`store/lint-baseline.json`.
+Gate-SHA: lásd a kártya e30b6a0a REVIEW kommentjét
+
+## 2026-12-09 -- upstream-sync 2/3 (kártya e30b6a0a): SKILL_QUARANTINE alapértelmezés ezen a forkon BE marad (CYBERED NO-GO 44199)
+
+**Döntés:** a 100 upstream commit egyike (`4e5c29766`, SKILLAPPROVALOFF1101, + `6435017ba`/`7eff99c38`
+rajta) a skill-karantént kapcsolóvá tette, upstream saját gazdájának döntése szerint KIKAPCSOLVA
+alapértelmezésként. CYBERED NO-GO 44199 (HIGH, blocking) kimutatta: ezzel a defaulttal a megosztott
+dashboard-token, amit MINDEN ügynök ismer, elég ahhoz, hogy a `POST /api/skills/propose` gazda-session
+nélkül azonnal élesítsen egy skillt a globális `~/.claude/skills/` gyökérben -- ezt minden ügynök
+betölti. Mérve (próba, scratch HOME): egy instruction-override + pipe-to-shell sort tartalmazó skill
+`live:true`-t kapott, a scan 3 találatot számolt és NEM tartotta vissza. A `develop` ágon (`d121b6bc7`,
+a merge előtt) ugyanez csak sorba áll, a gazda jóváhagyása nélkül sosem élesedik.
+
+Ez a fork **NEM fogadja el** az upstream gazda ezen döntését saját defaultként (ell 8: a kikapcsolás
+csak Peti explicit döntése lehet, nem egy upstream commit hallgatólagos öröksége). Javítás:
+- `src/config-registry.ts` (`SKILL_QUARANTINE` bejegyzés): `default` `'0'` -> `'1'` (BE), a komment és a
+  leírás frissítve, hogy ezen a forkon a BE az alapértelmezés, és a KI csak a gazda explicit döntése
+  lehet.
+- `src/__tests__/skill-quarantine-switch.test.ts`: S1 megfordítva (`default` most `'1'`-et, `quarantineOn()`
+  most `true`-t vár alapértelmezésként -- ez önmagában a mutáció-teszt, ami pirosra vált, ha a default
+  visszacsúszik `'0'`-ra). A két "OFF: ..." `describe` blokk (élő-azonnal és a név-felülírás tesztjei)
+  mostantól explicit `sw.value = '0'`-t állít be a saját `beforeEach`-jében, nem a registry defaultra
+  támaszkodik -- ugyanazt a viselkedést tesztelik, de nem a defaulton keresztül.
+- `src/web/agent-scaffold.ts` (`ensureSkillsPathTrapSection` szöveg-blokkja): a statikus szöveg, ami
+  korábban "kikapcsolva (alapértelmezés) a javaslat azonnal élesedik"-et mondott, mostantól "bekapcsolva
+  (alapértelmezés ebben a forkban) a gazda jóváhagyásáig karanténban vár"-ra változott -- a tényleges
+  defaultot követi.
+- `docs/config-reference.md` + `docs/en/config-reference.md`: a `SKILL_QUARANTINE` sor frissítve `1`
+  (be) alapértelmezésre mindkét nyelven.
+- Más tesztfájlok (`skill-quarantine.test.ts`, `skills-propose-route.test.ts`,
+  `skills-propose-project-scope.test.ts`, `skills-propose-files.test.ts`), amik már eddig is
+  `'1'`-et mockoltak a `SKILL_QUARANTINE`-ra, érintetlenek -- nem a defaultra támaszkodtak.
+
+**Ki döntött:** cybered (NO-GO 44199, Fix-Direction), MikroB elfogadta (44200); a javítást backend3
+hajtotta végre.
+**Hivatkozás:** kártya e30b6a0a; CYBERED NO-GO 44199; MikroB elfogadás 44200; `src/config-registry.ts`;
+`src/__tests__/skill-quarantine-switch.test.ts`; `src/web/agent-scaffold.ts`;
+`docs/config-reference.md`; `docs/en/config-reference.md`.
+Gate-SHA: lásd a kártya e30b6a0a REVIEW kommentjét
+
+## 2026-12-09 -- upstream-sync 2/3 (kártya e30b6a0a): messages-live-poll-order.test.ts skip, felvitt a teljes-suite eredmény
+
+**Döntés:** a `src/__tests__/messages-live-poll-order.test.ts` 4 tesztje a `pollChatThread`/`chatListSig`/
+`chatSortAsc`/`chatWithReplies` upstream élő-poll mechanizmust vizsgálja, amit ez a fork a chat UI-ba
+(`web/app-messages.js`, kártya 7ee1e236 felbontás) sosem vett át. A funkció pótlása scope-bővítés lenne
+ezen az upstream-sync kártyán, nem egy itt javítandó regresszió (MikroB döntés, üzenet 30625, opció a).
+A 4 tesztet `it.skip`-eltük, a reason-komment a follow-up kártyára (`5720608c`, assignee fron-ted,
+Pair-BE backend3) mutat; ez a follow-up kártya már létezik, és az upstream `70737076c` (#2405 fix-on-top)
+portolását is tartalmazza.
+
+**Teljes suite (`store/fleet-test.sh`, path-szűrés nélkül) a Gate-SHA-n:** exit=0; Test Files 1674 passed
+| 4 skipped (1678); Tests 60012 passed | 167 skipped (60179); Duration 1047.47s; lint-ratchet: nem romlott
+semelyik szabály (380 finding, baseline tartja magát). 6 korábbi kísérlet LOCK-TIMEOUT-ot kapott vagy a
+Peti-leállítás miatt megszakadt, sosem tesztbukást jelzett.
+
+**Ki döntött:** MikroB (üzenet 30625, opció a); a végrehajtás és a REVIEW backend3 saját döntése,
+evidence-alapú.
+**Hivatkozás:** kártya e30b6a0a; parent ef5c55b9; follow-up kártya 5720608c; MikroB üzenet 30625;
+`src/__tests__/messages-live-poll-order.test.ts`.
+Gate-SHA: lásd a kártya e30b6a0a új REVIEW kommentjét
+
+## 2026-12-10 -- upstream-sync 2/3 (kártya e30b6a0a): korrekció -- a messages-live-poll-order.test.ts NEM skip-elt a landolási fán
+
+**Döntés:** a fenti "messages-live-poll-order.test.ts skip, felvitt a teljes-suite eredmény" bejegyzés
+(2026-12-09) állítása STALE a landolási (origin/develop) fán: mért tény (`git show origin/develop:src/__tests__/messages-live-poll-order.test.ts`),
+a 4 teszt mindegyike sima `it(...)`, nincs `it.skip`. A follow-up kártya (5720608c, lásd a fenti
+"2026-12-09 -- Chat live-poll refresh ported into web/app-messages.js (card 5720608c)" bejegyzést,
+idézve: "`src/__tests__/messages-live-poll-order.test.ts` (adopted from card e30b6a0a's branch,
+retargeted to `app-messages.js`) un-skipped, all 4 tests green") a card/e30b6a0a REVIEW-je után, de
+még a landolás előtt un-skip-elte a 4 tesztet és bekötötte a `pollChatThread`/`chatListSig`/
+`chatSortAsc`/`chatWithReplies` mechanizmust a chat UI-ba. CYBERSEC GO 44404 és CYBERED GO
+44406 mindketten jelezték, hogy a 2026-12-09-es bejegyzés ezért elavult állítást hordoz a
+tényleges landolt állapotról. Ez a bejegyzés csak a tényt korrigálja (a kódot a 5720608c kártya
+módosította, nem ez a bejegyzés) -- a 2026-12-09-es entry eredeti szövege változatlan marad, ez
+a tail-append a helyes jelenlegi állapotra mutat.
+
+**Ki döntött:** CYBERSEC (GO 44404), CYBERED (GO 44406); a korrekciót backend3 írta, a
+MikroB 30880 instrukciója szerint.
+**Hivatkozás:** kártya e30b6a0a; follow-up kártya 5720608c; CYBERSEC GO 44404; CYBERED GO
+44406; `src/__tests__/messages-live-poll-order.test.ts`.
+Gate-SHA: lásd a kártya e30b6a0a új REVIEW kommentjét

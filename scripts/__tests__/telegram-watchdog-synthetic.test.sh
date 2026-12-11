@@ -17,8 +17,11 @@
 #  (4) the watchdog's 15-minute blunt backstop does not fire on a round that is
 #      still open and actively writing transcript lines (round_activity).
 #
-# Fully hermetic: HOME/MARVEEN_ROOT/LEDGER_DB_PATH are pinned to a temp tree,
-# Bot API traffic goes to a local stub via TELEGRAM_API_BASE.
+# Fully hermetic: HOME/MARVEEN_ROOT are pinned to a temp tree (ledger_lib.py's
+# db_path() has no environment override, ENVRELAXGATE1104 -- it resolves from
+# its own __file__ location, so the ledger DB sits where that lands under
+# MARVEEN_ROOT instead), Bot API traffic goes to a local stub via
+# TELEGRAM_API_BASE.
 
 set -u
 
@@ -29,7 +32,9 @@ assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (expected '$2', 
 
 INSTALL_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 WATCHDOG="$INSTALL_DIR/scripts/hooks/telegram_progress_watchdog.py"
-CLEAR_HOOK="$INSTALL_DIR/scripts/hooks/telegram_progress_clear.py"
+# The clear-hook cases (f)/(g) run a COPY under $TMP/root/scripts/hooks (see below): its own
+# _ledger_lib() prefers its own script directory over MARVEEN_ROOT, so the real $INSTALL_DIR copy
+# would always write into the real, ambient store/claudeclaw.db instead of the test's sandboxed one.
 
 TMP="$(mktemp -d)"
 trap 'kill "$STUB_PID" 2>/dev/null; rm -rf "$TMP"' EXIT
@@ -67,7 +72,19 @@ API_BASE="http://127.0.0.1:$PORT"
 CHAT="10000000001"
 
 # --- Ledger: a sandboxed schema-matching sqlite DB, to assert outbound rows -
-LEDGER_DB="$TMP/claudeclaw.db"
+# ledger_lib.py's db_path() has NO environment override (ENVRELAXGATE1104: the
+# agent's own environment must not choose the ledger DB) -- it always resolves
+# two directories up from wherever its OWN __file__ was loaded from. So the
+# DB has to sit where THAT resolves, not at an arbitrary temp path: mirror a
+# minimal <install>/scripts/hooks + <install>/store layout under $TMP/root,
+# copy ledger_lib.py (and, for the clear-hook cases below, a copy of the hook
+# script itself, since telegram_progress_clear.py's own _ledger_lib() prefers
+# ITS OWN script directory over MARVEEN_ROOT) into it, and let db_path()
+# resolve to $TMP/root/store/claudeclaw.db on its own.
+mkdir -p "$TMP/root/scripts/hooks" "$TMP/root/store"
+cp "$INSTALL_DIR/scripts/hooks/ledger_lib.py" "$TMP/root/scripts/hooks/ledger_lib.py"
+cp "$INSTALL_DIR/scripts/hooks/telegram_progress_clear.py" "$TMP/root/scripts/hooks/telegram_progress_clear.py"
+LEDGER_DB="$TMP/root/store/claudeclaw.db"
 python3 - "$LEDGER_DB" <<'PYEOF'
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
@@ -98,11 +115,6 @@ print(con.execute("SELECT count(*) FROM conversation_log WHERE agent_id=? AND di
                    (sys.argv[2],)).fetchone()[0])
 PYEOF
 }
-# The watchdog loads ledger_lib strictly from FLEET_ROOT/scripts/hooks (no
-# __file__ fallback, unlike the clear hook) -- mirror that layout under the
-# fake MARVEEN_ROOT so its _ledger_lib() actually finds the real module.
-mkdir -p "$TMP/root/scripts/hooks"
-cp "$INSTALL_DIR/scripts/hooks/ledger_lib.py" "$TMP/root/scripts/hooks/ledger_lib.py"
 
 ledger_text_like() { # pattern -> yes/no
     python3 - "$LEDGER_DB" "$1" <<'PYEOF'
@@ -148,7 +160,7 @@ count() { grep -c "^$1 " "$REQLOG" 2>/dev/null; }
 body_has() { grep -q "$1" "$REQLOG" && echo yes || echo no; }
 run_wd() { # force_up wedged_up_sec
     : > "$REQLOG"
-    HOME="$TMP" MARVEEN_ROOT="$TMP/root" TELEGRAM_API_BASE="$API_BASE" LEDGER_DB_PATH="$LEDGER_DB" \
+    HOME="$TMP" MARVEEN_ROOT="$TMP/root" TELEGRAM_API_BASE="$API_BASE" \
       TELEGRAM_WATCHDOG_FORCE_AGENT_UP="$1" TELEGRAM_WATCHDOG_WEDGED_UP_SEC="$2" \
       python3 "$WATCHDOG"
 }
@@ -246,7 +258,7 @@ printf '%s\n' '{"type":"assistant","message":{"role":"assistant","model":"<synth
     > "$SD_F/transcript.jsonl"
 : > "$REQLOG"
 printf '{"session_id":"CSID","transcript_path":"%s","stop_hook_active":true}' "$SD_F/transcript.jsonl" \
-    | TELEGRAM_STATE_DIR="$SD_F" LEDGER_DB_PATH="$LEDGER_DB" MARVEEN_ROOT="$INSTALL_DIR" TELEGRAM_API_BASE="$API_BASE" python3 "$CLEAR_HOOK" > /dev/null
+    | TELEGRAM_STATE_DIR="$SD_F" MARVEEN_ROOT="$TMP/root" TELEGRAM_API_BASE="$API_BASE" python3 "$TMP/root/scripts/hooks/telegram_progress_clear.py" > /dev/null
 assert_eq "clear hook: no sendMessage for a synthetic line" "0" "$(count sendMessage)"
 assert_eq "clear hook: one outage edit" "1" "$(count editMessageText)"
 
@@ -260,7 +272,7 @@ printf '%s\n' '{"type":"assistant","message":{"role":"assistant","model":"claude
     > "$SD_G/transcript.jsonl"
 : > "$REQLOG"
 printf '{"session_id":"CSID2","transcript_path":"%s","stop_hook_active":true}' "$SD_G/transcript.jsonl" \
-    | TELEGRAM_STATE_DIR="$SD_G" LEDGER_DB_PATH="$LEDGER_DB" MARVEEN_ROOT="$INSTALL_DIR" TELEGRAM_API_BASE="$API_BASE" python3 "$CLEAR_HOOK" > /dev/null
+    | TELEGRAM_STATE_DIR="$SD_G" MARVEEN_ROOT="$TMP/root" TELEGRAM_API_BASE="$API_BASE" python3 "$TMP/root/scripts/hooks/telegram_progress_clear.py" > /dev/null
 assert_eq "clear hook: one real sendMessage" "1" "$(count sendMessage)"
 assert_eq "clear hook: ledger row for the real send carries its prefix" "yes" "$(ledger_text_like "[telegram-progress-clear, fallback] REAL_STOP_HOOK_ANSWER")"
 

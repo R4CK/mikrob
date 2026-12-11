@@ -359,6 +359,14 @@ run_guard() {
   CLAUDE_Q="$(printf '%q' "$CLAUDE")"
   # W2: %q-quote the (config-overridable) plugin id, same treatment as the model.
   local PLUGIN_Q; PLUGIN_Q="$(printf '%q' "$RESPAWN_PLUGIN")"
+  # INSTALLDIRTYTREE1103: the primary plugin is no longer enabled in the tracked
+  # project settings.json -- channels.sh passes it in a launch-time --settings
+  # file instead. A respawn without that flag would come back with the Slack /
+  # WhatsApp / Teams primary disabled by the shipped project false (deaf main).
+  local SETTINGS_FLAG=""
+  if . "$INSTALL_DIR/scripts/main-extra-plugins-settings.sh" 2>/dev/null; then
+    SETTINGS_FLAG="$(main_extra_settings_flag "$INSTALL_DIR" "${RESPAWN_PLUGIN#plugin:}")"
+  fi
 
   # CFGDIR686: the main-agent isolated-config decision belongs on EVERY respawn
   # path, not just the watchdog's. PR #686 fixed the 401 outage by giving
@@ -420,8 +428,10 @@ run_guard() {
   # NATIVECLAUDEFIRST1011 (upstream #1896, Koteg 22): $HOME/.local/bin leads,
   # same order as channels.sh's own boot PATH -- adopted on top of the
   # fork-only MCP_* vars, not instead of them (same pattern as
-  # channel-watchdog.sh's RESPAWN_CMD).
-  local RESPAWN_CMD="export PATH=\"${FLEET_VENV_PREFIX}\$HOME/.local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin\" && export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 MCP_SERVER_CONNECTION_BATCH_SIZE=10 MCP_CONNECTION_NONBLOCKING=1 MCP_TIMEOUT=60000 && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && ${CFG_ENV}$CLAUDE_Q --dangerously-skip-permissions ${MODEL_FLAG}--channels $PLUGIN_Q"
+  # channel-watchdog.sh's RESPAWN_CMD). ${SETTINGS_FLAG} (defined above,
+  # main_extra_settings_flag) must still be appended, or this respawn loses
+  # the main-channel-enable / sender-role-gate settings file.
+  local RESPAWN_CMD="export PATH=\"${FLEET_VENV_PREFIX}\$HOME/.local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin\" && export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 MCP_SERVER_CONNECTION_BATCH_SIZE=10 MCP_CONNECTION_NONBLOCKING=1 MCP_TIMEOUT=60000 && export CLAUDE_CODE_DISABLE_AGENT_VIEW=1 && { [ \"\$(id -u)\" != 0 ] || export IS_SANDBOX=1; } && ${CFG_ENV}$CLAUDE_Q --dangerously-skip-permissions${SETTINGS_FLAG} ${MODEL_FLAG}--channels $PLUGIN_Q"
 
   log "stuck modal not cleared by Escape -- respawn-pane $SESSION (respawn #$((count+1)))"
   # G: alert ONLY after the respawn-pane actually succeeds, so a failed respawn

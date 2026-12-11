@@ -4,8 +4,10 @@
 #   $5 RESULT_FILE  $6 BUILT_COMMIT_FILE  $7 NEW_SHORT  $8 NODE_PIN_DIR
 #   $9 NOTIFY (1 = also send a channel report after the outcome; used by the
 #             unattended auto-update task, silent for a dashboard-triggered run)
+#   $10 WARN (ANETTUPDATESTASH1102: non-empty = the update applied but needs a
+#             human -- stash conflict or settings.json gate; verdict "warning")
 INSTALL_DIR="$1"; OLD_FULL="$2"; OLD_SHORT="$3"; PORT="$4"
-RESULT_FILE="$5"; BUILT="$6"; NEW_SHORT="$7"; NODE_PIN_DIR="$8"; NOTIFY="${9:-0}"
+RESULT_FILE="$5"; BUILT="$6"; NEW_SHORT="$7"; NODE_PIN_DIR="$8"; NOTIFY="${9:-0}"; WARN="${10:-}"
 # cf8d047a (MEDIUM F1, 3caa7e9f): the very first thing we do, before anything
 # that could fail, is prove we actually started -- the launcher's fallback
 # below reads this to tell "systemd-run itself never ran us" apart from "we
@@ -40,18 +42,19 @@ _write() { # status phase code message
 # notify.sh), because at 4am the Telegram plugin may be down and the finalizer
 # runs detached with no tmux session. Silent (NOTIFY!=1) for manual runs, where
 # the dashboard UI already polls /api/updates/status.
-_notify() { # status
+_notify() { # status [message]
   [ "$NOTIFY" = "1" ] || return 0
   [ -x "$INSTALL_DIR/scripts/notify.sh" ] || [ -f "$INSTALL_DIR/scripts/notify.sh" ] || return 0
   local msg
   case "$1" in
-    success)     msg="✅ Auto-update kesz: ${OLD_SHORT} -> ${NEW_SHORT}. A dashboard ujraindult es valaszol (health OK)." ;;
-    rolled-back) msg="⚠️ Auto-update: a frissites nem sikerult (a dashboard nem indult), visszaalltunk a korabbi mukodo verziora (${OLD_SHORT}). Reszletek: store/update.log" ;;
-    *)           msg="🔴 Auto-update SIKERTELEN: a dashboard a frissites ES a rollback utan sem valaszol a ${PORT} porton. Kezi beavatkozas kell. Reszletek: store/update.log" ;;
+    warning)     msg="⚠️ Auto-update lement (${OLD_SHORT} -> ${NEW_SHORT}), a dashboard válaszol, DE kézi figyelem kell: $2" ;;
+    success)     msg="✅ Auto-update kész: ${OLD_SHORT} -> ${NEW_SHORT}. A dashboard újraindult, és válaszol (health OK)." ;;
+    rolled-back) msg="⚠️ Auto-update: a frissítés nem sikerült (a dashboard nem indult), visszaálltunk a korábbi működő verzióra (${OLD_SHORT}). Részletek: store/update.log" ;;
+    *)           msg="🔴 Auto-update SIKERTELEN: a dashboard a frissítés ÉS a rollback után sem válaszol a ${PORT} porton. Kézi beavatkozás kell. Részletek: store/update.log" ;;
   esac
   bash "$INSTALL_DIR/scripts/notify.sh" "$msg" >/dev/null 2>&1 || true
 }
-_finish() { _write "$1" "$2" "$3" "$4"; _notify "$1"; exit "$3"; }
+_finish() { _write "$1" "$2" "$3" "$4"; _notify "$1" "$4"; exit "$3"; }
 _health() { local i=0; while [ "$i" -lt 20 ]; do
   curl -fsS -m 3 -o /dev/null "http://127.0.0.1:${PORT}/" 2>/dev/null && return 0
   sleep 1; i=$(( i + 1 )); done; return 1; }
@@ -105,8 +108,18 @@ if _health; then
   # link was silently recording an empty version). `timeout` is defense-in-depth on top of the
   # tripwire's own lstat regular-file check (F-4): the lstat fix is what actually prevents a
   # FIFO/socket from hanging the open() call, this just bounds anything else unforeseen.
+  # Run BEFORE the WARN-exit check below: a warning (e.g. unit drift) does not mean the update
+  # itself failed, so the rebaseline must still happen even on that branch.
   timeout 60 "$INSTALL_DIR/store/execution-surface-tripwire.py" --main "$INSTALL_DIR" --rebaseline \
     --reason "update.sh:${NEW_SHORT}" >>"$INSTALL_DIR/store/update.log" 2>&1 || true
+  # ANETTUPDATESTASH1102: an applied update that left something for a human is
+  # never a plain "success" -- the UI and the channel report must say so.
+  if [ -n "$WARN" ]; then
+    if [ -n "$UNIT_DRIFT" ]; then
+      WARN="${WARN} Ezen felul enabled unit(ok) nem active: ${UNIT_DRIFT}."
+    fi
+    _finish warning restart 0 "$WARN"
+  fi
   if [ -n "$UNIT_DRIFT" ]; then
     _finish success restart 0 "A frissites lement es a dashboard valaszol, DE enabled unit(ok) nem active: ${UNIT_DRIFT}. A szolgaltatas a unitjan kivul fut, tehat a Restart=/OnFailure= felugyelet nem ervenyes ra."
   fi

@@ -156,8 +156,10 @@ document.getElementById('memAddBtn').addEventListener('click', () => {
 document.getElementById('memModalClose').addEventListener('click', () => requestOverlayClose(memModalOverlay))
 attachOverlayCloseGuard(memModalOverlay)
 
-// Save memory (create or edit)
-document.getElementById('saveMemBtn').addEventListener('click', async () => {
+// Save memory (create or edit). A refused save (#2425) keeps the modal open with
+// the text: only a 2xx answer closes it. The destructive-edit refusal gets its own
+// text with the two lengths (the server's how_to_proceed is written for API callers).
+async function saveMemoryFromModal() {
   const content = document.getElementById('memContent').value.trim()
   if (!content) { document.getElementById('memContent').focus(); return }
 
@@ -167,28 +169,34 @@ document.getElementById('saveMemBtn').addEventListener('click', async () => {
   const keywords = document.getElementById('memKeywords').value.trim()
 
   try {
-    if (editId) {
-      await fetch(`/api/memories/${editId}`, {
+    const res = editId
+      ? await fetch(`/api/memories/${editId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content, tier, agent_id: agentId, keywords }),
       })
-      showToast(t('memories.toast.updated'))
-    } else {
-      await fetch('/api/memories', {
+      : await fetch('/api/memories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agent_id: agentId, content, tier, keywords }),
       })
-      showToast(t('memories.toast.created'))
+    const reply = await readActionReply(res)
+    if (!reply.ok) {
+      const b = reply.body
+      showToast(b.error === 'destructive_memory_write' && Number.isFinite(b.old_len) && Number.isFinite(b.new_len)
+        ? t('memories.toast.destructive_refused', { old_len: b.old_len, new_len: b.new_len })
+        : t('memories.toast.save_refused', { msg: refusalReason(res, b) }), 6000)
+      return
     }
+    showToast(t(editId ? 'memories.toast.updated' : 'memories.toast.created'))
     closeModal(memModalOverlay)
     loadMemories()
     loadMemStats()
   } catch {
     showToast(t('common.error_save'))
   }
-})
+}
+document.getElementById('saveMemBtn').addEventListener('click', saveMemoryFromModal)
 
 async function loadMemStats() {
   try {

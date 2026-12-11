@@ -125,7 +125,13 @@ afterEach(() => {
 // -> "unknown owner" -> skipped) would spare every candidate regardless of the env-scan/bot.pid
 // logic this file actually pins -- claim ownership so that guard is a no-op here, same as the
 // pure layer in -own-uid.test.ts does by seaming ownerOf directly.
-const ownAll = { ownerOf: () => process.getuid!() }
+// REAPERENOBUFS1101: psEwwSnapshot's env-scan path (envScan) now reads /proc DIRECTLY
+// (readdirSync('/proc') + per-pid reads) whenever /proc exists, bypassing execSync entirely --
+// on this Linux runner that is always true, so the mocked execSync above never saw the env-scan
+// call and fromEnvScan/fromBotPid came back empty against this file's synthetic pids. Feed the
+// fixture through the psEww seam reapChannelOrphans already exposes instead (snapshotProcs,
+// tmux and argv still resolve through the execSync/readFileSync mocks, unaffected).
+const ownAll = { ownerOf: () => process.getuid!(), psEww: () => psState.out }
 
 describe('reapChannelOrphans wiring (06:44 outage pin)', () => {
   it('env scan: only the poller is reaped, never what merely inherited the env needle', () => {

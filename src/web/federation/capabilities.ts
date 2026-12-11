@@ -33,6 +33,7 @@ import { agentDir, readAgentDisplayName, readAgentModel } from '../agent-config.
 import { getEffectiveSettingValue } from '../../settings-store.js'
 import { getFederationConfig } from './config.js'
 import { listAgentLocalSkills } from './local-catalog.js'
+import { readEnvFile } from '../../env.js'
 
 export const CAPABILITY_CACHE_FILENAME = 'capability-summaries.json'
 export const CAPABILITY_SUMMARY_MAX_CHARS = 600
@@ -185,6 +186,16 @@ export function effectiveOwnerDriveFolder(): string {
   }
 }
 
+/** ENVRELAXGATE1104 follow-up (Dani's #2504 review): OWNER_DRIVE_FOLDER is overrides-only, so a value that stands only
+ *  in .env no longer RESOLVES -- but it is still the owner's folder id, maybe in older generated files, and this guard
+ *  must keep catching it. The needles are the UNION of every known form: the effective value, the raw .env line, and
+ *  the boot-time constant; each non-empty one is a needle. A privacy needle errs towards matching more. */
+export function ownerDriveFolderNeedles(): string[] {
+  const forms = [effectiveOwnerDriveFolder(), OWNER_DRIVE_FOLDER]
+  try { forms.push(readEnvFile(['OWNER_DRIVE_FOLDER']).OWNER_DRIVE_FOLDER ?? '') } catch { /* no .env: nothing to add */ }
+  return [...new Set(forms.map((v) => String(v ?? '').trim()).filter((v) => v.length > 0))]
+}
+
 /** Deterministic outbound-content check. Returns the LABEL of the first
  *  private constant found in the text (case-insensitive substring -- covers
  *  Hungarian inflected forms, suffixes append), or null when clean. Empty
@@ -193,7 +204,7 @@ export function containsPrivateData(text: string): string | null {
   const lower = text.toLowerCase()
   const checks: Array<[string, string]> = [
     ['owner name', ownerScrubNeedle(OWNER_NAME)],
-    ['drive folder', effectiveOwnerDriveFolder()],
+    ...ownerDriveFolderNeedles().map((v): [string, string] => ['drive folder', v]),
     ['chat id', ALLOWED_CHAT_ID],
     ['token path', 'store/.dashboard-token'],
     ['dashboard token', readDashboardTokenBestEffort()],

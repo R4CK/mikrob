@@ -24,8 +24,8 @@ import { detectLanIp } from './web/network-info.js'
 import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-config.js'
 import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { ensureRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
-import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureNpmProtectGuard, ensureDbWriteGuard, ensureLiveCheckoutWriteGuard, ensureBlastRadiusGuard, ensurePentestToolInstallGuard, ensureSymlinkedNodeModulesGuard, ensureAgentKeySecretGuard, ensureCdChainGuard, ensureBashEgressGuard, ensureOutgoingCopyGate, outgoingCopyGateEnabled, ensureNoisyCommandGuard, ensureGitProtectGuard, ensureTaskstateReplayMatcher, ensureGateSharedMemoryInjectAgentArg, ensureSharedMemoryInject, ensureGovernanceGateCommands, ensureDestructiveGate, ensureDbWriteGate, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureLanguageSection, ensureMemorySaveSection, ensureDailyLogSection, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureBackgroundCheckpointSection } from './web/agent-scaffold.js'
-import { shouldRegisterHooks, pruneStaleHooksFromSettingsFile } from './web/hook-registration-guard.js'
+import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureNpmProtectGuard, ensureDbWriteGuard, ensureLiveCheckoutWriteGuard, ensureBlastRadiusGuard, ensurePentestToolInstallGuard, ensureSymlinkedNodeModulesGuard, ensureAgentKeySecretGuard, ensureCdChainGuard, ensureBashEgressGuard, ensureOutgoingCopyGate, outgoingCopyGateEnabled, ensureNoisyCommandGuard, ensureGitProtectGuard, ensureTaskstateReplayMatcher, ensureGateSharedMemoryInjectAgentArg, ensureSharedMemoryInject, ensureGovernanceGateCommands, ensureDestructiveGate, ensureDbWriteGate, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureLanguageSection, ensureMemorySaveSection, ensureDailyLogSection, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureBackgroundCheckpointSection, ensureApiHelperSection } from './web/agent-scaffold.js'
+import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile } from './web/hook-registration-guard.js'
 import { mainAgentConfigDirIfSeparate } from './web/agent-process.js'
 import { refreshMarveenBotUsername } from './web/telegram.js'
 import { startMessageRouter } from './web/message-router.js'
@@ -118,7 +118,7 @@ import { tryHandleOnboarding } from './web/routes/onboarding.js'
 import { tryHandleStatus } from './web/routes/status.js'
 import { tryHandleAutonomy } from './web/routes/autonomy.js'
 import { tryHandleProjectPriority } from './web/routes/project-priority.js'
-import { tryHandleApprovals, startApprovalTimeoutSweeper } from './web/routes/approvals.js'
+import { tryHandleApprovals, startApprovalTimeoutSweeper, startApprovalReactionSweeper } from './web/routes/approvals.js'
 import { tryHandleTelegramOutbox } from './web/routes/telegram-outbox.js'
 import { startTelegramOutboxDrain } from './web/telegram-outbox.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
@@ -495,27 +495,37 @@ export function startWebServer(port = 3420): http.Server {
   if (webOnly) {
     logger.info('[staging] WEB_ONLY mode: background services disabled')
   }
+  // A second instance (worktree checkout, temp-dir clone) is off as if WEB_ONLY were set, unless it is
+  // started with the opt-in (Samu 64702): its schedule runner would fire the live fleet's global tasks.
+  // Both switches come from the process environment only (Samu 64709): a .env line sets neither.
+  const services = shouldRunBackgroundServices({
+    projectRoot: PROJECT_ROOT, webOnly, tmpDir: tmpdir(),
+    allowSecondInstance: process.env[ALLOW_SECOND_INSTANCE_SERVICES_KEY] === '1',
+  })
+  const servicesOff = !services.run
+  if (servicesOff && !webOnly) logger.warn({ reason: services.reason }, 'Second instance: background services disabled (start it with ' + ALLOW_SECOND_INSTANCE_SERVICES_KEY + '=1 in the environment to run them)')
+  if (services.override) logger.warn({ reason: services.reason }, 'Second instance with ' + ALLOW_SECOND_INSTANCE_SERVICES_KEY + '=1: background services RUN (schedule runner included)')
 
-  const routerInterval = webOnly ? undefined : startMessageRouter()
-  if (!webOnly) logger.info('Agent message router started (5s poll)')
+  const routerInterval = servicesOff ? undefined : startMessageRouter()
+  if (!servicesOff) logger.info('Agent message router started (5s poll)')
   // Card 3ed09d25: an alert whose owner chat cannot be resolved reaches the main
   // agent's inbox (once an hour) instead of vanishing; the log line fires every time.
-  if (!webOnly) setOwnerChatMissingSink((text) => { createAgentMessage('system', MAIN_AGENT_ID, text) })
+  if (!servicesOff) setOwnerChatMissingSink((text) => { createAgentMessage('system', MAIN_AGENT_ID, text) })
 
-  const scheduleInterval = webOnly ? undefined : startScheduleRunner()
-  if (!webOnly) logger.info('Schedule runner started (60s poll)')
+  const scheduleInterval = servicesOff ? undefined : startScheduleRunner()
+  if (!servicesOff) logger.info('Schedule runner started (60s poll)')
   // Card ea3e7316: default OFF (MIKROB_TG_OUTBOX!=1), itself checks the flag and returns
   // undefined -- startTelegramOutboxDrain() is always safe to call unconditionally.
-  const telegramOutboxInterval = webOnly ? undefined : startTelegramOutboxDrain()
-  if (!webOnly && telegramOutboxInterval) logger.info('Telegram outbox drain started (10s poll)')
+  const telegramOutboxInterval = servicesOff ? undefined : startTelegramOutboxDrain()
+  if (!servicesOff && telegramOutboxInterval) logger.info('Telegram outbox drain started (10s poll)')
   // HBFABRIC1003 (B): a missing heartbeat digest is reported, whatever its route.
-  const heartbeatGapInterval = webOnly ? undefined : startHeartbeatGapGuard()
+  const heartbeatGapInterval = servicesOff ? undefined : startHeartbeatGapGuard()
 
   // Pre-start the interactive agent worker (subscription backend) so the first
   // heartbeat / scheduled generation after boot does not pay the cold-boot
   // latency. runViaWorker still lazy-starts + restarts it on demand, so this is
   // a warm-up, not a hard dependency. Skipped on the SDK rollback backend.
-  if (!webOnly && (process.env.MARVEEN_AGENT_BACKEND || 'worker').toLowerCase() !== 'sdk') {
+  if (!servicesOff && (process.env.MARVEEN_AGENT_BACKEND || 'worker').toLowerCase() !== 'sdk') {
     import('./web/agent-worker.js')
       .then(m => { m.startWorkerSession(); logger.info('Interactive agent worker pre-started') })
       .catch(err => logger.warn({ err }, 'Failed to pre-start agent worker (will lazy-start on first use)'))
@@ -532,7 +542,7 @@ export function startWebServer(port = 3420): http.Server {
   // event loop alive, so that is not just a leak: the process would never exit.
   // The other monitors are synchronous calls and cannot hit this.
   let workerLivenessCancelled = false
-  if (!webOnly && (process.env.MARVEEN_AGENT_BACKEND || 'worker').toLowerCase() !== 'sdk') {
+  if (!servicesOff && (process.env.MARVEEN_AGENT_BACKEND || 'worker').toLowerCase() !== 'sdk') {
     import('./web/worker-liveness.js')
       .then(m => {
         if (workerLivenessCancelled) return
@@ -542,13 +552,13 @@ export function startWebServer(port = 3420): http.Server {
       .catch(err => logger.warn({ err }, 'Failed to start the worker liveness monitor'))
   }
 
-  const pluginMonitorInterval = webOnly ? undefined : startChannelPluginMonitor()
-  if (!webOnly) logger.info('Channel plugin health monitor started (60s poll)')
+  const pluginMonitorInterval = servicesOff ? undefined : startChannelPluginMonitor()
+  if (!servicesOff) logger.info('Channel plugin health monitor started (60s poll)')
 
   // Userbot inbound-probe (gold-standard deafness detector). Safe no-op until
   // the prober session file + allowlist are configured. Wrapped so a failure
   // never crashes server startup.
-  if (!webOnly) {
+  if (!servicesOff) {
     try {
       startInboundProber()
     } catch (err) {
@@ -556,8 +566,8 @@ export function startWebServer(port = 3420): http.Server {
     }
   }
 
-  const channelHealthInterval = webOnly ? undefined : startChannelHealthMonitor()
-  if (!webOnly) logger.info('Channel MCP health monitor started (60s poll, 45s offset)')
+  const channelHealthInterval = servicesOff ? undefined : startChannelHealthMonitor()
+  if (!servicesOff) logger.info('Channel MCP health monitor started (60s poll, 45s offset)')
 
   // Local-LLM utilization waveform (card b6b1493d): a short in-memory rolling window that
   // GET /api/local-llm/utilization-history serves. The readers are INJECTED here rather than
@@ -572,67 +582,67 @@ export function startWebServer(port = 3420): http.Server {
   // flock is ACTUALLY held right now (0 or 1), not the queue's `status='running'` row count, which
   // can sit above 1 under a parallel-dispatch burst (rows register before they acquire the lock, by
   // design -- card 5dcd9bc8). isGpuLockHeld() probes that same flock non-blocking.
-  const utilizationSamplerInterval = webOnly
+  const utilizationSamplerInterval = servicesOff
     ? undefined
     : startUtilizationSampler({
         readGpu: () => gpuInfo(),
         readActiveTasks: () => isGpuLockHeld().then((held) => (held ? 1 : 0)),
       })
-  if (!webOnly) logger.info('Local-LLM utilization sampler started (3s poll, 10min window)')
+  if (!servicesOff) logger.info('Local-LLM utilization sampler started (3s poll, 10min window)')
   // The pane-grep above only sees a channel that SAYS it failed. This one asks
   // Telegram whether anyone is still fetching the agent's updates, which is the
   // only signal a silently deaf poller leaves behind.
-  const channelIntakeInterval = webOnly ? undefined : startChannelIntakeMonitor(PROJECT_ROOT)
-  if (!webOnly) logger.info('Channel intake monitor started (5min poll, 100s offset)')
-  const teamsCredentialInterval = webOnly ? undefined : startTeamsCredentialMonitor()
-  if (!webOnly) logger.info('Teams credential monitor started (daily, 5min offset)')
+  const channelIntakeInterval = servicesOff ? undefined : startChannelIntakeMonitor(PROJECT_ROOT)
+  if (!servicesOff) logger.info('Channel intake monitor started (5min poll, 100s offset)')
+  const teamsCredentialInterval = servicesOff ? undefined : startTeamsCredentialMonitor()
+  if (!servicesOff) logger.info('Teams credential monitor started (daily, 5min offset)')
 
   // CostOps: reflect the local config's fixed costs into the ledger once at boot + every
   // 10 minutes. Deliberately NOT done inside the GET /api/costs/summary handler -- a read
   // endpoint must not write (was flagged in review); this is the one place that does.
-  const costsSyncInterval = webOnly ? undefined : startCostsSyncTask()
-  if (!webOnly) logger.info('CostOps fixed-cost sync started (10min poll + startup)')
+  const costsSyncInterval = servicesOff ? undefined : startCostsSyncTask()
+  if (!servicesOff) logger.info('CostOps fixed-cost sync started (10min poll + startup)')
 
-  const stuckInputInterval = webOnly ? undefined : startStuckInputWatcher()
-  if (!webOnly) logger.info('Stuck-input watcher started (15s poll, 20s offset)')
+  const stuckInputInterval = servicesOff ? undefined : startStuckInputWatcher()
+  if (!servicesOff) logger.info('Stuck-input watcher started (15s poll, 20s offset)')
 
-  const messageSeenInterval = webOnly ? undefined : startMessageSeenSweep()
-  if (!webOnly) logger.info('Message-seen sweep started (60s poll)')
+  const messageSeenInterval = servicesOff ? undefined : startMessageSeenSweep()
+  if (!servicesOff) logger.info('Message-seen sweep started (60s poll)')
 
-  const midTurnCommandInterval = webOnly ? undefined : startMidTurnCommandWatcher()
-  if (!webOnly) logger.info('Mid-turn command watcher started (3s poll)')
+  const midTurnCommandInterval = servicesOff ? undefined : startMidTurnCommandWatcher()
+  if (!servicesOff) logger.info('Mid-turn command watcher started (3s poll)')
 
-  const stuckToolCallInterval = webOnly ? undefined : startStuckToolCallWatcher()
-  if (!webOnly) logger.info('Stuck-tool-call watcher started (30s poll, 35s offset)')
+  const stuckToolCallInterval = servicesOff ? undefined : startStuckToolCallWatcher()
+  if (!servicesOff) logger.info('Stuck-tool-call watcher started (30s poll, 35s offset)')
 
-  const inboxNudgeInterval = webOnly ? undefined : startInboxNudgeWatcher()
-  if (!webOnly) logger.info('Inbox nudge watcher started (20s poll, 55s offset)')
+  const inboxNudgeInterval = servicesOff ? undefined : startInboxNudgeWatcher()
+  if (!servicesOff) logger.info('Inbox nudge watcher started (20s poll, 55s offset)')
 
   // Card 75a6fbe6: the generated CLAUDE.md sections are written at agent START only, so a
   // long-lived agent keeps whatever it was given that day -- measured at 6 of 15 agents
-  // carrying the system-directive verification recipe. webOnly-guarded like every other
+  // carrying the system-directive verification recipe. servicesOff-guarded like every other
   // writer above: a staging copy must never rewrite the fleet's persona files.
-  const scaffoldSweepInterval = webOnly ? undefined : startScaffoldSectionSweeper()
+  const scaffoldSweepInterval = servicesOff ? undefined : startScaffoldSectionSweeper()
   // Card 1e7ba5c1: nothing watched GET /api/messages/backlog, so an agent could hold undelivered
   // messages for hours with no signal anywhere (measured: 27 messages, oldest 325 minutes, session
-  // running). webOnly-gated like its neighbour -- a dashboard-only process has no router to report on.
-  const messageBacklogInterval = webOnly ? undefined : startMessageBacklogWatcher()
-  if (!webOnly) logger.info('Self-advance clear watcher started (20s poll)')
-  if (!webOnly) logger.info('Message-backlog watcher started (5m poll)')
+  // running). servicesOff-gated like its neighbour -- a dashboard-only process has no router to report on.
+  const messageBacklogInterval = servicesOff ? undefined : startMessageBacklogWatcher()
+  if (!servicesOff) logger.info('Self-advance clear watcher started (20s poll)')
+  if (!servicesOff) logger.info('Message-backlog watcher started (5m poll)')
 
-  const reauthHealerInterval = webOnly ? undefined : startReauthHealer()
-  if (!webOnly && reauthHealerInterval) logger.info('Reauth healer started (3min poll, 90s offset)')
+  const reauthHealerInterval = servicesOff ? undefined : startReauthHealer()
+  if (!servicesOff && reauthHealerInterval) logger.info('Reauth healer started (3min poll, 90s offset)')
 
-  const autoRestartInterval = webOnly ? undefined : startAutoRestartRunner()
-  if (!webOnly) logger.info('Auto-restart runner started (60s poll, 40s offset)')
+  const autoRestartInterval = servicesOff ? undefined : startAutoRestartRunner()
+  if (!servicesOff) logger.info('Auto-restart runner started (60s poll, 40s offset)')
 
-  const modelFallbackInterval = webOnly ? undefined : startModelFallbackRunner()
-  if (!webOnly) logger.info('Model-fallback runner started (60s poll, 50s offset)')
+  const modelFallbackInterval = servicesOff ? undefined : startModelFallbackRunner()
+  if (!servicesOff) logger.info('Model-fallback runner started (60s poll, 50s offset)')
 
-  const contextGuardInterval = webOnly ? undefined : startContextGuardRunner()
-  if (!webOnly) logger.info('Context-guard runner started (5min poll, 4.5min initial delay)')
+  const contextGuardInterval = servicesOff ? undefined : startContextGuardRunner()
+  if (!servicesOff) logger.info('Context-guard runner started (5min poll, 4.5min initial delay)')
 
-  if (!webOnly) {
+  if (!servicesOff) {
     startContextRestartGateRunner()
     logger.info('Context-restart gate runner started (per-agent poll, 3min initial delay)')
   }
@@ -644,8 +654,8 @@ export function startWebServer(port = 3420): http.Server {
   const eventLoopLag = startEventLoopLagMonitor()
   logger.info(`Event-loop-lag monitor started (${eventLoopLag.sampleMs / 1000}s window, WARN past ${eventLoopLag.warnMs}ms block)`)
 
-  const updateCheckerInterval = webOnly ? undefined : startUpdateChecker()
-  if (!webOnly) {
+  const updateCheckerInterval = servicesOff ? undefined : startUpdateChecker()
+  if (!servicesOff) {
     // Derived, never restated (card 06bed89a): this line said '15min poll' for months after the
     // interval became 6 hours, so the one place an operator looks when updates seem stale was
     // the one place actively lying about the cadence.
@@ -668,20 +678,21 @@ export function startWebServer(port = 3420): http.Server {
     }
   }, 2000).unref()
 
-  const federationPollerInterval = webOnly ? undefined : startFederationPoller()
-  if (!webOnly) logger.info('Federation manifest poller started (10min poll, 25s offset)')
+  const federationPollerInterval = servicesOff ? undefined : startFederationPoller()
+  if (!servicesOff) logger.info('Federation manifest poller started (10min poll, 25s offset)')
 
-  const capabilityRunnerInterval = webOnly ? undefined : startCapabilitySummaryRunner()
-  if (!webOnly) logger.info('Capability summary runner started (5min poll, 65s offset; idle while federation is off)')
+  const capabilityRunnerInterval = servicesOff ? undefined : startCapabilitySummaryRunner()
+  if (!servicesOff) logger.info('Capability summary runner started (5min poll, 65s offset; idle while federation is off)')
 
   // Card 965b0b2b: moves the kanban auto-archive sweep off the read path (listKanbanCards() used
   // to run it inline) onto this clock instead -- see kanban-archive-runner.ts for why.
-  const kanbanArchiveInterval = webOnly ? undefined : startKanbanArchiveRunner()
+  const kanbanArchiveInterval = servicesOff ? undefined : startKanbanArchiveRunner()
 
   // Collect token usage from JSONL transcripts every hour so the run-history
   // token estimates stay fresh without requiring a manual dashboard visit.
   // Sweep timed-out pending approvals every minute
   const approvalTimeoutInterval = startApprovalTimeoutSweeper()
+  const approvalReactionInterval = startApprovalReactionSweeper()
 // Desktop-lock TTL sweeper. Independent of the schedule gate on purpose: an
 // abandoned lock must expire (and be reported) even on a day when no
 // desktop-driving round happens to be due.
@@ -701,11 +712,11 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     }
   }, 60 * 60 * 1000)
 
-  const tokenCollectInterval = webOnly ? undefined : setInterval(() => {
+  const tokenCollectInterval = servicesOff ? undefined : setInterval(() => {
     collectTokenUsageAndCheckBudgets(collectTokenUsage, checkAgentBudgets)
       .catch(err => logger.warn({ err }, 'Periodic token usage collection failed'))
   }, 60 * 60 * 1000)
-  if (!webOnly) {
+  if (!servicesOff) {
     collectTokenUsageAndCheckBudgets(collectTokenUsage, checkAgentBudgets)
       .catch(err => logger.warn({ err }, 'Startup token usage collection failed'))
     logger.info('Token usage auto-collect started (1h poll + startup)')
@@ -737,7 +748,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   // (do NOT copy the hook backfill's ungated placement). The ensure heals
   // the two known loss vectors: update.sh --regen-claudemd and a stale
   // dashboard-editor buffer PUT.
-  if (!webOnly) {
+  if (!servicesOff) {
     ensureFederationClaudeMdSection()
     ensureAutonomySection(MAIN_AGENT_ID)
     ensureSkillsPathTrapSection(MAIN_AGENT_ID)
@@ -757,6 +768,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensureLanguageSection(MAIN_AGENT_ID)
     ensureMemorySaveSection(MAIN_AGENT_ID)
     ensureDailyLogSection(MAIN_AGENT_ID)
+    // VOICETOKENLEAK1101 PR-A2 (Samu 65192, Marveen 65196): the helper recipes as a marker block only; the body is untouched.
+    ensureApiHelperSection(MAIN_AGENT_ID)
     ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
   }
 
@@ -766,7 +779,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   registerBuiltinCommands()
   // /topic exists only with the topics switch on (topic-commands.ts header).
   if (telegramTopicsEnabled()) registerTopicCommands()
-  if (!webOnly) {
+  if (!servicesOff) {
     initCustomCommands()
     // The /model hold revert: a one-shot timer at the exact expiry (re-armed
     // here from a hold that survived a restart), with the gate's main sweep as
@@ -922,24 +935,38 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     }
   }
 
-  try {
-    ensureDefaultScheduledTasks()
-    logger.info('Default scheduled tasks seeded')
-  } catch (err) {
-    logger.warn({ err }, 'Scheduled tasks seed skipped')
+  // A second instance (a worktree checkout, a temp root, WEB_ONLY staging) never seeds the user-global scheduled
+  // tasks dir: it reads the "removed default" tombstones from its OWN store, so it could write back a default the
+  // owner deleted, and every task it writes is the live fleet's (Ábel 64492, Dani 64510; measured 2026-11-01 15:23 on
+  // a worktree instance). The same decision as the hook registration above.
+  // The rotation heartbeat task below is the same class (Dani 64715): it writes the global dir too, its tombstone
+  // and its switch (CLAUDE_ROTATION_ENABLED) are the instance's own.
+  if (!hookDecision.register) {
+    logger.info({ reason: hookDecision.reason }, 'Default scheduled tasks not seeded (second instance)')
+  } else {
+    try {
+      ensureDefaultScheduledTasks()
+      logger.info('Default scheduled tasks seeded')
+    } catch (err) {
+      logger.warn({ err }, 'Scheduled tasks seed skipped')
+    }
+
+    // Claude plan rotation needs its heartbeat task; installs that turned
+    // rotation on before this was automatic (or updated into it) get it here.
+    // Never overwrites an existing task, and honors an operator's deletion.
+    try {
+      const seeded = ensureRotationHeartbeatTask({ respectRemoval: true })
+      if (seeded === 'created') logger.info('Claude rotation heartbeat task created')
+    } catch (err) {
+      logger.warn({ err }, 'Claude rotation heartbeat seed skipped')
+    }
   }
 
-  // Claude plan rotation needs its heartbeat task; installs that turned
-  // rotation on before this was automatic (or updated into it) get it here.
-  // Never overwrites an existing task, and honors an operator's deletion.
-  try {
-    const seeded = ensureRotationHeartbeatTask({ respectRemoval: true })
-    if (seeded === 'created') logger.info('Claude rotation heartbeat task created')
-  } catch (err) {
-    logger.warn({ err }, 'Claude rotation heartbeat seed skipped')
+  // The orphan sweep kills a background task's tmux session past its time limit; a second instance reads a copied
+  // database, so it could stop a LIVE fleet session on the shared tmux server (Dani 64963, Samu 64966).
+  if (!servicesOff) {
+    sweepOrphanedBackgroundTasks().catch(err => logger.warn({ err }, 'Background task sweep skipped'))
   }
-
-  sweepOrphanedBackgroundTasks().catch(err => logger.warn({ err }, 'Background task sweep skipped'))
 
   try {
     const swept = sweepOrphanTaskStates(Date.now())
@@ -974,6 +1001,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     clearInterval(modelFallbackInterval)
     clearInterval(contextGuardInterval)
     clearInterval(approvalTimeoutInterval)
+    clearInterval(approvalReactionInterval)
     clearInterval(authSessionSweepInterval)
     eventLoopLag.stop()
     clearInterval(updateCheckerInterval)

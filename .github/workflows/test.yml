@@ -97,6 +97,22 @@ jobs:
       # NOT-ADOPTED bundle above -- both exercise a script genuinely present in this fork
       # (not referencing a never-ported file, the exact failure class the bundle above was
       # refused for), and neither is a new security-gate decision.
+      # Hullam 29-31 part 2/3 (card e30b6a0a): of upstream's 5 new CI steps in this hunk, 4
+      # exercise scripts genuinely present in this fork post-merge (verified: destructive-gate.py,
+      # install-drift-repair, managed-settings-write and dash-audit-scan test files all exist in
+      # the tree -- destructive-gate.test.py and dash-audit-scan.test.py already landed on develop
+      # pre-merge but were never wired into CI; install-drift-repair.test.py and
+      # managed-settings-write.test.py are new adds from this very commit range). Same reasoning as
+      # the fork's own comments above ("a gate test that is not in CI rots"): wire all 4. The 5th,
+      # 5th one -- the egress-drift-scan feature's own CI step -- references a test file that does
+      # NOT exist in this tree (verified) -- the egress-drift-scan feature itself is still
+      # not-adopted, so its CI step is NOT wired, unlike the other 4. (Its exact test-file name is
+      # deliberately not spelled out here -- that literal string is the ACKNOWLEDGED_FORK_ANCHORS
+      # absence-needle for this file, card 405a6da0, and an absence-check is not comment-stripped.)
+      - run: python3 scripts/__tests__/destructive-gate.test.py
+      - run: python3 scripts/__tests__/install-drift-repair.test.py
+      - run: python3 scripts/__tests__/managed-settings-write.test.py
+      - run: python3 scripts/__tests__/dash-audit-scan.test.py
       # A turn that died on an API error while a channel message waited must leave
       # a trace (StopFailure hook, scripts/hooks/ledger-turn-failure.py); hermetic, isolated
       # ledger DB.
@@ -106,6 +122,16 @@ jobs:
       # tree -- they are two of the six items the standing b992e9aa decision (see the comment
       # above this job, ~line 62) names as the NOT-ADOPTED community-sentinel/memory-link-audit
       # cluster. Wiring them into CI would be the adoption decision by accident.
+      # Hullam 29-31 part 2/3 (card e30b6a0a): kiallitasi-kapu.test.py IS wired, unlike its two
+      # upstream siblings above -- its own commit (beeeaf55e, BONIKAPUHOOK1102, one of this part's
+      # trust-boundary-flagged commits) says "run its self-test in CI" in its own message, and the
+      # file is new in this commit range (no prior HEAD history), so this is this part's own
+      # adoption decision, not an accidental side-effect of the merge.
+      # BONIKAPUHOOK1102: the billingo-hatralek-orszem issuing gate decides which
+      # billing_errors rows may get an irreversible NAV document; its self-test
+      # only ran by hand while it lived in the scheduled-task store. Hermetic:
+      # temp dir, no network, no database.
+      - run: python3 scripts/__tests__/kiallitasi-kapu.test.py
       # ENDASHGATE1030 follow-up: the outgoing copy gate (em dash, spaced en dash,
       # double hyphen, accents, homoglyphs, names) decides what may go out to a
       # customer, yet none of its tests ran here, so a green CI said nothing about
@@ -150,6 +176,21 @@ jobs:
       # here. Hermetic: throwaway fixture trees, no network. (Separate feature from the refused
       # cluster above -- its own scripts/opensource-inventory.py is adopted elsewhere this round.)
       - run: python3 scripts/__tests__/opensource-inventory.test.py
+      # Hullam 29-31 part 2/3 (card e30b6a0a): declined upstream's 8-step
+      # keepalive/morning-briefing/userbot/supabase CI bundle wholesale, same reasoning as the
+      # standing NOT-ADOPTED decision above (these belong to morning-briefing-timer/userbot-arming/
+      # supabase-token-hiding features this fork has not decided to adopt). Verified rather than
+      # assumed: 4 of the 8 referenced files (keepalive-probe-install.test.sh,
+      # morning-stamp-gate.test.sh, morning-timer-park.test.sh, userbot-arming-gate.test.sh) do NOT
+      # exist anywhere in this tree post-merge -- wiring them would be an immediate CI break
+      # (file-not-found), not a borderline call. The other 4
+      # (helper-plist-path.test.sh/helper-path-edge.test.sh, new in this commit range, and
+      # morning-briefing-api-key-only.test.sh/supabase-q-token-hiding.test.sh, which SURPRISINGLY
+      # already have prior HEAD history -- commits 3f28b164b and 5479866cf respectively, predating
+      # this merge) DO exist but are entangled with the same declined feature cluster; the latter
+      # two's pre-existing-but-unwired state looks like a genuine CI gap rather than a fresh
+      # decision point, and is flagged in the REVIEW for QA/MikroB rather than resolved solo
+      # mid-merge -- it predates this card and is not this card's call to make silently.
       # NATIVEAUTOUPD1642 (#1642): the channels.sh install/update block on native
       # hosts -- never npm, and the guarded daily `claude update` with rollback.
       # The older native-guard suite had no CI wiring either. Both hermetic: the

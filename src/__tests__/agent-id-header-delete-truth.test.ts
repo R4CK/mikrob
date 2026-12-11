@@ -72,6 +72,16 @@ describe('agent-id-header: what it says about delete and versions (VERZIOTORLES1
   it('tells the reader to read the row out before a delete, with the read endpoint', () => {
     expect(body).toMatch(/előtte olvasd ki[\s\S]{0,60}GET \/api\/memories\/<id>`/)
   })
+
+  // VOICETOKENLEAK1101 PR-A1 (fork-owned, kept through the card 1f655009 Long/Short rename): the
+  // helper has no delete verb, so the helper=true text names the delete an owner decision, and the
+  // recipe never puts the token on argv.
+  it('the helper text: the update goes through the helper with a payload file, and a delete is an owner decision', () => {
+    const helperBody = buildAgentIdHeaderBodyLong('agent-b', true)
+    expect(helperBody).toMatch(/marveen-api\.sh memory-update <id> agent-b \S+api-memoria\.txt/)
+    expect(helperBody).toMatch(/nincs törlő igéje[\s\S]{0,60}gazda-döntés \(data_delete\)/)
+    for (const s of ['$(cat', '.dashboard-token', 'Authorization']) expect(helperBody, s).not.toContain(s)
+  })
 })
 
 describe('agent-id-header: an installed section with the old sentence is replaced', () => {
