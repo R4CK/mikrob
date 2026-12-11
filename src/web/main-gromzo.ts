@@ -10,7 +10,7 @@
 //    sub-agent restartAgentProcess, which would start a second main session (main-agent.ts).
 // The restart waits for mxd to answer again after its reload and for the main slug NOT to be held back
 // (Samu 71193 D1: an observable signal, not a timed wait). The state is kept for the panel.
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -78,6 +78,9 @@ export function setMainGromzoToken(projectRoot: string, on: boolean): { ok: true
   const tmp = `${path}.main-gromzo.${process.pid}.tmp`
   try {
     writeFileSync(tmp, lines.join('\n'), { mode })
+    // writeFileSync's mode is subject to umask on create: chmod explicitly so a restrictive
+    // umask never narrows the original file's permissions on rename.
+    chmodSync(tmp, mode)
     renameSync(tmp, path)
   } catch { return { ok: false, code: 'env_unreadable' } }
   return { ok: true, changed: true }
