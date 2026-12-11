@@ -314,6 +314,12 @@ const MODE_SELFTESTS: ReadonlyArray<{ file: string; args: readonly string[] }> =
   { file: 'npm-ci-advisory-check.sh', args: ['--selftest'] },
   // Card 08f024cd: same shape as vendored-skill-integrity.py above -- wired here at birth.
   { file: 'execution-surface-tripwire.py', args: ['--selftest'] },
+  // Card 40cfee40: found unwired while extending this script's own --selftest with the
+  // legacy-journal-line dedup fix -- the exact "written, committed, green-looking, never run"
+  // class this file exists to close, one script over. Self-contained: every case writes to its
+  // own mktemp journal/seen-file pair (LAND_RUN_JOURNAL_FILE/LAND_RUN_STALE_SEEN_FILE overrides),
+  // never the live store/land-runs.jsonl.
+  { file: 'land-run-stale-check.sh', args: ['--selftest'] },
 ]
 
 /** True iff `file` is a same-directory SYMLINK ALIAS of another file already in `files` -- e.g. the
