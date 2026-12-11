@@ -74,7 +74,8 @@ describe('the panel: badges and the fail-closed banner', () => {
   // anywhere in web/*.js today (confirmed by direct grep, not moved/renamed) -- the backend route
   // and the i18n keys this test also checks already exist. Net-new, user-facing panel, not a
   // backend agent's improvisation mid upstream-sync -- CLAUDE.md's "frontend-ügynök bevonása
-  // minden új fejlesztésnél" rule. Flagged to MikroB, own follow-up card.
+  // minden új fejlesztésnél" rule. Own follow-up card: 4807e9b2 (Gromzo agents panel FE,
+  // fron-ted, Pair-BE backend3).
   if (false) {
   it('the rows show refused and unprotected; the list shows the unreadable ratchet', () => {
     expect(app).toContain("if (row.protection === 'refused' || row.protection === 'unprotected') {")

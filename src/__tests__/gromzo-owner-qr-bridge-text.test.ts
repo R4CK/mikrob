@@ -65,8 +65,8 @@ describe('D5a: the card has no owner QR of its own; it points at the Bridge wiza
   // DEFERRED (card e3639e67, DECISIONS.md "Gromzo agents panel not ported" entry): "the card still
   // shows the link status" assumed a loadStatus()/window.loadGromzoCard wiring in web/app.js that
   // does not exist anywhere in web/*.js today (the whole Gromzo agents-panel module is net-new,
-  // frontend-only work -- see the DECISIONS.md entry for the full scope). Flagged to MikroB, own
-  // follow-up card.
+  // frontend-only work -- see the DECISIONS.md entry for the full scope). Own follow-up card:
+  // 4807e9b2 (Gromzo agents panel FE, fron-ted, Pair-BE backend3).
   if (false) {
   it('the card still shows the link status (the agents panel is its own module)', () => {
     expect(APP).toMatch(/window\.loadGromzoCard = loadStatus/)
@@ -108,7 +108,7 @@ describe('the agents panel on consent_required: today\'s meaning (its own key)',
   // DEFERRED (card e3639e67, DECISIONS.md "Gromzo agents panel not ported" entry): `agentErr`
   // (and the rest of the Gromzo agents panel it renders inside) does not exist anywhere in
   // web/*.js today -- the whole panel is net-new, frontend-only work, see the DECISIONS.md entry.
-  // Flagged to MikroB, own follow-up card.
+  // Own follow-up card: 4807e9b2 (Gromzo agents panel FE, fron-ted, Pair-BE backend3).
   if (false) {
   it('shows the agent sentence (today\'s meaning), not a Bridge step', () => {
     const h = real('agentErr', hu)('consent_required')

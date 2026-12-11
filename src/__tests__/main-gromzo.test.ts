@@ -359,7 +359,8 @@ describe('the panel strings', () => {
   // from an earlier batch of this card). This is a net-new, user-facing feature, not a file that
   // moved or a confirm()->confirmDialog() port -- CLAUDE.md's "frontend-\u00fcgyn\u00f6k bevon\u00e1sa minden \u00faj
   // fejleszt\u00e9sn\u00e9l" rule puts building it with fron-ted/a Pair-FE card, not improvised here by a
-  // backend agent mid upstream-sync. Not silently dropped: flagged to MikroB, own follow-up card.
+  // backend agent mid upstream-sync. Own follow-up card: 4807e9b2 (Gromzo agents panel FE,
+  // fron-ted, Pair-BE backend3).
   if (false) {
   it('every main-row key exists in HU and EN, with no dash characters', () => {
     const app = readFileSync(join(ROOT, 'web', 'app.js'), 'utf-8')

@@ -48820,6 +48820,10 @@ banner-logika), nem egy backend ügynök mellékes improvizációja upstream-syn
 "frontend-ügynök bevonása minden új fejlesztésnél" szabálya szerint fron-ted/Pair-FE kártyát igényel.
 Nem csendben hagyva piros: MikroB-nek jelezve (üzenet 31550), saját follow-up kártyát igényel.
 
+**MikroB döntés (üzenet 31553, 2026-12-11):** follow-up kártya `4807e9b2` (Gromzo agents panel FE,
+fron-ted, Pair-BE backend3, Gate: QA + CYBERSEC, e3639e67 landolása után indul). A 4 `if (false)`
+blokk kommentje frissítve, mindegyik idézi a `4807e9b2`-t.
+
 **Teljes suite:** a 3 érintett fájl (`main-gromzo.test.ts`, `gromzo-protection-doctor.test.ts`,
 `gromzo-owner-qr-bridge-text.test.ts`) a deferrálás után 51/51 zöld.
 
