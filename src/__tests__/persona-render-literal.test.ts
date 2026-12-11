@@ -90,7 +90,9 @@ const PATHS: Array<{ name: string; block: () => string; prelude: (d: string) => 
     prelude: () => 'GREEN=""; NC=""; ORANGE=""; _t() { printf \'%s\' "$1"; }; fail() { echo "FAIL: $*"; exit 1; }; CHAT_ID=4242' },
   { name: 'update.sh --regen-claudemd', soul: false, chat: '4242',
     block: () => between(read('update.sh'), '  if [ "$REGEN_CLAUDEMD" = "1" ] && [ -f "$INSTALL_DIR/templates/CLAUDE.md.template" ]; then', '\n  elif [ -f "$CLAUDE_MD" ]; then') + '\n  fi\n',
-    prelude: (d) => `GREEN=""; NC=""; RED=""; REGEN_CLAUDEMD=1; CLAUDE_MD=${q(join(d, 'CLAUDE.md'))}; . ${q(LIB)}` },
+    // SCHED_CHAT_ID is resolved once near the top of update.sh (from .env's CHAT_ID), then reused
+    // here -- the prelude sets it to what the script has already resolved by this point.
+    prelude: (d) => `GREEN=""; NC=""; RED=""; REGEN_CLAUDEMD=1; CLAUDE_MD=${q(join(d, 'CLAUDE.md'))}; SCHED_CHAT_ID=4242; . ${q(LIB)}` },
   { name: 'docker/first-boot.sh', soul: true, chat: '0',
     block: () => between(read('docker/first-boot.sh'), '# DOCKERSEEDREFRESH1108 / PERSONARENDERLITERAL1108', '\n# PERSONAESC1107 seed A: the seeds'),
     prelude: () => 'say() { echo "first-boot: $*"; }; AGENT_ID=marveen' },
