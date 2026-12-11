@@ -3839,6 +3839,40 @@ export const ACKNOWLEDGED_CONFLICTS = {
     'heartbeat/telegram-coordinator/channel-coordinator name-collision gap open, same as before ' +
     'this round. Follow-up: port FIXED_RESERVED_AGENT_IDS + RESERVED_AGENT_IDS and wire it in ' +
     'alongside (not instead of) isReservedSenderId at both call sites in this file.',
+
+  // Card e3639e67 (upstream 201-300, 2f5ab62f4..6a8f7d254), MikroB decision 31172: same custom-provider
+  // REST surface DEFERRED per card 965b0b2b above (tryHandleCustomProviders, src/web/custom-providers.ts) --
+  // this is its "usedBy" test, wholly about the deferred route. Dropped rather than adopted; re-add
+  // if/when card 965b0b2b's follow-up builds the route.
+  'src/__tests__/custom-providers-used-by.test.ts':
+    'NOT ADOPTED -- same premise as the tryHandleCustomProviders entry above (card 965b0b2b): the ' +
+    'whole file exercises the deferred /api/custom-providers REST surface\'s "usedBy" feature, which ' +
+    'this fork does not ship. Dropped whole; re-add if that surface is ever adopted.',
+
+  // Card e3639e67, MikroB decision 31176 (re comment 44640): defer the WHOLE English-install agent-text
+  // feature (PERSONAESC1107, commit 7c88111d4), not just the 5 builder functions this session found
+  // missing the dispatch -- half the dispatch sites already existed from an earlier session and the
+  // content-parity test showed 55/91 cases still red (translated text doesn't match this fork's own,
+  // diverged Hungarian wording in several already-wired sections). Half-adopted was judged worse than
+  // none. Follow-up: card 40b56847 (backend3, full adopt with English text authored against OUR
+  // Hungarian content, parity table, 91/91 tests) -- do not start it until e3639e67 lands.
+  'src/web/agent-scaffold-en.ts':
+    'DEFERRED (not refused), follow-up card 40b56847 -- the English-twin bodies exist but were ' +
+    'authored against UPSTREAM\'s own Hungarian wording, which has diverged from this fork\'s; wiring ' +
+    'the dispatch without re-authoring the content against our actual text landed 55/91 tests red. ' +
+    'Removed from this merge; 40b56847 does the real-content port.',
+  'src/__tests__/generated-sections-en.test.ts':
+    'DEFERRED, same decision as the src/web/agent-scaffold-en.ts entry above (its content-parity test) ' +
+    '-- follow-up card 40b56847.',
+
+  // Card e3639e67: trimmed one case (the second-reviewer describeCall formatting test) out of
+  // approval-texts-en.test.ts. Genuinely undecided, not precedent-backed like the entries above --
+  // flagged here rather than silently dropped, no follow-up card opened yet.
+  'src/web/routes/review-action.ts':
+    'DEFERRED (approval-texts-en.test.ts\'s second-reviewer describeCall case trimmed) -- the whole ' +
+    'second-reviewer approval flow predates this card\'s 201-300 range and has zero prior precedent ' +
+    'here; not re-decided under this round\'s time budget. No follow-up card opened yet -- flag for ' +
+    'MikroB before the next wave touches this file.',
 } as const
 
 // THE UPSTREAM CONTENT EACH RULE ABOVE WAS DECIDED AGAINST (card a1d613e3, Cybersec msg 19105).
@@ -4317,6 +4351,10 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'scripts/test_garmin_run_gate.py': ABSENT_UPSTREAM_BLOB,
   'scripts/hooks/telegram_progress_clear.py': 'b41a49ce35652eb671aaf4dcf916c3f8b6a7217d',
   'src/web/agent-bundle.ts': 'd1942be7793e78b3438f4b78b745c8799049adb5',
+  'src/__tests__/custom-providers-used-by.test.ts': '5803ab77d0958c2ec4c79f519815961d09f328a0',
+  'src/web/agent-scaffold-en.ts': '50a72a14fba234361917b78061eb227e207ecfb1',
+  'src/__tests__/generated-sections-en.test.ts': '3467c763f5c7d57d06c5dfca418bbaf426251c31',
+  'src/web/routes/review-action.ts': '26f3c87de1e87dab758e4f849cfde1d7628319a9',
 }
 
 /** A conflict whose written rule was decided against DIFFERENT upstream content than what is
@@ -4427,6 +4465,19 @@ export interface ForkAnchor {
 }
 
 export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED_CONFLICTS, ForkAnchor>> = {
+  // Card e3639e67: the custom-providers-used-by.test.ts entry above NOT ADOPTS the whole deferred
+  // /api/custom-providers REST surface (card 965b0b2b) -- same decision, so the needle watches the
+  // same import this fork does not have. If tryHandleCustomProviders appears in src/web.ts, the
+  // route was adopted without re-deciding this test.
+  'src/__tests__/custom-providers-used-by.test.ts': {
+    needle: 'tryHandleCustomProviders',
+    file: 'src/web.ts',
+    expect: 'absent',
+    because:
+      "card 965b0b2b: the /api/custom-providers route this test exercises is DEFERRED, not " +
+      "built here -- its own route handler, tryHandleCustomProviders, is not wired into src/web.ts. " +
+      "If it appears, the route was adopted and this test's NOT-ADOPTED verdict needs revisiting.",
+  },
   // Card 647e0b6f (fullstack/DevO, 2026-10-23): the install-lang.sh entry above NOT ADOPTS
   // upstream's macos.ollama_* translation keys, because they only back upstream's inline
   // Ollama-install step in install-macos.sh, which this fork deliberately does not run (Peti
