@@ -48845,3 +48845,70 @@ ellenőrzés (`calls_ok`, `finalize_ok`) és mind a 9 önteszt zöld, a `lost-ca
 **Ki döntött:** MikroB (üzenet 30892, mérve origin/develop-on), fullstack a végrehajtásban.
 
 **Hivatkozás:** kártya 3fda34bc, MikroB inter-agent üzenet 30892, REVIEW 44451/44452.
+
+## 2026-12-10 -- Dashboard game-mode toggle 403 az owner bongesojen: nincs sajat hitelesito a megosztott tokenen kivul (kartya d0e35731)
+
+**Mi tortent (MERT, store/claudeclaw.db):** Peti bongesoje a jatek-mod kapcsolot hasznalva mindig
+403-at kapott (isHumanCaller, game-mode.ts), mert az Authorization fejlebe a web/app.js globalis
+fetch-wrapperje mindig a megosztott dashboard-tokent teszi (kind:'token'), fuggetlenul attol, hogy
+van-e bongeso-session -- es Petinek NINCS sem dashboard-user sora (`select count(*) from
+dashboard_users` = 0), sem sajat (nem `agent:<id>` nevu) device_keys sora. Az isHumanCaller
+helyesen mar kezeli a 'session' es a nem-agent 'device' esetet (lasd a mar meglevo, zold teszt:
+game-mode-route.test.ts "'/on succeeds with a human (non agent-named) device key'") -- a hianyzo
+dolog nem egy kodhiba a hitelesites-donteben, hanem hogy Petinek SOHA nem volt modja ilyen
+hitelesitot szerezni: a HTTP API-n a hitelesito-kiadas (`mayIssueCredentials`,
+`CREDENTIAL_MINT_KINDS = ['session']`, routes/auth.ts) szandekosan csak session-nek engedi (a
+68254bd7 F1 WhiteHat lelet miatt: a megosztott bearer onmaganak sose adhasson ki uj hitelesitot),
+es a `scripts/dashboard-user.ts` CLI-ben a `agent-key:mint` mindig `agent:<id>` prefixszel mint,
+amit az isHumanCaller szandekosan NEM human-kent kezel.
+
+**Javitas:** (1) uj CLI parancs, `dashboard-user device-key:mint <nev> [--expires-days=<n>]` /
+`device-key:revoke <nev>` -- ugyanazt a mar letezo `createDeviceKey` fuggvenyt hivja, amit az
+`agent-key:mint` is, de NEM `agent:` prefixszel, es elutasitja, ha a nev `agent:`-tel kezdodik
+(nehogy veletlenul nem-human-kent olvasodjon). Ugyanaz a bizalmi gyoker, mint a fajl tobbi
+parancsa: a helyi CLI-hozzaferes maga a hitelesito, nincs HTTP-kor forgalhato session ellen. (2) a
+game-mode.ts 403 valaszanak szovege most megmondja, mit tegyen a hivo (kerjen sajat
+eszkozkulcsot), nem csak azt, hogy elutasitva. isHumanCaller donteses logikaja NEM valtozott --
+a token-kind elfogadasa to vabbra sincs bevezetve, a lyuk nem nyilt vissza (lasd a meglevo,
+valtozatlanul zold teszteket a megosztott tokenre es az `agent:`-kulcsra).
+
+**Ellenorzes:** uj teszt (`dashboard-user-device-key-cli.test.ts`): happy-path mint/revoke, nev
+`agent:`-prefix elutasitasa, ervenytelen nev/`--expires-days` elutasitasa, ket kulonbozo nev
+fuggetlen kulcsot kap. `game-mode-route.test.ts`-be uj assert: a 403 torzs tartalmazza az
+"eszkozkulcs" szot (nem csak az elutasitas tenyet). `npx tsc --noEmit` tiszta.
+
+**Nem ebben a korben:** a tenyleges kulcs legyartasa Peti szamara es az URL Telegramon valo
+kezbesitese -- ez MikroB csatornaja (Telegram), nem a backend worktree-je; kulon uzenetben
+atadva.
+
+**Ki dontott:** backend (gyoker-ok + javitas), gate (QA + CYBERSEC) hatra van.
+
+**Hivatkozas:** kartya d0e35731, Peti Telegram 15661.
+
+**Utojavitas (kartya d0e35731, ugyanaz a kartya):** fleet-test elkapta: az `agent:peti` nev a
+DEVICE_NAME_RE-n (nincs benne kettospont) is elbukik, igy az altalanos "Invalid name" ag elfogta
+a specifikusabb "agent: prefix tiltott" uzenet elott, amit a teszt vart. A ket ellenorzes
+sorrendjet megcsereltem (prefix elobb); viselkedes minden masik nevre valtozatlan.
+Gate-SHA: bc092f830810cd6676ab20a5ea5d43bbce6c13ab.
+
+**Javitasi kor 2 (kartya d0e35731, ugyanaz a kartya): CYBERSEC NO-GO 44419 (cybersec, F-1/F-2)
+nyomán.** F-1 (MEDIUM, valodi defektus az uj kodban): a `device-key:revoke` nem volt hatarolva --
+visszavonta egy `agent:`-prefixes fleet-identitaskulcsot is (azt az `agent-key-secret-guard` hook
+nem latja ilyen alakban), es egy Bridge-parositott kulcsnal (install_id kitoltve) csak a DB sort
+torolte, az SSH `authorized_keys` felet nem, mikozben "Revoked"-et irt ki. **Javitas:** a revoke
+most elutasitja az `agent:` prefixszel kezdodo nevet (agent-key:revoke-ra iranyitva), es elutasitja
+a Bridge-parositott (install_id-s) talalatot is, a HTTP `DELETE /api/auth/device-keys/<id>`
+vegpontra iranyitva, ami mindket felet torli. F-2 (MEDIUM a gate-nek, nincs eles defektus): a kor-1
+pinek vakmenek voltak -- a revoke teszt csak a kiirt szamlalot nezte (nem a DB-sort), a
+`--expires-days` sosem lett ellenorizve a tarolt `expires_at`-en, es a toast-pin regi szoveg
+mellett is zold maradt ("eszkozkulcs" resz-egyezes). **Javitas:** a tesztfajl most `initDatabase`-t
+hiv ugyanarra az izolalt sqlite-fajlra, amit a CLI aldirektoriumban irt, es a VALODI DB-sort
+olvassa vissza (revoke utan a sor eltunik; `--expires-days` utan az `expires_at` a varmezon
+belul van); a toast-pin most a `device-key:mint` szoveget keresi, amit a regi szoveg nem
+tartalmaz. Uj end-to-end teszt (`dashboard-user-device-key-cli.test.ts`): valodi CLI mint ->
+valodi `resolveAuth` -> valodi `tryHandleGameMode` (execFile mockolva): owner-kulcs 200 /on-on es
+/off-on; agent-kulcs, megosztott token, agent-token 403; revoke + cache-tisztitas utan a kulcs
+semmire nem oldodik fel. Mind a harom F-2 mutacio (revoke torles nelkul szamol, --expires-days
+nem ervenyesul, toast visszaallitva a regi szovegre) es az F-1 ket uj eset (agent-prefix,
+Bridge-parositott kulcs) kezzel lefuttatva: a javitas kikapcsolasaval piros, bekapcsolva zold.
+Gate-SHA: lasd a REVIEW komment Gate-SHA soraban.

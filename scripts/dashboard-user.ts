@@ -9,7 +9,17 @@
 //   npm run dashboard-user -- security:reset
 //   npm run dashboard-user -- agent-key:mint <agentId> [--rotate]
 //   npm run dashboard-user -- agent-key:revoke <agentId>
+//   npm run dashboard-user -- device-key:mint <name> [--expires-days=<n>]
+//   npm run dashboard-user -- device-key:revoke <name>
 //
+// device-key:mint/:revoke (card d0e35731): the owner's dashboard browser had no credential of
+// its own -- only the shared bearer token every fleet agent also holds (kind:'token'), which
+// isHumanCaller (game-mode.ts and siblings) deliberately refuses for write paths that control
+// real infrastructure. isHumanCaller already accepts a non-'agent:'-prefixed device key as human
+// (see auth-device-keys.ts, agentKeyToAgentId) -- what was missing was any way to MINT one for a
+// person rather than an agent: agent-key:mint above always prefixes AGENT_KEY_PREFIX. Same
+// trust root as every other command in this file (local CLI access on the host IS the
+// credential), straight to the DB, no HTTP session needed to bootstrap the first one.
 // agent-key:mint/:revoke (card 9655494c F1-B1, RedHat NO-GO 17005): minting or retiring a fleet
 // agent's own agent:<id> identity key used to be an HTTP endpoint gated on a browser SESSION --
 // but the shared dashboard token can itself produce a session (create the first user, or
@@ -39,7 +49,7 @@ import { hashPassword, assertPasswordPolicy, PasswordPolicyError } from '../src/
 import { revokeAllForUser } from '../src/web/auth-sessions.js'
 import { securityReset } from '../src/web/security-reset.js'
 import { notifySecurityEvent } from '../src/notify.js'
-import { mintAgentDeviceKey, findAgentDeviceKeys, revokeAgentDeviceKeys } from '../src/web/auth-device-keys.js'
+import { mintAgentDeviceKey, findAgentDeviceKeys, revokeAgentDeviceKeys, createDeviceKey, listDeviceKeys, revokeDeviceKey, DEVICE_NAME_RE, AGENT_KEY_PREFIX } from '../src/web/auth-device-keys.js'
 
 // Same shape as the retired HTTP route's own validation (card 9655494c F1): a fleet agent id, as
 // used in AGENT_KEY_PREFIX + agentId ('agent:<id>') and everywhere in CLAUDE.md's agent roster.
@@ -75,7 +85,9 @@ function usage(): never {
     '  dashboard-user sessions:clear [<username>]\n' +
     '  dashboard-user security:reset      # revoke ALL device keys + clear ALL browser sessions\n' +
     '  dashboard-user agent-key:mint <agentId> [--rotate]\n' +
-    '  dashboard-user agent-key:revoke <agentId>\n',
+    '  dashboard-user agent-key:revoke <agentId>\n' +
+    '  dashboard-user device-key:mint <name> [--expires-days=<n>]\n' +
+    '  dashboard-user device-key:revoke <name>\n',
   )
   process.exit(2)
 }
@@ -217,6 +229,62 @@ async function main(): Promise<void> {
         process.exit(1)
       }
       process.stdout.write(`Revoked ${revoked} key(s) for "${agentId}".\n`)
+      break
+    }
+    case 'device-key:mint': {
+      const name = positional[0]
+      if (!name) usage()
+      // Checked BEFORE the shape regex: "agent:peti" also fails DEVICE_NAME_RE (no colon
+      // allowed), which would otherwise mask this more specific, more useful refusal reason.
+      if (name.startsWith(AGENT_KEY_PREFIX)) {
+        process.stderr.write(`Name must not start with "${AGENT_KEY_PREFIX}" -- that prefix is reserved for fleet agent identity keys (agent-key:mint) and reads as non-human everywhere isHumanCaller checks it.\n`)
+        process.exit(1)
+      }
+      if (!DEVICE_NAME_RE.test(name)) {
+        process.stderr.write('Invalid name (1-64 letters/digits/space/._- , unicode letters allowed).\n')
+        process.exit(1)
+      }
+      const expiresArg = rest.find((a) => a.startsWith('--expires-days='))
+      let expiresInDays: number | undefined
+      if (expiresArg) {
+        expiresInDays = Number(expiresArg.slice('--expires-days='.length))
+        if (!Number.isFinite(expiresInDays) || expiresInDays <= 0) {
+          process.stderr.write('Invalid --expires-days (must be a positive number).\n')
+          process.exit(1)
+        }
+      }
+      const minted = createDeviceKey(name, expiresInDays ? { expiresInDays } : {})
+      // Raw key exists ONLY here, once -- same convention as agent-key:mint above: the caller
+      // relays it to the human it was minted for and never logs this output anywhere durable.
+      process.stdout.write(`${minted.key}\n`)
+      break
+    }
+    case 'device-key:revoke': {
+      const name = positional[0]
+      if (!name) usage()
+      // CYBERSEC NO-GO 44419 F-1: mirror the mint-side check -- an agent: name is a fleet
+      // identity key (agent-key:revoke owns it, and the agent-key-secret-guard hook does not
+      // recognise this shape), not a human device key this command should ever touch.
+      if (name.startsWith(AGENT_KEY_PREFIX)) {
+        process.stderr.write(`Name must not start with "${AGENT_KEY_PREFIX}" -- that is a fleet agent identity key, revoke it with agent-key:revoke instead.\n`)
+        process.exit(1)
+      }
+      const matches = listDeviceKeys().filter((k) => k.name === name)
+      if (matches.length === 0) {
+        process.stderr.write(`No device key found named "${name}".\n`)
+        process.exit(1)
+      }
+      // F-1: a Bridge-paired key (install_id set) has an SSH authorized_keys line this CLI has
+      // no way to remove -- only DELETE /api/auth/device-keys/<id> (routes/auth.ts) does both
+      // halves. Deleting just the DB row here would print "Revoked" while SSH access survives.
+      const bridgePaired = matches.filter((k) => k.installId)
+      if (bridgePaired.length > 0) {
+        process.stderr.write(`"${name}" is a Bridge-paired key (has an install id) -- this CLI only deletes the dashboard row and would leave its SSH authorized_keys line behind. Revoke it via DELETE /api/auth/device-keys/<id> instead, which removes both halves.\n`)
+        process.exit(1)
+      }
+      let count = 0
+      for (const k of matches) if (revokeDeviceKey(k.id)) count++
+      process.stdout.write(`Revoked ${count} key(s) named "${name}".\n`)
       break
     }
     case 'sessions:clear': {
