@@ -110,8 +110,12 @@ describe('gromzo-provider-migrate: only the exact Bridge shape moves (GROMZONOPR
   })
 
   it('update.sh runs it in its unit maintenance, after the secret scrub', () => {
+    // NOT inside run_unit_maintenance's own body: that function has its own strict
+    // ADOPTED_UNIT_FUNCTIONS allowlist (update-unit-maintenance-order.test.ts, card ef6a8031),
+    // same reasoning scrub_rc_secrets itself is kept out of it. Called as a top-level step
+    // right after scrub_rc_secrets instead, same pattern.
     const u = readFileSync(join(__dirname, '..', '..', 'update.sh'), 'utf8')
-    expect(u).toMatch(/run_unit_maintenance\(\) \{[\s\S]*?scrub_rc_secrets\n  migrate_gromzo_provider\n  return 0\n\}/)
+    expect(u).toMatch(/\nrun_unit_maintenance\nscrub_rc_secrets\nmigrate_gromzo_provider\n/)
     expect(u).toContain('node "$INSTALL_DIR/scripts/gromzo-provider-migrate.mjs" "$INSTALL_DIR" 2>/dev/null || true')
   })
 })

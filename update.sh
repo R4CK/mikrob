@@ -1088,6 +1088,17 @@ EOF
   return 0
 }
 
+# GROMZONOPROVIDER1108 (Samu 73573): migrates a Bridge install stuck on CHANNEL_PROVIDER=telegram
+# with no bot token (see the script's own header for the exact shape). Never fails the update: the
+# script itself exits 0 on skip or error, and this wrapper discards stderr on top of that.
+# NOT inside run_unit_maintenance's own body, same reasoning as scrub_rc_secrets right below it:
+# that function has its own strict ADOPTED_UNIT_FUNCTIONS allowlist (card ef6a8031) and a new
+# call site there needs its own dedicated security review, not a ride-along in this card.
+migrate_gromzo_provider() {
+  node "$INSTALL_DIR/scripts/gromzo-provider-migrate.mjs" "$INSTALL_DIR" 2>/dev/null || true
+  return 0
+}
+
 run_unit_maintenance() {
   repair_morning_timer "$@"
   migrate_channels_restart "$@"
@@ -1097,6 +1108,7 @@ run_unit_maintenance() {
 }
 run_unit_maintenance
 scrub_rc_secrets
+migrate_gromzo_provider
 
 # ─────────────────────────────────────────────────────────────────────────────
 # SEED REFRESH -- update a shipped skill/task copy ONLY while it is provably
