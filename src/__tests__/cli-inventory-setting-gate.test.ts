@@ -67,12 +67,16 @@ describe('CLI_INVENTORY_DIRS: only the owner chooses what the dashboard runs', (
     expect(registry.envValueTightens(def, '/home/agent/evil')).toBe(false)
   })
 
-  it('the shared token gets 403 for a set and for a reset; the owner\'s value stays', async () => {
+  it('the shared token gets 403 for a set and for a reset; a bare Bridge key still needs the owner; the value stays', async () => {
+    // KEEP FORK: rejectIfNotHumanAuth refuses the shared 'token' kind on POST/DELETE /api/settings for EVERY
+    // key, before def.loosens is ever reached (see net-target-owner-gated.test.ts). A bare device key (scope
+    // 'full', no owner cookie) passes that earlier gate and so is what actually exercises the loosens check.
     expect(store.setOverride(KEY, '/srv/trusted-clis').ok).toBe(true)
-    const set = await call('POST', '/api/settings', { key: KEY, value: '/home/agent/evil' }, { kind: 'token' })
-    expect(set.status).toBe(403)
-    expect(set.body.code).toBe('owner_session_required')
+    expect((await call('POST', '/api/settings', { key: KEY, value: '/home/agent/evil' }, { kind: 'token' })).status).toBe(403)
     expect((await call('DELETE', `/api/settings/${KEY}`, undefined, { kind: 'token' })).status).toBe(403)
+    const bridge = await call('POST', '/api/settings', { key: KEY, value: '/home/agent/evil' }, { kind: 'device', scope: 'full' })
+    expect(bridge.status).toBe(403)
+    expect(bridge.body.code).toBe('owner_session_required')
     expect((await call('POST', '/api/settings', { key: KEY, value: '/home/agent/evil' }, { kind: 'device', scope: 'operator' })).status).toBe(403)
     expect(store.getEffectiveSettingSource(KEY)).toEqual({ value: '/srv/trusted-clis', source: 'override' })
   })
@@ -90,7 +94,8 @@ describe('CLI_INVENTORY_DIRS: only the owner chooses what the dashboard runs', (
     expect(cliDirArgs()).toEqual(['--dir', '/srv/trusted-clis'])
   })
 
-  it('KONTROLL: the token may still change a plain key', async () => {
-    expect((await call('POST', '/api/settings', { key: 'KANBAN_WIP_WARN_PCT', value: 60 }, { kind: 'token' })).status).toBe(200)
+  it('KONTROLL: a plain key stays open to a bare Bridge key; the token is refused earlier still', async () => {
+    expect((await call('POST', '/api/settings', { key: 'KANBAN_WIP_WARN_PCT', value: 60 }, { kind: 'token' })).status).toBe(403)
+    expect((await call('POST', '/api/settings', { key: 'KANBAN_WIP_WARN_PCT', value: 60 }, { kind: 'device', scope: 'full' })).status).toBe(200)
   })
 })
