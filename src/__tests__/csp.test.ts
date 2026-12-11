@@ -77,7 +77,13 @@ describe('CONTENT_SECURITY_POLICY', () => {
   it('no on<event>= attribute is rendered into an innerHTML/outerHTML string anywhere in web/*.js', () => {
     const webDir = join(ROOT, 'web')
     const jsFiles = readdirSync(webDir).filter((f) => f.endsWith('.js') && !f.includes('.test.'))
-    const eventAttr = /\bon(click|error|change|input|submit|load|mouseover|mouseout|focus|blur|keydown|keyup|keypress|dblclick|contextmenu|drag\w*|drop|scroll|touch\w*)=/
+    // CYBERSEC J-1 (card 807d6afb, round 1): the original fixed event-name list, exact-'='
+    // match missed onmouseenter=/onpointerdown=, a spaced "onclick = " and ONCLICK=. Widened
+    // to any on<letters>, case-insensitive, optional whitespace around '=' -- but the match
+    // must be followed by a quote, so a real HTML-attribute shape (onclick="...") is flagged
+    // while a plain JS property assignment (el.onclick = fn, allowed by CSP) is not, since
+    // that is never followed by a quote. The negative lookbehind excludes `x.onclick=` too.
+    const eventAttr = /(?<!\.)\bon[a-zA-Z]+\s*=\s*['"]/i
     const offenders: string[] = []
     for (const file of jsFiles) {
       const src = readFileSync(join(webDir, file), 'utf-8')
