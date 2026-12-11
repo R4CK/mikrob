@@ -405,6 +405,30 @@ out="$(SEEME_TEST_MODE= SEEME_INTERNAL_FILE="$FAKE_INTERNAL_LIST" bash -c '
 # A tamado egy sajat irhato SQLite-fajlra is iranyithatta a johavagyas-kaput,
 # egy ELORE "approved"-ra allitott sorral -- a valodi kormanyzasi tablat
 # megkerulve.
+#
+# A lenti asszercio a VALODI store/claudeclaw.db hianyat varja (lasd a fenti
+# FIXTURE_DIR-kommentet: a store/ gitignore-olt, egy fris checkout/worktree
+# SOSEM latja a commitolatlan tartalmat) -- egy olyan worktree-ben viszont,
+# ahol egy korabbi (sajat vagy masik) futas mar letrehozott egy CSAK-RESZBEN
+# migralt claudeclaw.db-t (pl. csak conversation_log tablaval), a szkript
+# tulelne az os.path.exists() ellenorzest es egy kezeletlen "no such table:
+# approvals" python-tracebackkel bukna el -- meg fail-closed (rc=1), de nem
+# az elvart uzenettel. A valodi fajlt ezert a HIVO FOLYAMAT SZINTJEN
+# ideiglenesen felretesszuk, hogy ez az egy asszercio determinisztikusan a
+# "fajl nem letezik" agat erje el, a valodi fajlt a teszt vegen visszatesszuk.
+REAL_DB_PATH="$INSTALL_DIR/store/claudeclaw.db"
+REAL_DB_SIDELINED=""
+if [ -e "$REAL_DB_PATH" ]; then
+  REAL_DB_SIDELINED="$(mktemp "${FIXTURE_DIR}/claudeclaw-sidelined-XXXX.db")"
+  mv "$REAL_DB_PATH" "$REAL_DB_SIDELINED"
+fi
+restore_real_db() {
+  if [ -n "$REAL_DB_SIDELINED" ] && [ -e "$REAL_DB_SIDELINED" ]; then
+    mv "$REAL_DB_SIDELINED" "$REAL_DB_PATH"
+    REAL_DB_SIDELINED=""
+  fi
+}
+trap restore_real_db EXIT
 FAKE_DB="$FIXTURE_DIR/attacker-db.sqlite"
 python3 -c "
 import sqlite3, sys, time
@@ -425,6 +449,7 @@ out="$(SEEME_TEST_MODE= SEEME_DB_PATH="$FAKE_DB" bash -c '
 [ $rc -eq 1 ] && echo "$out" | grep -qi "adatbazis hianyzik" \
   && pass "SEEME_TEST_MODE nelkul a SEEME_DB_PATH felulirasat a szkript figyelmen kivul hagyja (az elore-approved hamis DB hatastalan)" \
   || fail "varva: 'adatbazis hianyzik' elutasitas (a felulirast el kellett volna utasitani), kaptam (rc=$rc): $out"
+restore_real_db
 
 echo "--- A2 (34573931, RedHat): SEEME_APPROVAL_WINDOW_S-nek nincs hatasa (a frissesseg-ablak fix 1800s) ---"
 

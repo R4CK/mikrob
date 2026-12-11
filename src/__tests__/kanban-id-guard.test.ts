@@ -137,17 +137,20 @@ describe('kanbanMoveInstructions: fail-closed renderer (both isMainAgent branche
     expect(out).toMatch(/FAIL-CLOSED/)
   })
 
+  // VOICETOKENLEAK1101 round 2 (92966753b) rewrote every dispatch step as a marveen-api.sh
+  // recipe call (no raw curl, no JSON body), so the control asserts the new recipe shape.
   it('sub-agent target: a well-formed id still renders the normal 2 command blocks (control)', () => {
     const out = kanbanMoveInstructions('abc123', 'backend2')
-    expect(out).toContain('/api/kanban/abc123/comments')
-    expect(out).toContain('/api/kanban/abc123/move')
+    expect(out).toContain('kanban-comment abc123 backend2')
+    expect(out).toContain('kanban-move abc123 waiting --actor backend2')
   })
 
-  it('MAIN_AGENT_ID target: a well-formed id still renders all 3 command blocks, quoted (control)', () => {
+  it('MAIN_AGENT_ID target: a well-formed id still renders its command blocks via marveen-api.sh (control)', () => {
     const out = kanbanMoveInstructions('abc123', MAIN_AGENT_ID)
-    expect(out).toContain(`'http://`) // the quoted curl URL argument, present on every block now
-    expect(out).toContain("-X PUT 'http")
-    expect(out).toContain("-X POST 'http")
+    expect(out).toContain(`kanban-comment abc123 ${MAIN_AGENT_ID}`)
+    expect(out).toContain(`kanban-move abc123 waiting --actor ${MAIN_AGENT_ID}`)
+    expect(out).not.toContain('curl')
+    expect(out).not.toContain(`'http://`)
   })
 
   // M-style widening mutant: if the guard were weakened to allow a space (a common "just one more

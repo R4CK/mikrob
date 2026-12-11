@@ -523,7 +523,7 @@ main() {
   if [ "${#MASKED_OK[@]}" -eq 0 ]; then
     rm -f "$MASKED_FLAG" 2>/dev/null || true
     log "NOTHING was masked -- no state flag written (a flag here would claim a protection that does not exist)"
-    alert_owner "GPU crashloop guard: crash-loop DETEKTALVA (${short_count}x rovid boot dxgkrnl-hibaval), de EGYETLEN unitot sem sikerult maszkolni: ${UNITS[*]}. A gep NINCS vedve, kezi beavatkozas kell MOST."
+    alert_owner "GPU crashloop guard: crash-loop DETEKTÁLVA (${short_count}x rövid boot dxgkrnl-hibával), de EGYETLEN unitot sem sikerült maszkolni: ${UNITS[*]}. A gép NINCS védve, kézi beavatkozás kell MOST."
     echo "$now" > "$ALERT_STAMP" 2>/dev/null || true
     return 1
   fi

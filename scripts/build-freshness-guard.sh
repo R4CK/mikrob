@@ -108,7 +108,7 @@ main() {
   if [ $(( now - last )) -ge "$ALERT_COOLDOWN" ]; then
     # Cooldown stamp ONLY on confirmed delivery (same rule as the other guards): a stamp written
     # after a failed send would suppress the retry for an hour while nobody was told.
-    if alert_owner "🟡 MikroB dist/ elavult: egy src/-t erinto commit kb ${drift_min} perce landolt, de a futo mikrob-channels/mikrob-dashboard meg a REGI buildet szolgalja ki. Futtasd: ./update.sh"; then
+    if alert_owner "🟡 MikroB dist/ elavult: egy src/-t érintő commit kb ${drift_min} perce landolt, de a futó mikrob-channels/mikrob-dashboard még a RÉGI buildet szolgálja ki. Futtasd: ./update.sh"; then
       echo "$now" > "$ALERT_STAMP" 2>/dev/null || true
     else
       log "alert not delivered -- cooldown stamp NOT written, will retry next tick"

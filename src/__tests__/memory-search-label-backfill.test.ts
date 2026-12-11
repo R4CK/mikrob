@@ -262,3 +262,20 @@ describe('the STATIC CLAUDE.md block matches the generator (card 5a15cd5a)', () 
     expect(normalize(generated)).toBe(normalize(committedBlock))
   })
 })
+
+// VOICETOKENLEAK1101 PR-A1 originally made the marveen-api.sh helper form the DEFAULT for every
+// agent whose settings allow it. #2232/card 1535f7f9 (see buildMemorySearchLabelBody's own
+// comments) narrowed that: the helper form is now STRICT-ONLY (strict=true), a non-strict agent
+// gets the direct agent-memory-search.sh call instead (covered by the plain
+// 'buildMemorySearchLabelBody' describe above, which already asserts that as the default).
+// The second test below asserted ELSŐ sora/--date tegnap/X-Memory-Search: MISSING/hits=0 text
+// that was never produced by this function even pre-refactor's strict path -- that prose lives
+// in helperBodyRecipeLines/buildStrictApiBody now, covered by helper-recipes-run.test.ts and
+// strict-profile-api-recipes.test.ts; removed here rather than duplicated.
+describe('buildMemorySearchLabelBody, the helper recipe (strict agents only)', () => {
+  it('searches through the helper with the agent name, no token, no curl', () => {
+    const b = buildMemorySearchLabelBody('agent-b', true)
+    expect(b).toMatch(/marveen-api\.sh memory-search agent-b KULCSSZO/)
+    for (const s of ['$(cat', '.dashboard-token', 'Authorization', 'curl']) expect(b, s).not.toContain(s)
+  })
+})
