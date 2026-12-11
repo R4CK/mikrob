@@ -127,6 +127,7 @@ function switchPage(pageId) {
   if (pageId !== 'providers') stopFreellmPoll()
   if (pageId === 'providers') { loadLocalLlm(); loadFreellm(); loadGeminiCalls() }
   if (pageId === 'connectors') loadConnectors()
+  if (pageId === 'clitools') loadCliTools()
   if (pageId === 'migrate') loadMigrateAgents()
   if (pageId === 'docs') loadDocs()
   if (pageId === 'research') loadResearch()
