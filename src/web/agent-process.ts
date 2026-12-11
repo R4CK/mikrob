@@ -3,7 +3,8 @@ import { encodeClaudeProjectDir } from '../claude-project-dir.js'
 import { degradedOrchestratorRefusal } from '../degraded-orchestrator-guard.js'
 import { join, dirname, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { AGENT_LOCAL_BASE_URL } from '../config.js'
 import { makeLazyBinResolver } from '../platform.js'
 import { logger } from '../logger.js'
@@ -2323,7 +2324,49 @@ export function tmuxNeedsIndirection(tmuxArgs: string[], target: string | null |
 // for the /proc/net/unix matching, not re-derived here) and is a no-op for a
 // remote/per-user target, since reap only ever touches this process's own
 // uid+socket. Best-effort: a reap failure must never block a launch.
-export function reapOrphanedLocalTmuxServerBeforeLaunch(target: TmuxTarget): void {
+//
+// Card 2b9a116e (CYBERED GO 27460 follow-up 2): the shell-out used to be
+// execFileSync, which blocks the WHOLE dashboard event loop for the call's
+// entire duration (measured ~2.2s in the field) -- every other request,
+// timer and in-flight agent on the same process stalls, not just this launch.
+// Both call sites in THIS FILE already ran inside an async function
+// (startAgentProcessUnlocked's caller chain, and the EPERM-fallback checkEperm
+// poller below), so switching to the promisified execFile and awaiting it costs
+// nothing but a few lines and frees the event loop for the exact same wait.
+// CYBERSEC NO-GO 44500 B-1: a THIRD caller exists outside this file --
+// agent-worker.ts's launchWorkerSession, a synchronous function that already
+// blocks on execFileSync for its own `tmux new-session` -- so making this
+// function unconditionally async turned that caller into a floating promise
+// (reap no longer awaited before the new-session it must precede).
+// reapOrphanedLocalTmuxServerBeforeLaunchSync below is the dedicated sync twin
+// for that one caller: same body this function had before this card, so that
+// call site's ordering and blocking profile are both unchanged by this card.
+// CYBERSEC NO-GO 44500 J-3 (LOW, advisory): execFile's promisified options type has no `stdio`
+// field at all -- node hardcodes exec/execFile's child to stdio 'pipe' on every stream, unlike
+// execFileSync (spawnSync-based), which is why the sync twin below can still pass the original
+// ['ignore','ignore','pipe']. The practical difference is stdin: execFileSync explicitly closed
+// it, execFile leaves it an open, unread pipe. Left as-is (not worked around with a manual
+// spawn+promisify) because channels.sh's --reap-orphaned-tmux-servers path exits before its
+// first stdin read and prints only a few lines, well under the 1 MiB default maxBuffer -- so
+// this is inert today, per cybersec's own derivation.
+const execFileAsync = promisify(execFile)
+export async function reapOrphanedLocalTmuxServerBeforeLaunch(target: TmuxTarget): Promise<void> {
+  if (target.host || target.runAsUser) return
+  try {
+    await execFileAsync('bash', [join(PROJECT_ROOT, 'scripts', 'channels.sh'), '--reap-orphaned-tmux-servers'], {
+      timeout: 5000,
+    })
+  } catch (err) {
+    logger.warn({ err }, 'pre-launch orphaned-tmux-server reap failed (non-fatal, launch proceeds)')
+  }
+}
+
+// CYBERSEC NO-GO 44500 B-1: sync twin of reapOrphanedLocalTmuxServerBeforeLaunch,
+// for agent-worker.ts's launchWorkerSession -- a synchronous function that must
+// run the reap to completion before its own (also synchronous) `tmux new-session`
+// call, the same ordering guarantee d4902522 KC4 established for every local
+// launch path. Exact body this function had before card 2b9a116e.
+export function reapOrphanedLocalTmuxServerBeforeLaunchSync(target: TmuxTarget): void {
   if (target.host || target.runAsUser) return
   try {
     execFileSync('bash', [join(PROJECT_ROOT, 'scripts', 'channels.sh'), '--reap-orphaned-tmux-servers'], {
@@ -3586,7 +3629,7 @@ async function startAgentProcessUnlocked(
     // reported ok, no session existed under the agent's user, and the first
     // capture-pane failed against the router's empty tmux server.
     const startTarget = agentTmuxTarget(name)
-    reapOrphanedLocalTmuxServerBeforeLaunch(startTarget)
+    await reapOrphanedLocalTmuxServerBeforeLaunch(startTarget)
     runTmux(startTarget, ['new-session', '-d', '-s', session, buildLaunchCmd(dir)], { timeout: 10000 })
     // Card 466f21fe F1: bump the generation on EVERY launch (continue or fresh), captured below
     // before the verify window opens. See the Map's own comment for the full reasoning.
@@ -3641,7 +3684,7 @@ async function startAgentProcessUnlocked(
     if (hasAnyChannel && name !== MAIN_AGENT_ID) {
       const epermDeadline = Date.now() + 14_000
       let epermRestarted = false
-      const checkEperm = () => {
+      const checkEperm = async () => {
         if (Date.now() > epermDeadline) return
         let pane = ''
         try { pane = capturePane(session) ?? '' } catch { /* transient capture miss */ }
@@ -3669,13 +3712,13 @@ async function startAgentProcessUnlocked(
                 symlinkSync(agentSettingsJson, join(fallbackCwd, '.claude', 'settings.json'))
               } catch { /* degrade to hook-less, same as before this fix */ }
             }
-            reapOrphanedLocalTmuxServerBeforeLaunch(resolveTarget(null, ['-s', session]))
+            await reapOrphanedLocalTmuxServerBeforeLaunch(resolveTarget(null, ['-s', session]))
             runTmux(null, ['new-session', '-d', '-s', session, buildLaunchCmd(fallbackCwd)], { timeout: 10000 })
             logger.warn({ name, session, fallbackCwd }, 'Agent --channels EPERM in trusted dir; relaunched from /tmp fallback')
           } catch (err) {
             logger.error({ err, name, session }, 'EPERM /tmp fallback relaunch failed')
           }
-          setTimeout(checkEperm, 1000)
+          setTimeout(() => void checkEperm(), 1000)
           return
         }
         // Dialogs ONLY on the fresh /tmp path we ourselves just created (untrusted,
@@ -3698,9 +3741,9 @@ async function startAgentProcessUnlocked(
         }
         // 2.1.296 renamed the banner to "Listening for messages from <x>".
         if (/Listening for (?:channel )?messages from/.test(pane)) return
-        setTimeout(checkEperm, 1000)
+        setTimeout(() => void checkEperm(), 1000)
       }
-      setTimeout(checkEperm, 1500)
+      setTimeout(() => void checkEperm(), 1500)
     }
 
     // After a restart with --continue, a session that's been idle for >24h

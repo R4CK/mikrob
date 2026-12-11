@@ -64,33 +64,39 @@ describe('agent-process.ts never spawns a process just to wait (card 873c48df)',
   // cost is paid AT MOST ONCE per process per root, not per agent start/request, unlike the four
   // reviewed tmux/ssh calls this pin already covers.
   //
-  // SIXTH call, justified (card d4902522, RedHat delta 27363 KC4):
-  // reapOrphanedLocalTmuxServerBeforeLaunch()'s bounded (5s timeout) `channels.sh
-  // --reap-orphaned-tmux-servers`, run once per `new-session` call right before it, on the LOCAL
-  // socket path only (no-op for a remote/runAsUser target). Without it, startAgentProcess could
-  // silently launch a full second agent set on an orphaned-then-replaced default tmux socket --
-  // the exact incident shape, triggered from the dashboard's own reconcile tick instead of a
-  // channels restart.
-  //
-  // SEVENTH call, justified (Koteg 26, upstream #2196, REMOTESAWTURN1022):
+  // SIXTH call, justified (Koteg 26, upstream #2196, REMOTESAWTURN1022):
   // readRemoteTranscriptMtime()'s default `exec` dependency (overridable, so tests never hit the
   // real call) runs the existing bounded ssh path, same shape as the four tmux/ssh wrappers and
   // probes above -- a scheduled remote agent's round, read from its transcript mtime over ssh,
   // with a 3s timeout and no shell. Any failure (host unreachable, timeout, garbage output)
   // returns null and never throws.
   //
-  // EIGHTH call, justified (upstream #2369, dashboard list-sessions/list-panes batching):
+  // SEVENTH call, justified (upstream #2369, dashboard list-sessions/list-panes batching):
   // captureTmux()'s cached branch for `list-sessions` (tmuxBatch) is the SAME execFileSync
   // wrapper and the SAME tmux/ssh call type the first reviewed call already covers -- one more
   // call SITE of an already-reviewed operation, not a new kind of synchronous child, added so a
   // single dashboard request issues `list-sessions` once instead of once per agent.
+  //
+  // card d4902522's reapOrphanedLocalTmuxServerBeforeLaunch() USED to be the sixth reviewed call
+  // here (channels.sh --reap-orphaned-tmux-servers via execFileSync). Card 2b9a116e (CYBERED GO
+  // 27460 follow-up 2) moved it to a promisified, awaited execFile -- it no longer matches this
+  // regex, and the count briefly dropped from 8 to 7.
+  //
+  // EIGHTH call, justified (CYBERSEC NO-GO 44500 B-1, card 2b9a116e round 2):
+  // reapOrphanedLocalTmuxServerBeforeLaunchSync() -- a dedicated sync twin of the function above,
+  // for agent-worker.ts's launchWorkerSession. That caller is itself synchronous (it already
+  // blocks on its own execFileSync `tmux new-session` right after), and making the reap
+  // unconditionally async turned that one call site into an unawaited floating promise, breaking
+  // the reap-before-new-session ordering d4902522 KC4 requires. The sync twin's body is the exact
+  // one this function had before this card: same bounded timeout, same no-op-for-remote
+  // behaviour, so the count returns to 8.
   it('the remaining synchronous children stay at the reviewed count', () => {
     const matches = code().match(/\b(?:spawnSync|execSync|execFileSync)\(/g) ?? []
     expect(
       matches.length,
       'agent-process.ts changed its number of synchronous child calls. Eight are reviewed (five tmux/ssh ' +
         'wrappers and probes, the once-per-process-per-root memoized git toplevel lookup, the ' +
-        'pre-launch orphaned-tmux-server reap, and the remote-transcript-mtime ssh read); a NINTH needs ' +
+        'remote-transcript-mtime ssh read, and the agent-worker.ts sync-launch reap twin); a NINTH needs ' +
         'justification, and a smaller number means this pin is stale.',
     ).toBe(8)
   })
