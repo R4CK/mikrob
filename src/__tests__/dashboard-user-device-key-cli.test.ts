@@ -5,6 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type http from 'node:http'
+import type { RouteContext } from '../web/routes/types.js'
+import type { AuthResult } from '../web/auth-gate.js'
+
+// Mirrors web.ts's own AuthResult -> RouteContext['auth'] narrowing: 'none' has no ctx.auth
+// counterpart (the gate 401s before any handler runs), so it maps to undefined here too.
+function toCtxAuth(auth: AuthResult): RouteContext['auth'] {
+  return auth.kind === 'none' ? undefined : auth
+}
 
 // Card d0e35731: `dashboard-user device-key:mint/:revoke` -- the missing CLI path to mint a
 // personal (non-agent) device key, which isHumanCaller (game-mode.ts and siblings) already
@@ -184,7 +192,7 @@ describe('end-to-end: CLI-minted device key through the real resolveAuth + tryHa
     return Object.assign(Readable.from([]), { headers: { authorization } }) as unknown as http.IncomingMessage
   }
 
-  function routeCtx(path: string, method: string, auth: any) {
+  function routeCtx(path: string, method: string, auth: RouteContext['auth']): { ctx: RouteContext; out: { status: number; body: any } } {
     const out: { status: number; body: any } = { status: 0, body: null }
     const res: any = {
       writeHead(status: number) { out.status = status; return res },
@@ -192,7 +200,7 @@ describe('end-to-end: CLI-minted device key through the real resolveAuth + tryHa
     }
     const req = Readable.from([]) as unknown as http.IncomingMessage
     const url = new URL(`http://localhost:3420${path}`)
-    return { ctx: { req, res, path: url.pathname, method, url, auth }, out }
+    return { ctx: { req, res, path: url.pathname, method, url, auth } as RouteContext, out }
   }
 
   function mockExecSuccess() {
@@ -230,12 +238,12 @@ describe('end-to-end: CLI-minted device key through the real resolveAuth + tryHa
     expect(agentTokenAuth).toMatchObject({ kind: 'token', tokenAgent: 'backend' })
 
     mockExecSuccess()
-    const onOwner = routeCtx('/api/game-mode/on', 'POST', ownerAuth)
-    await tryHandleGameMode(onOwner.ctx as any)
+    const onOwner = routeCtx('/api/game-mode/on', 'POST', toCtxAuth(ownerAuth))
+    await tryHandleGameMode(onOwner.ctx)
     expect(onOwner.out.status).toBe(200)
 
-    const offOwner = routeCtx('/api/game-mode/off', 'POST', ownerAuth)
-    await tryHandleGameMode(offOwner.ctx as any)
+    const offOwner = routeCtx('/api/game-mode/off', 'POST', toCtxAuth(ownerAuth))
+    await tryHandleGameMode(offOwner.ctx)
     expect(offOwner.out.status).toBe(200)
 
     for (const [label, auth] of [
@@ -243,8 +251,8 @@ describe('end-to-end: CLI-minted device key through the real resolveAuth + tryHa
       ['shared fleet token', sharedTokenAuth],
       ['authenticated agent token', agentTokenAuth],
     ] as const) {
-      const denied = routeCtx('/api/game-mode/on', 'POST', auth)
-      await tryHandleGameMode(denied.ctx as any)
+      const denied = routeCtx('/api/game-mode/on', 'POST', toCtxAuth(auth))
+      await tryHandleGameMode(denied.ctx)
       expect(denied.out.status, `${label} must get 403`).toBe(403)
     }
 
