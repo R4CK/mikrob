@@ -48912,3 +48912,48 @@ semmire nem oldodik fel. Mind a harom F-2 mutacio (revoke torles nelkul szamol, 
 nem ervenyesul, toast visszaallitva a regi szovegre) es az F-1 ket uj eset (agent-prefix,
 Bridge-parositott kulcs) kezzel lefuttatva: a javitas kikapcsolasaval piros, bekapcsolva zold.
 Gate-SHA: lasd a REVIEW komment Gate-SHA soraban.
+
+## 2026-12-11 -- Kártya 6a7dda6d: 5720608c LOW-1/LOW-2 utókövetés (chat live-poll)
+
+A cybersec CYBERSEC GO 44316 (kártya 5720608c, Gate-SHA `77de47fcaaad95ca53a007cb9a396f8d3719cc9f`)
+két nem-blokkoló LOW-t hagyott hátra `web/app-messages.js`-ben, ezt a kártyát mindkettő zárja.
+
+**LOW-1 (elavult válasz másik szálat ír felül):** `fetchChatPage` az `await fetch(...)` után nem
+nézte újra, hogy `chatThreadState.agent` közben nem változott-e -- ha a tulaj az A szál betöltése
+közben B-re váltott, A kései válasza a MOST B-t mutató `#chatBubbles` konténerbe íródott bele, kb.
+5 másodpercig (a következő pollig), amíg öngyógyult. Javítás: a `res.json()` után egy
+`chatThreadState.agent !== agentName` ellenőrzés -- eltérés esetén a függvény azonnal visszatér
+(a `loading` jelzőt a meglévő `finally` ág mindenképp lenullázza), a betöltés-jelzőt elrejti, és
+NEM nyúl a konténerhez vagy a state-hez.
+
+**LOW-2 (M6/M7 mutánsok rögzítve):** a cybersec komment két élő, de teszt által nem fogott mutánst
+nevezett meg a `src/__tests__/messages-live-poll-order.test.ts`-ben: M6 (`chatWithReplies` csak a
+TULAJ saját lezárt üzenetéhez szintetizál válasz-buborékot -- a régi teszt `chatOwnerName`-et
+mindig `''`-t adó stubként kapta, ami ezt az ágat sosem futtatta le valódi tulaj-névvel), és M7
+(`loadChatThread` elindítja-e a `startChatLivePoll()`-t -- a régi harness csak a
+`chatWithReplies(` és `renderChatBubbles(` közti szeletet futtatta, `loadChatThread` ezen kívül
+esik). Mindkettőt új teszt rögzíti: M6-hoz egy valódi tulaj-névvel futó `chatWithReplies` teszt
+(tulaj lezárt üzenete -> válasz-sor; nem-tulaj agent-agent lezárt üzenete -> nincs válasz-sor), M7-hez
+a `loadChatThread` forrás-szövegének direkt vizsgálata (a függvénytest tartalmazza-e a
+`startChatLivePoll()` hívást).
+
+**Mérve (saját gépen, a kártya worktree-jében):** a LOW-1 teszt a javítás előtt PIROS (a kései A
+válasz felülírta B `liveSig`-jét és a konténer tartalmát is -- stash/pop-pal reprodukálva), utána
+ZÖLD. M6 mutánst (a tulaj-feltétel kivétele a feltételből) élesben befecskendezve a vonatkozó új
+teszt bukik (`expected length 1, got 2`), visszaállítva zöld. M7 mutánst (a `startChatLivePoll()`
+hívás tényleges törlése -- egy puszta komment-re cserélt próbálkozás ÁTMENT, mert a regex a
+komment szövegében is megtalálta a hívást, ez a próba-mutáns hibás volt, nem a teszt; a hívás
+valódi törlésével a teszt helyesen bukik) -- mindkettő visszaállítva zöld.
+`npx vitest run src/__tests__/messages-live-poll-order.test.ts` 8/8 zöld (4 régi + 3 új leíró blokk,
+4 új teszt -- 1 LOW-1, 2 M6, 1 M7); a sibling `app-js-html-sinks.test.ts`-szel együtt 986/986 zöld;
+`npx tsc --noEmit` tiszta.
+
+**Nincs benne:** a kártya LOW-2 listájában szereplő M5/M8/M9 mutánsok (200-as kliens-oldali
+limit-sapka, rejtett-fül/loading guard, scroll-up guard) pinnelése -- a kártya "Kész, ha:" pontja
+csak M6-ot és M7-et nevezi meg explicit, a többi továbbra is nyitott, nem blokkoló.
+
+**Ki döntött:** fron-ted (implementáció + önteszt), gate: QA + CYBERSEC (kártya `Gate: QA +
+CYBERSEC`).
+
+**Hivatkozás:** kártya 6a7dda6d, forrás: cybersec CYBERSEC GO 44316 a kártya 5720608c-n (Gate-SHA
+77de47fcaaad95ca53a007cb9a396f8d3719cc9f).
