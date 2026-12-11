@@ -49061,3 +49061,32 @@ módosult, csak a két mért land-refusal hiba.
 CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.
+
+## 2026-12-11 -- clitools port, MikroB scope narrowed to clitools-only (kártya de3d661b, MikroB 31229)
+
+**Döntés:** a de3d661b kártya eredeti köre (agentCatalog + clitools + web/colleague restore, Peti
+15765 pont 3) MikroB döntésével leszűkült CSAK clitools-ra (31229): agentCatalog -> 1a1bb34f,
+colleague -> 77586128, mindkettő BLOKKOLT-Peti amíg a kártyán idézett Peti-jóváhagyás nincs. A
+clitools funkciót (`loadCliTools`, `clitoolsPage`) portoltuk az upstreamből, alapból KIKAPCSOLVA és
+owner-gated, ugyanúgy ahogy upstream tartja -- a `settings.ts` meglévő `rejectIfNotHumanAuth(ctx)`
+útja minden `/api/settings` írást a `def.loosens`/`def.ownerGated` ág ELŐTT elutasít a shared
+tokennel, ami pre-existing, nem ez a kártya vezette be (git log -S, commit b84b2eaff). Ez a
+viselkedés a `net-target-owner-gated.test.ts` mintáját követi, ezért a
+`cli-inventory-setting-gate.test.ts` két `it()` blokkja a shared `token` Bridge-kulcs helyett egy
+bare `{kind:'device', scope:'full'}` kulcsot használ, hogy valóban az owner-gate logikát
+gyakorolja, ne a korábbi, mindig-elutasító shared-token útvonalat.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref edf6b28e4b44126ff3fe94b823391ad44f786db0` a 3
+célzott fájlon (`cli-inventory-route.test.ts`, `cli-inventory-setting-gate.test.ts`,
+`cli-inventory-ui-contract.test.ts` + a Python-oldali `cli-inventory.test.py`): 3 Test Files
+passed, 36 Tests passed, 0 bukás. Több korábbi futás (8-13. kör) infra LOCK-TIMEOUT-on bukott
+(megosztott fleet-test szemafor-torlódás, nem ez a commit) -- minden esetben diagnosztizálva
+(holder pid élő, haladó gyermek-folyamatok `ps`/`pstree`/`sleep`-recheck-kel), nem valódi hiba.
+
+**Nincs benne:** agentCatalog és web/colleague restore -- külön kártyák (1a1bb34f, 77586128),
+Peti-jóváhagyásig nem nyúlok hozzájuk (MikroB 31229, kifejezett tiltás).
+
+**Ki döntött:** backend2 (port + owner-gate teszt-javítás), MikroB (kör szűkítése 31229), gate
+(QA + CYBERSEC) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya de3d661b, MikroB msg_id 31229, Peti Telegram 15765 pont 3.
