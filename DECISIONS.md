@@ -49061,3 +49061,46 @@ módosult, csak a két mért land-refusal hiba.
 CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.
+
+## 2026-12-11 -- CSP inline event handlers swept out of web/*.js (kártya 807d6afb)
+
+**Döntés:** Peti 15765/Telegram 15763 audit (FIND-01/02, QA 44628) mérte, hogy a CSP
+`script-src` (nincs `unsafe-inline`) blokkolja a renderelt HTML-stringekbe sütött inline
+event-handler attribútumokat (`onerror=`, `onclick=`) -- `web/app-messages.js:42`
+(`onerror=chatImgError`) és `:235` (`onclick=loadChatThread`), emiatt a kép-fallback és a
+chat-thread megnyitás nem futott le, az updates oldal pedig +64 CSP hibát dobott egy betöltésen.
+A kártya kérte a TELJES `web/` fa átfésülését, nem csak a két mért sort. Átfésülve: 9 fájl
+(`src/__tests__/csp.test.ts`, `web/app-agents-team.js`, `web/app-bg-tasks.js`,
+`web/app-connectors.js`, `web/app-device-keys.js`, `web/app-ideas.js`, `web/app-messages.js`,
+`web/app-schedules.js`, `web/app-settings-auth.js`), minden maradék inline handler
+`addEventListener`/delegated listenerre cserélve, a CSP-t NEM lazítottuk.
+
+**Skill-eltérés:** a kártya a `csp-inline-style-sweep`-et jelölte meg, de az a skill
+`style-src-elem` (`<style>`-elem CSSOM/insertRule) sértésekről szól React/TSX SPA-kban -- itt
+`script-src` inline event-handler attribútumokról van szó vanilla `web/*.js`-ben, más
+problémadomain. A skill STOP-szekciója szerint ez nem illik rá, ezért a konverziós mintáit nem
+alkalmaztuk; a megfelelő minta (`addEventListener`) a kártya saját leírásából jött. A `break-ui`
+teljes workflow-ja (worst-case adat + toggle) aránytalan lett volna, mert a változás nem vezetett
+be új renderelő logikát -- helyette egy könnyített id-típus-egyezőség ellenőrzést végeztünk.
+
+**Hogyan ellenőrizve:** `npx tsc --noEmit` tiszta; `node --check` mind a 9 érintett fájlon
+`OK <fájlnév>`; `store/fleet-test.sh --ref card/807d6afb` a 14 érintett teszt-fájlra (két korábbi
+futás 900 mp-es LOCK-TIMEOUT-tal elbukott, pusztán flotta-szintű lock-contention, nem kód-hiba --
+3. próbára zöld): Test Files 1678 passed | 3 skipped (1681), Tests 60295 passed | 163 skipped
+(60458), exit 0. Élő böngészőben (Playwright, izolált teszt-szerver, port 3421): 0
+`securitypolicyviolation` esemény a team/org-chart nézeten, a messages oldalon (beleértve egy
+kényszerített hiba-tesztet, ami megerősítette, hogy az új `addEventListener('error', ...)`
+fallback `display`-t `inline`-ról `none`-ra kapcsolja) és az updates oldalon (pontosan az, amin
+az audit a +64 hibát mérte); a chat-thread frissítő gomb klikk-handlere konverzió után is
+lefut. Új guard teszt a `csp.test.ts`-ben (vörös-zöld: hamis pozitív volt az `app.js:495` saját
+kommentsorán, javítva a `//`-prefixű trimmelt sorok kihagyásával).
+
+**Nincs benne:** az `openIdeaEdit`/`openIdeaDetail` szigorú-egyezőségi típuskockázata (az idea
+`id`-je `INTEGER AUTOINCREMENT`, de a régi `jsArg()` helper már a változás ELŐTT is
+string-kényszerítette) -- ez nem regresszió, előzetes kockázat, gate-figyelemre jelezve.
+
+**Ki döntött:** fron-ted (implementáció + ellenőrzés), gate (QA + CYBERSEC) hátra van.
+
+**Gate-SHA:** 8827de46f42458acebf041468993c1f97cc60456
+
+**Hivatkozás:** kártya 807d6afb, fázis f6e9d3af, Peti 15765 (Telegram 15763, audit fázis 31eb006f).
