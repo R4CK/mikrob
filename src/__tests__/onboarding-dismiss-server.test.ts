@@ -109,7 +109,7 @@ describe('the wizard close on the machine (ONBOARDNOTG1108 b)', () => {
 
 // The dashboard side: the block from ONBOARDING_DISMISS_KEY to initOnboarding, run with a fake fetch, localStorage and
 // document. Each "page load" is a fresh evaluation with its own localStorage, as on a new Bridge tunnel origin.
-const APP = readFileSync(join(__dirname, '..', '..', 'web', 'app.js'), 'utf-8')
+const APP = readFileSync(join(__dirname, '..', '..', 'web', 'app-onboarding.js'), 'utf-8')
 const BLOCK = (() => {
   const from = APP.indexOf("const ONBOARDING_DISMISS_KEY = 'mvOnboardingDismissed'")
   const to = APP.indexOf('async function refreshOnboarding()')
