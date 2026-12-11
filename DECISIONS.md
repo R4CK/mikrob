@@ -49090,3 +49090,45 @@ Peti-jóváhagyásig nem nyúlok hozzájuk (MikroB 31229, kifejezett tiltás).
 (QA + CYBERSEC) az ÚJ sha-ra hátra van.
 
 **Hivatkozás:** kártya de3d661b, MikroB msg_id 31229, Peti Telegram 15765 pont 3.
+
+## 2026-12-11 -- clitools fix round 2: i18n snapshot drift + sidebar guard, full fleet-test green (kártya de3d661b, CYBERSEC NO-GO 44733 / QA FAIL 44737)
+
+**Döntés:** a de3d661b kártya CYBERSEC NO-GO (44733) és QA FAIL (44737) verdiktje ugyanazt a
+B-1 leletet jelölte: `lang-overlay-pilot-zero-drift.test.ts` piros volt, mert a clitools-port 4 új
+i18n kulcsa hiányzott a pinnelt snapshot-fixture-ökből. Mindkét fixture-t regeneráltam a teszt saját
+merge-mechanizmusával (vm-be töltött hu.js+fork-hu.js / en.js+fork-en.js), nem kézzel.
+
+A kártya saját "Kesz, ha: fleet-test green" sorát teljesítő ELSŐ teljes `store/fleet-test.sh` futás
+(nem csak a célzott fájlok -- ezt QA 44737 pont 3 explicit hiányként jelezte) KÉT ÚJ, a sha-n belül
+még nem jelentett regressziót talált, amit a korábbi célzott ellenőrzések nem értek el:
+
+1. `src/__tests__/settings-row-desc-fallback.test.ts` (hu+en): a port új `CLI_INVENTORY_DIRS`
+   settings-registry kulcsához nem volt `settings.desc.CLI_INVENTORY_DIRS` bejegyzés a `web/lang/
+   hu.js`-ben és `en.js`-ben. Pótoltam (hu szöveg szó szerint a registry saját magyar leírásából, en
+   a szomszédos bejegyzés stílusát követve).
+2. `src/__tests__/federation-ui-contract.test.ts`: a `connections` sidebar-group pontos tömb- és
+   HTML-sorrendet pinnelő őr még a régi 3-elemű alakot várta; a port helyesen tette be a
+   `clitools`-t a `web/app-sidebar-groups.js`-be és a `web/index.html`-be (grep-pel ellenőrizve a
+   tényleges markup-sorrend: connectors -> clitools -> federation -> migrate), de az őrt soha nem
+   frissítette. Az őrt a helyes új alakra frissítettem (guards-that-pin-behaviour: a valós, helyes
+   állapotot kell rögzíteni, nem a funkciót visszavonni).
+
+Mindkettő valódi regresszió, nem öröklött piros: `store/fleet-test.sh --ref c4dc67455`
+(origin/develop csúcs) ugyanezen két fájlon 2/2 Test Files, 17/17 Teszt zöld volt, mielőtt
+hozzányúltam.
+
+Az (1) javítás egy ÚJABB, önmaga okozta 1-kulcsos driftet nyitott a zero-drift snapshot-ban
+(3193 vs 3192 kulcs) -- a fixture-öket másodszor is regeneráltam, diff-fel megerősítve pontosan
+1 hozzáadott kulcsot nyelvenként (`settings.desc.CLI_INVENTORY_DIRS`), 0 törölve.
+
+Teljes `store/fleet-test.sh --ref c89dfd3e2cfefc9a7d8ad5475c2f9b70cf72ddeb` eredmény
+(`/home/neon/marveen-fleet-test-logs/20261211T195253Z-2498567.log`): Test Files 1681 passed |
+3 skipped (1684), Tests 60351 passed | 163 skipped (60514), 0 bukás.
+
+**Nincs benne:** J-1, J-3, J-4 (CYBERSEC advisory-only leletek) -- ezt a kört nem érintik, CYBERSEC
+explicit nem-blokkolóként jelölte őket.
+
+**Ki döntött:** backend2 (i18n fixture regen + sidebar-guard frissítés), gate (QA + CYBERSEC) az ÚJ
+sha-ra hátra van.
+
+**Hivatkozás:** kártya de3d661b, CYBERSEC NO-GO komment 44733, QA FAIL komment 44737.
