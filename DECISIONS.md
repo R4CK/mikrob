@@ -48957,3 +48957,107 @@ CYBERSEC`).
 
 **Hivatkozás:** kártya 6a7dda6d, forrás: cybersec CYBERSEC GO 44316 a kártya 5720608c-n (Gate-SHA
 77de47fcaaad95ca53a007cb9a396f8d3719cc9f).
+
+## 2026-12-10 -- pre-dispatch-check/quota-check ignore a past-reset limit banner (card a8022881)
+
+**Döntés:** a stale limit-banner incidens (2026-12-10, a hard-stop flag ~1 órán át fagyva maradt a
+valódi heti reset után) két külön scriptben két külön hibát jelentett, és mindkettőt javítottam.
+`pre-dispatch-check.sh`-ban a banner-check hurok bármely egyezésnél `exit 0`-t adott a heti-threshold
+recompute (`write_hard_stop`) ELŐTT, tehát egy soha nem tisztuló banner örökre befagyasztotta a
+flaget. A sorrendet megcseréltem: a recompute most mindig lefut, a banner-döntés `WEEKLY_HOLD_MSG`-be
+kerül és csak a végén dönt a kiírásról (a dokumentált prioritás-sorrend változatlan). Mindkét
+scriptben (`pre-dispatch-check.sh`, `quota-check.sh`) a banner/modal `reset ...` szövegét
+Europe/Budapest zónában parse-olom, és ha a parse-olt idő már elmúlt, az NEM élő limit -- `quota-
+check.sh`-ban új `is_live_limit()`/`confirm_or_stale()` helper, mind a 4 hívási pontba bekötve.
+Parse-olhatatlan reset marad fail-closed (élő limitnek számít), a korábbi viselkedéssel megegyezően.
+
+**Hogyan ellenőrizve:** a kártya 4 kötelező esete mindkét scriptre lefedve selftesttel: új `store/
+pre-dispatch-check.selftest.sh` (6 check: past-reset->OK, future-reset->HOLD, unparseable->HOLD
+fail-closed, recompute fut banner-HOLD alatt is, + 1 mutációs teszt ami visszaállítja a hibás
+sorrendet és igazolja, hogy akkor a recompute-assertion pirosra fordul); `store/quota-check.
+selftest.sh` kibővítve 5 új checkkel (ugyanaz a 3 eset a `mikrob-channels` útvonalon + 1 mutáció,
+ami `is_live_limit()`-et mindig-élőre cseréli). A meglévő 13 `quota-check.selftest.sh` check egy
+saját refaktor miatt elromlott mutációs-matcherét (`confirm_or_stale` helyett a régi `ep=$(reset_
+epoch_of` szöveget várta) is javítottam, és újra lefuttatva mind zöld.
+
+**Nincs benne:** a `write_hard_stop()` belső hiszterézis-logikája (NEW_DEV_STOP_HYSTERESIS_SEC) nem
+módosult, csak a hívás feltétele; `quota-check.sh` restart-probe mechanizmusa (`_restart_probe`)
+érintetlen.
+
+**Ki döntött:** backend (self-advance, rule 11, kártya a8022881, Gate: QA + CYBERSEC).
+
+**Hivatkozás:** kártya a8022881.
+
+## 2026-12-10 -- pre-dispatch-check/quota-check round 2: korlátozott stale-ablak + sor-pontos kinyerés (kártya a8022881, CYBERSEC NO-GO 44387, QA FAIL 44395)
+
+**Mi történt (gate-lelet):** az 1. kör fix `rt_epoch <= now()`-ot nézett, de a GNU `date -d` egy
+dátum nélküli (csak óra, vagy csak hét-napja) szöveget MINDIG a mai naphoz old fel, soha nem a
+következő előfordulásra -- mérve: `date -d "2am"` 23:30-kor a MAI 2-ét adja, 21,5 órával korábban,
+noha egy 23:30-kor látott "resets 2am" banner valódi jelentése a HOLNAPI 2 óra (2,5 óra múlva). Ez
+a bare `<= now` szabály egy valóban ÉLŐ, jövőbeli limitet olvasott el már-elmúltnak (CYBERSEC F-1,
+fail-open irány -- pont az, amit a kártya nem szabadna megengedjen). F-2: a reset-szöveg a PANE
+BÁRMELY "resets ..." előfordulásából jött, nem a tényleges limit-sorból, így egy szemét-sor (pl.
+"scheduler resets now", "resets @1") a valódi banner FELETT állva nyerhetett. QA saját, független
+méréssel (éjfél-átlépés, fordított irány) ugyanerre a gyökér-okra jutott, és cybersec2 NO-GO-ját
+tekintette irányadónak.
+
+**Javítás:** új megosztott helper, `store/limit-banner-reset.sh` (mindkét script forrásozza, hogy a
+két scriptben ne tudjon külön-külön visszacsúszni ugyanaz a hiba -- cybersec2 JAVASLAT 5). Három
+rész: (1) a reset-szöveg kinyerése a `$RX`-re illeszkedő UTOLSÓ sorból, nem a teljes pane-ből (F-2);
+(2) szigorú engedélyezőlista a `date -d`-nek átadott alakra (puszta óra am/pm-mel, hét-napja+óra,
+hónap+nap+óra) -- "now", "today", "yesterday", egy "@"-epoch vagy vesszős alak sosem jut el a
+`date -d`-ig; (3) a "stale" döntés egy KORLÁTOZOTT, 6 órás visszafelé-ablakra van kötve
+(`LIMIT_BANNER_STALE_WINDOW_SEC`, env-felülírható): a parse-olt idő csak akkor számít stale-nek, ha
+a MÚLTBAN van ÉS legfeljebb 6 órával korábbi -- minden más eset (jövőbeli, az ablakon kívüli múltbeli,
+parse-olhatatlan, engedélyezőlistán kívüli alak) fail-closed marad (élő limit).
+
+**Nem javított, dokumentált maradék kockázat (QA éjfél-átlépés esete):** egy sosem újraindított
+session pane-je, ami éjfél UTÁN is a régi, rég lejárt bare-idő bannert mutatja, a `date -d` miatt
+a MÁSNAPI dátumra oldódik fel, ami "most"-hoz képest jövőbeli lehet -- ez visszafordítja a döntést
+HOLD-ra (biztonságos irány, nem fail-open), nem marad stale-nek. Ez a biztonságos irányba hibázik
+(ugyanúgy, mint egy parse-olhatatlan szöveg mindig HOLD-ot ad), ezért nem blokkoló, de a `store/
+pre-dispatch-check.selftest.sh` 10. esete PINNELI ezt a viselkedést, hogy egy jövőbeli módosítás
+ne tudja véletlenül fail-open irányba elmozdítani.
+
+**Ellenőrzés:** mindkét selftest kibővítve (F-1/C1, F-1/C2b yearless hónap+nap, F-2/C3b+C3c
+szemét-sor, F-2 engedélyezőlista "now", éjfél-átlépés, + 1 mutációs teszt ami a stale-ablakot
+effektíve korlátlanra tágítja és igazolja, hogy a C1-eset akkor hibásan OK-ra/stale-re fordulna).
+`pre-dispatch-check.selftest.sh`: PASS (saját futtatás, lásd parancs lent). `quota-check.
+selftest.sh`: PASS. A `date -d` parse maga a VALÓDI binárison megy mindig (csak a `date +%s` "most"
+van PATH-shimmel fake-elve a determinizmushoz, ugyanaz a technika, amit cybersec2 a saját
+méréséhez használt).
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya a8022881, CYBERSEC NO-GO 44387 (cybersec2), QA FAIL 44395.
+
+## 2026-12-11 -- pre-dispatch-check/quota-check round 3: land-refusal fix, executable sibling + test-fixture copy (kártya a8022881, LAND REFUSED 359fb1f72)
+
+**Döntés:** a round 2 landolási kísérlet elbukott (marveen-land exit 4, fleet-test a merge
+eredményén, 3 fájl / 20 teszt a 60357-ből). Két mért gyökér-ok, mindkettő javítva. Elsőként:
+`store/limit-banner-reset.sh` 100644 módban lett commitolva (nem futtatható), ami a
+`shebang-files-executable.test.ts`-t buktatta -- javítva `chmod +x`-szel, a git indexben ÉS a
+working tree-n is (egy index-only `git update-index --chmod=+x` a valódi fájlt futtathatatlanul
+hagyta volna a diszken, ezt egy `ls -l` utóellenőrzés fogta meg). Másodikként: a
+`pre-dispatch-check.sh` a round 2-ben bevezetett `limit-banner-reset.sh` sibling-et forrás-hívással
+(`source`) tölti be (41. sor), de a két izolált temp-dir teszt-fixture
+(`pre-dispatch-check-newdevstop-activation.test.ts`, `pre-dispatch-warnings.test.ts`) csak a
+`session-limit-pattern.sh`/`.json` fájlokat másolta át, nem az új siblinget -- a `source`
+`set -euo pipefail` alatt elhal, amikor a temp-másolatból fut (pontosan a mért 14+5=19 bukás, a
+20. a chmod-hiba saját tesztje volt). Javítva mindkét fixture `beforeEach`-ében egy-egy
+`copyFileSync(...)` sorral, a meglévő sibling-másolások mellé. Nem adtam hozzá külön script-szintű
+"hangosan hibázz, ha hiányzik a sibling" védelmet: a meglévő `set -euo pipefail` már ezt teszi
+(nem-nulla exit, stderr-üzenet), ami pontosan az, amit MikroB land-refusal logja mutatott.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref` a javító commitra (9ceda32e5) és a
+re-merge-elt commitra (147e48326) egyaránt: a 3 korábban bukó fájl (`shebang-files-executable`,
+`pre-dispatch-check-newdevstop-activation`, `pre-dispatch-warnings`) mindkét sha-n 3/3 fájl,
+24/24 teszt zöld. `npx tsc --noEmit` a merge után tiszta.
+
+**Nincs benne:** a round 2 banner-staleness logikája (stale-ablak, sor-pontos kinyerés) nem
+módosult, csak a két mért land-refusal hiba.
+
+**Ki döntött:** backend (land-refusal javítás + re-merge origin/develop c80d782b7), gate (QA +
+CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.

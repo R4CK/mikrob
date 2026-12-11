@@ -35,6 +35,7 @@ beforeEach(() => {
   chmodSync(script, 0o755)
   copyFileSync(join(STORE_DIR, 'session-limit-pattern.sh'), join(dir, 'session-limit-pattern.sh'))
   copyFileSync(join(STORE_DIR, 'session-limit-pattern.json'), join(dir, 'session-limit-pattern.json'))
+  copyFileSync(join(STORE_DIR, 'limit-banner-reset.sh'), join(dir, 'limit-banner-reset.sh'))
   tmuxTmpDir = mkdtempSync(join(tmpdir(), 'pre-dispatch-activation-tmux-'))
 
   dbPath = join(dir, 'claudeclaw.db')

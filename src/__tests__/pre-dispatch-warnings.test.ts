@@ -34,6 +34,8 @@ beforeEach(() => {
   // `set -euo pipefail` before it ever reaches the logic under test.
   copyFileSync(join(STORE_DIR, 'session-limit-pattern.sh'), join(dir, 'session-limit-pattern.sh'))
   copyFileSync(join(STORE_DIR, 'session-limit-pattern.json'), join(dir, 'session-limit-pattern.json'))
+  // Card a8022881 round 3: same reasoning, for the newer sourced sibling.
+  copyFileSync(join(STORE_DIR, 'limit-banner-reset.sh'), join(dir, 'limit-banner-reset.sh'))
   // Card 55b622b7: a fresh, empty socket directory per test, so `tmux ls` inside the script
   // (step 1, limit-banner check) never sees the REAL fleet tmux server and its live agent panes.
   tmuxTmpDir = mkdtempSync(join(tmpdir(), 'pre-dispatch-tmux-'))
