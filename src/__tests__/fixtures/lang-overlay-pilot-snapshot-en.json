@@ -3191,5 +3191,6 @@
   "clitools.no_binary": "none",
   "clitools.skill_global": "global",
   "clitools.no_skills": "No skill names the binary.",
-  "clitools.no_commands": "No command list could be read."
+  "clitools.no_commands": "No command list could be read.",
+  "settings.desc.CLI_INVENTORY_DIRS": "The CLI inventory (Connections > CLI Tools page) looks for tools in these folders, one subfolder each (the Printing Press library layout): comma-separated absolute or ~/ paths, e.g. ~/printing-press/library. Empty (default) = the inventory is off, nothing runs. The inventory starts the *-pp-cli files it finds with the dashboard's own rights (a describe-only call: agent-context or --help, time-capped, with a cleaned environment), so only name a folder whose binaries you trust. Only the owner's own dashboard session triggers a run (refresh, regenerating a stale inventory); any other caller gets the saved inventory. Only the owner can set it (via dashboard login), not the shared agent token, and a .env value never takes effect: whoever changes this decides what the dashboard runs. Takes effect on the next inventory refresh; turning it off takes effect immediately."
 }
