@@ -1856,6 +1856,15 @@ def spaced_en_dashes(prose: str) -> int:
 #   3. the MAIN clone's store/ file -- what a worktree now gets, instead of a dead path.
 #   4. this checkout's path anyway -- so a genuinely absent file is still named sanely in
 #      the error message.
+#
+# Upstream's ENVRELAXGATE1104 (removing the OUTGOING_COPY_GATE_RULES escape hatch, hardcoding
+# a single-step path) is NOT adopted here: `_LOCAL_RULES` set this way is immediately
+# overwritten by the `resolve_rules_path(...)` call below (same dead-code-duplicate-copy class
+# already documented in this entry's Round 18 note), so taking it would have been a no-op at
+# best -- and at worst, if resolve_rules_path's call were ever removed, would silently drop the
+# worktree-fallback card 934dc104 built. If ENVRELAXGATE1104's env-var-hardening concern is
+# wanted, it needs its own card against resolve_rules_path's actual env var read, not a rider on
+# this merge.
 _RULES_BASENAME = "outgoing-copy-gate-rules.json"
 
 
@@ -2454,6 +2463,31 @@ def _safe_read_text(path: str):
                 pass
 
 
+def _json_unescape_if_json(text: str) -> str:
+    """GATEBINVAK916 (card e30b6a0a): a file-body payload built as ensure_ascii JSON (the
+    common default, e.g. Python's json.dumps) carries its non-ASCII and homoglyph characters
+    as literal \\uXXXX escapes -- plain ASCII text, invisible to every character-level check
+    below (homoglyph, accent, em dash). Re-serializing a successfully-parsed JSON body with
+    ensure_ascii=False restores the real characters while keeping the exact same structure
+    (every key, every field) so nothing drops out of the audit -- unlike extracting only a few
+    named text fields (_http_channel_text's approach above, wrong here: a resend payload's
+    `subject` is not in _HTTP_TEXT_FIELDS and would silently lose coverage). Not valid JSON:
+    returned unchanged, same as before this fix.
+
+    CYBERSEC NO-GO 44334 F-2 (card e30b6a0a, round 1): json.loads() silently keeps only the
+    LAST value of a duplicate key, so a body with a dirty value under a key followed by a
+    clean value under the SAME key had its dirty text dropped entirely once this function
+    REPLACED the original text with the re-serialized object. Fix: return the original text
+    PLUS the decoded dump, never instead of it -- a strict superset, so a duplicate-key dirty
+    value is still present in what gets audited even though the decoded object itself lost it.
+    """
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return text
+    return text + "\n" + json.dumps(obj, ensure_ascii=False)
+
+
 def collect_bash_body(cmd: str):
     """Return (text, unreadable_reason). text is '' when nothing was recovered."""
     parts = []
@@ -2487,9 +2521,32 @@ def collect_bash_body(cmd: str):
     # shapes went from exit 2 to exit 0. The `-F` double-match this guarded
     # against is harmless (both branches read the same file and append the
     # same text to `parts`), so the lookbehind is reverted to the original.
-    redirect = re.search(r"(?<!<)<(?!<)\s*([^\s|;&<>]+)", cmd)
+    # GATEBINVAK916 (card e30b6a0a): the capture excluded `|;&<>` but not the
+    # quote chars, so a QUOTED shape like `-F "text=<path"` captured the path
+    # WITH the closing quote attached ("...path\""), _safe_read_text then
+    # failed (no such file), and the gate blocked a clean send instead of
+    # falling through to the correctly-quote-stripping _FILE_BODY_FORMS entry
+    # below -- the early return on an unreadable path never gave it the
+    # chance. Measured: `curl ... -F "text=<$DIR/five-clean.txt"` captured
+    # path `$DIR/five-clean.txt"` before this fix.
+    #
+    # CYBERSEC NO-GO 44334 F-1 (card e30b6a0a, round 1): excluding the quote
+    # chars from the capture class also made the WHOLE match fail whenever the
+    # path's first character was a quote (a plain `< "file"` bash stdin
+    # redirect, no -F/other form around it) -- the capture group requires at
+    # least one non-excluded char, and a leading quote is not one. The regex
+    # then matched nothing at that position, the file was never read, and
+    # (with other text present, e.g. --subject) the gate silently audited only
+    # that other text instead of refusing. Fix: accept one optional leading
+    # quote and its matching optional closing quote around the path, so a
+    # quoted redirect is read with the quotes stripped -- exactly like the
+    # already-quote-stripping _FILE_BODY_FORMS entries below -- instead of
+    # either choking on an attached quote (old bug) or not matching at all
+    # (this regression). Measured (cybersec, re-verified here): quoted dirty
+    # redirect now exits 2 again, quoted clean exits 0, unquoted unaffected.
+    redirect = re.search(r"(?<!<)<(?!<)\s*(['\"])?([^\s'\"|;&<>]+)\1?", cmd)
     if redirect:
-        raw = redirect.group(1)
+        raw = redirect.group(2)
         path = os.path.expandvars(os.path.expanduser(raw))
         if "$" in path:
             return ("\n".join(parts), f"a torzs egy fel nem oldhato utvonalrol jon ({raw})")
@@ -2527,7 +2584,7 @@ def collect_bash_body(cmd: str):
         parts.append(text)
     if not parts and re.search(r"\|\s*(python3?|node|tsx)?[^|]*send", cmd):
         return ("", "a torzs egy pipe-bol jon, a hook nem latja")
-    return ("\n".join(parts), None)
+    return (_json_unescape_if_json("\n".join(parts)), None)
 
 
 # GATEBINVAK916: the file-body shapes. Each flag must stand alone (leading

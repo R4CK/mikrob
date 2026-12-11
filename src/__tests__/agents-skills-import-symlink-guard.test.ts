@@ -9,7 +9,7 @@
 // builds a real .zip whose only entry is that same skill name with different content, imports it
 // through the real route handler, and asserts the shared global copy is untouched -- only the
 // agent-local copy changed.
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import {
   mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, lstatSync, symlinkSync, existsSync, readdirSync,
@@ -21,6 +21,15 @@ import { tryHandleAgentsSkills, validateStagingTree, moveStagingIntoSkillsDir } 
 import { agentDir } from '../web/agent-config.js'
 import { scaffoldAgentDir } from '../web/agent-scaffold.js'
 import type { RouteContext } from '../web/routes/types.js'
+
+// This file tests the import route's traversal/symlink handling, not the SKILL_QUARANTINE policy
+// (card e30b6a0a: this fork's registry default is ON, so an unmocked import would stay pending
+// instead of landing in skillsDir at once). Force OFF for every test here, matching what every
+// assertion below already assumed before that default changed.
+vi.mock('../settings-store.js', async (orig) => {
+  const actual = await orig<typeof import('../settings-store.js')>()
+  return { ...actual, getEffectiveSettingValue: (k: string) => (k === 'SKILL_QUARANTINE' ? '0' : actual.getEffectiveSettingValue(k)) }
+})
 
 const AGENT = 'skillimporttest-d2d47a92'
 
@@ -131,17 +140,20 @@ describe('POST /api/agents/:name/skills/import -- symlink write-through guard (c
     expect(lstatSync(join(skillsDir, GLOBAL_SKILL_NAME)).isSymbolicLink()).toBe(true)
 
     const zip = buildZip(GLOBAL_SKILL_NAME, 'ATTACKER-OR-STALE-OVERWRITE\n')
-    await importSkillZip(AGENT, zip)
+    const { status } = await importSkillZip(AGENT, zip)
 
-    // The route's own before/after name-diff (separate, pre-existing behavior, not part of this
-    // card) reports "no valid skill found" whenever the archive's top-level name already existed
-    // -- true for a real dir too, not just a symlink -- but the extraction itself still runs
-    // unconditionally before that check. What matters for this card is where the bytes land.
-    // The shared global copy, read by EVERY agent, must be exactly as it was.
+    // SKILL_QUARANTINE's importArchiveToPending (card e30b6a0a upstream-sync merge) replaced the
+    // old direct-into-skillsDir route handler this test originally exercised: it extracts into a
+    // fresh scratch dir that is never the live skillsDir, and rejects a name clash (nameConflict,
+    // existsSync sees the symlink's target and calls it 'live') with 409 BEFORE extracting
+    // anything -- so the write-through-symlink class this card guarded against cannot happen by a
+    // different, stricter mechanism: nothing is ever written to either copy on a name clash, not
+    // even the agent's own. The shared global copy must be exactly as it was either way.
+    expect(status).toBe(409)
     expect(readFileSync(join(GLOBAL_SKILL_DIR, 'SKILL.md'), 'utf-8')).toBe(GLOBAL_ORIGINAL_CONTENT)
-    // The agent's own copy should have the imported content instead.
-    expect(readFileSync(join(skillsDir, GLOBAL_SKILL_NAME, 'SKILL.md'), 'utf-8')).toBe('ATTACKER-OR-STALE-OVERWRITE\n')
-    expect(lstatSync(join(skillsDir, GLOBAL_SKILL_NAME)).isSymbolicLink()).toBe(false)
+    // The agent's own copy is untouched too: the import never reached the extraction/move step.
+    expect(readFileSync(join(skillsDir, GLOBAL_SKILL_NAME, 'SKILL.md'), 'utf-8')).toBe(GLOBAL_ORIGINAL_CONTENT)
+    expect(lstatSync(join(skillsDir, GLOBAL_SKILL_NAME)).isSymbolicLink()).toBe(true)
   })
 
   // N1 regression: a zip entry with a leading ./ prefix (e.g. ./skill-name/SKILL.md) must be
@@ -157,10 +169,16 @@ describe('POST /api/agents/:name/skills/import -- symlink write-through guard (c
 
     // Archive entry is literally "./<name>/SKILL.md" -- the bypass
     const zip = buildZipRawEntry(`./${GLOBAL_SKILL_NAME}/SKILL.md`, 'ATTACKER-DOTSLASH\n')
-    await importSkillZip(AGENT, zip)
+    const { status } = await importSkillZip(AGENT, zip)
 
+    // SKILL_QUARANTINE's importArchiveToPending (card e30b6a0a merge) does not normalise a
+    // leading "./" before taking entry.split('/')[0] as the top-level name, so it reads "."
+    // instead of the real skill name -- IMPORT_NAME_RE rejects "." outright (400), before
+    // anything is extracted. Fail-closed by a different mechanism than the original fix's
+    // normalisation, but still never reaches the symlink.
+    expect(status).toBe(400)
     expect(readFileSync(join(GLOBAL_SKILL_DIR, 'SKILL.md'), 'utf-8')).toBe(GLOBAL_ORIGINAL_CONTENT)
-    expect(lstatSync(join(skillsDir, GLOBAL_SKILL_NAME)).isSymbolicLink()).toBe(false)
+    expect(lstatSync(join(skillsDir, GLOBAL_SKILL_NAME)).isSymbolicLink()).toBe(true)
   })
 
   // N1 variant: a/../b style segment -- entry normalises away the dot-segment, traversal check
@@ -245,12 +263,18 @@ describe('POST /api/agents/:name/skills/import -- symlink write-through guard (c
     symlinkSync(foreignDir, join(skillsDir, foreignLinkName))
 
     const zip = buildZip(foreignLinkName, 'IMPORT-CONTENT\n')
-    await importSkillZip(AGENT, zip)
+    const { status } = await importSkillZip(AGENT, zip)
 
-    // secret.txt must NOT be in the agent's skill dir after detach
-    expect(existsSync(join(skillsDir, foreignLinkName, 'secret.txt'))).toBe(false)
-    // The link itself is gone (replaced with a real dir)
-    expect(lstatSync(join(skillsDir, foreignLinkName)).isSymbolicLink()).toBe(false)
+    // SKILL_QUARANTINE's importArchiveToPending (card e30b6a0a merge) rejects on the name clash
+    // (nameConflict sees the symlink via existsSync, calls it 'live') before detachSkillSymlinkIfAny
+    // is ever reached -- the detach-without-copy mechanism this test originally exercised is no
+    // longer on this path, but the outcome it guarded against (the foreign target's content
+    // reaching the agent dir) still cannot happen: nothing is written at all.
+    expect(status).toBe(409)
+    // The link is untouched (never reached): detach never ran, so secret.txt is reachable only
+    // through the SAME pre-existing symlink it always was, never copied anywhere new.
+    expect(lstatSync(join(skillsDir, foreignLinkName)).isSymbolicLink()).toBe(true)
+    expect(readFileSync(join(skillsDir, foreignLinkName, 'secret.txt'), 'utf-8')).toBe('TOP-SECRET\n')
 
     rmSync(foreignDir, { recursive: true, force: true })
   })
@@ -280,6 +304,19 @@ describe('POST /api/agents/:name/skills/import -- exact segment check + staging 
     mkdirSync(agentDir(AGENT), { recursive: true })
     scaffoldAgentDir(AGENT)
     const zip = buildZipRawEntry(`escape-${process.pid}/../SKILL.md`, 'BAD\n')
+    const { status } = await importSkillZip(AGENT, zip)
+    expect(status).toBe(400)
+  })
+
+  // CYBERSEC NO-GO 44201 (LOW): a backslash-separated traversal segment must be caught too, not
+  // just a '/'-separated one -- hasTraversalSegment's own '/'-only split let an entry like
+  // "good\..\..\pwned.txt" straight through the listing check (defense in depth, even though this
+  // host's unzip treats '\' as a plain filename character and never actually escapes the
+  // extraction dir on this platform).
+  it(String.raw`good\..\..\pwned.txt is rejected (400)`, async () => {
+    mkdirSync(agentDir(AGENT), { recursive: true })
+    scaffoldAgentDir(AGENT)
+    const zip = buildZipRawEntry(String.raw`good\..\..\pwned.txt`, 'BAD\n')
     const { status } = await importSkillZip(AGENT, zip)
     expect(status).toBe(400)
   })

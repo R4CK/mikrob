@@ -87,6 +87,14 @@ export const AGENT_MESSAGES_ALTER_COLUMNS: readonly string[] = [
   // dashboard token cannot set it, same authentication shape as stop_authorized/urgent above.
   // NULL for every row that is not a drain broadcast (the overwhelming majority).
   `ALTER TABLE agent_messages ADD COLUMN drain_id TEXT`,
+  // Card 26ad5302 follow-up: message-requeue-sweep (db.ts) revives a stuck failed row at most
+  // once. requeued_at is set the moment it is revived back to pending; requeue_skipped_at is set
+  // instead on a later failure once the one-shot revival is already used, so the row stays
+  // failed for good rather than looping forever. Both NULL for every row the sweep has not
+  // touched. These were originally added inline in db.ts instead of here, which is exactly the
+  // drift class this file exists to prevent: the channel-coordinator process never got them.
+  `ALTER TABLE agent_messages ADD COLUMN requeued_at INTEGER`,
+  `ALTER TABLE agent_messages ADD COLUMN requeue_skipped_at INTEGER`,
   // Card 95b9cdb7: set by the bot-loop guard (web/bot-loop-guard.ts) when it holds this row for
   // exceeding its pair's sliding-window budget -- the epoch second the hold ends. NULL for every
   // row the guard never held (the overwhelming majority, and every row while the guard is off,

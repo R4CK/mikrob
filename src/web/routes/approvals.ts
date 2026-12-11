@@ -13,9 +13,12 @@ import { logger } from '../../logger.js'
 import { readBody, json } from '../http-helpers.js'
 import { approvalGranteeOf, approvalNotGrantedReason, identityDenialBody } from '../auth-gate.js'
 import { resolveOwnerChatId } from '../../owner-chat.js'
-import { sendOwnerMessage, sendOwnerSlackDm } from '../../notify.js'
+import { sendOwnerMessage, sendOwnerSlackDm, slackTargetFor, noticeTargetDrift } from '../../notify.js'
+import { getEffectiveSettingValue } from '../../settings-store.js'
+import { mainBotToken, ownerDmVerdict, SLACK_CHUNK } from '../../slack-notify.js'
+import { reactionRoute, reactionsOn, repliesOn, dashboardOnlyLine, postReactionPrompt, startApprovalSlackSweeper, type RouteDeps } from '../approval-slack-route.js'
 import { sendTelegramMessage } from '../telegram.js'
-import { mayIssueCredentials, OWNER_SESSION_REQUIRED } from './auth.js'
+import { mayActAsOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import type { RouteContext } from './types.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
@@ -74,12 +77,14 @@ export function computeTimeoutAt(category: string, timeoutSeconds: unknown, nowM
 }
 
 // f2c5edb0: the window inside which an approved letter may still be consumed,
-// counted from resolved_at. The SAME variable and default as the gate
-// (EMAIL_APPROVAL_WINDOW_S, 1800 s in scripts/hooks/email-approval-gate.py), so
-// the two consume paths agree on when an approval has gone stale.
-export function approvalWindowSeconds(env: NodeJS.ProcessEnv = process.env): number {
-  const v = Number.parseInt(env.EMAIL_APPROVAL_WINDOW_S ?? '', 10)
-  return Number.isFinite(v) && v > 0 ? v : 1800
+// counted from resolved_at. The SAME fixed value as the gate (APPROVAL_WINDOW_S
+// in scripts/hooks/email-approval-gate.py; a test pins the two), so the two
+// consume paths agree on when an approval has gone stale. No environment
+// override on either side (ENVRELAXGATE1104): the hook cannot see the
+// dashboard's launch environment, so an override here would split the two.
+export const APPROVAL_WINDOW_S = 1800
+export function approvalWindowSeconds(): number {
+  return APPROVAL_WINDOW_S
 }
 
 // W1 fix (2a80c6cb delta, CYBERSEC NO-GO 27873 / CYBERED NO-GO 27872): consume-oneshot used to
@@ -224,12 +229,31 @@ function fallbackInBand(approval: Approval, reason: string): void {
 // message), and a failed note does NOT fall back in-band -- the only requester
 // allowed on this path is the main agent, which already knows the action is
 // approved; an [APPROVAL_REQUEST] marker would mislead it.
-function notifyOwner(approval: Approval, chatApprovedMessageId: number | string | null = null): void {
+// APPROVALSLACK1030 (2): what the reaction path reads, in one place (tests replace it).
+export const reactionDeps: RouteDeps = {
+  setting: (key) => String(getEffectiveSettingValue(key) ?? ''),
+  token: () => mainBotToken(),
+  ownerTarget: async () => (await slackTargetFor('owner')) || '',
+  verdict: (channel, owner) => ownerDmVerdict(channel, owner),
+  drift: (current) => noticeTargetDrift(current),
+  chunk: SLACK_CHUNK,
+}
+
+function notifyOwner(approval: Approval, chatApprovedMessageId: number | string | null = null, serverFiled = false): void {
   const informative = chatApprovedMessageId != null
-  const text = informative
+  let text = informative
     ? buildOwnerChatApprovedText(approval, chatApprovedMessageId)
     : buildOwnerApprovalText(approval)
   void (async () => {
+    // APPROVALSLACK1030 (2): the owner decides with a Slack reaction the server itself checks, when this request may
+    // (approval-slack-route.ts); otherwise the normal DM below, saying the decision is on the dashboard.
+    // APPROVALSLACK1030 B: with APPROVAL_SLACK_REPLIES on, the same one-message path, and the owner's typed reply decides.
+    if (!informative && (reactionsOn(reactionDeps.setting) || repliesOn(reactionDeps.setting))) {
+      const expires = approval.timeout_at ? new Date(approval.timeout_at * 1000).toLocaleString('hu-HU', { timeZone: APP_TZ }) : 'nincs'
+      const route = await reactionRoute(approval, serverFiled, reactionDeps, expires, approvalsPageUrl())
+      if (route.ok && await postReactionPrompt(approval, route)) return
+      text += '\n' + dashboardOnlyLine(route.ok ? 'slack_post_failed' : route.reason)
+    }
     // APPROVALSLACK1030: an owner who moved to Slack (NOTIFY_SLACK_TARGET set) while the channel provider stays
     // Telegram got the request on Telegram (measured 2026-10-30: both of the day's requests logged this function's
     // Telegram branch, its messageId and no provider). The owner asked for Slack only: the request goes to the owner's
@@ -364,10 +388,21 @@ export function fileServerApproval(params: {
     timeout_at: computeTimeoutAt(params.category, undefined),
     content_hash: params.content_hash,
   })
-  notifyOwner(approval)
+  // serverFiled: the description is the server's own words, so the reaction path may show it (APPROVALSLACK1030 (2)).
+  notifyOwner(approval, null, true)
   notifyMainAgent(approval)
   logger.info({ id: approval.id, agent_id: approval.agent_id, category: approval.category }, 'Approval request filed by the server')
   return approval
+}
+
+/** APPROVALSLACK1030 (2) and B: the owner's Slack reactions and typed replies, read by the server (idle while both switches are off). */
+export function startApprovalReactionSweeper(): NodeJS.Timeout {
+  return startApprovalSlackSweeper({
+    setting: reactionDeps.setting,
+    token: reactionDeps.token,
+    pageUrl: approvalsPageUrl(),
+    alert: (t) => { void sendOwnerSlackDm(t).catch(() => {}) },
+  })
 }
 
 export function startApprovalTimeoutSweeper(): NodeJS.Timeout {
@@ -519,7 +554,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // PATCH writes); a string id is kept in the owner note and the log line.
     let chatApprovedMessageId: number | string | null = null
     if (owner_approved_message_id !== undefined && owner_approved_message_id !== null) {
-      if (!mayIssueCredentials(ctx.auth, req)) {
+      if (!mayActAsOwner(ctx.auth, req)) {
         logger.warn({ agent_id, category, auth: ctx.auth?.kind, agent: ctx.auth?.agent }, 'born-approved approval refused: no owner session')
         json(res, OWNER_ONLY, 403)
         return true
@@ -727,7 +762,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
     // Approving takes the owner (see OWNER_ONLY); rejecting or timing out does not, since
     // an agent that cancels a request gains nothing by it.
-    if (status === 'approved' && !mayIssueCredentials(ctx.auth, req)) {
+    if (status === 'approved' && !mayActAsOwner(ctx.auth, req)) {
       logger.warn({ id: idMatch[1], resolved_by, auth: ctx.auth?.kind, agent: ctx.auth?.agent }, 'approval approve refused: no owner session')
       json(res, OWNER_ONLY, 403)
       return true

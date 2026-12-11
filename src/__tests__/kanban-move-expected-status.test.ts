@@ -48,6 +48,7 @@ import {
   initDatabase, createKanbanCard, getKanbanCard, getKanbanCardEvents, moveKanbanCard,
 } from '../db.js'
 import { tryHandleKanban, kanbanMoveInstructions } from '../web/routes/kanban.js'
+import { recipeLine, runRecipeLine } from './helpers/kanban-recipe.js'
 
 interface MoveResult { status: number; body: Record<string, unknown> }
 
@@ -170,18 +171,18 @@ describe('moveKanbanCard expectedStatus (db layer)', () => {
 // acknowledged-conflicts.ts entry) -- the builder always moves to "waiting",
 // MikroB or the designated gate makes the real closing decision afterwards.
 describe('dispatch recipe sends expected_status on the close', () => {
-  const waitingPayload = (): Record<string, unknown> => {
+  // The recipe's waiting line is run for real (scripts/marveen-api.sh against a capture server), and the body it sent is
+  // what goes to the real route here.
+  const waitingPayload = async (): Promise<Record<string, unknown>> => {
     const out = kanbanMoveInstructions('t-1', 'dex')
-    const line = out.split('\n').find((l) => l.includes(`-d '{"status":"waiting"`))
-    expect(line).toBeDefined()
-    return JSON.parse(line!.slice(line!.indexOf("'") + 1, line!.lastIndexOf("'"))) as Record<string, unknown>
+    return (await runRecipeLine(recipeLine(out, 'kanban-move', 't-1', 'waiting'))).body!
   }
 
   it('a late close does not move a card that has moved on (409, unchanged)', async () => {
     createKanbanCard({ id: 't-1', title: 'Moved on', assignee: 'dex' })
     moveKanbanCard('t-1', 'testing', 0, 'orin')
 
-    const r = await move('t-1', waitingPayload())
+    const r = await move('t-1', await waitingPayload())
 
     expect(r.status).toBe(409)
     expect(r.body).toMatchObject({ error: 'status_conflict', current_status: 'testing' })
@@ -192,7 +193,7 @@ describe('dispatch recipe sends expected_status on the close', () => {
     createKanbanCard({ id: 't-1', title: 'Still mine', assignee: 'dex' })
     moveKanbanCard('t-1', 'in_progress', 0, 'dex')
 
-    const r = await move('t-1', waitingPayload())
+    const r = await move('t-1', await waitingPayload())
 
     expect(r.status).toBe(200)
     expect(getKanbanCard('t-1')?.status).toBe('waiting')
@@ -202,6 +203,6 @@ describe('dispatch recipe sends expected_status on the close', () => {
     const out = kanbanMoveInstructions('t-1', 'dex')
     expect(out).toContain('HTTP 409')
     expect(out).toContain('status_conflict')
-    expect(out).toMatch(/waiting.*"expected_status":"in_progress"/)
+    expect(out).toMatch(/kanban-move t-1 waiting --actor dex --expected-status in_progress/)
   })
 })

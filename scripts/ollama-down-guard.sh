@@ -85,7 +85,7 @@ main() {
   if [ $(( now - last )) -ge "$ALERT_COOLDOWN" ]; then
     # Cooldown stamp ONLY on confirmed delivery (same rule as disk-space-guard.sh): a stamp
     # written after a failed send would suppress the retry for an hour while nobody was told.
-    if alert_owner "🔴 Ollama (local-LLM) le van allva -- $OLLAMA_HOST nem valaszol. A helyi offload-sweep addig mindent online-ra rutol vagy kiesik. Ellenorizd: systemctl --user status ollama"; then
+    if alert_owner "🔴 Ollama (local-LLM) le van állva -- $OLLAMA_HOST nem válaszol. A helyi offload-sweep addig mindent online-ra rutol vagy kiesik. Ellenőrizd: systemctl --user status ollama"; then
       echo "$now" > "$ALERT_STAMP" 2>/dev/null || true
     else
       log "alert not delivered -- cooldown stamp NOT written, will retry next tick"

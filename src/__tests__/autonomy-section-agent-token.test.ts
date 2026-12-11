@@ -56,13 +56,9 @@ describe('ensureAutonomySection: what a 403 on consume means for a sub-agent tok
     setup('consume-sub', true)
     ensureAutonomySection('consume-sub')
     const block = level2(read('consume-sub'))
-    // Not a literal token-FILE-PATH reference: buildAutonomyBody's Level 2 recipes go through
-    // agentAuthHeaderPath (a wrapper script that reads the token itself), never a raw `cat
-    // <path>` the agent would run -- the token path is deliberately never spelled out in the
-    // generated text. The presence check below (the 403/for_agent explanatory line) is what
-    // actually distinguishes "this agent has its own token" from "shared token path" here.
-    const authHeaderPath = join(tmpRoot, 'store', 'agent-auth-header.sh')
-    expect(block).toContain(`${authHeaderPath} consume-sub |`)
+    // VOICETOKENLEAK1101 PR-A1: the recipe is the helper, which reads the agent's own token itself (PR-A0); no path
+    expect(block).not.toContain('.dashboard-token')
+    expect(block).toContain('marveen-api.sh approval-consume <id> CATEGORY_KEY consume-sub')
     const line = block.split('\n').find((l) => l.startsWith('403 (agent-identity-binding)'))
     expect(line, block).toBeDefined()
     expect(line).toContain('for_agent')
@@ -77,17 +73,15 @@ describe('ensureAutonomySection: what a 403 on consume means for a sub-agent tok
     expect(line).not.toContain('id-ját')
     expect(line).toContain('NE cselekedj')
     // after the consume recipe, so it reads as the answer to that call
-    expect(block.indexOf('/api/approvals/<id>/consume')).toBeLessThan(block.indexOf(line!))
+    expect(block.indexOf('approval-consume <id>')).toBeLessThan(block.indexOf(line!))
   })
 
-  it('with AGENT_TOKENS off (or no token file yet) the text is unchanged: shared token path, no such line', () => {
+  it('with AGENT_TOKENS off (or no token file yet) there is no such line (the helper recipe either way)', () => {
     tokensOn.value = '0'
     setup('consume-off', true)
     ensureAutonomySection('consume-off')
     const off = level2(read('consume-off'))
-    // Same recipe shape as the "on" case (agentAuthHeaderPath, never a raw token-file path) --
-    // what distinguishes "shared token path" here is the ABSENCE of the 403/for_agent line.
-    expect(off).toContain(join(tmpRoot, 'store', 'agent-auth-header.sh'))
+    expect(off).toContain('marveen-api.sh approval-consume <id>')
     expect(off).not.toContain('403 (agent-identity-binding)')
     tokensOn.value = '1'
     setup('consume-notoken', false)

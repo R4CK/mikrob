@@ -27,7 +27,13 @@
 // the injection shapes the browser-content hook already names
 // (scripts/hooks/browser-content-notice.py), plus a few install/exec shapes
 // that a skill has no business carrying. An empty list does not mean safe.
-// The load-bearing control is that nothing goes live without that approval.
+// The load-bearing control is that nothing goes live without that approval,
+// while the switch is ON. SKILLAPPROVALOFF1101 (owner, 2026-11-01): the hold is
+// a switch, SKILL_QUARANTINE, OFF by default. OFF, a queued skill goes live at
+// once on the same path (goLiveUnquarantined below): scanned, bound to the
+// scanned hash, one audit line in store/skills-audit.jsonl, and what the scan
+// cannot show in full still waits. There, the scan and the audit are a record,
+// not a gate.
 //
 // Not covered here (stated, not hidden):
 //   - an agent writing a skill directory directly with its file tools. For its
@@ -50,15 +56,19 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
-  cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, relative, sep } from 'node:path'
-import { MAIN_AGENT_ID, STORE_DIR } from '../config.js'
+import { MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR } from '../config.js'
+import { logger } from '../logger.js'
+import { getEffectiveSettingValue } from '../settings-store.js'
 import { agentDir } from './agent-config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 
-export type SkillTarget = { scope: 'global' } | { scope: 'agent'; agent: string }
+// 'project' (SKILLPROPOSESCOPE1104): the install's own <root>/.claude/skills. Every agent works below the root, so it
+// loads like the global one; a proposal of a name that lives there replaces it THERE (never a second, global copy).
+export type SkillTarget = { scope: 'global' } | { scope: 'project' } | { scope: 'agent'; agent: string }
 export type PendingSource = 'generate' | 'import' | 'propose'
 
 export interface PendingMeta {
@@ -72,6 +82,9 @@ export interface PendingMeta {
   // 'propose' only: who sent it (the authenticated agent, when the request carried one) and why.
   proposedBy?: string
   reason?: string
+  // 'propose' only (SKILLSPLIT1101): the references/*.md files the proposal brought, and whether each
+  // overwrote a file of the live skill. Informational, for the approver; the hash binds the files themselves.
+  proposedFiles?: Array<{ path: string; replaced: boolean }>
 }
 
 export interface ScanFile {
@@ -120,6 +133,11 @@ export interface PendingSkill extends PendingMeta {
   // full, so it cannot be approved here.
   approvable: boolean
   liveSkillMd?: string
+  // A proposal (SKILLSPLIT1101 follow-up, Dani 65296, Samu 65304): the files that are NOT the proposal's own
+  // (SKILL.md, proposedFiles) but differ from the live skill's file, byte for byte, or have no live file. They were
+  // meant to be copied from the live skill unchanged; the hash is computed when the skill is shown, so a change
+  // made in the pending dir after the proposal is inside it, and the card must not call such a file unchanged.
+  liveDrift?: Array<{ path: string; live: 'changed' | 'missing' }>
 }
 
 export const SKILL_PENDING_DIRNAME = 'skills-pending'
@@ -144,7 +162,12 @@ export function normalizeTarget(target: SkillTarget): SkillTarget {
   return target.scope === 'agent' && target.agent === MAIN_AGENT_ID ? { scope: 'global' } : target
 }
 
+export function projectSkillsRoot(): string {
+  return join(PROJECT_ROOT, '.claude', 'skills')
+}
+
 export function targetRoot(target: SkillTarget): string {
+  if (target.scope === 'project') return projectSkillsRoot()
   if (target.scope === 'global' || target.agent === MAIN_AGENT_ID) return globalSkillsRoot()
   return join(agentDir(target.agent), '.claude', 'skills')
 }
@@ -163,7 +186,8 @@ function entryDir(id: string): string {
 
 function sameTarget(a: SkillTarget, b: SkillTarget): boolean {
   if (a.scope !== b.scope) return false
-  return a.scope === 'global' || (b.scope === 'agent' && a.agent === b.agent)
+  if (a.scope === 'agent') return b.scope === 'agent' && a.agent === b.agent
+  return true
 }
 
 function readMeta(id: string): PendingMeta | null {
@@ -222,17 +246,103 @@ export const SKILL_REPLACED_DIRNAME = 'skills-replaced'
 export function replacedRoot(): string { return join(STORE_DIR, SKILL_REPLACED_DIRNAME) }
 export const MAX_PROPOSED_SKILL_BYTES = 256 * 1024
 
+// SKILLAPPROVALOFF1101 follow-up (Samu 65825): a pending proposal another proposal of the same name supersedes is
+// moved here, never deleted: <store>/skills-superseded/<id>/{meta.json, skill/}.
+export const SKILL_SUPERSEDED_DIRNAME = 'skills-superseded'
+export function supersededRoot(): string { return join(STORE_DIR, SKILL_SUPERSEDED_DIRNAME) }
+
 export type ProposeResult =
-  | { ok: true; meta: PendingMeta }
+  // waiting: the id of the waiting proposal of this name the caller allowed this one to supersede (still in place).
+  | { ok: true; meta: PendingMeta; waiting?: string }
   | { ok: false; status: number; error: string }
 
-// A complete SKILL.md proposed by an agent for the GLOBAL root. Never written into a skill root here.
-export function queueProposedSkill(name: string, skillMd: string, opts: { proposedBy?: string; reason?: string } = {}): ProposeResult {
-  const target: SkillTarget = { scope: 'global' }
+// SKILLSPLIT1101 (Samu 65105): a proposal may bring reference files next to its SKILL.md, so a long skill can be
+// split (SKILL.md under 500 lines, the details in references/). ONLY flat references/<name>.md: no subdirectory,
+// no "..", no absolute path, no backslash, no hidden name, markdown only, text only. They land in the pending
+// directory like the SKILL.md, so the scan shows them in full and the approval hash binds them; on approval they
+// overwrite or add to the live skill's references/, and every other live file stays (the pending dir is a copy).
+// A proposal never deletes a file: it only adds or overwrites.
+export const MAX_PROPOSED_FILES = 20
+export const MAX_PROPOSED_FILE_BYTES = MAX_PROPOSED_SKILL_BYTES
+export const MAX_PROPOSED_TOTAL_BYTES = 1024 * 1024
+// A whitelist (Dani 65108): lowercase ASCII only, one level. Lowercase because the macOS filesystem does not tell
+// References/X.md from references/x.md, so two keys could land on one file; ASCII so no NFC/NFD twin either.
+const PROPOSED_FILE_RE = /^references\/[a-z0-9][a-z0-9._-]{0,99}\.md$/
+
+export type ProposedFiles = Array<{ path: string; content: string }>
+// A UTF-16 surrogate without its pair: not encodable as UTF-8 (String.prototype.isWellFormed is ES2024, past our lib).
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+// The `files` field of a proposal, checked: a JSON object of path -> text. Absent or null is no files.
+export function parseProposedFiles(raw: unknown, skillMdBytes: number): { ok: true; files: ProposedFiles } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, files: [] }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'files must be an object of "references/<name>.md": text' }
+  const entries = Object.entries(raw as Record<string, unknown>)
+  if (entries.length > MAX_PROPOSED_FILES) return { ok: false, error: `files: at most ${MAX_PROPOSED_FILES} files` }
+  let total = skillMdBytes
+  const files: ProposedFiles = []
+  for (const [path, content] of entries) {
+    if (!PROPOSED_FILE_RE.test(path) || path.includes('..')) {
+      return { ok: false, error: `files: ${JSON.stringify(path.slice(0, 120))} is not allowed (only references/<name>.md, no subdirectory)` }
+    }
+    if (typeof content !== 'string') return { ok: false, error: `files: ${path} must be text` }
+    // Text only: no NUL, and no lone surrogate (it would be written as U+FFFD, not as what was sent).
+    if (content.includes('\0') || LONE_SURROGATE_RE.test(content)) return { ok: false, error: `files: ${path} is not plain UTF-8 text` }
+    const bytes = Buffer.byteLength(content)
+    if (bytes > MAX_PROPOSED_FILE_BYTES) return { ok: false, error: `files: ${path} is over ${MAX_PROPOSED_FILE_BYTES} bytes` }
+    total += bytes
+    if (total > MAX_PROPOSED_TOTAL_BYTES) return { ok: false, error: `skill_md and files together are over ${MAX_PROPOSED_TOTAL_BYTES} bytes` }
+    files.push({ path, content })
+  }
+  return { ok: true, files }
+}
+
+// Where a proposal of `name` goes (SKILLPROPOSESCOPE1104, Marveen 68194): the project root when the name lives there
+// (replaced in place, its scripts/ and references/ kept, the same hash binding), else the global root. A name that
+// lives in BOTH is refused: a proposal must not pick one of two live copies, nor make a third state; removing the
+// duplicate is the owner's or the main agent's decision.
+export function proposeTarget(name: string): { ok: true; target: SkillTarget } | { ok: false; status: number; error: string } {
+  const lives = (dir: string): boolean => { try { lstatSync(join(dir, name)); return true } catch { return false } }
+  // One directory under two names (the project root symlinked to the global one): one root, not a duplicate.
+  // Without this, every existing name would be "in both" and every proposal a 409 (Dani 68501).
+  const real = (dir: string): string | null => { try { return realpathSync(dir) } catch { return null } }
+  const pr = real(projectSkillsRoot())
+  if (pr !== null && pr === real(globalSkillsRoot())) return { ok: true, target: { scope: 'global' } }
+  const inProject = lives(projectSkillsRoot())
+  const inGlobal = lives(globalSkillsRoot())
+  if (inProject && inGlobal) {
+    return { ok: false, status: 409, error: `A skill named ${name} lives both in the global root and in the project root (.claude/skills); a proposal cannot pick one. Removing the duplicate is the owner's or the main agent's decision.` }
+  }
+  return { ok: true, target: inProject ? { scope: 'project' } : { scope: 'global' } }
+}
+
+// A complete SKILL.md proposed by an agent for the global root, or for the project root when the name lives there
+// (proposeTarget). Never written into a skill root here.
+// `mayReplacePending` (SKILLAPPROVALOFF1101 follow-up, Samu 65825, Dani 65845): when a proposal of this name is
+// already waiting and the caller lets this one supersede it, the new one is queued beside it and its id comes back as
+// `waiting`; the caller archives it (archiveSuperseded) only after the new one went live. Without it, or when it says
+// no, a waiting one of the same name is a 409.
+export function queueProposedSkill(
+  name: string,
+  skillMd: string,
+  opts: { proposedBy?: string; reason?: string; files?: ProposedFiles; mayReplacePending?: (waiting: PendingMeta) => boolean } = {},
+): ProposeResult {
+  const where = proposeTarget(name)
+  if (!where.ok) return { ok: false, status: where.status, error: where.error }
+  const target = where.target
+  const files = opts.files ?? []
+  // The same gate as the route, here too: this function is the one that writes.
+  for (const f of files) {
+    if (!PROPOSED_FILE_RE.test(f.path) || f.path.includes('..')) return { ok: false, status: 400, error: `files: ${f.path} is not allowed` }
+  }
+  let waiting: PendingMeta | null = null
   for (const pid of listIds()) {
     const m = readMeta(pid)
     if (m && m.name === name && sameTarget(m.target, target)) {
-      return { ok: false, status: 409, error: 'A skill with this name is already waiting for approval' }
+      if (waiting || !opts.mayReplacePending?.(m)) {
+        return { ok: false, status: 409, error: 'A skill with this name is already waiting for approval' }
+      }
+      waiting = m
     }
   }
   const live = join(targetRoot(target), name)
@@ -252,14 +362,67 @@ export function queueProposedSkill(name: string, skillMd: string, opts: { propos
   // in, so the approver sees, and the hash binds, exactly the directory that goes live.
   if (replaces) cpSync(live, join(dir, 'skill'), { recursive: true, verbatimSymlinks: true })
   atomicWriteFileSync(join(dir, 'skill', 'SKILL.md'), skillMd)
+  const proposedFiles: Array<{ path: string; replaced: boolean }> = []
+  if (files.length) {
+    const refDir = join(dir, 'skill', 'references')
+    // The copied live skill had no symlink (checked above); still, write only into a real directory.
+    let rst: ReturnType<typeof lstatSync> | null
+    try { rst = lstatSync(refDir) } catch { rst = null }
+    if (rst && (rst.isSymbolicLink() || !rst.isDirectory())) {
+      rmSync(dir, { recursive: true, force: true })
+      return { ok: false, status: 400, error: 'The live skill\'s references is not a directory; it cannot take proposed files' }
+    }
+    mkdirSync(refDir, { recursive: true })
+    for (const f of files) {
+      const abs = join(dir, 'skill', f.path)
+      let fst: ReturnType<typeof lstatSync> | null
+      try { fst = lstatSync(abs) } catch { fst = null }
+      if (fst && !fst.isFile()) {
+        rmSync(dir, { recursive: true, force: true })
+        return { ok: false, status: 400, error: `files: ${f.path} exists in the live skill and is not a regular file` }
+      }
+      atomicWriteFileSync(abs, f.content)
+      // Read back without following: what went in must be a regular file inside a real directory.
+      let after: ReturnType<typeof lstatSync> | null
+      try { after = lstatSync(abs) } catch { after = null }
+      let dirAfter: ReturnType<typeof lstatSync> | null
+      try { dirAfter = lstatSync(refDir) } catch { dirAfter = null }
+      if (!after || !after.isFile() || !dirAfter || dirAfter.isSymbolicLink() || !dirAfter.isDirectory()) {
+        rmSync(dir, { recursive: true, force: true })
+        return { ok: false, status: 400, error: `files: ${f.path} could not be written as a regular file` }
+      }
+      proposedFiles.push({ path: f.path, replaced: !!fst })
+    }
+  }
   const meta: PendingMeta = {
     id, name, target, source: 'propose', createdAt: new Date().toISOString(),
     ...(replaces ? { replaces } : {}),
     ...(opts.proposedBy ? { proposedBy: opts.proposedBy } : {}),
     ...(opts.reason ? { reason: opts.reason } : {}),
+    ...(proposedFiles.length ? { proposedFiles } : {}),
   }
   writeMeta(dir, meta)
-  return { ok: true, meta }
+  // The waiting one is NOT touched here: it moves aside only once the new one went live (archiveSuperseded), so a new
+  // proposal the scan holds never makes the old one disappear (Dani 65845).
+  return { ok: true, meta, ...(waiting ? { waiting: waiting.id } : {}) }
+}
+
+/** Moves a waiting proposal aside, whole, into the superseded area (never deleted, never loaded, never listed:
+ *  it is outside the pending area, so neither an approval nor switching the quarantine back ON brings it back).
+ *  Returns the hash it had, or null when it could not be moved (then it stays waiting). */
+export function archiveSuperseded(id: string): { hash: string; proposedBy: string | null } | null {
+  let meta: PendingMeta | null
+  try { meta = readMeta(id) } catch { meta = null }
+  if (!meta) return null
+  const from = entryDir(id)
+  const hash = skillDirHash(join(from, 'skill'), meta)
+  try {
+    mkdirSync(supersededRoot(), { recursive: true })
+    renameSync(from, join(supersededRoot(), id))
+  } catch {
+    return null
+  }
+  return { hash, proposedBy: meta.proposedBy ?? null }
 }
 
 // A scratch directory for extracting an upload, inside the pending area (same
@@ -546,6 +709,26 @@ export function scanSkillDir(root: string): ScanReport {
   return { files, findings, totalBytes, truncated, findingsTruncated, unreviewable }
 }
 
+// The files of a replacement proposal that should equal the live skill's but do not (see PendingSkill.liveDrift).
+// Compared by sha256 against the live file, read without following a link; a live entry that is not a regular
+// file counts as missing. Bounded like the scan: a file over MAX_BYTES is not read and counts as changed.
+function driftFromLive(liveDir: string, report: ScanReport, meta: PendingMeta): Array<{ path: string; live: 'changed' | 'missing' }> {
+  const own = new Set(['SKILL.md', ...(meta.proposedFiles ?? []).map((f) => f.path)])
+  const out: Array<{ path: string; live: 'changed' | 'missing' }> = []
+  for (const f of report.files) {
+    if (own.has(f.path)) continue
+    const abs = join(liveDir, f.path)
+    let st: ReturnType<typeof lstatSync> | null
+    try { st = lstatSync(abs) } catch { st = null }
+    if (!st || !st.isFile()) { out.push({ path: f.path, live: 'missing' }); continue }
+    if (st.size !== f.size || st.size > MAX_BYTES) { out.push({ path: f.path, live: 'changed' }); continue }
+    let sha = ''
+    try { sha = createHash('sha256').update(readFileSync(abs)).digest('hex') } catch { /* unreadable: changed */ }
+    if (!f.sha256 || sha !== f.sha256) out.push({ path: f.path, live: 'changed' })
+  }
+  return out
+}
+
 // One pending skill with the FULL text of every non-binary file: what the
 // approver reads before the button (GET /api/skills/pending/:id).
 export function getPending(id: string): PendingSkill | null {
@@ -564,7 +747,13 @@ export function getPending(id: string): PendingSkill | null {
       }
     } catch { /* no readable live SKILL.md: leave it out */ }
   }
-  return { ...meta, hash: skillDirHash(skillRoot, meta), report, approvable: !report.truncated && report.unreviewable.length === 0, ...(liveSkillMd !== undefined ? { liveSkillMd } : {}) }
+  // A new skill has no live twin: any file that is not the proposal's own then shows as 'missing'.
+  const liveDrift = meta.source === 'propose' ? driftFromLive(join(targetRoot(meta.target), meta.name), report, meta) : []
+  return {
+    ...meta, hash: skillDirHash(skillRoot, meta), report, approvable: !report.truncated && report.unreviewable.length === 0,
+    ...(liveSkillMd !== undefined ? { liveSkillMd } : {}),
+    ...(liveDrift.length ? { liveDrift } : {}),
+  }
 }
 
 // The queue, without file texts (GET /api/skills/pending).
@@ -682,6 +871,101 @@ export function approvePending(id: string, hash: unknown): ApproveResult {
   return { ok: true, name: meta.name, path: dest, ...(backup ? { backup } : {}) }
 }
 
+// --- The switch (SKILLAPPROVALOFF1101) ------------------------------------------------------------------------
+// The owner (Slack 2026-11-01 22:35): "switchable, and off by default". OFF: a queued skill goes live at once, on the
+// SAME path an approval takes: queued into the pending area, scanned, then approvePending() with the hash of exactly
+// the content the scan read (hashed before and after the scan; a change in between keeps it pending). What the scan
+// cannot show in full (approvePending's own bounds) stays pending for a decision, as with the switch on. Every
+// outcome is one audit line. ON: today's quarantine, unchanged. A settings read that fails counts as ON.
+
+const TRUTHY = ['1', 'true', 'yes', 'on']
+export const SKILL_AUDIT_FILE = 'skills-audit.jsonl'
+
+export function quarantineOn(read: () => unknown = () => getEffectiveSettingValue('SKILL_QUARANTINE')): boolean {
+  try { return TRUTHY.includes(String(read()).trim().toLowerCase()) } catch { return true }
+}
+
+export type SkillAuditLine = {
+  at: string
+  event: 'live_unquarantined' | 'held_unquarantined' | 'superseded_unquarantined'
+  id: string
+  name: string
+  source: PendingSource
+  target: SkillTarget
+  proposedBy: string | null
+  hash: string | null
+  replaces: boolean
+  // Counts only: the pattern name and how many hits. Never an excerpt, never a file's text.
+  findings: Record<string, number>
+  findingsTruncated: boolean
+  why?: string
+  // superseded_unquarantined only: the proposal that took its place.
+  supersededBy?: { id: string; hash: string | null; proposedBy: string | null }
+}
+
+export function appendSkillAudit(line: SkillAuditLine, file = join(STORE_DIR, SKILL_AUDIT_FILE)): void {
+  try {
+    appendFileSync(file, JSON.stringify(line) + '\n', { mode: 0o600 })
+  } catch (err) {
+    // The audit line is part of the off path, so its loss is never silent.
+    logger.error({ id: line.id, name: line.name, err: err instanceof Error ? err.message : String(err) }, 'skill audit: the line was NOT written')
+  }
+}
+
+export type GoLiveResult =
+  | { live: true; name: string; path: string; hash: string; backup?: string }
+  | { live: false; status: number; error: string }
+
+// `seams` are a test's way in to change the files after the first hash (before the scan) and after the scan (before
+// the approval): in both windows a change keeps the skill pending.
+export function goLiveUnquarantined(
+  id: string,
+  audit: (l: SkillAuditLine) => void = appendSkillAudit,
+  seams: { afterHash?: () => void; afterScan?: () => void } = {},
+): GoLiveResult {
+  const skillRoot = join(entryDir(id), 'skill')
+  let meta: PendingMeta | null
+  try { meta = readMeta(id) } catch { meta = null }
+  if (!meta) return { live: false, status: 404, error: 'Pending skill not found' }
+  const before = skillDirHash(skillRoot, meta)
+  seams.afterHash?.()
+  const p = getPending(id)
+  seams.afterScan?.()
+  if (!p) return { live: false, status: 404, error: 'Pending skill not found' }
+  const findings: Record<string, number> = {}
+  for (const f of p.report.findings) findings[f.pattern] = (findings[f.pattern] ?? 0) + 1
+  const base = {
+    at: new Date().toISOString(), id, name: p.name, source: p.source, target: p.target, proposedBy: p.proposedBy ?? null,
+    replaces: !!p.replaces, findings, findingsTruncated: p.report.findingsTruncated,
+  }
+  const r = before === p.hash
+    ? approvePending(id, p.hash)
+    : { ok: false as const, status: 409, error: 'The pending skill changed while it was scanned; it waits for a decision' }
+  if (!r.ok) {
+    audit({ ...base, event: 'held_unquarantined', hash: p.hash, why: r.error })
+    logger.warn({ id, name: p.name, status: r.status }, 'skill: quarantine is off, but this one did not go live; it waits for a decision')
+    return { live: false, status: r.status, error: r.error }
+  }
+  audit({ ...base, event: 'live_unquarantined', hash: p.hash })
+  logger.info({ id, name: p.name, source: p.source, findings: p.report.findings.length }, 'skill: live at once (quarantine off), scanned and audited')
+  return { live: true, name: r.name, path: r.path, hash: p.hash, ...(r.backup ? { backup: r.backup } : {}) }
+}
+
+/** The answer fields of a route that queued `id`. Switch ON: pending, as before. OFF: it goes live here, under the
+ *  same skills-dir lock as an approval (`serialize`, the route passes serializeSkillsDir), or, when it cannot, it stays
+ *  pending and `held` says why. */
+export async function liveOrPending(
+  id: string,
+  serialize: <T>(op: () => T) => Promise<T>,
+  on: () => boolean = () => quarantineOn(),
+): Promise<{ pending: boolean; live: boolean; held?: string; hash?: string }> {
+  if (on()) return { pending: true, live: false }
+  const g = await serialize(() => {
+    try { return goLiveUnquarantined(id) } catch { return { live: false as const, status: 500, error: 'The skill could not go live; it waits for a decision' } }
+  })
+  return g.live ? { pending: false, live: true, hash: g.hash } : { pending: true, live: false, held: g.error }
+}
+
 export function rejectPending(id: string): boolean {
   let meta: PendingMeta | null
   try { meta = readMeta(id) } catch { meta = null }
@@ -696,6 +980,20 @@ export type ImportResult =
 
 // A top-level directory name of an archive becomes a skill name.
 const IMPORT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+
+// Card 45a45700 L1 (d2d47a92 follow-up, agents-skills.ts's own hasTraversalSegment): a SUBSTRING
+// match on '..' wrongly rejects a legitimate filename like "SKILL..md", which has no '..' PATH
+// SEGMENT. Reject only when a '/'-split segment is exactly '..', matching what unzip itself
+// treats as a parent-directory reference. Re-adopted here: this merge's importArchiveToPending
+// reintroduced the naive entry.includes('..') check the 45a45700 fix had already replaced.
+// Also split on '\\' (CYBERSEC NO-GO 44201, LOW): on this host's unzip a backslash is just a
+// filename character, so an entry like "good\..\..\pwned.txt" cannot escape the extraction dir
+// here -- but a listing-level check should not depend on one archiver's platform behaviour, and
+// a Windows-built client could read this as path traversal. Defense in depth, no behaviour
+// change for a legitimate filename that merely contains "..".
+function hasTraversalSegment(entry: string): boolean {
+  return entry.split(/[/\\]/).some((seg) => seg === '..')
+}
 
 // The zip import for both scopes: extract into a scratch dir inside the
 // pending area (never into a skill root), keep the structural checks the
@@ -717,7 +1015,7 @@ export function importArchiveToPending(target: SkillTarget, data: Buffer): Impor
     }
     const entries = listing.split('\n').map((l) => l.trim()).filter(Boolean)
     for (const entry of entries) {
-      if (entry.includes('..') || entry.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(entry)) {
+      if (hasTraversalSegment(entry) || entry.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(entry)) {
         return { ok: false, status: 400, error: 'Invalid skill file: path traversal detected' }
       }
     }

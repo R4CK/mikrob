@@ -17,7 +17,8 @@
 #   LIMIT-BANNER  -> a usage-limit banner is on a fleet pane; LLM runs quota-check.sh
 set -uo pipefail
 
-CD="/home/neon/marveen/store/quota-reset-countdown.json"
+CD="${SCHED_PRECHECK_COUNTDOWN_FILE:-/home/neon/marveen/store/quota-reset-countdown.json}"
+TMUX_BIN="${SCHED_PRECHECK_TMUX_BIN:-tmux}"
 markers=()
 
 # --- Condition 1: countdown reset due (read-only view of the deadline) ---
@@ -34,9 +35,9 @@ fi
 # which made the script exit non-zero on every tick, firing the LLM with no marker at all.
 . "$(cd "$(dirname "$0")" && pwd)/session-limit-pattern.sh"
 RX="$SESSION_LIMIT_RX"
-sessions=$(tmux ls -F '#{session_name}' 2>/dev/null | grep -E '^agent-|^mikrob-channels$' || true)
+sessions=$("$TMUX_BIN" ls -F '#{session_name}' 2>/dev/null | grep -E '^agent-|^mikrob-channels$' || true)
 for s in $sessions; do
-  if tmux capture-pane -t "$s" -p -S -25 2>/dev/null | grep -qiE "$RX"; then
+  if "$TMUX_BIN" capture-pane -t "$s" -p -S -25 2>/dev/null | grep -qiE "$RX"; then
     markers+=("LIMIT-BANNER"); break
   fi
 done

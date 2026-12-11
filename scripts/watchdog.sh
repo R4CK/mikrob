@@ -401,19 +401,16 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.
 . "$INSTALL_DIR/scripts/fleet-venv-prefix.sh" 2>/dev/null || fleet_venv_prefix() { :; }
 
 TOKEN=""
-HDR_FILE=""
 if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
   TOKEN=$(cat "$INSTALL_DIR/store/.dashboard-token")
   # Drop any inherited export attribute (613a8142 F1 class, follow-up card 2d4c7943 INFO -> 03d48dab):
   # if a caller already exported a variable named TOKEN, bash would keep that attribute across this
   # reassignment and leak the real token into the curl children spawned below.
   declare +x TOKEN
-  # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card b267df80): 0600 temp
-  # header file instead of a curl argv (/proc/<pid>/cmdline is world-readable).
-  HDR_FILE="$(mktemp)"; chmod 600 "$HDR_FILE"
-  trap 'rm -f "$HDR_FILE"' EXIT
-  printf 'Authorization: Bearer %s\n' "$TOKEN" > "$HDR_FILE"
 fi
+# VOICETOKENLEAK1101 round 3: never in a child's environment (an exported TOKEN the caller had keeps its export
+# attribute through the assignment), and never on curl's argv (the replay below passes it by process substitution).
+export -n TOKEN
 
 # Replays delivered-but-not-completed messages from the last 2 hours into
 # a freshly restarted agent session. Called after a confirmed restart.
@@ -436,7 +433,7 @@ replay_unfinished_messages() {
   # elnyeli a sor hatralevo reszet (merve: az URL is a kommentbe kerult, a `bash -n` megis zold
   # maradt -- a szintaxis-ellenorzes a JELENTEST nem meri).
   RESPONSE=$(curl -s -m 5 \
-    -H @"$HDR_FILE" \
+    -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
     -w '\n%{http_code}' \
     "http://localhost:${WEB_PORT}/api/messages?agent=${AGENT_ID}&limit=200" 2>/dev/null) || return
   HTTP_CODE=$(printf '%s' "$RESPONSE" | tail -n1)
