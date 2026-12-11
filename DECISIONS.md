@@ -49100,3 +49100,39 @@ jelezve lesz, ha nem fér bele a gate előtti időbe.
 
 **Hivatkozás:** kártya 14e32b11, Peti 15765 (dashboard-audit fix-lista jóváhagyás), audit
 evidencia `/home/neon/marveen/store/research/dashboard-audit/02-data-validity.md` 2. szakasz.
+
+## 2026-12-11 -- land REFUSED fix: a hermetikus working-copy teszt-helper nem másolta az új ledger-sink scriptet (kártya 14e32b11, land-refuse mikrob üzenet)
+
+**Döntés:** MikroB `marveen-land.sh`-futása a 041ab26ca0cbe14f377000a78841a7ff5b77a646
+merge-eredményen 1 bukó tesztet jelzett: `src/__tests__/local-llm-guard-sanctioned-skip.test.ts:145`
+(`withFlags.code` 1, elvárt 0), a "stale .gpu-crashloop-guard-masked.json flag changes nothing"
+esetben. Gyökér-ok (sp-systematic-debugging, reprodukálva kézzel egy saját working-copy-n):
+a fenti commit (147d0c232) két új, `llm_ledger` sqlite3-ra épülő esetet adott a selftesthez
+(1b fail_reason-mapping, 6. ledger-izoláció), ezek `local-llm.sh` `log_usage()`-jén át futnak,
+ami az `llm-ledger-append.py`-t `$HERE/llm-ledger-append.py` úton oldja fel (saját könyvtára).
+A teszt-fájl `makeWorkingCopy()` segítője (kártya afdd60f9-ből, ÉRINTETLEN ebben a kártyában)
+a selftest + `local-llm.sh` + `local-llm-state-dir.sh` + `local-llm-model` +
+`local-llm-skills/*.txt` fájlokat másolja egy scratch tmpdir-be, de az `llm-ledger-append.py`-t
+NEM -- a másolatban `$HERE` a scratch dir, tehát a ledger-írás csendben elhasal, az új
+ellenőrzések `<query failed>`-et / 0 sort látnak, és a selftest `[FAIL]`-re megy, PONT akkor,
+amikor a `makeWorkingCopy()`-n át futtatott másolatot a `SELFTEST_SRC`-n direktben futó
+baseline-hoz hasonlítja a teszt (ez a 145. sor pontos split-je). Kézzel épített másolaton
+reprodukálva: a script hiányzó fájllal 6 passed/2 failed, a fájl bemásolásával 8 passed/0
+failed, és bájtra egyező kimenet a `SELFTEST_SRC` baseline-nal (inert `GPU_GUARD_STATE_DIR`
+env mellett) -- pontosan amit a teszt állít.
+
+**Javítás:** `makeWorkingCopy()` a `store/llm-ledger-append.py`-t is bemásolja a workDir-be.
+A `local-llm-model-routing.selftest.sh` és `local-llm.sh` tartalma NEM változott -- csak a
+hermetikus teszt-infrastruktúra hiányzó függősége.
+
+**Hogyan ellenőrizve:** kézi reprodukció (fenti), majd `store/fleet-test.sh --ref
+f0e3bda0dd834785697148cb566bc6292d6e7711` a célzott fájlon
+(`local-llm-guard-sanctioned-skip`, `store-selftests-all-run`) -- az eredmény a REVIEW-ban.
+
+**Nincs benne:** a `local-llm-model-routing.selftest.sh` és `local-llm.sh` tartalma nem
+változott ebben a körben; a fenti bejegyzés (147d0c232) döntései érvényben maradnak.
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) hátravan ezen az új Gate-SHA-n.
+
+**Hivatkozás:** kártya 14e32b11, mikrob land-refuse üzenete (msg_id:31444, `marveen-land.sh`
+exit 4 a 14e32b11 merge-eredményen), Gate-SHA f0e3bda0dd834785697148cb566bc6292d6e7711.
