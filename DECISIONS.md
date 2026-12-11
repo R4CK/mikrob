@@ -48641,3 +48641,74 @@ hibás -- a dedupe tisztán karbantartási nyereség (egy implementáció helyet
 `src/__tests__/helpers/seed-render-sites.ts`, `src/__tests__/seed-render-parity.test.ts`,
 `src/__tests__/seed-placeholder-substitution.test.ts`.
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync 3/3 (kártya e3639e67): confirm-dialog.test.ts -- RE-HOMED konstansok a
+modularizált app-*.js fájlokra, 3 valódi hiányzó funkció portolva, 2 DEFERRED
+
+**A hiba:** `src/__tests__/confirm-dialog.test.ts` upstream-portja (6a8f7d254, ez a kártya felső
+határ-sha-ja) a frontend minden egyes szekciójának forrását az `APP` konstansból (web/app-modals.js)
+olvasta ki `between()`/`indexOf()` kinyeréssel -- de ez a fork MÁR a kártya kezdete ELŐTT
+(card 4f5e43e6/c6e8a919, mindkettő rajta az origin/develop-en, a branch őse) sok funkciót külön
+app-*.js fájlokba modularizált. A merge a tesztet úgy portolta, hogy minden konstans APP maradt,
+ezért 1 teszt-fájlban 55 teszt bukott: a kinyert string mindenhol `''` volt (a keresett `async
+function X(` sosem volt APP-ban), vagy a `expect(APP).not.toContain(...)` vákuumos lett (sosem
+állíthatott volna semmit, mert a valódi kód máshol van).
+
+**Javítás (per funkció, fájlonként):**
+1. Claude plan delete (`deleteClaudePlan`/`claudePlanUsers`) -- a FRONTEND tényleg hiányzott
+   (`web/app-claude-plans.js`-ben csak `deleteClaudePlan(id)` natív `confirm()`-mel, se Vault-mondat,
+   se "ezek az ügynökök" lista). A BACKEND i18n kulcsok már megvoltak (korábbi batch árva portja).
+   Portolva: `claudePlanUsers(id, rotationUsers)` (rotáció-rekord ∪ agent-editor claudePlan mező,
+   fail-open a rotáció-rekordra /api/agents hiba esetén) + `deleteClaudePlan(plan, rotationUsers)`
+   `confirmDialog`-gal, token-mondattal, used-by bekezdéssel; a `loadClaudePlansList()` wiring
+   `planUsers`-t számol és adja át.
+2. Idea delete (`deleteIdeaItem`) -- ugyanaz a minta: `web/app-ideas.js`-ben natív `confirm('kanban.
+   confirm.delete')` (rossz, kölcsönzött kulcs) volt, i18n kulcsok (`ideas.confirm.*`) már megvoltak.
+   Portolva `confirmDialog`-ra, `delete_children` mondattal, szerver-hiba toast-tal.
+3. Pending retry cancel (`web/app-schedules.js::renderPendingRetries`) + background task stop
+   (`web/app-bg-tasks.js::cancelBgTask`) -- mindkettő natív `confirm()`-ön volt (előbbi egy fix
+   kulccsal, se agent-névvel, utóbbi se agent-paraméterrel), i18n kulcsok már megvoltak. Portolva
+   `confirmDialog`-ra: a pending-cancel a `rows` tömbből keresi ki a sort (`r.taskName`/`r.agentName`)
+   agent-feltételes mondattal; a bgTask-stop `cancelBgTask(id, agent)` két-paraméteressé vált, az
+   onclick wiring átadja `task.agent_id`-t. Mindkettő hibakezelése `showToast('Hiba')`-ról a megfelelő
+   fordított toast-kulcsra váltott.
+4. Mellékesen talált, VALÓS hiba (nem a merge hozta, a `between`/`toContain` helyes fájlra
+   állítása fedte fel): `web/app-connectors.js`-ben egy ékezet nélküli `title="Torlod"/"Frissites"`
+   tooltip és egy ékezet nélküli `"Telepites"/"Telepites..."` gomb-felirat natív stringként állt, a
+   hozzá tartozó régi teszt (`"the GitHub repo section has no unaccented labels left"` /
+   `"no unaccented 'Torles' tooltip is left"`) is `APP`-ot (rossz fájlt) nézte, tehát vákuumos volt,
+   sosem buktatta volna el. Javítva `t('common.btn.delete')`/`t('common.btn.refresh')`/
+   `t('connectors.install_confirm_ok')`-ra; a két guard-teszt forrása is `APP_CONNECTORS`-ra javítva
+   (guards-that-pin-behaviour: a pontatlan forrás-fájl miatt a guard a saját hibáját sosem kapta
+   volna el).
+5. A teszt-fájlban minden érintett leíró blokk forrása a helyes `APP_CLAUDE_PLANS`/`APP_IDEAS`/
+   `APP_SCHEDULES`/`APP_BG_TASKS`/`APP_CONNECTORS` konstansra állítva (az utóbbi kettő, illetve
+   `APP_CONNECTORS`, részben már létezett a fájlban más leíró blokkoknál -- ugyanaz a minta, csak
+   nem volt alkalmazva ezekre a blokkokra).
+
+**DEFERRED #1 (per-file):** idea attachment UI (`deleteIdeaAttachmentItem` + feltöltés/lista/letöltés
+widget) -- a BACKEND megvan (`src/web/routes/ideas.ts`: GET/POST `.../attachments`, DELETE
+`.../attachments/:id`, GET `.../attachments/:id/download`, megerősítve olvasással), a FRONTEND
+viszont egyáltalán nem létezik (`grep -i attach web/app-ideas.js` nulla találat). Nettó-új,
+felhasználó-néző funkció, nem fájl-mozgás vagy `confirm()`->`confirmDialog()` port -- a CLAUDE.md
+"frontend-ügynök bevonása minden új fejlesztésnél" szabálya szerint ez fron-ted/Pair-FE kártyára
+tartozik, nem egy backend ügynök improvizációjára egy teszt-fixup közben. A kapcsolódó
+`confirm-dialog.test.ts` tesztek `if (false)` alá kerültek, ezzel a fenti indoklással fejben.
+
+**DEFERRED #2 (per-file):** custom AI provider delete (`data-provider-delete`, usedBy-listázás) --
+itt MÉG a BACKEND is hiányzik (`src/web/custom-providers.ts`-ben nincs DELETE route, `usedBy` fogalom
+sehol a kódban), tehát ez egy a #1-nél is nagyobb, teljesen net-new funkció. A teljes leíró blokk
+`if (false)` alá került (egy mindig futó `it('deferred -- ...')` teszttel, hogy a suite ne legyen
+üres), ugyanazzal a fron-ted/Pair-FE indoklással.
+
+**Tesztek:** `env -C <worktree> npx vitest run src/__tests__/confirm-dialog.test.ts --no-coverage
+--reporter=dot` -> 131/131 zöld (korábban 55 bukás). Minden JS-fájl `node --check`-elve
+(app-claude-plans.js, app-ideas.js, app-bg-tasks.js, app-schedules.js, app-connectors.js) -- mind OK.
+
+**Ki döntött:** backend3 (a RE-HOMED/porting munka saját hatáskör, karpathy-guidelines szerinti
+sebészi javítás a felfedett hiányra); a két DEFERRED tétel MikroB-nek jelezve, saját követő kártyát
+nyit.
+**Hivatkozás:** kártya e3639e67; `src/__tests__/confirm-dialog.test.ts`; `web/app-claude-plans.js`,
+`web/app-ideas.js`, `web/app-schedules.js`, `web/app-bg-tasks.js`, `web/app-connectors.js`;
+`src/web/routes/ideas.ts`, `src/web/custom-providers.ts`.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét

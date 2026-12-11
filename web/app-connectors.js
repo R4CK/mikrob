@@ -579,7 +579,7 @@ async function loadGitHubRepos() {
       const item = document.createElement('div')
       item.className = 'connector-external-item github-repo-item'
       const date = new Date(r.installedAt).toLocaleDateString('hu-HU')
-      item.innerHTML = `<div class="github-repo-info"><span class="github-repo-name">${escapeHtml(r.name.replace('--', '/'))}</span><span class="github-repo-date">${date}</span></div><div class="github-repo-actions"><button class="github-repo-update" title="Frissites">&#x21bb;</button><button class="github-repo-delete" title="Torles">&times;</button></div>`
+      item.innerHTML = `<div class="github-repo-info"><span class="github-repo-name">${escapeHtml(r.name.replace('--', '/'))}</span><span class="github-repo-date">${date}</span></div><div class="github-repo-actions"><button class="github-repo-update" title="${escapeHtml(t('common.btn.refresh'))}">&#x21bb;</button><button class="github-repo-delete" title="${escapeHtml(t('common.btn.delete'))}">&times;</button></div>`
       item.querySelector('.github-repo-update').addEventListener('click', async (e) => {
         const btn = e.currentTarget
         btn.disabled = true
@@ -768,7 +768,7 @@ function renderOssRow(e) {
     const val = input.value.trim()
     if (!val) return
     addBtn.disabled = true
-    addBtn.textContent = 'Telepites...'
+    addBtn.textContent = t('connectors.install_confirm_ok') + '...'
     status.hidden = false
     status.className = 'github-repo-status loading'
     status.textContent = t('connectors.cloning')
@@ -824,7 +824,7 @@ function renderOssRow(e) {
       status.textContent = 'Hiba: ' + err.message
     } finally {
       addBtn.disabled = false
-      addBtn.textContent = 'Telepites'
+      addBtn.textContent = t('connectors.install_confirm_ok')
     }
   })
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') addBtn.click() })
