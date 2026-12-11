@@ -42,12 +42,14 @@ import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
 import { agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, isAgentCustomProviderFieldUnusable, readAgentExtraChannels, readAgentGromzo, readFileOr, readJsonObjectForWrite, type AuthMode } from './agent-config.js'
 import { provisionFleetSkills } from './skill-map-provisioner.js'
-import { buildExtraChannelLaunch, enableExtraPlugins, mxdAgentSockUsable } from './agent-extra-channels.js'
+import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
+import { filterMainGromzoIds } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
 import { probeExtraPluginsInTree, combineLiveness } from './extra-channel-liveness.js'
 import { getCustomProviderOrThrow } from './custom-providers.js'
 import { decideOwnOauthToken, ownOauthTokenExport, ownOauthLaunchVerdict, readAgentConfigForOauthDecision, reverifyOauthTokenFile, findOauthTokenFileCollision } from './agent-oauth-token-file.js'
 import { inheritedAuthUnset } from './inherited-auth-unset.js'
+import { copyProjectsOnce, currentAuthKeyMode, hostApiKey, isolatedDirReady, stampAllowed } from './auth-key-mode.js'
 import { worksourceRootFor } from './worksource-queue.js'
 import { syncBashSandboxSettings } from './bash-sandbox.js'
 import { resolveAgentConfigDir, readClaudePlans, getClaudePlan } from './claude-plans.js'
@@ -73,7 +75,7 @@ import {
   type TmuxInvocation,
 } from './ssh-tmux.js'
 import { parseTelegramToken } from './telegram.js'
-import { getProvider, getProviderType, channelStateDir, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
+import { getProvider, getProviderType, channelStateDir, providerCapabilities, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { CONTINUE_OPT_OUT_REASON, decideContinueFlag, readContinueOptOut, verifyContinueLaunch, resolveContinueTimeoutAction, type ContinueVerifyOutcome, type ContinueTimeoutAction } from './channel-continue-policy.js'
 import { buildChannelStateFence } from './channel-state-fence.js'
 import { measureClaudeCliVersion } from './claude-cli-version.js'
@@ -106,7 +108,7 @@ import { schedulePluginUnlockAfterRespawn } from './channel-plugin-unlock.js'
 import { recordInjectedPrompt, forgetInjectedPrompt } from './injected-prompt-registry.js'
 import { getSecret } from './vault.js'
 import { resolveOpenRouterModel } from './openrouter-models.js'
-import { reapChannelOrphans, reapDetachedChannelClaudes } from './channel-poller-reap.js'
+import { reapChannelOrphans, reapDetachedChannelClaudes, reapGromzoOrphans } from './channel-poller-reap.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { notifyChannel, alertIsRedirected } from '../notify.js'
 
@@ -812,10 +814,15 @@ export function mainAgentConfigDirIfSeparate(): string | null {
 // then `claude plugin install`) both looked correct and were both erased
 // seconds later by the next restart. Keeping the extras enabled here is the
 // only place that survives, because this function is what does the erasing.
+//
+// GROMZOMAINAGENT1106: through the same gromzo filter as every main launcher (main-gromzo-launch.ts), so the
+// isolated main config does not enable a gromzo plugin the launch left out (no agent.sock, or a bad slug):
+// enabled there, it would still start as an MCP server, without MXD_AGENT, and exit.
 export function readExtraChannelPluginIds(): string[] {
   try {
-    const raw = readEnvFile(['CHANNEL_PLUGINS_EXTRA'])['CHANNEL_PLUGINS_EXTRA'] ?? ''
-    return raw.split(/\s+/).map(s => s.trim()).filter(Boolean)
+    const env = readEnvFile(['CHANNEL_PLUGINS_EXTRA', 'MAIN_AGENT_ID'])
+    const raw = env['CHANNEL_PLUGINS_EXTRA'] ?? ''
+    return filterMainGromzoIds(env['MAIN_AGENT_ID'] ?? '', raw.split(/\s+/).map(s => s.trim()).filter(Boolean))
   } catch {
     return []
   }
@@ -1990,10 +1997,15 @@ export function stampFableOverageConsentSharedRoots(): void {
   }
 }
 
-export function resolveAgentProvider(name: string): ChannelProviderType {
-  const perAgent = readAgentChannelProvider(name)
+/** The provider a sub-agent's own agent-config value resolves to: one of the five sub-agent providers, else the
+ *  install's provider (an unknown or unaccepted value, 'gromzo' included, falls back). Pure, so it is unit-tested. */
+export function pickAgentProvider(perAgent: string | null, installProvider: ChannelProviderType): ChannelProviderType {
   if (perAgent === 'slack' || perAgent === 'telegram' || perAgent === 'discord' || perAgent === 'googlechat' || perAgent === 'teams') return perAgent
-  return CHANNEL_PROVIDER
+  return installProvider
+}
+
+export function resolveAgentProvider(name: string): ChannelProviderType {
+  return pickAgentProvider(readAgentChannelProvider(name), CHANNEL_PROVIDER)
 }
 
 export function agentSessionName(name: string): string {
@@ -2455,8 +2467,18 @@ export function getAgentRunningSince(name: string, session: string = agentSessio
 }
 
 
+/** GROMZONOPROVIDER1108 (Dani 73584, 73593): decided on the RESOLVED provider, never on what the agent wrote. A
+ *  sub-agent never takes a provider whose capabilities say sub-agents get none (subAgentDefault === 'none': gromzo,
+ *  the MAIN agent's Gromzo channel, which a sub-agent must never carry or speak through). An own value the resolver
+ *  does not accept ('gromzo', 'whatsapp', any string the agent wrote into its own config) falls back to the install's
+ *  provider and lands here as that provider, so it cannot open the door. Pure, so it is unit-tested. */
+export function subAgentMayUseProvider(resolved: ChannelProviderType): boolean {
+  return providerCapabilities(resolved).subAgentDefault !== 'none'
+}
+
 export function agentHasChannel(name: string): boolean {
   const agentProvider = resolveAgentProvider(name)
+  if (!subAgentMayUseProvider(agentProvider)) return false
   const dir = agentDir(name)
   const agentChannelDir = channelStateDir(agentProvider, dir)
   const token = readChannelToken(agentProvider, join(agentChannelDir, '.env'))
@@ -2756,7 +2778,10 @@ async function startAgentProcessUnlocked(
   const agentProvider = resolveAgentProvider(name)
   const provider = getProvider(agentProvider)
   const agentChannelDir = channelStateDir(agentProvider, dir)
-  const token = readChannelToken(agentProvider, join(agentChannelDir, '.env'))
+  // GROMZONOPROVIDER1108 (Dani 73593): the launch path has its own guard, the same one agentHasChannel asks first, so a
+  // sub-agent never launches with a provider sub-agents may not use (gromzo), whatever a token reader would return.
+  const providerAllowed = subAgentMayUseProvider(agentProvider)
+  const token = providerAllowed ? readChannelToken(agentProvider, join(agentChannelDir, '.env')) : null
   // Backward compat: try legacy Telegram token if provider-aware lookup misses
   let hasChannel = !!token
   if (!token && agentProvider === 'telegram') {
@@ -2774,7 +2799,7 @@ async function startAgentProcessUnlocked(
   // state dir for the reaper, the state fence or the token probes to act on.
   const extraLaunch = buildExtraChannelLaunch(readAgentExtraChannels(name), agentProvider, dir, undefined,
     readAgentGromzo(name)
-      ? { slug: name, sockUsable: mxdAgentSockUsable() }
+      ? { slug: name, sockUsable: mxdAgentSockUsable(), tokenFile: gromzoTokenFile(name) }
       : undefined)
   // GROMZOGATECONF1030 (c): the agent's own agent-config.json is no gate source any more (the agent can write it).
   if (agentConfigCarriesSenderRoleGate(name)) {
@@ -2854,6 +2879,13 @@ async function startAgentProcessUnlocked(
     } catch (err) {
       logger.warn({ err, name }, 'pre-launch detached-claude reap failed (continuing)')
     }
+    // MXDAGENTSOCKID1106 (b): the gromzo plugins of the claudes killed above (and of this agent's old session)
+    // outlive them; a leftover keeps this agent's agent.sock binding and pops its messages.
+    try {
+      reapGromzoOrphans({ tmuxPath: tmuxBin() })
+    } catch (err) {
+      logger.warn({ err, name }, 'pre-launch gromzo-orphan reap failed (continuing)')
+    }
 
     // DEFAULTCLIGUARD927 (Köteg 12, upstream 0bea3cd7): an agent that resolved no model of its
     // own launches the install default, guarded against a CLI that cannot run it.
@@ -2922,8 +2954,19 @@ async function startAgentProcessUnlocked(
     // convention `agent-{name}-api-key`. We inject it as an env var so Claude
     // Code picks it up without needing OAuth credentials at all.
     let apiKeyEnv = ''
+    // APIKEYSCOPE1107: the key an authMode=api agent runs on, stamped below once its config dir is known.
+    let apiKeyForApproval = ''
+    const keyMode = currentAuthKeyMode(join(PROJECT_ROOT, '.env'), FLEET_OAUTH_TOKEN_PATH)
     if (isClaude && authMode === 'api') {
-      const agentApiKey = getSecret(`agent-${name}-api-key`) ?? ''
+      // Its own vault key, else the host key from .env, EXPLICITLY: it no longer arrives through the tmux global env
+      // on a subscription install (APIKEYSCOPE1107). Under the same launch-secret name, so clearLaunchSecrets cleans
+      // it. Neither -> the launch is refused: it would come up "Not logged in" or on a credential nobody chose.
+      const agentApiKey = getSecret(`agent-${name}-api-key`) || hostApiKey(join(PROJECT_ROOT, '.env'))
+      if (!agentApiKey) {
+        logger.error({ name }, 'authMode=api: no key (no vault agent-<name>-api-key and no ANTHROPIC_API_KEY in .env) -- agent NOT started')
+        return { ok: false, error: 'authMode=api: no API key (vault agent-<name>-api-key or .env ANTHROPIC_API_KEY)' }
+      }
+      apiKeyForApproval = agentApiKey.trim()
       if (agentApiKey) {
         // Same rule as the provider branch above: the key goes to a file, the launch command
         // carries only the reference (LATENSKULCSARGV920). The BYO name IS the file name (no
@@ -3324,6 +3367,22 @@ async function startAgentProcessUnlocked(
     // oauthTokenFile: a Claude agent with its own token must run isolated. On the
     // shared ~/.claude the rotating host credential wins over the env token, so
     // the agent would silently authenticate as the host, not with its own token.
+    // APIKEYSCOPE1107: an authMode=api agent that would run on the shared ~/.claude of a subscription install gets its
+    // own config dir: its key's approval stamp must never land in the shared ~/.claude.json (the main agent and the
+    // operator's own CLI read it and would switch to billing the key). Its project dir (memory, transcripts) is
+    // copied over once, modes kept; the dir must be past onboarding. Any step failing refuses the launch, loudly:
+    // a half-provisioned dir is not a success (Samu 72235).
+    if (isClaude && authMode === 'api' && !claudeConfigDir && keyMode !== 'keyonly' && name !== MAIN_AGENT_ID) {
+      const isolated = ensureIsolatedChannelConfigDir(name, hasChannel ? agentProvider : null, extraLaunch.pluginIds)
+      const copied = isolated
+        ? copyProjectsOnce(join(homedir(), '.claude', 'projects'), join(isolated, 'projects'), encodeClaudeProjectDir(dir))
+        : false
+      if (!isolated || !copied || !isolatedDirReady(isolated)) {
+        logger.error({ name, isolated, copied }, 'authMode=api: isolated config dir could not be provisioned (dir, project copy or onboarding state) -- agent NOT started; the shared ~/.claude.json must not carry its key approval')
+        return { ok: false, error: 'authMode=api: isolated config dir could not be provisioned' }
+      }
+      claudeConfigDir = isolated
+    }
     if (ownTokenFile && isClaude && !claudeConfigDir) {
       logger.error(
         { name, path: ownTokenFile },
@@ -3379,6 +3438,11 @@ async function startAgentProcessUnlocked(
     stampFableOverageConsent(
       claudeConfigDir ? join(claudeConfigDir, '.claude.json') : join(homedir(), '.claude.json'),
     )
+    // Upstream 6a8f7d254 carries the same customApiKeyForApproval/stampKey mechanism noted NOT
+    // ADOPTED above (köteg 10, upstream ab5325c0 range): still a real gap, still its own card, not
+    // wired here -- customApiKeyForApproval/apiKeyForApproval/keyMode/needsFleetOauth/
+    // configuredConfigDir/ownTokenFile would need the same caller-side restructuring this fork does
+    // not have.
     const claudeConfigEnv = claudeConfigDir ? `export CLAUDE_CONFIG_DIR="${claudeConfigDir}" && ` : ''
     // VOICETOKENLEAK1101 PR-A0: scripts/marveen-api.sh reads the agent's OWN token when it has one (AGENT_TOKENS).
     const helperTokenEnvPiece = helperTokenEnv(name, shSingleQuote)
@@ -3443,15 +3507,17 @@ async function startAgentProcessUnlocked(
     // BYO/custom-endpoint agents must have CLAUDE_CODE_OAUTH_TOKEN removed from
     // their environment, not just omitted from the launch export. The parent tmux
     // server carries the fleet OAuth token in its own env, and
-    // every new pane inherits it. The Claude CLI prefers CLAUDE_CODE_OAUTH_TOKEN
-    // over ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN, so the inherited token would
-    // reach the custom endpoint -> 401, even after the explicit export was removed.
+    // every new pane inherits it. Two credentials on one launch is ambiguous and a
+    // custom endpoint got the fleet token -> 401 (2026-08-05). (The precedence is the
+    // docs' one: ANTHROPIC_API_KEY outranks CLAUDE_CODE_OAUTH_TOKEN, measured
+    // 2026-11-07 on CLI 2.1.319, APIKEYSCOPE1107; the old "the CLI prefers the token"
+    // here was wrong.) So exactly one credential goes in.
     // An active `unset` at launch strips the inherited value before exec.
     // Fleet Claude-OAuth agents keep the token intact. An agent with its own
     // credential (own_team, a configured config dir, its own token file) also
     // drops an inherited ANTHROPIC_API_KEY, which outranks every OAuth path
     // (BYOSUBUNSET1018, inherited-auth-unset.ts).
-    const byoUnsetEnv = inheritedAuthUnset({ needsFleetOauth, isOwnTeam, configuredConfigDir, ownTokenFile: ownTokenFile !== null })
+    const byoUnsetEnv = inheritedAuthUnset({ needsFleetOauth, isOwnTeam, configuredConfigDir, ownTokenFile: ownTokenFile !== null, keyMode })
     // Slack plugin is third-party; its "not on approved allowlist" check is
     // bypassed via `allowedChannelPlugins` in /Library/Application Support/ClaudeCode/managed-settings.json.
     const auditLogEnv = agentProvider === 'slack' ? ` && export SLACK_AUDIT_LOG="${agentChannelDir}/audit.jsonl"` : ''
@@ -3821,6 +3887,12 @@ async function stopAgentProcessUnlocked(name: string): Promise<{ ok: boolean; er
       } catch (err) {
         logger.warn({ err, name }, 'post-stop channel-poller reap failed')
       }
+      // MXDAGENTSOCKID1106 (b): a gromzo plugin the kill-session left behind.
+      try {
+        reapGromzoOrphans({ tmuxPath: tmuxBin() })
+      } catch (err) {
+        logger.warn({ err, name }, 'post-stop gromzo-orphan reap failed')
+      }
     }
     logger.info({ name, session, host }, 'Agent tmux session stopped')
     return { ok: true }
@@ -3936,10 +4008,10 @@ export async function dismissResumeSummaryModalIfPresent(session: string, host: 
 // live on agent-samu 2026-08-31: 10 minutes not-ready, 5 queued messages, and
 // a peer's report parked unsubmitted in the prompt.
 //
-// Dismissal: the card is closed with C-u then Down, never a digit (see
-// feedbackDraftDismissPlan for why a typed digit can stick and pile up). Claude
-// Code may then offer "Turn off Claude-drafted feedback? 0 to turn off · Esc to
-// keep". A "0" there would silently disable feedback drafting for that agent,
+// Dismissal: the card is closed with one "0" into an empty prompt (see
+// feedbackDraftDismissPlan for why Down does not close it and why a digit goes
+// only into an empty input). Claude Code then offers "Turn off Claude-drafted
+// feedback? 0 to turn off · Esc to keep". A "0" there would silently disable feedback drafting for that agent,
 // so the follow-up is answered with Esc (keep) -- and
 // only when its own detector fires, never blind: a bare Esc into a prompt box
 // that holds a parked delivery is not a keystroke worth firing on spec.
@@ -3998,32 +4070,106 @@ export async function clearFeedbackModalAndRecheck(session: string, host: string
 // re-rendered the cleared input.
 const FEEDBACK_KEY_GAP_MS = 200
 
-export async function dismissFeedbackDraftModalIfPresent(session: string, host: string | null = null): Promise<void> {
-  try {
+// A hold sends no keystroke, so nothing on our side ever ends it: measured
+// 2026-11-02, the main session's card stayed up 3.5 hours and every scheduled
+// round in that window was skipped, with only an info line per attempt. After
+// this long the owner gets the manual fix, once per episode. Same idea as the
+// MAIN_PARKED_* ladder, but timed rather than counted: the dismisser runs on
+// every injector's refusal branch, so its call rate is not a clock.
+export const FEEDBACK_HOLD_OWNER_AFTER_MS = 10 * 60_000
+const feedbackHolds = new Map<string, { since: number; notified: boolean }>()
+
+// Pure, exported for tests.
+export function decideFeedbackHoldEscalation(sinceMs: number, nowMs: number, notified: boolean): boolean {
+  return !notified && nowMs - sinceMs >= FEEDBACK_HOLD_OWNER_AFTER_MS
+}
+
+function noteFeedbackHold(session: string, host: string | null, reason: string, nowMs: number): void {
+  const key = `${host ?? 'local'}:${session}`
+  const rec = feedbackHolds.get(key) ?? { since: nowMs, notified: false }
+  feedbackHolds.set(key, rec)
+  if (!decideFeedbackHoldEscalation(rec.since, nowMs, rec.notified)) return
+  rec.notified = true
+  const minutes = Math.round((nowMs - rec.since) / 60000)
+  logger.warn({ session, host, reason, minutes }, 'Feedback-draft modal held past the escalation window -- owner notified with the manual fix')
+  notifyChannel(
+    `🚨 A(z) ${session} pane-jén ~${minutes} perce áll a Claude Code visszajelzés-vázlat kártyája (${reason}), ` +
+    `és amíg ott van, az ütemező és az üzenet-kézbesítés nem jut be. A dashboard nem nyúl hozzá, mert nem biztonságos. ` +
+    `KÉZI FELOLDÁS: tmux attach -t ${session}; ha a promptban csak egy 0 áll, előbb Ctrl-U; ` +
+    `ha a prompt üres, 0 (bezárja a kártyát), ` +
+    `a "Turn off Claude-drafted feedback?" kérdésre Esc; kilépés: Ctrl-B d.`,
+  ).catch(() => { /* notify is best-effort */ })
+}
+
+function clearFeedbackHold(session: string, host: string | null): void {
+  feedbackHolds.delete(`${host ?? 'local'}:${session}`)
+}
+
+// After a "0" the card fires on a 400 ms debounce, so the opt-out question is
+// polled for rather than read once. And the card's Escape handler
+// ignores a press inside its settle window (shipped CLI), so the Escape waits
+// a little after the question is seen.
+const FEEDBACK_OPTOUT_POLL_MS = 200
+const FEEDBACK_OPTOUT_WAIT_MS = 3000
+const FEEDBACK_OPTOUT_ESC_SETTLE_MS = 800
+
+async function answerFeedbackOptOutAfterDigit(session: string, host: string | null): Promise<void> {
+  for (let waited = 0; waited < FEEDBACK_OPTOUT_WAIT_MS; waited += FEEDBACK_OPTOUT_POLL_MS) {
+    await delay(FEEDBACK_OPTOUT_POLL_MS)
     const pane = captureTmux(host, ['capture-pane', '-t', exactTmuxTarget(session), '-p'])
-    if (!detectsFeedbackDraftModal(pane)) return
-    // The input box is read from the ghost-stripped view: a dim autosuggest in an
-    // empty box must not read as typed text. Detection stays on the plain capture.
-    const plan = feedbackDraftDismissPlan(pane, captureParkedInputView(session, host), session === MAIN_CHANNELS_SESSION)
-    if (plan.act === 'none') return
-    if (plan.act === 'hold') {
-      logger.info({ session, reason: plan.reason }, 'Feedback-draft modal left up: no keystroke is safe on this prompt')
+    if (detectsFeedbackOptOutPrompt(pane)) {
+      await delay(FEEDBACK_OPTOUT_ESC_SETTLE_MS)
+      runTmux(host, ['send-keys', '-t', exactTmuxTarget(session), 'Escape'], { timeout: 5000 })
+      await delay(300)
       return
     }
+  }
+}
+
+// Slack past the card's input-ignore window, for the tmux keystroke and the render.
+const FEEDBACK_CARD_WAIT_SLACK_MS = 100
+
+export async function dismissFeedbackDraftModalIfPresent(session: string, host: string | null = null): Promise<void> {
+  try {
+    let pane = captureTmux(host, ['capture-pane', '-t', exactTmuxTarget(session), '-p'])
+    if (!detectsFeedbackDraftModal(pane)) { clearFeedbackHold(session, host); return }
+    // The card's age is measured from this call's first capture, never from an
+    // earlier pass: a remembered sighting could belong to a card that has since
+    // closed, and would let a digit into the next card's ignore window. Our
+    // sighting is never earlier than the card, so the wait can only err long.
+    const seenAt = Date.now()
+    // The input box is read from the ghost-stripped view: a dim autosuggest in an
+    // empty box must not read as typed text. Detection stays on the plain capture.
+    const planFor = (p: string) => feedbackDraftDismissPlan(
+      p, captureParkedInputView(session, host), session === MAIN_CHANNELS_SESSION, Date.now() - seenAt,
+    )
+    let plan = planFor(pane)
+    if (plan.act === 'wait') {
+      // One more capture once the card is old enough, instead of a digit now.
+      await delay(plan.ms + FEEDBACK_CARD_WAIT_SLACK_MS)
+      pane = captureTmux(host, ['capture-pane', '-t', exactTmuxTarget(session), '-p'])
+      plan = planFor(pane)
+      if (plan.act === 'wait') return
+    }
+    if (plan.act === 'none') { clearFeedbackHold(session, host); return }
+    if (plan.act === 'hold') {
+      logger.info({ session, reason: plan.reason }, 'Feedback-draft modal left up: no keystroke is safe on this prompt')
+      // With the footer in view the text reads as a parked line, and the
+      // parked-input janitor on the same refusal branch owns it (on the main
+      // session the MAIN_PARKED owner alert): a second page here would double it.
+      if (detectPaneState(pane) === 'typing') clearFeedbackHold(session, host)
+      else noteFeedbackHold(session, host, plan.reason, Date.now())
+      return
+    }
+    clearFeedbackHold(session, host)
     for (const [i, key] of plan.keys.entries()) {
       if (i > 0) await delay(FEEDBACK_KEY_GAP_MS)
       runTmux(host, ['send-keys', '-t', exactTmuxTarget(session), key], { timeout: 5000 })
     }
-    await delay(300)
+    await answerFeedbackOptOutAfterDigit(session, host)
     const after = captureTmux(host, ['capture-pane', '-t', exactTmuxTarget(session), '-p'])
-    if (detectsFeedbackOptOutPrompt(after)) {
-      runTmux(host, ['send-keys', '-t', exactTmuxTarget(session), 'Escape'], { timeout: 5000 })
-      await delay(300)
-      logger.info({ session }, 'Dismissed Claude Code feedback-draft modal before sending prompt (feedback drafting left ON)')
-      return
-    }
     if (!detectsFeedbackDraftModal(after)) {
-      logger.info({ session }, 'Dismissed Claude Code feedback-draft modal before sending prompt')
+      logger.info({ session, keys: plan.keys }, 'Dismissed Claude Code feedback-draft modal before sending prompt')
       return
     }
 
@@ -5507,6 +5653,32 @@ export function decideMainParkedEscalation(
   return 'none'
 }
 
+// The MAIN_PARKED owner page. With the feedback-draft card on the same frame the
+// parked line may be the dismisser's own "0" that the card ignored: the
+// feedback-hold page carries that hint, but a box that reads 'typing' is handed
+// here instead, so the hint has to travel on this page. Pure, exported for tests.
+export function mainParkedOwnerAlert(
+  session: string,
+  minutes: number,
+  parked: string,
+  redirected: boolean,
+  feedbackCardUp: boolean,
+): string {
+  const preview = parked.slice(0, 80).replace(/[<>&]/g, ' ')
+  return (
+    `🚨 A fő ágens (${session}) input-mezőjében ~${minutes} perce áll egy parkolt sor, ` +
+    `és emiatt a csatorna nem dolgoz fel bejövő üzenetet. KÉZI FELOLDÁS (pár másodperc): ` +
+    `tmux attach -t ${session}, majd Ctrl-C és utána Ctrl-U (a sor törlése), végül kilépés: Ctrl-B d.` +
+    (feedbackCardUp
+      ? ` A pane-en a Claude Code visszajelzés-vázlat kártyája is áll: ha a parkolt sor csak egy 0, ` +
+        `lehet, hogy a kártya bezárásának maradéka. Ctrl-U után a prompt üres, ` +
+        `és a kártyát a következő kör bezárja (kézzel: 0, a "Turn off Claude-drafted feedback?" kérdésre Esc).`
+      : '') +
+    // No conversation content in an alert that goes to a non-owner chat.
+    (redirected ? '' : ` A parkolt sor eleje: "${preview}"`)
+  )
+}
+
 // MAINBOXPARK816 stage-1 surface: the heartbeat round (same process) reads this
 // and puts the fact into its prompt -- deliberately NOT the inter-agent queue,
 // because a message queued to the main agent would strand behind the very
@@ -5635,13 +5807,8 @@ async function clearStaleParkedInputInLane(
     let escalated = !!(prev && prev.sig === parked && prev.escalated)
     const stage = decideMainParkedEscalation(fails, escalated)
     if (stage === 'owner') {
-      const preview = parked.slice(0, 80).replace(/[<>&]/g, ' ')
       notifyChannel(
-        `🚨 A fő ágens (${session}) input-mezőjében ~${Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000)} perce áll egy parkolt sor, ` +
-        `és emiatt a csatorna nem dolgoz fel bejövő üzenetet. KÉZI FELOLDÁS (pár másodperc): ` +
-        `tmux attach -t ${session}, majd Ctrl-C és utána Ctrl-U (a sor törlése), végül kilépés: Ctrl-B d.` +
-        // No conversation content in an alert that goes to a non-owner chat.
-        (alertIsRedirected() ? '' : ` A parkolt sor eleje: "${preview}"`),
+        mainParkedOwnerAlert(session, Math.round((fails * UNWEDGE_COOLDOWN_MS) / 60000), parked, alertIsRedirected(), detectsFeedbackDraftModal(b)),
       ).catch(() => { /* notify is best-effort */ })
       escalated = true
       logger.warn({ session, parked: parked.slice(0, 60), fails }, 'message-router: main-agent parked input -- owner notified with manual fix (box untouched)')

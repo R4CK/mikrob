@@ -18,7 +18,9 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-claude-plans-routes-test-'))
 // STORE_DIR: added when claude-plans.ts started importing rejectIfNotHumanAuth from ./auth.js
 // (card 6eca461e) -- auth.ts transitively pulls in auth-gate.ts, which reads STORE_DIR at
 // module scope for the session-cookie config path. APP_TZ (Koteg 25): also required by this
-// round's upstream additions.
+// round's upstream additions. web/routes/auth.js is NOT mocked (unlike upstream's OWNERGATE2-1104
+// fake mayActAsOwner): acknowledged-conflicts.ts (card 4aa87fdf) keeps rejectIfNotHumanAuth as this
+// file's own principal gate on POST/PUT/DELETE, not mayActAsOwner, so the real module runs.
 // db.js (imported transitively) now also destructures DB_FILENAME/ALLOWED_CHAT_ID/EMBED_* from
 // config.js (upstream #2168/#2124, embedding_model + retract/supersede columns) -- a strict vitest
 // mock throws on an access it cannot satisfy, so those go here too, even though this route never
@@ -966,14 +968,20 @@ describe('End-to-end: the X1/X3 chain cannot reach /rotate (card ed1f3e9c)', () 
     await tryHandleClaudePlans(fakeCtx('POST', '/api/claude-plans', plan({ id: 'team', label: 'Team Seat' })).ctx)
   }
 
-  it('X1: the token cannot bootstrap the first user into existence, so it never obtains a session -- /rotate stays 403', async () => {
+  // OWNERGATE4-1104 'first-login' (owner-gate-first-run.test.ts, agent-tokens-scope.test.ts): the bare
+  // MAIN token DOES bootstrap the first dashboard user over HTTP now, by design -- the window the
+  // first-run setup opens is bounded by "no dashboard login exists yet" and closes the moment the
+  // login is created. The X1 security property that still holds: the token itself never OBTAINS A
+  // SESSION this way (no setCookie), so the same request's own token has no cookie to ride on, and
+  // /rotate -- gated by mayActAsOwner, which requires a session or a cookie -- stays 403.
+  it('X1: the token bootstraps the first user (first-login) but gets no session itself -- /rotate stays 403', async () => {
     expect(getDb().prepare('SELECT COUNT(*) AS c FROM dashboard_users').get()).toEqual({ c: 0 })
     const create = await callAuth('POST', '/api/auth/users', { auth: { kind: 'token' }, body: { username: 'alice', password: GOOD_PW } })
-    expect(create.statusCode).toBe(403)
+    expect(create.statusCode).toBe(201)
     expect(create.setCookie).toBeUndefined()
-    expect(getDb().prepare('SELECT COUNT(*) AS c FROM dashboard_users').get()).toEqual({ c: 0 })
+    expect(getDb().prepare('SELECT COUNT(*) AS c FROM dashboard_users').get()).toEqual({ c: 1 })
 
-    // The attacker has nothing but the token it started with -- try it directly against /rotate.
+    // The attacker has nothing but the token it started with (no cookie from the create above) -- try it directly against /rotate.
     await seedTwoPlansLocal()
     const { ctx, out } = fakeCtx('POST', '/api/claude-plans/rotate', { targetPlanId: 'team' }, { kind: 'token' })
     await tryHandleClaudePlans(ctx)

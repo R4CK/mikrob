@@ -8,9 +8,9 @@
 //   3. the same born-approved POST for STANDING_CATEGORY (email_standing_recipient) -> every later
 //      letter to that address went out with no approval at all.
 // Approving (the born-approved POST and PATCH status=approved) now goes through the predicate that
-// guards issuing credentials (mayIssueCredentials, #2163): the owner's session, also when the
-// browser sends the stored token alongside it (so the owner approving from the dashboard gets no
-// 403); the bare token only before the first dashboard login exists. Reject and timeout stay open
+// guards owner actions (mayActAsOwner, #2163): the owner's session, also when the browser sends
+// the stored token alongside it (so the owner approving from the dashboard gets no 403); the bare
+// token never, not even before the first dashboard login exists (OWNERGATE4-1104). Reject and timeout stay open
 // to the token: with them an agent can only cancel a request, never gain a right.
 import { describe, it, expect, vi, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -140,18 +140,17 @@ describe('PATCH status=approved', () => {
     expect(gate(p).code).toBe(0)
   })
 
-  // Card 49960046: the fork's mayIssueCredentials checks only `auth.kind` -- a token-kind caller
-  // stays refused no matter what cookie it carries (upstream's own version resolves a session
-  // from the cookie on a token caller too; NOT adopted, see src/web/routes/auth.ts's file-top
-  // comment). Only a caller whose auth was already resolved to `kind: 'session'` upstream of this
-  // handler (OWNER, used elsewhere in this file) counts.
-  it('a token caller with a live session cookie is STILL refused -- the fork checks auth.kind only, not the cookie', async () => {
+  // BRIDGEPWLOGIN1101 PR-2 (commit a59f9eea1, pre-existing on develop): mayActAsOwner resolves the
+  // owner's session from the COOKIE beside the bare token too -- not just a `kind: 'session'`
+  // caller. The main (non-sub-agent) shared token WITH a valid owner cookie counts as the owner;
+  // only a sub-agent's own token (tokenAgent set) never does, regardless of cookie.
+  it('the main token with a live owner session cookie counts as the owner (BRIDGEPWLOGIN1101)', async () => {
     const p = letter()
     const anchor = anchorOf(p)
     const own = await post({ agent_id: 'soma', category: 'email_send', action_description: 'v', content_hash: anchor }, TOKEN)
     const r = await patch(own.body.id, { status: 'approved', resolved_by: 'dashboard' }, TOKEN, { cookie: ownerCookie() })
-    expect(r.status).toBe(403)
-    expect(gate(p).code).toBe(2)
+    expect(r.status).toBe(200)
+    expect(gate(p).code).toBe(0)
   })
 
   it.each(['rejected', 'timeout'])('the token may still resolve a request as %s: that only cancels it', async (status) => {
@@ -190,13 +189,16 @@ describe('standing-recipient activation (STANDING_CATEGORY)', () => {
 })
 
 describe('before the first dashboard login exists', () => {
-  // Card 49960046: no first-run exception in this fork -- the token can NEVER approve, even
-  // before any dashboard user exists (unlike upstream's own mayIssueCredentials, which is NOT
-  // adopted; see src/web/routes/auth.ts's file-top comment).
-  it('the token is STILL refused -- no bootstrap exception in this fork', async () => {
+  // OWNERGATE4-1104: approving is no first-run path (not on FIRST_RUN_PATHS, approvals.ts has no
+  // mayActAsOwnerOrFirstRun call) -- every sub-agent holds the token and could approve its own request.
+  it('the token may NOT approve: 403 owner_session_required + setup_required, the row stays pending', async () => {
     getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users')
     _clearSessionCacheForTest()
     const own = await post({ agent_id: 'soma', category: 'email_send', action_description: 'first-run' }, TOKEN)
-    expect((await patch(own.body.id, { status: 'approved', resolved_by: 'dashboard' }, TOKEN)).status).toBe(403)
+    const r = await patch(own.body.id, { status: 'approved', resolved_by: 'dashboard' }, TOKEN)
+    expect(r.status).toBe(403)
+    expect(r.body.code).toBe('owner_session_required')
+    expect(r.body.setup_required).toBe(true)
+    expect(getApproval(own.body.id)?.status).toBe('pending')
   })
 })

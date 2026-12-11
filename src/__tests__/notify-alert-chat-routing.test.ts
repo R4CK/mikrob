@@ -93,7 +93,14 @@ describe('ALERT_CHAT_ID edge cases (review follow-up)', () => {
     // RedHat finding (card 8a3a1e84, 1f3dbba0): the sub-agent SUBAGENT_PARKED_ESCALATE_AFTER
     // escalation path was missing this guard -- only the main-agent parked-line and rescued-text
     // paths had it, so a crafted parked input could still leak into the redirected alert chat.
-    expect(uses.length).toBe(3)
+    // Of the 3 originally-direct call sites, the main-parked one is now built by
+    // mainParkedOwnerAlert (its call site passes the redirect flag through as a param instead of
+    // inlining the ternary), leaving 2 inline occurrences -- rescued-text and the remaining path.
+    expect(uses.length).toBe(2)
+    // The MAIN_PARKED owner page is built by mainParkedOwnerAlert: its call site
+    // passes the redirect flag, and the builder drops the preview on it.
+    expect(src).toMatch(/mainParkedOwnerAlert\([^\n]*alertIsRedirected\(\)/)
+    expect(src).toMatch(/\(redirected \? '' : ` A parkolt sor eleje/)
   })
 })
 

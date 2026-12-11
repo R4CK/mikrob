@@ -1729,7 +1729,12 @@ export function initDatabase(dbPathOverride?: string): void {
   // remote_ref (federated inbound rows: the sending peer's message id, the inbox `ref`) and
   // requeued_at/requeue_skipped_at (message-requeue-sweep, below) are also added here instead of
   // inline, same convention as seen_at above -- see src/schema/agent-messages-ddl.ts's
-  // ALTER_COLUMNS array.
+  // ALTER_COLUMNS array. priority/urgent/stop_authorized are likewise already added there
+  // (Koteg 27 comment above); upstream's inline duplicates of all five are dropped.
+  // UNBLOCKS925: the one named case besides STOP/urgent that may reach a busy pane. NULL for every older row and for
+  // every row whose sender did not ask; the only stored value is 'unblocks' (src/web/unblocks-interrupt.ts). Unlike
+  // urgent, the flag is the main agent's own explicit field on POST /api/messages, never inferred from the text.
+  try { db.exec('ALTER TABLE agent_messages ADD COLUMN affects_current_work TEXT') } catch { /* exists */ }
 
   // INVARIANT: a row that says 'delivered' must carry a delivered_at.
   //
@@ -2345,6 +2350,8 @@ export function initDatabase(dbPathOverride?: string): void {
   for (const col of [
     'content_basis TEXT', 'reaction_mode INTEGER NOT NULL DEFAULT 1', 'reply_mode INTEGER NOT NULL DEFAULT 0',
     'decided_by_ts TEXT', 'binding TEXT', 'notice_ts TEXT',
+    // APPROVALTAGEN1108: the language the post was made in (its words decide); NULL = hu, as every older row.
+    'lang TEXT',
   ]) {
     try { db.exec(`ALTER TABLE approval_slack_posts ADD COLUMN ${col}`) } catch { /* already exists */ }
   }
@@ -7682,6 +7689,9 @@ export interface AgentMessage {
   // held_until <= now, at which point it is picked up exactly like any other pending row. Null
   // for every row the guard never held, and for every row when the guard is disabled (default).
   held_until?: number | null
+  // UNBLOCKS925: 'unblocks' when the main agent flagged the row as releasing a blocker of the recipient's current
+  // work; null or absent otherwise. Optional in the type for the same reason as urgent.
+  affects_current_work?: string | null
 }
 
 export function createAgentMessage(
@@ -7693,7 +7703,7 @@ export function createAgentMessage(
   // Card 795d1f48 (a) / 71263d15 (C): urgent/stopAuthorized are IN-PROCESS-ONLY grants -- the whole
   // point is that POST /api/messages on the shared dashboard token can never set them (see the
   // migration comments), so they live next to quietClass rather than in a route-reachable opts bag.
-  opts?: { quietClass?: string; urgent?: boolean; stopAuthorized?: boolean; priority?: 0 | 1; remoteRef?: string | null; drainId?: string | null; heldUntil?: number | null },
+  opts?: { quietClass?: string; urgent?: boolean; stopAuthorized?: boolean; priority?: 0 | 1; remoteRef?: string | null; drainId?: string | null; heldUntil?: number | null; affectsCurrentWork?: string | null },
 ): AgentMessage {
   const now = Math.floor(Date.now() / 1000)
   // A wake:false message waits for the receiver's NEXT NATURAL CHECK -- so the
@@ -7746,9 +7756,10 @@ export function createAgentMessage(
   // caller other than the route that computed it right before this insert, same division of
   // labor as priority/decidePriority above.
   const heldUntil = opts?.heldUntil ?? null
+  const affectsCurrentWork = opts?.affectsCurrentWork ?? null
   const info = db.prepare(
-    'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, wake, urgent, stop_authorized, priority, remote_ref, drain_id, held_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, wake, urgent, stopAuthorized, priority, remoteRef, drainId, heldUntil)
+    'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, wake, urgent, stop_authorized, priority, remote_ref, drain_id, held_until, affects_current_work) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, wake, urgent, stopAuthorized, priority, remoteRef, drainId, heldUntil, affectsCurrentWork)
   return {
     id: Number(info.lastInsertRowid),
     from_agent: from, to_agent: to, content, status: 'pending',
@@ -7764,6 +7775,7 @@ export function createAgentMessage(
     remote_ref: remoteRef,
     drain_id: drainId,
     held_until: heldUntil,
+    affects_current_work: affectsCurrentWork,
   }
 }
 
@@ -9742,9 +9754,12 @@ export function updateIdea(id: string, patch: Partial<Pick<IdeaBoxRow, 'title' |
   return db.prepare(`UPDATE idea_box SET ${sets.join(', ')} WHERE id = ?`).run(...params).changes > 0
 }
 
+// The idea's attachments and comments go with it (no foreign keys hold them). Its idea_status_log rows stay: that
+// table is an audit log, read by the audit page and pruned by AUDIT_LOG_RETENTION_DAYS, so it outlives the idea.
 export function deleteIdea(id: string): boolean {
   const remove = db.transaction(() => {
     db.prepare('DELETE FROM idea_attachments WHERE idea_id = ?').run(id)
+    db.prepare('DELETE FROM idea_comments WHERE idea_id = ?').run(id)
     return db.prepare('DELETE FROM idea_box WHERE id = ?').run(id).changes > 0
   })
   return remove()
@@ -11154,17 +11169,18 @@ export interface ApprovalSlackPostRow {
   decided_by_ts: string | null
   binding: string | null
   notice_ts: string | null
+  lang: string | null
 }
 
 export function recordApprovalSlackPost(p: {
   approvalId: string; channel: string; ts: string; textSha256: string; ownerUserId: string; botUserId: string
-  contentBasis?: string; reactionMode?: boolean; replyMode?: boolean
+  contentBasis?: string; reactionMode?: boolean; replyMode?: boolean; lang?: 'hu' | 'en'
 }): boolean {
   return db.prepare(`
-    INSERT OR IGNORE INTO approval_slack_posts (approval_id, channel, ts, text_sha256, owner_user_id, bot_user_id, posted_at, content_basis, reaction_mode, reply_mode)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO approval_slack_posts (approval_id, channel, ts, text_sha256, owner_user_id, bot_user_id, posted_at, content_basis, reaction_mode, reply_mode, lang)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(p.approvalId, p.channel, p.ts, p.textSha256, p.ownerUserId, p.botUserId, Math.floor(Date.now() / 1000),
-    p.contentBasis ?? null, p.reactionMode === false ? 0 : 1, p.replyMode === true ? 1 : 0).changes > 0
+    p.contentBasis ?? null, p.reactionMode === false ? 0 : 1, p.replyMode === true ? 1 : 0, p.lang === 'en' ? 'en' : null).changes > 0
 }
 
 /**

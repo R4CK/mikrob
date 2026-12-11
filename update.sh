@@ -16,6 +16,14 @@ cd "$INSTALL_DIR"
 # for the identical symlink-vs-npm-ci decision. Overridable so a test can point it at a scratch
 # fixture without touching $INSTALL_DIR itself.
 NODE_MODULES_STALE_CHECK_PY="${NODE_MODULES_STALE_CHECK_PY:-$INSTALL_DIR/store/node-modules-stale-check.py}"
+
+# HOSTINGERDOCKER1107: in the container the image owns the code (docker/code-sync.py) and the claude CLI version; a
+# git pull here would be overwritten by the next start, or fail on a tree with no .git. Update with a new image.
+if [ -f "$INSTALL_DIR/.env" ] && grep -qx 'MARVEEN_DEPLOYMENT=docker' "$INSTALL_DIR/.env"; then
+  echo "This Marveen runs in a container, and its image owns the version: update it with a new image"
+  echo "(docker compose pull && docker compose up -d). update.sh does nothing here."
+  exit 3
+fi
 # ── Language (saved by installer, falls back to HU) ──────────────────────────
 MARVEEN_LANG="$(cat "${INSTALL_DIR}/.lang" 2>/dev/null || echo hu)"
 export MARVEEN_LANG
@@ -295,6 +303,14 @@ else
   echo -e "${BOLD}Marveen frissítés...${NC} [$(date -u +%Y-%m-%dT%H:%M:%SZ)]"
 fi
 echo ""
+
+# DOCKERSEEDREFRESH1108: the seed-refresh rules live in scripts/lib/seed-refresh.sh (shared with the Docker image). Loaded
+# here, BEFORE the pull, so the run that pulls keeps executing the old update.sh with the old rules; the next run gets
+# the new pair. Without it (a torn checkout) only the seed refresh is skipped (run_seed_refresh says so).
+if [ -f "$INSTALL_DIR/scripts/lib/seed-refresh.sh" ]; then
+  # shellcheck source=scripts/lib/seed-refresh.sh
+  . "$INSTALL_DIR/scripts/lib/seed-refresh.sh" || true
+fi
 
 # Guard 1: derive the release branch from the current checkout and refuse
 # only a detached HEAD. The pull below targets origin/<CURRENT_BRANCH>, so
@@ -1496,7 +1512,17 @@ EOF_TRACKED
   return 0
 }
 
+# The shipped files under a seed dir $1, relative to it: what git tracks (an untracked or ignored file can be a secret;
+# SEEDSKILLSUB1018). A seam of scripts/lib/seed-refresh.sh; the Docker image defines its own.
+seed_tracked_files() {
+  git -C "$1" ls-files 2>/dev/null
+}
+
 run_seed_refresh() {
+  if ! command -v refresh_untouched_seeds >/dev/null 2>&1; then
+    echo "  seed refresh skipped: $INSTALL_DIR/scripts/lib/seed-refresh.sh is missing"
+    return 0
+  fi
   # Self-initialising counters: the function must not depend on a caller having
   # set them, or it dies under `set -u` the moment it is called from anywhere
   # else (a test harness found exactly that).
@@ -1664,6 +1690,15 @@ register_refreshed_schedule() {
   fi
   return 0
 }
+
+# PERSONAESC1107 seed A: the seeds' language, read only (scripts/lib/seed-lang.sh -> persona-template.sh agent_text_lang;
+# update.sh never decides it). Every seeding and refresh below reads i18n/en/<rel> for <rel> on en when it exists.
+# Without the helper (a tree from before seed A): Hungarian, as before.
+SEED_LANG=hu
+if [ -f "$INSTALL_DIR/scripts/lib/seed-lang.sh" ]; then
+  . "$INSTALL_DIR/scripts/lib/seed-lang.sh"
+  SEED_LANG="$(seed_lang "$INSTALL_DIR")"
+fi
 
 run_seed_refresh
 
@@ -2037,7 +2072,9 @@ if [ -d "$SEED_SKILLS_DIR" ]; then
     mkdir -p "$target"
     for f in "$skill_dir"*; do
       [ -f "$f" ] || continue
-      cp "$f" "$target/$(basename "$f")"
+      seed_src="$f"
+      command -v seed_src_for >/dev/null 2>&1 && seed_src="$(seed_src_for "$INSTALL_DIR" "seed-skills/$skill_name/$(basename "$f")" "${SEED_LANG:-hu}")"
+      cp "$seed_src" "$target/$(basename "$f")"
     done
     # SEEDSKILLSUB1018: a skill's subdirs (scripts/, references/, ...) ship too,
     # verbatim and with their mode bits; its SKILL.md points into them.
@@ -2048,7 +2085,9 @@ if [ -d "$SEED_SKILLS_DIR" ]; then
     git -C "$skill_dir" ls-files -z 2>/dev/null | while IFS= read -r -d '' rel; do
       case "$rel" in */*) ;; *) continue ;; esac   # top-level files: the loop above
       mkdir -p "$target/$(dirname "$rel")"
-      cp -p "$skill_dir$rel" "$target/$rel"
+      seed_src="$skill_dir$rel"
+      command -v seed_src_for >/dev/null 2>&1 && seed_src="$(seed_src_for "$INSTALL_DIR" "seed-skills/$skill_name/$rel" "${SEED_LANG:-hu}")"
+      cp -p "$seed_src" "$target/$rel"
     done
     if [ "$forced" = "1" ]; then SEED_FORCED=$((SEED_FORCED + 1)); else SEED_NEW=$((SEED_NEW + 1)); fi
   done
@@ -2076,7 +2115,13 @@ if [ -d "$SEED_SCHED_DIR" ]; then
     # content (SKILL.md + task-config.json). Task RUN-STATE lives in store/ (not
     # in the task dir), so it is preserved across a force-reseed. Tasks the user
     # authored themselves have no seed-scheduled-tasks/ source -> never visited.
+    SCHED_TOMBSTONE="$SCHED_TARGET_DIR/.removed-defaults"
+    # SEEDRENDERLITERAL1108: the loop renders through the lib update.sh sourced at the top; a torn checkout without it
+    # skips the new-task seeding with one line (the next update seeds them).
+    _seed_render_ok=1
+    command -v render_seed_template >/dev/null 2>&1 || { _seed_render_ok=0; echo "  new seed tasks skipped: $INSTALL_DIR/scripts/lib/seed-refresh.sh is missing"; }
     for tpl in "$SEED_SCHED_DIR"/*/; do
+      [ "${_seed_render_ok:-1}" = 1 ] || break
       [ -d "$tpl" ] || continue
       task_name=$(basename "$tpl")
       target="$SCHED_TARGET_DIR/$task_name"
@@ -2102,14 +2147,10 @@ if [ -d "$SEED_SCHED_DIR" ]; then
           # literal placeholder in its URLs. Same placeholder set on both paths,
           # or a template silently means different things depending on which
           # script created the copy.
-          sed -e "s/{{MAIN_AGENT_ID}}/$MAIN_AGENT_ID/g" \
-              -e "s/{{BOT_NAME}}/$BOT_NAME/g" \
-              -e "s/{{OWNER_NAME}}/$OWNER_NAME/g" \
-              -e "s|{{INSTALL_DIR}}|$INSTALL_DIR|g" \
-              -e "s|{{PROJECT_ROOT}}|$INSTALL_DIR|g" \
-              -e "s/{{CHAT_ID}}/${SCHED_CHAT_ID:-0}/g" \
-              -e "s/{{WEB_PORT}}/${WEB_PORT:-3420}/g" \
-              "$f" > "$target/$sub$(basename "$f")"
+          seed_src="$f"
+          command -v seed_src_for >/dev/null 2>&1 && seed_src="$(seed_src_for "$INSTALL_DIR" "seed-scheduled-tasks/$task_name/$sub$(basename "$f")" "${SEED_LANG:-hu}")"
+          # SEEDRENDERLITERAL1108: the shared render (literal values; the bytes the seed refresh compares against)
+          render_seed_template < "$seed_src" > "$target/$sub$(basename "$f")"
         done
       done
       SCHED_REGISTER_NAMES="${SCHED_REGISTER_NAMES:-} $task_name"
@@ -2152,19 +2193,17 @@ if [ "$RESEED_FLEET" = "1" ] || [ "$REGEN_CLAUDEMD" = "1" ]; then
     # Back up first -- the operator may have hand-edited CLAUDE.md.
     [ -f "$CLAUDE_MD" ] && cp "$CLAUDE_MD" "$CLAUDE_MD.backup-$(date +%Y%m%d-%H%M%S)"
     # Reuses the SCHED_CHAT_ID resolved once at the top instead of re-deriving it here.
-    # The local copy grepped `^CHAT_ID=`, the key the installer never writes, so this path
+    # A local grep of `^CHAT_ID=` is the key the installer never writes, so that path
     # rendered {{CHAT_ID}} EMPTY into the regenerated CLAUDE.md -- the same defect Cybered
     # found in the seed path, in a third place. Two variables resolving the same value from
     # different keys is what produced this bug family; one source of truth removes the class.
-    sed -e "s/{{OWNER_NAME}}/$OWNER_NAME/g" \
-        -e "s|{{INSTALL_DIR}}|$INSTALL_DIR|g" \
-        -e "s/{{CHAT_ID}}/${SCHED_CHAT_ID:-0}/g" \
-        -e "s/{{BOT_NAME}}/$BOT_NAME/g" \
-        -e "s/{{MAIN_AGENT_ID}}/$MAIN_AGENT_ID/g" \
-        -e "s/{{WEB_PORT}}/${WEB_PORT:-3420}/g" \
-        -e "s|{{TIMEZONE}}|$(. "$INSTALL_DIR/scripts/lib/install-tz.sh"; z="$(install_tz "$INSTALL_DIR")"; printf '%s' "${z:-UTC}")|g" \
-        "$INSTALL_DIR/templates/CLAUDE.md.template" > "$CLAUDE_MD"
-    echo -e "  ${GREEN}✓${NC} CLAUDE.md újrarenderelve a sablonból (előző verzió mentve: CLAUDE.md.backup-*)"
+    # PERSONARENDERLITERAL1108: the shared literal render, through a temp file: a failed render keeps CLAUDE.md as it was.
+    if RENDER_CHAT_ID="${SCHED_CHAT_ID:-0}" RENDER_TIMEZONE="$(. "$INSTALL_DIR/scripts/lib/install-tz.sh"; z="$(install_tz "$INSTALL_DIR")"; printf '%s' "${z:-UTC}")" \
+      render_persona_file "$(. "$INSTALL_DIR/scripts/lib/persona-template.sh"; persona_template "$INSTALL_DIR" CLAUDE.md.template)" "$CLAUDE_MD"; then
+      echo -e "  ${GREEN}✓${NC} CLAUDE.md újrarenderelve a sablonból (előző verzió mentve: CLAUDE.md.backup-*)"
+    else
+      echo -e "  ${RED}HIBA:${NC} a CLAUDE.md nem renderelhető a sablonból; a régi fájl változatlan maradt."
+    fi
   elif [ -f "$CLAUDE_MD" ]; then
     KNOWN_IDS=" ${MAIN_AGENT_ID} ${BOT_NAME} "
     if [ -d "$INSTALL_DIR/agents" ]; then

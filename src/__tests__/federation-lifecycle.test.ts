@@ -77,12 +77,8 @@ function fakeCtx(method: string, path: string, body?: string): { ctx: RouteConte
       ;(req as unknown as EventEmitter).emit('end')
     })
   }
-  // This file tests federation CRUD correctness, not the auth boundary (that is
-  // credential-issuance-federation-operator.test.ts's job) -- use the owner session so every
-  // mutating route's mayIssueCredentials gate (DEVKEYFOLLOW1022) passes. The fork does not adopt
-  // upstream's own mayIssueCredentials bootstrap exception (no dashboard user yet still counts as
-  // the owner, card 49960046 retired that), so the bare token this file used to pass would now
-  // 403 on every mutation.
+  // OWNERGATE4-1104: the owner's browser login. The bare token no longer issues peer tokens before the first login
+  // (credential-issuance-federation-operator.test.ts pins that refusal); this file tests the lifecycle, not the gate.
   return { ctx: { req, res, path, method, url: new URL(`http://localhost${path}`), fedPeer: null, auth: { kind: 'session', user: 'owner' } }, res: state }
 }
 

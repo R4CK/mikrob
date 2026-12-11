@@ -134,7 +134,9 @@ async function callWithBody(method: string, path: string, body: unknown) {
     end(b?: string) { out = b ?? '' },
   }
   const url = new URL(`http://localhost${path}`)
-  await tryHandleOnboarding({ req, res, path: url.pathname, method, url } as unknown as import('../web/routes/types.js').RouteContext)
+  // The owner's browser login (or the first-run bare token, OWNERGATE4-1104 'onboarding-identity');
+  // session is the simplest caller that passes either way -- the gate itself is owner-gate-first-run.test.ts.
+  await tryHandleOnboarding({ req, res, path: url.pathname, method, url, auth: { kind: 'session' } } as unknown as import('../web/routes/types.js').RouteContext)
   return { status, json: JSON.parse(out) }
 }
 

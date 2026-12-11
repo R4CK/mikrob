@@ -20,25 +20,23 @@ const { buildTtsDirective } = await import('../web/voice-directive.js')
 const PROBE_TOKEN = 'probe-token-VOICETOKENLEAK1101-0123456789abcdef'
 const OPTS = { chatId: '12345', stateDir: '/tmp/state', voiceModel: 'eleven_v3' }
 
-// The printf line that writes the Authorization header into the 0600 $hdr temp file -- this
-// fork builds the header through that file (card 2834e7f3, Cybered NO-GO), not as an inline
-// quoted -H word, so the probe has to run the file-construction lines and read the result back.
+// The printf line that builds the Authorization header through process substitution
+// (VOICETOKENLEAK1101 round-3, acknowledged-conflicts.ts -- the fleet-wide convention, also used
+// by agent-msg-get.sh/doctor.sh/watchdog.sh) -- never an inline quoted -H word, so the probe has
+// to run the printf for real and read back what it produced.
 function authHeaderLine(directive: string): string {
-  const m = directive.match(/printf 'Authorization: Bearer %s\\n' "\$\(cat [^\n]*?\)" > "\$hdr"/)
-  if (!m) throw new Error('no Authorization header-file construction in the directive')
+  const m = directive.match(/-H @<\(printf 'Authorization: Bearer %s\\n' "\$\(cat [^\n]*?\)"\)/)
+  if (!m) throw new Error('no Authorization header process substitution in the directive')
   return m[0]
 }
 
-// Runs the directive's hdr="$(mktemp)"/printf lines for real and reads back what landed in the
-// 0600 temp file -- the jq/curl line is dropped since it would need a live server.
-function resolvedHeaderFileContent(directive: string): string {
-  const block = directive.match(/```bash\n([\s\S]*?)```/)
-  if (!block) throw new Error('no bash block in the directive')
-  const script = block[1]
-    .split('\n')
-    .filter((line) => !line.includes('curl '))
-    .join('\n')
-  return execFileSync('bash', ['-c', `${script}\ncat "$hdr"`], { encoding: 'utf-8' })
+// Runs the directive's printf fragment for real and reads back what it produces -- the curl line
+// itself is dropped since it would need a live server.
+function resolvedHeaderContent(directive: string): string {
+  const line = authHeaderLine(directive)
+  const inner = /printf 'Authorization: Bearer %s\\n' "\$\(cat [^)]*\)"/.exec(line)?.[0]
+  if (!inner) throw new Error('no printf fragment in the header line')
+  return execFileSync('bash', ['-c', inner], { encoding: 'utf-8' })
 }
 
 describe('buildTtsDirective never embeds the dashboard token value', () => {
@@ -62,7 +60,7 @@ describe('buildTtsDirective never embeds the dashboard token value', () => {
 
   it('the shell resolves the reference to the token when the command runs (quoting holds)', () => {
     writeFileSync(join(state.storeDir, '.dashboard-token'), `${PROBE_TOKEN}\n`)
-    const out = resolvedHeaderFileContent(buildTtsDirective(OPTS) as string)
+    const out = resolvedHeaderContent(buildTtsDirective(OPTS) as string)
     expect(out).toBe(`Authorization: Bearer ${PROBE_TOKEN}\n`)
   })
 

@@ -376,7 +376,7 @@ describe('DELETE /api/auth/device-keys/:id for a paired key', () => {
     // (file deleted out-of-band), so removal cannot succeed.
     rmSync(join(sshDir, 'authorized_keys'), { force: true })
     process.env.MARVEEN_SSH_DIR = sshDir
-    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${outcome.deviceKeyId}`, { auth: { kind: 'token' } })
+    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${outcome.deviceKeyId}`, { auth: { kind: 'session', user: 'owner' } })
     expect(r.statusCode).toBe(200)
     // The key itself is revoked (dead) even though the ssh half failed...
     expect(listDeviceKeys()).toHaveLength(0)
@@ -391,7 +391,7 @@ describe('DELETE /api/auth/device-keys/:id for a paired key', () => {
     const { line, installId } = makeKeyLine()
     const outcome = await bridgeEnroll({ keyLine: line, name: 'Pair' }, testDeps())
     process.env.MARVEEN_SSH_DIR = sshDir
-    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${outcome.deviceKeyId}`, { auth: { kind: 'token' } })
+    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${outcome.deviceKeyId}`, { auth: { kind: 'session', user: 'owner' } })
     expect(r.statusCode).toBe(200)
     expect(r.json().ssh_removed).toBe(true)
     expect(authKeysContent()).toBe('')

@@ -102,7 +102,8 @@ async function call(method: string, path: string, body?: unknown) {
   let out = ''
   const res = { setHeader() {}, writeHead(s: number) { status = s }, end(b?: string) { out = b ?? '' } }
   const url = new URL('http://localhost' + path)
-  await tryHandleConnectors({ req, res, path: url.pathname, method, url } as unknown as import('../web/routes/types.js').RouteContext)
+  // The owner's browser login: adding a connector needs the owner (mayActAsOwner, connectors.ts); this file is about the CLI.
+  await tryHandleConnectors({ req, res, path: url.pathname, method, url, auth: { kind: 'session' } } as unknown as import('../web/routes/types.js').RouteContext)
   return { status, json: out ? JSON.parse(out) : null }
 }
 

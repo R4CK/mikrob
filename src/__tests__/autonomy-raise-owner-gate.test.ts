@@ -1,7 +1,7 @@
 // FLEETIMPORTGATE1022 (4): once a dashboard login exists, raising an autonomy level takes the
 // owner's session. The fleet's one shared token reaches POST /api/autonomy from every agent, and
 // email_send at 3 lets the mail approval gate wave every send through. Lowering (and setting
-// the same level) stays on the token; the token keeps everything for the first-run setup.
+// the same level) stays on the token. OWNERGATE4-1104: before the first login the token no longer raises either.
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
@@ -84,14 +84,17 @@ beforeEach(() => {
 // first-run exception (no dashboard_users row yet -> the token may still mint/raise). This fork
 // retired that exact exception (card 49960046, RedHat 17005 finding X1: the shared bearer could
 // mint itself a session with zero dashboard_users rows and escalate from there) -- there is no
-// first-run carve-out anywhere in this fork, by design. The title/behavior below is the fork's
-// actual answer, not upstream's.
-describe('first-run setup (no dashboard user yet): the token still cannot raise a level', () => {
-  it('raising is refused the same as with a login already present', async () => {
+// first-run carve-out anywhere in this fork, by design. OWNERGATE4-1104: raising a level is also
+// no first-run path (not on FIRST_RUN_PATHS, autonomy.ts has no mayActAsOwnerOrFirstRun call), so
+// refuseOwner's ordinary setup_required shape answers here too.
+describe('first-run setup (no dashboard user yet): the token cannot raise either', () => {
+  it('a raise of email_send to 3 is refused with setup_required and nothing is written', async () => {
     const r = await setLevel(TOKEN_AUTH, 'email_send', 3)
     expect(r.status).toBe(403)
     expect(r.json().code).toBe('owner_session_required')
+    expect(r.json().setup_required).toBe(true)
     expect(levelOf('email_send')).toBe(2)
+    expect(h.writes).toBe(0)
   })
 })
 
@@ -133,17 +136,15 @@ describe('once a login exists, the token cannot raise a level', () => {
     expect(levelOf('data_delete')).toBe(1)
   })
 
-  // RE-DECIDED (card 1535f7f9, Koteg 28 upstream sync): upstream's mayIssueCredentials takes a
-  // `req` param specifically to let a session COOKIE upgrade a token-resolved context to owner
-  // access. This fork's mayIssueCredentials (auth.ts) explicitly `void req`s that parameter --
-  // same card 49960046 hardening this file's other RE-DECIDED tests already cover: a resolved
-  // auth kind is trusted as-is, never re-derived from a cookie the request happens to also carry.
-  // A cookie alongside a token context therefore does NOT make the call the owner's.
-  it("a valid session cookie alongside the token does not upgrade it to the owner (no cookie fallback)", async () => {
+  // BRIDGEPWLOGIN1101 PR-2 (commit a59f9eea1, pre-existing on develop): raising a level is gated by
+  // mayActAsOwner (not mayIssueCredentials, which stays `void req` session-only for credential
+  // issuance) -- mayActAsOwner itself DOES resolve the owner's session from the cookie beside the
+  // main token. The main (non-sub-agent) token WITH a valid owner cookie counts as the owner.
+  it('a valid session cookie alongside the main token upgrades it to the owner (BRIDGEPWLOGIN1101)', async () => {
     const u = getDashboardUser('owner')!
     const cookie = `${SESSION_COOKIE_NAME}=${createSession({ userId: u.id, username: u.username })}`
     const r = await setLevel(TOKEN_AUTH, 'email_send', 3, { cookie })
-    expect(r.status).toBe(403)
-    expect(levelOf('email_send')).toBe(2)
+    expect(r.status).toBe(200)
+    expect(levelOf('email_send')).toBe(3)
   })
 })

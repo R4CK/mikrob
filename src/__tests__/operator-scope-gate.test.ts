@@ -153,7 +153,9 @@ describe('POST /api/auth/device-keys with a scope', () => {
   // NEW credential at all, to close a self-escalation path -- a restriction upstream (where this
   // test file came from, Köteg 14/DASHOPERATOR1005) does not carry. A 'token' auth here is not the
   // scenario under test (operator-scope defaulting/ceilings/validation on a mint that is ALLOWED
-  // to happen); it is a different, already-decided-and-fixed security question.
+  // to happen); it is a different, already-decided-and-fixed security question. OWNERGATE4-1104:
+  // the bare token DOES mint the first device key of an install with no login (owner-gate-first-
+  // run.test.ts), but that first-run path is covered there, not here.
   const owner = { kind: 'session', user: 'owner' } as RouteContext['auth']
 
   it('an operator key defaults to 90 days', async () => {
