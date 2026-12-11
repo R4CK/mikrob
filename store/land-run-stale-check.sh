@@ -198,6 +198,24 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--selftest" ]; then
     ok "a legacy started+finished pair is treated as closed, not counted as UNTRUSTED-FINISH, not reported STALE/LEGACY"
   else no "legacy finish pair: got: $lf"; fi
 
+  # 12. CYBERSEC NO-GO 44692 B-1: a duplicate `started` line for the SAME run_id -- one pid-bearing
+  #     (real identity), one legacy-shaped (no pid key) -- must NEVER flip the run to legacy. If it
+  #     did, the legacy branch would trust any finish line without checking its pid, silently
+  #     honoring a forged finish against a run that DOES have a real pid to check. This must stay
+  #     UNTRUSTED-FINISH + ALERT:yes, same as a single pid-bearing started line would, and must go
+  #     RED if the "exactly one started record" requirement is reverted to a per-record flag.
+  ( sleep 0.05 ) & dup_pid=$!
+  wait "$dup_pid" 2>/dev/null
+  : >"$J"; rm -f "$S"
+  dup_rid="$(journal_start selftest-script tester - "$dup_pid")"
+  printf '{"run_id":"%s","event":"started","script":"selftest-script","agent":"tester","card":"-","ts":%s}\n' "$dup_rid" "$(date -u +%s)" >>"$J"
+  printf '{"run_id":"%s","event":"finished","ts":%s,"pid":1,"pid_start":"1"}\n' "$dup_rid" "$(date -u +%s)" >>"$J"
+  dup_out="$(run_check)"
+  if echo "$dup_out" | grep -q "^UNTRUSTED-FINISH count=1 " && echo "$dup_out" | tail -1 | grep -qx "ALERT:yes" \
+     && ! echo "$dup_out" | grep -q "^LEGACY"; then
+    ok "duplicate started line (one pid-bearing, one legacy-shaped) never flips the run to legacy -- forged finish still caught"
+  else no "duplicate-started/forged-finish: got: $dup_out"; fi
+
   # 6. MALFORMED detection still fires (unaffected by the dedup change) and is NOT itself deduped --
   #    it must re-raise ALERT:yes on every sweep while the bad line is still there.
   : >"$J"; rm -f "$S"
@@ -376,6 +394,7 @@ try:
     # a raw append of a fabricated finished line bypasses land-run-journal.sh entirely, so it
     # never gets those fields filled in correctly, and is caught here instead.
     started_identity = {}  # run_id -> (pid, pid_start)
+    started_count = {}  # run_id -> number of `started` records seen for it
     legacy_started = {}  # run_id -> True when the `started` line predates pid tracking entirely
     runs = {}  # run_id -> {trusted_finished, last_ts, script, agent, card, started_ts}
     for rec in records:
@@ -383,13 +402,21 @@ try:
             continue
         rid = str(rec.get("run_id"))
         started_identity[rid] = (rec.get("pid"), rec.get("pid_start"))
+        started_count[rid] = started_count.get(rid, 0) + 1
         # card 40cfee40: a run started by a pre-pid-tracking version of land-run-journal.sh has no
         # "pid" KEY at all in its `started` line -- distinct from a current-format line that has the
         # key but recorded null (e.g. an unconfirmable caller-pid), which must keep re-alerting
         # forever (CYBERSEC NO-GO 40025 F-2c) because it COULD still be a hung-but-alive land. A
         # legacy line can never produce a future trustworthy finish either way (the land script that
         # wrote it predates the pid fields), so it is eligible for its own one-time dedup instead.
-        legacy_started[rid] = "pid" not in rec
+        # CYBERSEC NO-GO 44692 B-1: this must NOT be decided per-record (the last `started` line for
+        # a run_id would otherwise win), because a second, duplicate `started` line for the SAME
+        # run_id -- with or without a pid key -- would then flip a pid-bearing run to legacy and let
+        # the legacy branch below trust any finish line without checking its pid. A run is legacy
+        # only when there is EXACTLY ONE `started` record for it, and that one record lacks the pid
+        # key; a duplicate started line always disqualifies legacy status, regardless of its own
+        # shape, so the pid/pid_start check keeps judging the finish.
+        legacy_started[rid] = started_count[rid] == 1 and "pid" not in rec
         r = runs.setdefault(rid, {"last_ts": 0})
         ts = rec.get("ts", 0) or 0
         r["last_ts"] = max(r["last_ts"], ts)
