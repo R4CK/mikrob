@@ -227,6 +227,22 @@
       },
       {
         "index": 5,
+        "id": "pre-tool-use/outgoing-copy-gate/a-za-z0-9-gmail-a-za",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "PreToolUse gate on the MAIN agent's outbound email: Hungarian copy QA.",
+        "fingerprint": "46be7c3fd0afc477a12e75b60cd609c4032b2e80e2a88baaa9309585ab3fb4c6"
+      },
+      {
+        "index": 6,
+        "id": "pre-tool-use/outgoing-copy-gate/a-za-z0-9-resend-a-z",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "PreToolUse gate on the MAIN agent's outbound email: Hungarian copy QA.",
+        "fingerprint": "292cc9f9f6e1f84cdb54fc60ad9ff036d85aa801b1a82e11c0866dd806706f2c"
+      },
+      {
+        "index": 7,
         "id": "pre-tool-use/outgoing-copy-gate/draft-email",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -234,7 +250,7 @@
         "fingerprint": "e156cb7d9b451c809c788b772ce36b966734081613bf8115b50455c9845f1659"
       },
       {
-        "index": 6,
+        "index": 8,
         "id": "pre-tool-use/outgoing-copy-gate/mail-tool-family",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -242,7 +258,7 @@
         "fingerprint": "362b3427f238891d000b57df9828b521fe575edd077612f741e09f36d6050d6b"
       },
       {
-        "index": 7,
+        "index": 9,
         "id": "pre-tool-use/outgoing-copy-gate/telegram-reply",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -250,7 +266,7 @@
         "fingerprint": "d292582ae1adda412acdb544c6c36f8191759ce2fe0562cf92e788bc9fdac45d"
       },
       {
-        "index": 8,
+        "index": 10,
         "id": "pre-tool-use/outgoing-copy-gate/discord-reply",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -258,7 +274,7 @@
         "fingerprint": "b7b26a4c86cbfb0828a2512939acabdf370fa08adbd5436587d4f74c2391ea0f"
       },
       {
-        "index": 9,
+        "index": 11,
         "id": "pre-tool-use/email-approval-gate",
         "hook": "email-approval-gate",
         "gate": true,
@@ -266,7 +282,7 @@
         "fingerprint": "496e1328b3acf0ff757f4a7452d7b75ee9cad1a940e1f2f8b2dca5748eee616a"
       },
       {
-        "index": 10,
+        "index": 12,
         "id": "pre-tool-use/email-approval-gate/send-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -274,7 +290,7 @@
         "fingerprint": "332cecf4c440ff24467225484aea39feaeb628acebe3a9fb390694c72a2d93c8"
       },
       {
-        "index": 11,
+        "index": 13,
         "id": "pre-tool-use/email-approval-gate/manage-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -282,7 +298,7 @@
         "fingerprint": "a094e7338342de4d36ccb2674dfa262254094e270f939ad212c997dffdb65b0d"
       },
       {
-        "index": 12,
+        "index": 14,
         "id": "pre-tool-use/email-approval-gate/gmail",
         "hook": "email-approval-gate",
         "gate": true,
@@ -290,7 +306,23 @@
         "fingerprint": "507c77e3d360bdffb86fba1fbffa397bc63a711dac267ca95523a8b83d29a2c5"
       },
       {
-        "index": 13,
+        "index": 15,
+        "id": "pre-tool-use/email-approval-gate/a-za-z0-9-gmail-a-za",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware email approval gate for the MAIN agent (EMAILKAPU901 PR2).",
+        "fingerprint": "dbe1e6bb1ea2d4bd53b2dbef9f25f690f58274f5b7b14bcc4fa4012ee0ffbc1b"
+      },
+      {
+        "index": 16,
+        "id": "pre-tool-use/email-approval-gate/a-za-z0-9-resend-a-z",
+        "hook": "email-approval-gate",
+        "gate": true,
+        "purpose": "Level-aware email approval gate for the MAIN agent (EMAILKAPU901 PR2).",
+        "fingerprint": "eb8dcef1ab9f90477e64492f03e31c137e19dc73361b69fb0546fce043d1f83d"
+      },
+      {
+        "index": 17,
         "id": "pre-tool-use/email-approval-gate/draft-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -298,7 +330,7 @@
         "fingerprint": "fe8c00c608779013364e333420bcb12baed860dfdfae8e67033d6d45f3c012a1"
       },
       {
-        "index": 14,
+        "index": 18,
         "id": "pre-tool-use/email-approval-gate/mail-tool-family",
         "hook": "email-approval-gate",
         "gate": true,
@@ -306,7 +338,7 @@
         "fingerprint": "cc5f44ad15278d23f0bf433820840f7048886b012bfe268a8fc57be0175bbd3f"
       },
       {
-        "index": 15,
+        "index": 19,
         "id": "pre-tool-use/credential-gate",
         "hook": "credential-gate",
         "gate": true,
@@ -314,7 +346,7 @@
         "fingerprint": "7ce5c411e455f26b1f7c6f03ada4ee00d26968c15d90e920c1ab411609acf551"
       },
       {
-        "index": 16,
+        "index": 20,
         "id": "pre-tool-use/credential-gate/send-email",
         "hook": "credential-gate",
         "gate": true,
@@ -322,7 +354,7 @@
         "fingerprint": "d76d0f137eb8d828f88832e44843c3ee7a2fbe9b2c86b391918d1a827e28da3f"
       },
       {
-        "index": 17,
+        "index": 21,
         "id": "pre-tool-use/credential-gate/manage-email",
         "hook": "credential-gate",
         "gate": true,
@@ -330,7 +362,7 @@
         "fingerprint": "2a9be43e38f1b9418ecdfdc1c652564a20cccb1c3aec87ce9f87ad425d606941"
       },
       {
-        "index": 18,
+        "index": 22,
         "id": "pre-tool-use/credential-gate/a-za-z0-9-gmail-a-za",
         "hook": "credential-gate",
         "gate": true,
@@ -338,7 +370,7 @@
         "fingerprint": "4131a3631fd1ec7f7fe9b56031022b331c3bb7bd51d3ef7284456b4efc5c7344"
       },
       {
-        "index": 19,
+        "index": 23,
         "id": "pre-tool-use/credential-gate/gmail",
         "hook": "credential-gate",
         "gate": true,
@@ -346,7 +378,7 @@
         "fingerprint": "173e54429fd9829b4d139310fb176a012a44d5a6cfd437b6d3f67cad2a8fda90"
       },
       {
-        "index": 20,
+        "index": 24,
         "id": "pre-tool-use/credential-gate/a-za-z0-9-resend-a-z",
         "hook": "credential-gate",
         "gate": true,
@@ -354,7 +386,7 @@
         "fingerprint": "9b7ce4b8b1eade588c098a97c7c8b48c6faa92c32533b9e9dcdea91ef0872cb6"
       },
       {
-        "index": 21,
+        "index": 25,
         "id": "pre-tool-use/credential-gate/draft-email",
         "hook": "credential-gate",
         "gate": true,
@@ -362,7 +394,7 @@
         "fingerprint": "0f2b4797b767c08d852266e63eed9c7508c293e706dd5678eb4c2d8bc37afdb5"
       },
       {
-        "index": 22,
+        "index": 26,
         "id": "pre-tool-use/credential-gate/send-draft+update-draft+create-dra",
         "hook": "credential-gate",
         "gate": true,
@@ -370,7 +402,7 @@
         "fingerprint": "6538375271a54ddb6649c5b88c2870a2fffa2e66f5204b1f7c04908a49a5bdbf"
       },
       {
-        "index": 23,
+        "index": 27,
         "id": "pre-tool-use/channel-image-resize",
         "hook": "channel-image-resize",
         "gate": false,
@@ -378,7 +410,7 @@
         "fingerprint": "6470bb700bcc630a5566246b081d408a8816d9e2380bd7a34569cd1a76afefb6"
       },
       {
-        "index": 24,
+        "index": 28,
         "id": "pre-tool-use/egress-gate",
         "hook": "egress-gate",
         "gate": true,
@@ -386,111 +418,111 @@
         "fingerprint": "94368f91e67d77d3cef978d63541bd2dcb5824dd82d2cc90404763644b622b87"
       },
       {
-        "index": 25,
+        "index": 29,
         "id": "pre-tool-use/secret-write-guard",
         "hook": "secret-write-guard",
         "gate": true,
         "purpose": "PreToolUse hook: block writing a LITERAL secret value into a file.",
-        "fingerprint": "5d02bf56ccfc40b5347b65830559ca2ca75359adfcdce16c0f6b156c41383c75"
+        "fingerprint": "64d6d38e16a0f6c9f76173e52e68de1e2e277a1bb6c5ca02fe3084cc20a0b0d9"
       },
       {
-        "index": 26,
+        "index": 30,
         "id": "pre-tool-use/big-file-guard",
         "hook": "big-file-guard",
         "gate": true,
         "purpose": "PreToolUse hook: block writing an absurdly large single file.",
-        "fingerprint": "3a2250e5f8d54c06ac3b474f648edec038d17404c3b5b4da6d4aff56f9d1edbb"
+        "fingerprint": "d80530ad08d483b166cc01799de6f20fbf40726e39dd54cc14ccc2b410299bfa"
       },
       {
-        "index": 27,
+        "index": 31,
         "id": "pre-tool-use/git-protect-guard",
         "hook": "git-protect-guard",
         "gate": true,
         "purpose": "PreToolUse hook: protect the shared git checkout from documented footguns.",
-        "fingerprint": "0a5e97f6c48a2f50ade069ccf76f075257428021ae46845f399e528527cfea24"
+        "fingerprint": "0d4873b9169add602259675e3d7d664f7bdcdce93d01e6304d83b8259c500da7"
       },
       {
-        "index": 28,
+        "index": 32,
         "id": "pre-tool-use/npm-protect-guard",
         "hook": "npm-protect-guard",
         "gate": true,
         "purpose": "PreToolUse hook: stop an agent from wiping the SHARED node_modules (card 0e135261).",
-        "fingerprint": "4c231269264e367b54e861a5922deb298d638e3a4d28913cbd4c81019032a7de"
+        "fingerprint": "4f39d99f0b9d74288589dbd28927f2a0968b37a019d8e7a95c26e2c6bf373a89"
       },
       {
-        "index": 29,
+        "index": 33,
         "id": "pre-tool-use/db-write-guard",
         "hook": "db-write-guard",
         "gate": true,
         "purpose": "r\"\"\"PreToolUse hook: block a direct sqlite write to the dashboard's auth/approval tables.",
-        "fingerprint": "db66205e11e16e05e275fc3eaaa1a1e722745648a958062be8c598fc5766ea07"
+        "fingerprint": "33d18468206c307ed2010971d4d046f48b822caa8279e2942f6b5dc819c22b61"
       },
       {
-        "index": 30,
+        "index": 34,
         "id": "pre-tool-use/symlinked-node-modules-guard",
         "hook": "symlinked-node-modules-guard",
         "gate": true,
         "purpose": "PreToolUse hook: refuse a write whose node_modules path traverses a symlink (card 9dc0fba8).",
-        "fingerprint": "ba7c741ee961cfa7045a1c76fde9f89d69af594e348672f7adfc6ae8da2832f5"
+        "fingerprint": "dd4e94a46379316909a589e189cc8af559d7b0d7f86b6ba7940a4d5f4054ab35"
       },
       {
-        "index": 31,
+        "index": 35,
         "id": "pre-tool-use/agent-key-secret-guard",
         "hook": "agent-key-secret-guard",
         "gate": true,
         "purpose": "PreToolUse hook: stop an agent from minting/reading ANOTHER agent's dashboard device key (card 9c7ad372 O5, WhiteHat2 GO comment 17107 on 2bfa4c67).",
-        "fingerprint": "59da11261a08976b631c486bc43541f5c3668822ee6236d0e8ca9acbab184aa0"
+        "fingerprint": "6f8ffb25e17b4b90d0204b86865bec5eeb27d275a854d8602a29c49b0e79ff08"
       },
       {
-        "index": 32,
+        "index": 36,
         "id": "pre-tool-use/blast-radius-guard",
         "hook": "blast-radius-guard",
         "gate": true,
         "purpose": "PreToolUse hook: make the blast-radius rule real before editing a hub file.",
-        "fingerprint": "81b7f9c5a369d32c58b3b612d07cd4cb13b391667969a7684b39b711a7907a96"
+        "fingerprint": "69f3111aa5b618980d39031602f73cc79a28779002a18e2685965d0738d6703a"
       },
       {
-        "index": 33,
+        "index": 37,
         "id": "pre-tool-use/live-checkout-write-guard",
         "hook": "live-checkout-write-guard",
         "gate": true,
         "purpose": "PreToolUse hook: stop a sub-agent from writing a TRACKED file inside the live checkout /home/neon/marveen (card 0c3b13b5).",
-        "fingerprint": "83d938166b0502e8700ada332b14d6025802009957921a24db55c19b3b48a6d3"
+        "fingerprint": "f2ada64e1551e5713812cc125dbf2fd63d778c815f6a209c9f36bed184dffbaf"
       },
       {
-        "index": 34,
+        "index": 38,
         "id": "pre-tool-use/cd-chain-guard",
         "hook": "cd-chain-guard",
         "gate": true,
         "purpose": "PreToolUse hook: block `cd <dir> && <read/search command>` before the permission engine has to ask about it, and hand back the cd-free form.",
-        "fingerprint": "bb4799b9022d845c7f1d3c57ab9524d0d1e86d33373dc9b592fd7e3941f29ff5"
+        "fingerprint": "03e3d42c3b7446b87ad13235e57c167086257f27c98f288f268bc24d8807de4b"
       },
       {
-        "index": 35,
+        "index": 39,
         "id": "pre-tool-use/bash-egress-guard",
         "hook": "bash-egress-guard",
         "gate": true,
         "purpose": "PreToolUse hook: judge a Bash call's ACTUAL NETWORK TARGET, interpreter-agnostic.",
-        "fingerprint": "ac3371b3681d16b0c2ea35172e493bd9f3b20dff18609a727b79052f0744edb1"
+        "fingerprint": "d2c8d8ca135d67f074e9da08dd131adfd34f3562fcdd82255c98e9c353507147"
       },
       {
-        "index": 36,
+        "index": 40,
         "id": "pre-tool-use/noisy-command-guard",
         "hook": "noisy-command-guard",
         "gate": true,
         "purpose": "PreToolUse hook: steer noisy commands (installs/builds/test runs/progress-bar tools) through scripts/noisy-run.sh instead of letting the raw transcript land...",
-        "fingerprint": "17cad75284548a3e20513d980dc774c6f40e4082626530dad31fe207178157c3"
+        "fingerprint": "42254aa6df96d1c8ac949fa86ca4f0c66b2bb27d5086302cba3d5f56922dad0d"
       },
       {
-        "index": 37,
+        "index": 41,
         "id": "pre-tool-use/pentest-tool-install-guard",
         "hook": "pentest-tool-install-guard",
         "gate": true,
         "purpose": "r\"\"\"PreToolUse hook: block the documented strix.ai curl|bash installer.",
-        "fingerprint": "4deb472917d59835c69685809e4ea3c05383105af1456c969a990776e2802e25"
+        "fingerprint": "b8fa291c61ef5d86aef9afd76f46fd0c9c77c10dc67ffa5fd3f3913141a4a804"
       },
       {
-        "index": 38,
+        "index": 42,
         "id": "pre-tool-use/memory-frontmatter-gate",
         "hook": "memory-frontmatter-gate",
         "gate": true,
@@ -498,7 +530,7 @@
         "fingerprint": "8fb3c47be81f397747a88bbf892cea7df2cd92b0cfd1fadf90a0a9a8e9f5379b"
       },
       {
-        "index": 39,
+        "index": 43,
         "id": "pre-tool-use/memory-frontmatter-bash-gate",
         "hook": "memory-frontmatter-bash-gate",
         "gate": true,
@@ -506,7 +538,7 @@
         "fingerprint": "4c2cc281846835bbf1614c13aeabd202f7e9f8f51b0d054b0611c5e791c088c6"
       },
       {
-        "index": 40,
+        "index": 44,
         "id": "pre-tool-use/db-write-gate",
         "hook": "db-write-gate",
         "gate": true,
@@ -514,7 +546,7 @@
         "fingerprint": "38f20fadd64d70a1adb20d98e52f82cc8add436d5d68fde932e5d52eebeae94d"
       },
       {
-        "index": 41,
+        "index": 45,
         "id": "pre-tool-use/rule-trigger-inject",
         "hook": "rule-trigger-inject",
         "gate": false,
@@ -522,7 +554,7 @@
         "fingerprint": "c963abf94a7339291bf2ed52225980805a926280e199cb499d4c2c2a486db907"
       },
       {
-        "index": 42,
+        "index": 46,
         "id": "pre-tool-use/shell-rescan-guard",
         "hook": "shell-rescan-guard",
         "gate": true,
