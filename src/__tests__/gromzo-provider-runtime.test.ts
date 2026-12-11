@@ -87,7 +87,12 @@ describe('channels.sh watchdog: gromzo pending spends no never-started budget, a
   })
   it('the live Gromzo plugin is a Node child under the pane matching /gromzo-channel/; Bun is never asked for it', () => {
     expect(CHANNELS).toContain("/usr/bin/pgrep -P \"$_watchdog_claude_pid\" -f '/gromzo-channel/'")
-    expect(CHANNELS).toMatch(/if \[ "\$CHANNEL_PROVIDER" = "gromzo" \]; then\n[\s\S]{0,400}elif \[ "\$_plugin_alive" != "true" \] && \[ "\$_bot_hijacked" != "true" \]; then\n\s+if \[ -n "\$_watchdog_claude_pid" \] && \/usr\/bin\/pgrep -P "\$_watchdog_claude_pid" bun/)
+    // Both pgreps sit inside the SAME `_plugin_alive != true && _bot_hijacked != true` fallback
+    // gate, as an if/else on CHANNEL_PROVIDER: gromzo asks only the gromzo-channel pgrep, every
+    // other provider asks only the bun one -- never both for the same iteration.
+    expect(CHANNELS).toMatch(
+      /if \[ "\$_plugin_alive" != "true" \] && \[ "\$_bot_hijacked" != "true" \]; then\n[\s\S]{0,200}if \[ "\$CHANNEL_PROVIDER" = "gromzo" \]; then\n[\s\S]{0,600}else\n\s+if \[ -n "\$_watchdog_claude_pid" \] && \/usr\/bin\/pgrep -P "\$_watchdog_claude_pid" bun/,
+    )
   })
 })
 
@@ -198,7 +203,9 @@ describe('sub-agents never carry the main agent\'s Gromzo channel (Dani 73584 (1
   })
   it('startAgentProcess has its own guard before hasChannel: a disallowed provider reads no token at all', () => {
     const ap = readFileSync(join(ROOT, 'src', 'web', 'agent-process.ts'), 'utf8')
-    const start = ap.slice(ap.indexOf('export async function startAgentProcess('))
+    // The guard lives in startAgentProcessUnlocked, the function startAgentProcess (a thin
+    // withLifecycleLock wrapper) actually calls.
+    const start = ap.slice(ap.indexOf('async function startAgentProcessUnlocked('))
     expect(start).toMatch(/const providerAllowed = subAgentMayUseProvider\(agentProvider\)\n  const token = providerAllowed \? readChannelToken\(agentProvider, join\(agentChannelDir, '\.env'\)\) : null\n[^\n]*\n  let hasChannel = !!token\n/)
     // the legacy Telegram fallback is reachable only through an allowed provider (telegram is never 'none')
     expect(start.indexOf('const providerAllowed')).toBeLessThan(start.indexOf('let hasChannel'))
