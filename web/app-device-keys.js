@@ -97,9 +97,10 @@ async function mintDeviceKey() {
     minted.innerHTML =
       `<p class="auth-muted">${t('auth.devices.minted_hint')}</p>` +
       `<div class="auth-form auth-device-minted-row">` +
-        `<input id="authDevMintedKey" type="text" readonly value="${escapeHtml(data.key)}" onclick="this.select()">` +
+        `<input id="authDevMintedKey" type="text" readonly value="${escapeHtml(data.key)}">` +
         `<button class="btn-secondary btn-compact" id="authDevCopyBtn">${t('auth.devices.copy')}</button>` +
       `</div>`
+    document.getElementById('authDevMintedKey').addEventListener('click', e => e.target.select())
     document.getElementById('authDevCopyBtn').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(data.key)

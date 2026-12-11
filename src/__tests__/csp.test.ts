@@ -3,7 +3,7 @@
 // it matters (script-src has NO 'unsafe-inline'/'unsafe-eval'), and the header is actually wired
 // into every response, not just defined and forgotten.
 import { describe, it, expect } from 'vitest'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONTENT_SECURITY_POLICY } from '../web/csp.js'
 
@@ -65,5 +65,28 @@ describe('CONTENT_SECURITY_POLICY', () => {
     const html = readFileSync(join(ROOT, 'web', 'index.html'), 'utf-8')
     expect(html).toContain('<script src="/sw-unregister.js"></script>')
     expect(html).not.toMatch(/<script>\s*\/\/ Service worker intentionally DISABLED/)
+  })
+
+  // Card 807d6afb (Peti 15765, QA 44628 FIND-01/02): web/app-agents-team.js and
+  // web/app-messages.js rendered `onerror=`/`onclick=` attributes straight into innerHTML
+  // strings. script-src has no unsafe-inline (see above), so the browser silently drops
+  // those handlers -- no console error, the feature (avatar fallback, chat-thread refresh)
+  // just never runs. Guards the WHOLE web/ tree, not just the two measured files, since the
+  // audit found the same pattern in 8 more files (app-bg-tasks, app-connectors,
+  // app-device-keys, app-ideas, app-schedules x3, app-settings-auth x2) via a plain grep.
+  it('no on<event>= attribute is rendered into an innerHTML/outerHTML string anywhere in web/*.js', () => {
+    const webDir = join(ROOT, 'web')
+    const jsFiles = readdirSync(webDir).filter((f) => f.endsWith('.js') && !f.includes('.test.'))
+    const eventAttr = /\bon(click|error|change|input|submit|load|mouseover|mouseout|focus|blur|keydown|keyup|keypress|dblclick|contextmenu|drag\w*|drop|scroll|touch\w*)=/
+    const offenders: string[] = []
+    for (const file of jsFiles) {
+      const src = readFileSync(join(webDir, file), 'utf-8')
+      for (const line of src.split('\n')) {
+        const trimmed = line.trim()
+        if (trimmed.startsWith('//')) continue // comment mentioning the pattern, not a live attribute
+        if (eventAttr.test(line)) offenders.push(`${file}: ${trimmed}`)
+      }
+    }
+    expect(offenders, `inline event-handler attribute(s) found:\n${offenders.join('\n')}`).toEqual([])
   })
 })
