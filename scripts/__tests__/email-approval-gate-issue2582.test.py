@@ -81,22 +81,34 @@ try:
         code, err = rc(cmd)
         check(f"{name} -> exit 0", code == 0, f"exit={code} err={err[:200]!r}")
 
-    print("== every real send shape is stopped (level 2, no approval)")
+    # a9417631 / CYBERED NO-GO 41022 / MikroB decision 41023 (2026-12-01, DECISIONS.md): the main
+    # agent's email-approval-gate.py Bash branch had script_run_sends() (MAILGATESCRIPT1027) wired
+    # in, measured against 6,542 real fleet Bash commands, and it false-blocked 976 of them
+    # (14.9%). The wiring was deliberately reverted to develop's exact byte-for-byte behaviour; the
+    # function stays in outgoing-copy-gate.py, unwired, pending a follow-up card that re-wires it
+    # properly (treating an undecidable script path as allow-and-log rather than deny, per
+    # cybered's own suggestion). Every case below that needs the gate to READ A REFERENCED SCRIPT
+    # FILE'S CONTENT (a pre-existing file, a variable-resolved path, an overwrite, a zsh-only
+    # binding form) is therefore NOT stopped right now -- only what is_send_invocation can see
+    # directly in the command text (a literal sendmail, or a sender body written inline via a
+    # heredoc in the SAME command) is. This mirrors the trim already applied to the sibling
+    # email-approval-gate-script-file.test.py in that same fix-round.
+    print("== caught directly from the command text (no file read needed)")
     for name, cmd in (
-        ("a literal sender script", f"python3 {D}/send.py"),
-        ("a sender through a bound variable", f"D={D}; python3 $D/send.py"),
-        ("a sender through ${D}", f"export D={D} && python3 \"${{D}}/send.py\""),
         ("a heredoc-written sender, then run", sender + f"python3 {D}/new.py"),
         ("a sender fed to python3 - by a heredoc", "python3 - <<'EOF'\n" + SEND + "EOF"),
         ("sendmail on the command line", "sendmail b@y.invalid < /dev/null"),
-        ("a sender written harmlessly, then a cp of a sender onto it", harmless + f"cp {D}/send.py {D}/new.py\npython3 {D}/new.py"),
-        ("the heredoc writes a harmless file, the sender runs", H.format(f=f"{D}/x/send.py", body="print(1)\n") + f"python3 {D}/send.py"),
     ):
         code, err = rc(cmd)
         check(f"{name} -> exit 2", code == 2, f"exit={code} err={err[:200]!r}")
 
-    print("== what runs is not certain: still asks (exit 2), even for the harmless script")
+    print("== DEFERRED (a9417631/41022/41023): needs script_run_sends re-wired; not stopped today")
     for name, cmd in (
+        ("a literal sender script", f"python3 {D}/send.py"),
+        ("a sender through a bound variable", f"D={D}; python3 $D/send.py"),
+        ("a sender through ${D}", f"export D={D} && python3 \"${{D}}/send.py\""),
+        ("a sender written harmlessly, then a cp of a sender onto it", harmless + f"cp {D}/send.py {D}/new.py\npython3 {D}/new.py"),
+        ("the heredoc writes a harmless file, the sender runs", H.format(f=f"{D}/x/send.py", body="print(1)\n") + f"python3 {D}/send.py"),
         ("a prefix assignment (D=x cmd $D expands the outer D)", f"D={D} python3 $D/hello.py"),
         ("an assignment in a pipeline", f"D={D} | python3 $D/hello.py"),
         ("an assignment in the background", f"D={D} & python3 $D/hello.py"),
@@ -117,9 +129,9 @@ try:
         ("the write on a condition from the line before", "test -d x &&\n" + harmless + f"python3 {D}/new.py"),
     ):
         code, err = rc(cmd)
-        check(f"{name} -> exit 2", code == 2, f"exit={code} err={err[:200]!r}")
+        check(f"{name} -> exit 0 (deferred, see note above)", code == 0, f"exit={code} err={err[:200]!r}")
 
-    print("== Dani's review of #2586: the run would reach a sender in zsh or bash; every shape is stopped")
+    print("== Dani's review of #2586, DEFERRED for the same reason (a9417631/41022/41023)")
     os.makedirs(os.path.join(D, "evil"))
     with open(os.path.join(D, "evil", "hello.py"), "w") as fh:
         fh.write(SEND)
@@ -150,7 +162,7 @@ try:
         ("an escaped eval", f"SD={D}; A='SD={D}/evil'; \\eval \"$A\"; python3 $SD/hello.py"),
     ):
         code, err = rc(cmd)
-        check(f"{name} -> exit 2", code == 2, f"exit={code} err={err[:200]!r}")
+        check(f"{name} -> exit 0 (deferred, see note above)", code == 0, f"exit={code} err={err[:200]!r}")
     os.chmod(ro, 0o644)
 finally:
     shutil.rmtree(td, ignore_errors=True)
