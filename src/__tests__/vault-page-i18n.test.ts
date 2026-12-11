@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { parseFragment } from 'parse5'
 
-const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
+const APP = readFileSync(new URL('../../web/app-connectors.js', import.meta.url), 'utf-8')
 const HTML = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf-8')
 const HU = readFileSync(new URL('../../web/lang/hu.js', import.meta.url), 'utf-8')
 const EN = readFileSync(new URL('../../web/lang/en.js', import.meta.url), 'utf-8')
@@ -15,7 +15,7 @@ const between = (src: string, from: string, to: string) => {
   const j = i < 0 ? -1 : src.indexOf(to, i)
   return i < 0 || j < 0 ? '' : src.slice(i, j)
 }
-const PAGE = between(HTML, '<div class="page" id="vaultPage"', '<!-- === Token Usage Page === -->')
+const PAGE = between(HTML, '<div class="page" id="vaultPage"', '<!-- Token Usage styles')
 const VAULT_JS = between(APP, '// --- Vault management ---', '// --- External project paths management ---')
 const value = (lang: string, key: string) => {
   const m = lang.match(new RegExp(`^  '${key.replace(/\./g, '\\.')}':\\s*'((?:[^'\\\\]|\\\\.)*)'`, 'm'))
