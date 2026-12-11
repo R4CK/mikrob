@@ -22,7 +22,6 @@ beforeEach(() => {
 })
 afterEach(() => { rmSync(base, { recursive: true, force: true }) })
 
-const SUB = { deny: true, reason: 'subagent-file' }
 const FREE = { deny: false }
 const sub = (command: string) => gateDecision('Bash', { command }, { root, cwd: self, subAgent: true, projectDir: self, configDir: join(self, '.claude-config') })
 const T = '.mcp.json'
