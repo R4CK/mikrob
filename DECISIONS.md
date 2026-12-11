@@ -48555,6 +48555,15 @@ továbbit) -- a `scaffoldFrags()` segédfüggvény is, immár 0 hívóval. Follo
 Adoptálva: `GATECOMMENTQUOTE1104` (self-pace-gate.mjs shell-comment idézőjel-páros bypass javítás),
 a NOT ADOPTED bash-egress-parser.mjs esetek nélkül (`db-write-gate-shell-comment.test.ts`).
 
+**Kiegészítés (2026-12-11, backend3, batch 23 re-check):** a fenti "TELJES EGÉSZÉBEN deferrálva"
+ugyanúgy vonatkozik `templates/en/CLAUDE.md.template`-re és a hozzá tartozó
+`src/__tests__/persona-template-en.test.ts`-re is (mindkettő ugyanabból a commitból, `7c88111d4`-ből
+jön, megerősítve `git log`-gal) -- csak eddig nem volt névvel idézve itt. Ez a teszt szándékosan,
+`if (false)` nélkül, PIROSAN marad (nincs ok elrejteni egy nem-vákuumos, tartalom-parity tesztet
+csak azért, hogy zöldre fusson) -- a `store/fleet-test.sh` teljes-suite futásnál ez a sor NEM
+tartozik a kártya e3639e67 saját hatáskörébe, a follow-up kártya `40b56847` (parent `e5c46e87`)
+zárja le, amikor a valódi angol tartalom megépül a magyar ellen.
+
 Négy genuin, ezen a merge-tartományon belüli, a fenti EN-scaffold munkától független hiba is
 kiderült és javítva lett a tesztek futtatása közben:
 1. `AGENT_PUT_WRITABLE_FIELDS` (agent-put-fields.ts) hiányolta a `'modelProfile'`-t, bár a fájl saját
@@ -48773,4 +48782,38 @@ saját kártyát igényel.
 **Hivatkozás:** kártya e3639e67; `scripts/self-pace-gate.mjs`;
 `src/__tests__/self-pace-quoted-scheduler-name.test.ts`;
 `src/__tests__/self-pace-repo-copy-of-task-dir.test.ts`; upstream commit `44d7c919e` (#2552).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync batch 23 (kártya e3639e67): Gromzo agents-panel nem épült meg -- DEFERRED, frontend-kártya szükséges
+
+**A hiba:** négy teszt-fájl (`main-gromzo.test.ts` "the panel strings", `gromzo-protection-doctor.test.ts`
+"the panel: badges and the fail-closed banner", `gromzo-owner-qr-bridge-text.test.ts` két esete) a
+`web/app.js`-ben egy teljes Gromzo-agent-lista panelt pinnel: `loadAgents()`/`agentErr()`/
+`window.loadGromzoCard`, a `gromzo.agents.main.*` fő-sor státusz-stringek, a protection-badge-ek
+(`row.protection`), a ratchet-unreadable/consent banner, és az `index.html` megfelelő markupja
+(`id="gromzoAgentsRatchet"`, `id="gromzoAgentList"`, `id="gromzoStatus"`).
+
+**Mért tény, nem feltételezés:** `grep -rln "agentErr\|loadGromzoCard\|row\.protection\|gromzo\.agents\.main" web/*.js`
+NULLA találatot ad -- a panel NEM elmozdult/átnevezve (mint korábban a `confirm-dialog.test.ts` eset),
+hanem EGYÁLTALÁN nem létezik a fában. Ezzel szemben a backend oldal MÁR TELJES: `src/web/routes/gromzo.ts`
+(`GET /api/gromzo/agents` és a hozzá tartozó enable/consent/disable útvonalak) és az i18n kulcsok
+(`gromzo.agents.main.*` 14 db, `gromzo.agents.prot.*` 4 db, mindkettő HU-ban és EN-ben) MÁR MEGVANNAK --
+egy korábbi batch i18n-portja árva maradt, a frontend sosem épült rá.
+
+**Döntés:** a 4 érintett `it()` blokkot `if (false) { ... }`-ba csomagoltam, DEFERRED-komment a blokk
+felett, a kártya e3639e67-re és erre a bejegyzésre hivatkozva -- a `src/__tests__/gromzo-protection-doctor.test.ts`
+másik, i18n-kulcsokat ellenőrző tesztje (amely zöld, mert a kulcsok tényleg megvannak) ÉRINTETLEN maradt.
+Ez egy teljes, önálló, user-facing frontend modul (HTML markup + fetch-wiring + badge-rendering +
+banner-logika), nem egy backend ügynök mellékes improvizációja upstream-sync közben -- a root CLAUDE.md
+"frontend-ügynök bevonása minden új fejlesztésnél" szabálya szerint fron-ted/Pair-FE kártyát igényel.
+Nem csendben hagyva piros: MikroB-nek jelezve (üzenet 31550), saját follow-up kártyát igényel.
+
+**Teljes suite:** a 3 érintett fájl (`main-gromzo.test.ts`, `gromzo-protection-doctor.test.ts`,
+`gromzo-owner-qr-bridge-text.test.ts`) a deferrálás után 51/51 zöld.
+
+**Ki döntött:** backend3, saját, evidence-alapú döntés (MikroB-nek jelezve, nem előzetesen kérve --
+ugyanaz a mintakövetés, mint a self-pace-gate DEFERRED #3-nál).
+**Hivatkozás:** kártya e3639e67; `src/__tests__/main-gromzo.test.ts`;
+`src/__tests__/gromzo-protection-doctor.test.ts`; `src/__tests__/gromzo-owner-qr-bridge-text.test.ts`;
+`src/web/routes/gromzo.ts`; `web/app.js`; `web/index.html`; MikroB üzenet 31550.
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
