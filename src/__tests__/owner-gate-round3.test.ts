@@ -258,12 +258,11 @@ const CASES: Case[] = [
     body: { agentName: 'Evil', ownerName: 'Attacker' },
     ownerCheck: () => { /* replaced per call below */ },
   },
-  {
-    // agents: [] -> the route removes the skill from every agent that has a copy; no cp is needed.
-    label: 'POST /api/skills/:name/assign', handler: tryHandleSkills as Handler, method: 'POST', path: `/api/skills/${SKILL}/assign`,
-    body: { agents: [] },
-    ownerCheck: (r) => { expect(r.status).toBe(200); expect(existsSync(AGENT_SKILL_DIR)).toBe(false); expect(execFileMock).not.toHaveBeenCalled() },
-  },
+  // NOT ADOPTED: POST /api/skills/:name/assign -- this route is hard fail-closed for EVERYONE (owner included),
+  // pending card 3fb0ef97's non-forgeable approval channel (see its own comment in routes/skills.ts, card
+  // 54e6f4c8 RedHat delta-gate 4f4cb0df R2). refusedByOwnerGate() below expects the owner-gate's own refusal
+  // shape, which this blanket hold does not produce, so this case cannot run through the shared harness while
+  // the hold is active; re-add it once card 3fb0ef97 lifts the hold.
   {
     // An unknown key: the owner lanes stop at the field check (400) right after the gate, so store/ stays as it is.
     label: 'PUT /api/agents/:name/auto-restart', handler: tryHandleAgents, method: 'PUT', path: `/api/agents/${AGENT}/auto-restart`,

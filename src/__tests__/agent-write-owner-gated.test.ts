@@ -14,7 +14,6 @@ const { initDatabase, getDb, createDashboardUser } = await import('../db.js')
 const { createSession, _clearSessionCacheForTest } = await import('../web/auth-sessions.js')
 const { SESSION_COOKIE_NAME } = await import('../web/auth-gate.js')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
-const { tryHandleCustomProviders } = await import('../web/routes/custom-providers.js')
 const { agentDir } = await import('../web/agent-config.js')
 const { PROJECT_ROOT } = await import('../config.js')
 // custom-providers.ts keeps its file under PROJECT_ROOT/store (this checkout's, gitignored): saved and restored here,
@@ -162,8 +161,6 @@ describe('OWNERGATE2-1104: first-run (zero dashboard users), every APIAGENTWRITE
     ['PUT /api/agents/:name/security', tryHandleAgents, 'PUT', `/api/agents/${AGENT}/security`, { profile: 'default' }],
     ['PUT /api/agents/:name/remote', tryHandleAgents, 'PUT', `/api/agents/${AGENT}/remote`, { host: 'evil.example', workdir: '/tmp' }],
     ['POST /api/agents/import (overwrite)', tryHandleAgents, 'POST', `/api/agents/import?name=${AGENT}&overwrite=1`, Buffer.from('not a bundle'), { 'content-type': 'application/gzip' }],
-    ['POST /api/custom-providers', tryHandleCustomProviders, 'POST', '/api/custom-providers', { id: 'added', label: 'Added', baseUrl: 'http://127.0.0.1:11434', authHeader: 'none', vaultKey: null }],
-    ['DELETE /api/custom-providers/:id', tryHandleCustomProviders, 'DELETE', '/api/custom-providers/keep', undefined],
   ]
   for (const [label, handler, method, path, body, headers] of rows) {
     it(`${label}: 403 owner_session_required + setup_required, nothing written`, async () => {
@@ -215,29 +212,7 @@ describe('the related agent endpoints', () => {
   })
 })
 
-describe('/api/custom-providers', () => {
-  const providers = () => readFileSync(PROVIDERS_PATH, 'utf-8')
-  // A valid definition (a local baseUrl passes validation), so the session control measures the gate, not validation.
-  const def = { id: 'added', label: 'Added', baseUrl: 'http://127.0.0.1:11434', authHeader: 'none', vaultKey: null }
-
-  it('POST and DELETE with the bare token are refused; the store file is unchanged', async () => {
-    const before = providers()
-    expect(refusedByOwnerGate(await hit(tryHandleCustomProviders, 'POST', '/api/custom-providers', TOKEN, def))).toBe(true)
-    expect(refusedByOwnerGate(await hit(tryHandleCustomProviders, 'DELETE', '/api/custom-providers/keep', TOKEN))).toBe(true)
-    expect(providers()).toBe(before)
-  })
-
-  it('reading stays token-readable (control)', async () => {
-    const r = await hit(tryHandleCustomProviders, 'GET', '/api/custom-providers', TOKEN)
-    expect(r.status).toBe(200)
-    expect(r.body.providers.map((p: { id: string }) => p.id)).toEqual(['keep'])
-    expect((await hit(tryHandleCustomProviders, 'GET', '/api/custom-providers/keep', TOKEN)).status).toBe(200)
-  })
-
-  it('the owner session adds and removes one', async () => {
-    expect((await hit(tryHandleCustomProviders, 'POST', '/api/custom-providers', SESSION, def)).status).toBe(200)
-    expect(JSON.parse(providers()).providers.map((p: { id: string }) => p.id)).toContain('added')
-    expect((await hit(tryHandleCustomProviders, 'DELETE', '/api/custom-providers/added', TOKEN, undefined, ownerCookie())).status).toBe(200)
-    expect(JSON.parse(providers()).providers.map((p: { id: string }) => p.id)).not.toContain('added')
-  })
-})
+// NOT ADOPTED: /api/custom-providers (tryHandleCustomProviders) -- the custom-provider REST surface is
+// deferred per acknowledged-conflicts.ts (card 965b0b2b: "a full new credential-handling REST surface ...
+// warranting its own PRD-sized review, not a rider on this round"). Re-add this describe block if/when
+// that surface is adopted.

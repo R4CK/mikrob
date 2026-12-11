@@ -13,7 +13,7 @@
 // unusable for hours while the API kept reporting success.
 
 export const AGENT_PUT_WRITABLE_FIELDS = [
-  'claudeMd', 'soulMd', 'mcpJson', 'model',
+  'claudeMd', 'soulMd', 'mcpJson', 'model', 'modelProfile',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation', 'customProvider',
 ] as const
 

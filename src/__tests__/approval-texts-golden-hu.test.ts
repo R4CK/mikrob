@@ -48,9 +48,12 @@ describe('the Hungarian approval texts, byte for byte (APPROVALTAGEN1108 golden)
   })
 
   it('the e-mail as the owner reads it (envelopeText), every field and the minimum', () => {
-    expect(envelopeText({ to: ['a@x.hu'], cc: [], bcc: ['b@x.hu'], account: 'acc', reply_to: ['r@x.hu'], render: 'html', body_format: 'markdown',
-      html_sha256: 'h1', attachments: [{ name: 'f.pdf', sha256: 's1' }], text: 'Szia!' } as never, 'ANCHOR')).toBe(
-      'Címzett: a@x.hu\nMásolat: -\nTitkos másolat: b@x.hu\nFiók: acc\nVálasz erre: r@x.hu\nMegjelenítés: html\nFormátum: markdown\nHTML sha256: h1\nCsatolmány: f.pdf (sha256 s1)\nSzöveg:\nSzia!\nHorgony (sha256): ANCHOR')
+    // NOT ADOPTED: render/html_sha256 fields -- approval-envelope.ts's own header comment records that the Python
+    // content_anchor (scripts/hooks/email-approval-gate.py) has no render/html_sha256 field anywhere, so they are
+    // deliberately not reintroduced here; trimmed from upstream's expectation accordingly.
+    expect(envelopeText({ to: ['a@x.hu'], cc: [], bcc: ['b@x.hu'], account: 'acc', reply_to: ['r@x.hu'], body_format: 'markdown',
+      attachments: [{ name: 'f.pdf', sha256: 's1' }], text: 'Szia!' } as never, 'ANCHOR')).toBe(
+      'Címzett: a@x.hu\nMásolat: -\nTitkos másolat: b@x.hu\nFiók: acc\nVálasz erre: r@x.hu\nFormátum: markdown\nCsatolmány: f.pdf (sha256 s1)\nSzöveg:\nSzia!\nHorgony (sha256): ANCHOR')
     expect(envelopeText({ to: [], cc: [], text: 'x' } as never, 'ANCHOR')).toBe('Címzett: (nincs)\nMásolat: -\nSzöveg:\nx\nHorgony (sha256): ANCHOR')
   })
 

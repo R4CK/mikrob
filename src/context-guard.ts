@@ -1621,7 +1621,7 @@ function handoffRequest(
  *  A reset to the shipped defaults is not special: the default enabled is false, so a reset can switch a guard off. */
 export function contextGuardWeakenings(before: ContextGuardConfig, after: ContextGuardConfig): string[] {
   const out: string[] = []
-  for (const k of ['enabled', 'saturationRestart', 'idleFlushEnabled', 'dailyHandoffEnabled'] as const) {
+  for (const k of ['enabled', 'saturationRestart', 'idleFlushEnabled', 'dailyHandoffEnabled', 'newCardHandoffEnabled'] as const) {
     if (before[k] === true && after[k] !== true) out.push(k)
   }
   for (const k of ['actPct', 'hardPct', 'cooldownMinutes', 'handoffTimeoutMinutes', 'idleFlushTokens', 'idleMinutes', 'heavyJobDeferMaxMinutes'] as const) {
@@ -1642,6 +1642,7 @@ export const CONTEXT_GUARD_FIELD_KIND: Record<keyof ContextGuardConfig, 'switch'
   saturationRestart: 'switch',
   idleFlushEnabled: 'switch',
   dailyHandoffEnabled: 'switch',
+  newCardHandoffEnabled: 'switch',
   actPct: 'value',
   hardPct: 'value',
   limitTokens: 'value',

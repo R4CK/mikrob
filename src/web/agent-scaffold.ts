@@ -37,13 +37,6 @@ import { shellWord } from './sanitize.js'
 import { agentTokensEnabled, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
 import { agentTextLang, type AgentTextLang } from './agent-text-lang.js'
 import { seedSourceFor } from './seed-lang.js'
-import {
-  type ScaffoldFrags, type RosterText, ROSTER_TEXT_EN, buildMcpListChannelBodyEn, buildAutonomyBodyEn, buildEvidenceBodyEn, buildMessageCloseBodyEn,
-  buildBackgroundCheckpointBodyEn, buildSkillsPathTrapBodyEn, buildSystemDirectiveAuthBodyEn, buildAgentIdHeaderBodyEn,
-  buildMemorySearchLabelBodyEn, buildFleetAuthBodyEn, buildStrictApiBodyEn, buildApiHelperBodyEn,
-  type PromptRecipes, strictPromptRecipesEn, SKILL_SECTION_HEADING_EN, buildSkillSectionEn, buildClaudeMdPromptEn,
-  buildSoulPromptEn, buildSkillPromptEn, PRECOMPACT_PROMPT_EN_TPL,
-} from './agent-scaffold-en.js'
 import { EXTRA_HOOKS_FILE, applyExtraHookEntries, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps } from './extra-hook-entries.js'
 import { readTrustedAllowlistFile, getDefaultEgressLockSwitchPath } from './egress-allowlist-trust.js'
 
@@ -124,17 +117,6 @@ export function apiPayloadPath(name: string, kind: ApiPayloadKind): string {
 // Dani 65157/1, Samu 65160: one fixed file per kind means two texts prepared in one round would both send the second.
 // The helper empties the file after a successful send and stops on an empty one (scripts/lib/marveen_api.py).
 export const ONE_FILE_ONE_SEND = 'Egy fájl, egy küldés: írd, küldd, és csak utána a következőt; kettőt párhuzamosan ne készíts elő (ugyanaz a fájl, a második felülírná az elsőt). A segéd sikeres küldés után kiüríti a fájlt, és üres fájlra hibával megáll: régi szöveget nem küld.'
-
-// PERSONAESC1107: the values the English bodies (agent-scaffold-en.ts) embed, the same ones the Hungarian recipes use.
-export function scaffoldFrags(name: string): ScaffoldFrags {
-  const tokenPath = dashboardTokenPathFor(name)
-  return {
-    apiHelper, dashboardOrigin, mainAgentId: MAIN_AGENT_ID, botName: BOT_NAME, tokenPath,
-    ownToken: tokenPath !== mainTokenPath(),
-    payload: (kind) => shellWord(apiPayloadPath(name, kind)),
-    ledgerScript: join(PROJECT_ROOT, 'scripts', 'recipient-ledger.mjs'),
-  }
-}
 
 // The verbs the generated sections run; a deny rule that hits any of them keeps the agent on the old recipes.
 const HELPER_SECTION_VERBS = ['message', 'message-close', 'directive-verify', 'memory-search', 'memory-save', 'memory-update',
@@ -404,29 +386,6 @@ export function substituteTemplatePlaceholders(content: string, id: TemplateIden
     .replaceAll('{{TIMEZONE}}', id.timeZone ?? APP_TZ)
 }
 
-// PERSONAESC1107: on an English install the settings template's PreCompact agent prompt is the English one. Applied to
-// the RAW template (placeholders still in), before resolveTemplatePlaceholders. Without the key the text is returned as
-// it is, byte for byte. Who gets it: a new agent (seeded from the template), and an agent whose settings have no
-// PreCompact agent hook yet (the merge adds the missing event). An agent that already has one keeps it: the merge
-// never adds a second agent hook, and the stock-prompt upgrade is per language (retiredHookPromptsFor), so on an
-// English install only a retired ENGLISH prompt is upgraded, never a Hungarian one. A hand opt-in therefore leaves the
-// existing agents' prompts Hungarian (a documented limit), and a later English wording reaches the English agents
-// through the "en:PreCompact" key of templates/retired-hook-prompts.json.
-export function localizeSettingsTemplate(raw: string): string {
-  if (agentTextLang() !== 'en') return raw
-  try {
-    const tpl = JSON.parse(raw) as { hooks?: Record<string, Array<{ hooks?: Array<{ type?: string; prompt?: unknown }> }>> }
-    let swapped = false
-    for (const group of tpl.hooks?.PreCompact ?? []) {
-      for (const h of group.hooks ?? []) {
-        if (h.type === 'agent' && typeof h.prompt === 'string') { h.prompt = PRECOMPACT_PROMPT_EN_TPL; swapped = true }
-      }
-    }
-    return swapped ? JSON.stringify(tpl, null, 2) + '\n' : raw
-  } catch {
-    return raw
-  }
-}
 
 export function resolveTemplatePlaceholders(content: string): string {
   return substituteTemplatePlaceholders(content, {
@@ -1028,7 +987,7 @@ export function ensureAgentHooks(
   if (!existsSync(tplPath)) return false
   let tpl: Record<string, unknown>
   try {
-    const raw = resolveTemplatePlaceholders(localizeSettingsTemplate(readFileSync(tplPath, 'utf-8')))
+    const raw = resolveTemplatePlaceholders(readFileSync(tplPath, 'utf-8'))
     tpl = JSON.parse(raw)
   } catch {
     return false
@@ -4344,7 +4303,7 @@ export function scaffoldAgentDir(name: string) {
   if (!existsSync(settingsJson)) {
     const tplPath = join(PROJECT_ROOT, 'templates', 'settings.json.template')
     if (existsSync(tplPath)) {
-      const resolved = resolveTemplatePlaceholders(localizeSettingsTemplate(readFileSync(tplPath, 'utf-8')))
+      const resolved = resolveTemplatePlaceholders(readFileSync(tplPath, 'utf-8'))
       atomicWriteFileSync(settingsJson, seedSettingsFromTemplate(resolved, ytDlpIngestOnly()))
     }
   }
@@ -4424,8 +4383,7 @@ const SKILL_USAGE_BLOCK_RE = new RegExp(
 // - listAgentNames() reads the agents/ directory; the main agent has no
 //   subdirectory there (it lives in the project root). Without explicit
 //   prepending, the main agent would be absent from every peer's roster.
-// PERSONAESC1107: the roster's words; the English set is ROSTER_TEXT_EN (agent-scaffold-en.ts).
-const ROSTER_TEXT_HU: RosterText = {
+const ROSTER_TEXT_HU = {
   heading: '## A flotta többi agense',
   intro: [
     'Ez a lista automatikusan generálódik az ágens indulásakor, ez a mérvadó és naprakész forrás.',
@@ -4435,14 +4393,14 @@ const ROSTER_TEXT_HU: RosterText = {
   leadTag: ' (vezetőd)',
   delegateTag: ' (delegálhatsz neki)',
   none: '(nincs regisztrált ágens)',
-  lead: (n) => `Vezetőd: **${n}**.`,
-  subordinates: (list) => `Beosztottjaid: ${list}.`,
-  delegates: (list) => `Kiknek delegálhatsz: ${list}.`,
+  lead: (n: string) => `Vezetőd: **${n}**.`,
+  subordinates: (list: string) => `Beosztottjaid: ${list}.`,
+  delegates: (list: string) => `Kiknek delegálhatsz: ${list}.`,
   outro: 'Ha egy kérés egyértelműen más szakterületére esik, jelezd vagy delegáld inter-agent üzenettel a megfelelő ágensnek.',
 }
 
 export function buildFleetRosterBody(selfName: string): string {
-  const T = agentTextLang() === 'en' ? ROSTER_TEXT_EN : ROSTER_TEXT_HU
+  const T = ROSTER_TEXT_HU
   let agentNames: string[]
   try {
     agentNames = listAgentNames()
@@ -4616,7 +4574,6 @@ function ownTokenConsume403(name: string): string {
 // Renamed ...Long (legacy-flag-reachable, develop's card 1f655009 Short/Long split) while this fork's own
 // `helper` parameter (not an upstream concept) is kept through both forms.
 function buildAutonomyBodyLong(name: string, helper = true, strict = false): string {
-  if (agentTextLang() === 'en') return buildAutonomyBodyEn(name, helper, strict, scaffoldFrags(name))
   const tokenPath = dashboardTokenPathFor(name)
   return [
     '## Autonómia és jóváhagyás',
@@ -5182,7 +5139,6 @@ const BGCHECKPOINT_BLOCK_RE = new RegExp(
 )
 
 export function buildBackgroundCheckpointBodyLong(): string {
-  if (agentTextLang() === 'en') return buildBackgroundCheckpointBodyEn()
   return [
     '## Hosszú háttér-munka: menet közbeni mentés, folytatás a mentett részből',
     '',
@@ -5469,7 +5425,6 @@ const SKILLS_TRAP_BLOCK_RE = new RegExp(
 )
 
 export function buildSkillsPathTrapBody(name: string): string {
-  if (agentTextLang() === 'en') return buildSkillsPathTrapBodyEn(name === MAIN_AGENT_ID)
   const isMain = name === MAIN_AGENT_ID
   const shared = [
     '## Skill-útvonal csapda (KÖTELEZŐ elolvasni skill-írás előtt)',
@@ -5899,14 +5854,8 @@ export function ensureSkillSectionCurrent(name: string, retiredPath?: string): b
   const thisForm = buildSkillSection(helper ? name : undefined, tokenFile)
   // SKILLAPPROVALOFF1101: the section as both forms read before the quarantine became a switch. It carries the agent's
   // own token path and name, so it cannot be a fixed entry of the retired file: it is rebuilt from today's form.
-  // PERSONAESC1107: an English install looks only for the English heading; its retired forms are the other recipe form
-  // and the English heading's list in the retired file (where a later English wording's old text goes, EGM review).
-  // Never cross-language: a Hungarian section on an English install (a key set by hand) is left alone, a documented limit.
-  const english = agentTextLang() === 'en'
-  const retired = english
-    ? [...readRetiredSkillSections(retiredPath, SKILL_SECTION_HEADING_EN), otherForm]
-    : [...readRetiredSkillSections(retiredPath), otherForm, preQuarantineSwitchSection(otherForm), preQuarantineSwitchSection(thisForm)]
-  const updated = upgradeRetiredSkillSection(existing, retired, thisForm, english ? SKILL_SECTION_HEADING_EN : SKILL_SECTION_HEADING)
+  const retired = [...readRetiredSkillSections(retiredPath), otherForm, preQuarantineSwitchSection(otherForm), preQuarantineSwitchSection(thisForm)]
+  const updated = upgradeRetiredSkillSection(existing, retired, thisForm, SKILL_SECTION_HEADING)
   if (updated === null || updated === existing) return false
   atomicWriteFileSync(claudeMdPath, updated)
   return true
@@ -5927,7 +5876,6 @@ const SYSTEM_DIRECTIVE_AUTH_BLOCK_RE = new RegExp(
 )
 
 export function buildSystemDirectiveAuthBody(name: string, helper = false): string {
-  if (agentTextLang() === 'en') return buildSystemDirectiveAuthBodyEn(name, helper, scaffoldFrags(name))
   return [
     '## Rendszer-direktíva hitelesítés (KÖTELEZŐ, végrehajtás előtt)',
     '',
@@ -6024,7 +5972,6 @@ const AGENT_ID_HEADER_BLOCK_RE = new RegExp(
 // Renamed ...Long (legacy-flag-reachable, develop's card 1f655009 Short/Long split) while this
 // fork's own `helper` parameter (not upstream's `strict`) is kept through both forms.
 export function buildAgentIdHeaderBodyLong(name: string, helper = false): string {
-  if (agentTextLang() === 'en') return buildAgentIdHeaderBodyEn(name, helper, scaffoldFrags(name))
   return [
     '## Ki hívta az API-t: az `X-Agent-Id` fejléc',
     '',
@@ -6436,7 +6383,6 @@ const MEMORY_SEARCH_LABEL_BLOCK_RE = new RegExp(
 // so the header dump file is genuinely per-agent and two agents searching at the
 // same time cannot read each other's label out of one shared /tmp path.
 export function buildMemorySearchLabelBodyLong(name: string, strict = false): string {
-  if (agentTextLang() === 'en') return buildMemorySearchLabelBodyEn(name, strict, scaffoldFrags(name))
   return [
     // #2232/card 1535f7f9: a strict agent's dontAsk mode cannot run the script directly
     // through an unlisted path, so its heading points at the header-reading discipline
@@ -6719,7 +6665,6 @@ const helperExitCodes = [
 ]
 
 export function buildStrictApiBody(name: string): string {
-  if (agentTextLang() === 'en') return buildStrictApiBodyEn(name, scaffoldFrags(name))
   return [
     '## Dashboard-hívások a strict profilodban',
     '',
@@ -6752,7 +6697,6 @@ const API_HELPER_BLOCK_RE = new RegExp(
 )
 
 export function buildApiHelperBody(name: string): string {
-  if (agentTextLang() === 'en') return buildApiHelperBodyEn(name, scaffoldFrags(name))
   return [
     '## Dashboard-hívások: a segéd (ez ÍRJA FELÜL a curl-recepteket)',
     '',
@@ -6841,8 +6785,7 @@ export function ensureStrictApiSection(name: string): void {
 // #2232: the helper recipes a strict-profile agent gets in place of the curl lines of the creation prompt below;
 // since VOICETOKENLEAK1101 PR-A2 every agent whose settings allow the helper (agentUsesApiHelper) gets them too, with
 // a neutral intro (the dontAsk sentence is strict-only). One fixed payload file per recipe kind, in the agent's dir.
-function strictPromptRecipes(name: string, strict = true): PromptRecipes {
-  if (agentTextLang() === 'en') return strictPromptRecipesEn(strict, scaffoldFrags(name))
+function strictPromptRecipes(name: string, strict = true) {
   const mem = shellWord(apiPayloadPath(name, 'memoria'))
   const log = shellWord(apiPayloadPath(name, 'naplo'))
   const msg = shellWord(apiPayloadPath(name, 'uzenet'))
@@ -6888,12 +6831,6 @@ function strictSkillProposeRecipe(name: string): string {
 // The token file is the agent's own (dashboardTokenPathFor, #2325), as in every other
 // recipe of the CLAUDE.md.
 export function buildSkillSection(strictAgent?: string, tokenFile: string = mainTokenPath()): string {
-  if (agentTextLang() === 'en') {
-    return buildSkillSectionEn({
-      strictRecipe: strictAgent ? { draft: join(agentDir(strictAgent), 'skill-javaslat.md'), reason: join(agentDir(strictAgent), 'skill-javaslat-indok.txt') } : null,
-      tokenFile, f: scaffoldFrags(strictAgent ?? MAIN_AGENT_ID),
-    })
-  }
   return `## Öntanulás és Skill rendszer
 
 Te egy önfejlesztő ágens vagy. A munkád során tanulsz, és újrafelhasználható skill-eket hozol létre.
@@ -6964,13 +6901,7 @@ export async function generateClaudeMd(name: string, description: string, model:
   const R = strictPromptRecipes(name, strict)
   // The generated sections (autonomy, skill) are rendered as on every start: helper recipes unless the settings deny it.
   const helper = agentUsesApiHelper(name)
-  const prompt = agentTextLang() === 'en'
-    ? buildClaudeMdPromptEn({
-        name, description, model, ownerName: OWNER_NAME, appTz: APP_TZ, driveFolder: ownerDriveFolder,
-        agentsDir: join(PROJECT_ROOT, 'agents'), helper, R, skillSection: buildSkillSection(helper ? name : undefined, tokenPath),
-        f: scaffoldFrags(name),
-      })
-    : `You are creating the CLAUDE.md (project instructions) file for an AI agent.
+  const prompt = `You are creating the CLAUDE.md (project instructions) file for an AI agent.
 Agent name: ${name}
 Description of what the agent should do: ${description}
 Model: ${model}
@@ -7161,7 +7092,7 @@ function blockedHint(target: string, reason: string): string {
 }
 
 export async function generateSoulMd(name: string, description: string): Promise<string> {
-  const prompt = agentTextLang() === 'en' ? buildSoulPromptEn(name, description, OWNER_NAME) : `You are creating the SOUL.md (personality definition) for an AI agent.
+  const prompt = `You are creating the SOUL.md (personality definition) for an AI agent.
 Agent name: ${name}
 Description: ${description}
 
@@ -7189,7 +7120,7 @@ Output ONLY the markdown content, no code fences.`
 }
 
 export async function generateSkillMd(skillName: string, description: string): Promise<string> {
-  const prompt = agentTextLang() === 'en' ? buildSkillPromptEn(skillName, description, OWNER_NAME) : `You are creating a SKILL.md file for a Claude Code skill. Follow this exact format:
+  const prompt = `You are creating a SKILL.md file for a Claude Code skill. Follow this exact format:
 
 Skill name: ${skillName}
 What the user described: ${description}

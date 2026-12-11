@@ -64,7 +64,7 @@ HEX64="$(printf '4f2c9d0e1b7a6c5d%.0s' 1 2 3 4)"
 TG_ID="123456789"; TG_SECRET="AAH4k5j6h7g8f9d0""s1a2q3w4e5r6t7y8u9i0"
 {
   echo "something odd happened"
-  echo "token in url: http://localhost:3420/?token=${HEX64}"
+  echo "token in url: http://localhost:3420/?token=""${HEX64}"
   echo "key: ${SKA}-oat01-AbCdEf_123-xyz"
   echo "CLAUDE_CODE_OAUTH_TOKEN=${SKA}-zzz and SLACK_BOT_TOKEN=${XOX}-1234-5678-abcdEFGH"
   echo "Authorization: Bearer eyJhbGciOi.payload.sig bot ${TG_ID}:${TG_SECRET}"

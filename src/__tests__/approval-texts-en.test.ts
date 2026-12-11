@@ -7,7 +7,6 @@ import { buildOwnerApprovalText, buildOwnerChatApprovedText, approvalsPageUrl } 
 import { reactionText, dashboardOnlyLine, decisionFeedback } from '../web/approval-slack-route.js'
 import { envelopeText } from '../approval-envelope.js'
 import { announceSlackTargetChange, announceSlackOwnerChange } from '../notify.js'
-import { describeCall } from '../web/routes/review-action.js'
 import { memoryDeleteDescription } from '../web/routes/memories.js'
 import { OWNER_TEXT, formatExpiry } from '../web/approval-texts.js'
 import { APP_TZ } from '../config.js'
@@ -63,9 +62,12 @@ describe('the English approval texts, byte for byte (APPROVALTAGEN1108)', () => 
   })
 
   it('the e-mail as the owner reads it (envelopeText), every field and the minimum', () => {
-    const full = envelopeText({ to: ['a@x.hu'], cc: [], bcc: ['b@x.hu'], account: 'acc', reply_to: ['r@x.hu'], render: 'html', body_format: 'markdown',
-      html_sha256: 'h1', attachments: [{ name: 'f.pdf', sha256: 's1' }], text: 'Hi!' } as never, 'ANCHOR', 'en')
-    expect(full).toBe('To: a@x.hu\nCc: -\nBcc: b@x.hu\nAccount: acc\nReply to: r@x.hu\nRendering: html\nFormat: markdown\nHTML sha256: h1\nAttachment: f.pdf (sha256 s1)\nText:\nHi!\nAnchor (sha256): ANCHOR')
+    // NOT ADOPTED: render/html_sha256 fields -- approval-envelope.ts's own header comment records that the Python
+    // content_anchor (scripts/hooks/email-approval-gate.py) has no render/html_sha256 field anywhere, so they are
+    // deliberately not reintroduced here; trimmed from upstream's expectation accordingly.
+    const full = envelopeText({ to: ['a@x.hu'], cc: [], bcc: ['b@x.hu'], account: 'acc', reply_to: ['r@x.hu'], body_format: 'markdown',
+      attachments: [{ name: 'f.pdf', sha256: 's1' }], text: 'Hi!' } as never, 'ANCHOR', 'en')
+    expect(full).toBe('To: a@x.hu\nCc: -\nBcc: b@x.hu\nAccount: acc\nReply to: r@x.hu\nFormat: markdown\nAttachment: f.pdf (sha256 s1)\nText:\nHi!\nAnchor (sha256): ANCHOR')
     expect(envelopeText({ to: [], cc: [], text: 'x' } as never, 'ANCHOR', 'en')).toBe('To: (none)\nCc: -\nText:\nx\nAnchor (sha256): ANCHOR')
     noHungarianLeft(full)
   })
@@ -122,17 +124,9 @@ describe('the DM thread after a decision (decisionFeedback), in the post languag
 })
 
 describe('the server-written descriptions (Samu 73350: in scope, in the post language)', () => {
-  it('the second reviewer: hu as before, en; a long call points at the dashboard in both', () => {
-    expect(describeCall('samu', 'Bash', 'unsure', '{"command":"ls"}', 'hu')).toBe('Második ellenőr: samu Bash hívása jóváhagyásra vár (unsure)\n{"command":"ls"}')
-    expect(describeCall('samu', 'Bash', 'unsure', '{"command":"ls"}', 'en')).toBe('Second reviewer: samu\'s Bash call is waiting for approval (unsure)\n{"command":"ls"}')
-    const long = 'x'.repeat(3001)
-    expect(describeCall('samu', 'Bash', 'r', long, 'hu')).toBe('Második ellenőr: samu Bash hívása jóváhagyásra vár (r)\n(3001 karakter; a teljes hívás a dashboardon, a jóváhagyás adatai között)')
-    const en = describeCall('samu', 'Bash', 'r', long, 'en')
-    expect(en).toBe('Second reviewer: samu\'s Bash call is waiting for approval (r)\n(3001 characters; the full call is on the dashboard, in the approval\'s details)')
-    noHungarianLeft(en)
-    // The boundary: 3000 characters still carry the call itself.
-    expect(describeCall('samu', 'Bash', 'r', 'y'.repeat(3000), 'en').endsWith('\n' + 'y'.repeat(3000))).toBe(true)
-  })
+  // NOT ADOPTED: the second-reviewer describeCall case -- src/web/routes/review-action.ts (the whole
+  // second-reviewer approval flow) predates this card's range and has zero acknowledged-conflicts.ts
+  // precedent; flagged for a decision, not adopted here. Re-add this case if/when that feature lands.
 
   it('the memory delete: hu as before, en; unknown owner/caller and a long content in both', () => {
     const row = { id: 7, agent_id: 'geri', category: 'warm', content: 'a  b\nc' } as never
