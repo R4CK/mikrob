@@ -136,17 +136,18 @@ describe('lifting it: the owner only, the #2163 predicate', () => {
     expect(notifySpy).toHaveBeenCalledTimes(1)
   })
 
-  // BRIDGEPWLOGIN1101 PR-2 (commit a59f9eea1, pre-existing on develop): unfreeze gates on
-  // mayActAsOwner, which DOES resolve the owner's session from a valid cookie beside the main
-  // token (not only a `kind: 'session'` caller). The main token with the owner's live cookie counts.
-  it('a token caller with the owner\'s live session cookie counts as the owner (BRIDGEPWLOGIN1101)', async () => {
+  // CYBERED NO-GO R-2 (card e3639e67, comment 44881): the upstream-sync batch widened mayActAsOwner so
+  // a token caller with the owner's live cookie beside it ALSO counted as the owner here -- reverted
+  // (the justification, "BRIDGEPWLOGIN1101 PR-2, pre-existing on develop", did not hold for this fork).
+  it('a token caller with the owner\'s live session cookie still does NOT count as the owner (reverted, card 49960046)', async () => {
     await addOwner()
     await freeze(TOKEN)
     const owner = getDb().prepare("SELECT id FROM dashboard_users WHERE username = 'owner'").get() as { id: number }
     const cookieValue = createSession({ userId: owner.id, username: 'owner' })
     const r = await unfreeze(TOKEN, { cookie: `${SESSION_COOKIE_NAME}=${cookieValue}` })
-    expect(r.status).toBe(200)
-    expect(isFleetFrozen()).toBe(false)
+    expect(r.status).toBe(403)
+    expect(r.json.code).toBe('owner_session_required')
+    expect(isFleetFrozen()).toBe(true)
   })
 
   // OWNERGATE4-1104: unfreeze is no first-run path; an agent could otherwise lift the brake on an install without a login.

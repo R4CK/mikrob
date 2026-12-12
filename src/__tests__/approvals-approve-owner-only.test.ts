@@ -8,10 +8,12 @@
 //   3. the same born-approved POST for STANDING_CATEGORY (email_standing_recipient) -> every later
 //      letter to that address went out with no approval at all.
 // Approving (the born-approved POST and PATCH status=approved) now goes through the predicate that
-// guards owner actions (mayActAsOwner, #2163): the owner's session, also when the browser sends
-// the stored token alongside it (so the owner approving from the dashboard gets no 403); the bare
-// token never, not even before the first dashboard login exists (OWNERGATE4-1104). Reject and timeout stay open
-// to the token: with them an agent can only cancel a request, never gain a right.
+// guards owner actions (mayActAsOwner, #2163): the owner's session only (CYBERED NO-GO R-2, card
+// e3639e67, comment 44881: the token-plus-cookie lane that used to also count here was an
+// undeclared reversal of this fork's KEEP-FORK closure, card 49960046 / RedHat 17005 X1 -- reverted);
+// the bare token never, cookie or not, not even before the first dashboard login exists
+// (OWNERGATE4-1104). Reject and timeout stay open to the token: with them an agent can only cancel a
+// request, never gain a right.
 import { describe, it, expect, vi, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -140,17 +142,18 @@ describe('PATCH status=approved', () => {
     expect(gate(p).code).toBe(0)
   })
 
-  // BRIDGEPWLOGIN1101 PR-2 (commit a59f9eea1, pre-existing on develop): mayActAsOwner resolves the
-  // owner's session from the COOKIE beside the bare token too -- not just a `kind: 'session'`
-  // caller. The main (non-sub-agent) shared token WITH a valid owner cookie counts as the owner;
-  // only a sub-agent's own token (tokenAgent set) never does, regardless of cookie.
-  it('the main token with a live owner session cookie counts as the owner (BRIDGEPWLOGIN1101)', async () => {
+  // CYBERED NO-GO R-2 (card e3639e67, comment 44881): the upstream-sync batch widened mayActAsOwner so
+  // the main token with a live owner cookie beside it ALSO counted as the owner here -- reverted (the
+  // justification, "BRIDGEPWLOGIN1101 PR-2, pre-existing on develop", did not hold: develop's own
+  // mayActAsOwner stayed session-only). The main token still never approves, cookie or not.
+  it('the main token with a live owner session cookie still does NOT count as the owner (reverted, card 49960046)', async () => {
     const p = letter()
     const anchor = anchorOf(p)
     const own = await post({ agent_id: 'soma', category: 'email_send', action_description: 'v', content_hash: anchor }, TOKEN)
     const r = await patch(own.body.id, { status: 'approved', resolved_by: 'dashboard' }, TOKEN, { cookie: ownerCookie() })
-    expect(r.status).toBe(200)
-    expect(gate(p).code).toBe(0)
+    expect(r.status).toBe(403)
+    expect(getApproval(own.body.id)?.status).toBe('pending')
+    expect(gate(p).code).toBe(2)
   })
 
   it.each(['rejected', 'timeout'])('the token may still resolve a request as %s: that only cancels it', async (status) => {

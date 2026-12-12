@@ -233,15 +233,14 @@ describe('once a login exists, the token cannot issue a peer token or widen the 
     expect((await listUsers(SESSION_AUTH)).status).toBe(200)
   })
 
-  // BRIDGEPWLOGIN1101 PR-2 (commit a59f9eea1, pre-existing on develop): these routes gate on
-  // mayActAsOwner, which DOES resolve the owner's session from a valid cookie beside the main
-  // token (not just a `kind: 'session'` caller). A FORGED cookie resolves to no session, so it
-  // still refuses -- the mechanism is real session resolution, not blind cookie presence.
-  it('the main token with a live owner session cookie counts as the owner; a forged cookie still refuses', async () => {
+  // CYBERED NO-GO R-2 (card e3639e67, comment 44881): the upstream-sync batch widened mayActAsOwner so
+  // the main token with a live owner cookie beside it ALSO counted as the owner here -- reverted (the
+  // justification, "BRIDGEPWLOGIN1101 PR-2, pre-existing on develop", did not hold for this fork).
+  it('the main token with a live owner session cookie still does NOT count as the owner (reverted, card 49960046)', async () => {
     const u = getDashboardUser('owner')!
     const cookie = `${SESSION_COOKIE_NAME}=${createSession({ userId: u.id, username: u.username })}`
-    expect((await addPeer(TOKEN_AUTH, 'zeta', { cookie })).status).toBe(201)
-    expect((await listUsers(TOKEN_AUTH, { cookie })).status).toBe(200)
+    expect((await addPeer(TOKEN_AUTH, 'zeta', { cookie })).status).toBe(403)
+    expect((await listUsers(TOKEN_AUTH, { cookie })).status).toBe(403)
     expect((await addPeer(TOKEN_AUTH, 'eta', { cookie: `${SESSION_COOKIE_NAME}=forged` })).status).toBe(403)
   })
 })

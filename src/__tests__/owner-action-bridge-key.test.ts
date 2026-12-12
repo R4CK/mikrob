@@ -105,30 +105,34 @@ describe('the predicate (the five-case matrix, Samu 65617, and Dani 65623 (c))',
     expect(mayActAsOwner(auth, req)).toBe(false)
   })
 
-  // BRIDGEPWLOGIN1101 PR-2 (commit a59f9eea1, pre-existing on develop): the MAIN token (not a
-  // sub-agent's own, tokenAgent unset) with a valid owner cookie DOES count as the owner -- a
-  // sub-agent's own token never does, cookie or not, and the main token without any cookie doesn't either.
-  it('B5: a sub-agent token with a valid cookie is refused; the main token with it counts as the owner', () => {
+  // CYBERED NO-GO R-2 (card e3639e67, comment 44881): the upstream-sync batch widened mayActAsOwner to
+  // also accept the MAIN token with a valid owner cookie beside it, citing "BRIDGEPWLOGIN1101 PR-2
+  // (commit a59f9eea1, pre-existing on develop)" -- but develop's own mayActAsOwner stayed session-only
+  // (plus the audited bridge-key path), so that justification did not hold for this fork; it silently
+  // reopened the token-plus-cookie layer this file's own KEEP-FORK comment (card 49960046) says is
+  // retired. Reverted: the token (shared or sub-agent, cookie or not) is never the owner by itself.
+  it('B5: a sub-agent token with a valid cookie is refused; the main token with it is ALSO refused (KEEP FORK, card 49960046)', () => {
     const req = reqWith({ cookie: cookieHeader() })
     expect(mayActAsOwner({ kind: 'token', agent: 'zara', tokenAgent: 'zara' }, req)).toBe(false)
-    expect(mayActAsOwner({ kind: 'token' }, req)).toBe(true)
+    expect(mayActAsOwner({ kind: 'token' }, req)).toBe(false)
     expect(mayActAsOwner({ kind: 'token' }, reqWith({}))).toBe(false)
   })
 
   // OWNERGATE4-1104: before the first login the bare token also qualifies via mayActAsOwnerOrFirstRun
   // for every reason in FIRST_RUN_PATHS EXCEPT 'first-device' (firstRunSharedToken is generic across
   // `why`, but the earlier tests in this suite already minted device keys, so deviceKeyEverIssued()
-  // permanently closes 'first-device' here). A bare FULL key passes only for 'first-login' (the
-  // dedicated fallback in mayActAsOwnerOrFirstRun), nothing else.
-  it('B6: before the first login a bare full key and the bare token are refused by mayActAsOwner; the token passes every first-run reason but first-device, the key only first-login', () => {
+  // permanently closes 'first-device' here) AND EXCEPT 'first-login' (CYBERSEC NO-GO 44879 F-1, card
+  // e3639e67: no credential but the owner's own proof may create the first dashboard login). A bare
+  // FULL key passes neither: never 'first-login' (F-1) and never any other reason either.
+  it('B6: before the first login a bare full key and the bare token are refused by mayActAsOwner; the token passes every first-run reason but first-device and first-login, the key passes none', () => {
     getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users')
     _clearSessionCacheForTest()
     const req = reqWith({ authorization: `Bearer ${keyOf()}` })
     const auth = authOf(req)
     expect(mayActAsOwner(auth, req)).toBe(false)
     expect(mayActAsOwner({ kind: 'token' }, req)).toBe(false)
-    for (const why of FIRST_RUN_PATHS) expect([why, mayActAsOwnerOrFirstRun(auth, req, why)]).toEqual([why, why === 'first-login'])
-    for (const why of FIRST_RUN_PATHS) expect([why, mayActAsOwnerOrFirstRun({ kind: 'token' }, req, why)]).toEqual([why, why !== 'first-device'])
+    for (const why of FIRST_RUN_PATHS) expect([why, mayActAsOwnerOrFirstRun(auth, req, why)]).toEqual([why, false])
+    for (const why of FIRST_RUN_PATHS) expect([why, mayActAsOwnerOrFirstRun({ kind: 'token' }, req, why)]).toEqual([why, why !== 'first-device' && why !== 'first-login'])
   })
 
   // OWNERGATE4-1104: mayActAsOwnerStrict is gone (mayActAsOwner itself is the one owner gate now);
@@ -181,9 +185,10 @@ describe('mayActAsOwner (strict since OWNERGATE4-1104)', () => {
     expect(mayActAsOwner({ kind: 'token' }, reqWith({}))).toBe(false)
     expect(mayActAsOwnerOrFirstRun({ kind: 'token' }, reqWith({}), 'agent-create')).toBe(true)
   })
-  it('the shared token with the owner cookie is the owner; a sub-agent token with it is not', () => {
+  // CYBERED NO-GO R-2 (comment 44881): reverted, see B5's own comment above.
+  it('the shared token with the owner cookie is still refused (KEEP FORK, card 49960046); so is a sub-agent token with it', () => {
     const req = reqWith({ cookie: cookieHeader() })
-    expect(mayActAsOwner({ kind: 'token' }, req)).toBe(true)
+    expect(mayActAsOwner({ kind: 'token' }, req)).toBe(false)
     expect(mayActAsOwner({ kind: 'token', agent: 'zara', tokenAgent: 'zara' }, req)).toBe(false)
   })
   it('a full key with the owner cookie is the owner, with the audit line naming the owner', () => {
@@ -238,10 +243,13 @@ describe('which call site asks which predicate (source pin, every route file)', 
       expect([f, count(f, 'mayActAsOwner'), count(f, 'mayIssueCredentials')]).toEqual([f, owner, issue])
     }
   })
-  it('the kind gates in front of issuance let only the Bridge owner through as a device (and a full key for the first login)', () => {
-    expect((src('auth.ts').match(/kindAllowed\(auth, (?:USER|DEVICE_KEY)_ADMIN_KINDS\) && !bridgeOwner\(auth, req\)/g) ?? []).length).toBe(6)
+  // CYBERSEC NO-GO F-1 (comment 44879, card e3639e67): the firstLoginKey widening of this kind gate was
+  // deleted outright -- a device key gets no special case here any more, only through bridgeOwner (an
+  // owner session cookie beside it) like every other kind gate in this file.
+  it('the kind gates in front of issuance let only the Bridge owner through as a device, no first-login widening', () => {
+    expect((src('auth.ts').match(/kindAllowed\(auth, (?:USER|DEVICE_KEY)_ADMIN_KINDS\) && !bridgeOwner\(auth, req\)\) \{/g) ?? []).length).toBe(6)
     expect((src('auth.ts').match(/kindAllowed\(auth, (?:USER|DEVICE_KEY)_ADMIN_KINDS\)\) \{/g) ?? []).length).toBe(0)
-    expect(src('auth.ts')).toContain('!bridgeOwner(auth, req) && !firstLoginKey)')
+    expect(src('auth.ts')).not.toContain('firstLoginKey')
     expect(src('security.ts')).toContain('!bridgeOwner(auth, req)')
     expect(src('operator-access.ts')).toContain('!bridgeOwner(auth, req)')
   })
@@ -385,30 +393,30 @@ describe('on the real routes', () => {
     }
   })
 
-  // The owner's lanes: the browser login, and the token with the owner's session cookie beside it (a logged-in browser
-  // that also keeps the token sends both). The audit actor is the auth kind (the security.bridge_revoke line); R3b pins
-  // the device lane.
-  it('R3d: revoking a paired key on the session lane or token + owner cookie: revoked, SSH line removed, actor is the auth kind', async () => {
+  // The owner's one HTTP lane is the browser login; CYBERED NO-GO R-2 (comment 44881) reverted the
+  // token-plus-cookie lane that used to also pass here (see B5/R3c's own comments) -- the token with
+  // the owner's cookie beside it now revokes nothing, same as the bare token in R3c.
+  it('R3d: revoking a paired key on the session lane: revoked, SSH line removed, actor is "session"; token + owner cookie still refused', async () => {
     const prevSsh = process.env.MARVEEN_SSH_DIR
     const sshDir = mkdtempSync(join(tmpdir(), 'owner-action-ssh-'))
     process.env.MARVEEN_SSH_DIR = sshDir
     try {
-      const lanes: Array<[string, Record<string, string>]> = [
-        ['token', { authorization: `Bearer ${TOKEN}`, cookie: cookieHeader() }],
-        ['session', { cookie: cookieHeader() }],
-      ]
-      for (const [kind, headers] of lanes) {
-        const installId = `install-r3d-${kind}`
-        const target = createDeviceKey(`Paired-${kind}`, { installId })
-        const authKeys = join(sshDir, 'authorized_keys')
-        writeFileSync(authKeys, `ssh-ed25519 AAAAkeep other@host\nrestrict ssh-ed25519 AAAAdrop marveen-remote:${installId}\n`, { mode: 0o600 })
-        const r = await hit(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${target.id}`, headers)
-        expect(r.status).toBe(200)
-        expect(getDeviceKey(target.id)).toBeNull()
-        expect(readFileSync(authKeys, 'utf-8')).toBe('ssh-ed25519 AAAAkeep other@host\n')
-        const row = getRecentConfigChanges(20).find((c) => c.key === 'security.bridge_revoke' && String(c.new_value).includes(`(${installId})`))
-        expect(row?.actor).toBe(kind)
-      }
+      const authKeys = join(sshDir, 'authorized_keys')
+      const tokenTarget = createDeviceKey('Paired-token', { installId: 'install-r3d-token' })
+      writeFileSync(authKeys, 'ssh-ed25519 AAAAkeep other@host\nrestrict ssh-ed25519 AAAAdrop marveen-remote:install-r3d-token\n', { mode: 0o600 })
+      expect(refusedByOwnerGate(await hit(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${tokenTarget.id}`, { authorization: `Bearer ${TOKEN}`, cookie: cookieHeader() }))).toBe(true)
+      expect(getDeviceKey(tokenTarget.id)).not.toBeNull()
+      expect(readFileSync(authKeys, 'utf-8')).toContain('install-r3d-token')
+
+      const installId = 'install-r3d-session'
+      const target = createDeviceKey('Paired-session', { installId })
+      writeFileSync(authKeys, `ssh-ed25519 AAAAkeep other@host\nrestrict ssh-ed25519 AAAAdrop marveen-remote:${installId}\n`, { mode: 0o600 })
+      const r = await hit(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${target.id}`, { cookie: cookieHeader() })
+      expect(r.status).toBe(200)
+      expect(getDeviceKey(target.id)).toBeNull()
+      expect(readFileSync(authKeys, 'utf-8')).toBe('ssh-ed25519 AAAAkeep other@host\n')
+      const row = getRecentConfigChanges(20).find((c) => c.key === 'security.bridge_revoke' && String(c.new_value).includes(`(${installId})`))
+      expect(row?.actor).toBe('session')
     } finally {
       if (prevSsh === undefined) delete process.env.MARVEEN_SSH_DIR
       else process.env.MARVEEN_SSH_DIR = prevSsh

@@ -136,15 +136,14 @@ describe('once a login exists, the token cannot raise a level', () => {
     expect(levelOf('data_delete')).toBe(1)
   })
 
-  // BRIDGEPWLOGIN1101 PR-2 (commit a59f9eea1, pre-existing on develop): raising a level is gated by
-  // mayActAsOwner (not mayIssueCredentials, which stays `void req` session-only for credential
-  // issuance) -- mayActAsOwner itself DOES resolve the owner's session from the cookie beside the
-  // main token. The main (non-sub-agent) token WITH a valid owner cookie counts as the owner.
-  it('a valid session cookie alongside the main token upgrades it to the owner (BRIDGEPWLOGIN1101)', async () => {
+  // CYBERED NO-GO R-2 (card e3639e67, comment 44881): the upstream-sync batch widened mayActAsOwner so
+  // a valid session cookie beside the main token ALSO upgraded it to the owner here -- reverted (the
+  // justification, "BRIDGEPWLOGIN1101 PR-2, pre-existing on develop", did not hold for this fork).
+  it('a valid session cookie alongside the main token does NOT upgrade it to the owner (reverted, card 49960046)', async () => {
     const u = getDashboardUser('owner')!
     const cookie = `${SESSION_COOKIE_NAME}=${createSession({ userId: u.id, username: u.username })}`
     const r = await setLevel(TOKEN_AUTH, 'email_send', 3, { cookie })
-    expect(r.status).toBe(200)
-    expect(levelOf('email_send')).toBe(3)
+    expect(r.status).toBe(403)
+    expect(levelOf('email_send')).toBe(2)
   })
 })

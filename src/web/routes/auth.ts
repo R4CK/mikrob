@@ -206,7 +206,6 @@ export function ownerCookieSession(req?: http.IncomingMessage): string | null {
  *  CREDENTIAL_MINT_KINDS) -- upstream's first-run bootstrap exception is not adopted there either (file-top comment). */
 export function mayActAsOwner(auth: RouteContext['auth'], req?: http.IncomingMessage): boolean {
   if (auth?.kind === 'session') return true
-  if (auth?.kind === 'token') return !auth.tokenAgent && ownerCookieSession(req) !== null
   return bridgeOwnerAudited(auth, req)
 }
 
