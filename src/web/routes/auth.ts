@@ -278,20 +278,20 @@ function firstRunSharedToken(auth: RouteContext['auth']): boolean {
  *  credential, first agent, its channel, the owner's pairing), creating the first login and pairing the first device
  *  must work then. Everything else waits for the login (mayActAsOwner, refuseOwner says to create one).
  *  Passes when mayActAsOwner passes; or when the caller is the shared token (kind 'token', not a sub-agent's token)
- *  and no dashboard user exists. For 'first-device' additionally no device key may ever have been issued on this
- *  install (revoked and expired ones count: a key that existed means a device was already paired; fail closed).
- *  For 'first-login' also a FULL device key while no dashboard user exists: the window the first device pairing
- *  opened (the Bridge) holds that key and no token, and it is where the dashboard offers to create the login. The
- *  key could only be issued by the first-device path or by the owner, so it adds nothing the token cannot already do
- *  here. Each first-run pass writes one audit line { why, path, method } (no credential in it). */
+ *  and no dashboard user exists, EXCEPT 'first-login' (see the divergence comment above: no credential but the
+ *  owner's own proof may create the first dashboard login, not the shared token and not a device key either --
+ *  card e3639e67 / CYBERSEC NO-GO 44879, F-1). For 'first-device' additionally no device key may ever have been
+ *  issued on this install (revoked and expired ones count: a key that existed means a device was already
+ *  paired; fail closed). Each first-run pass writes one audit line { why, path, method } (no credential in it). */
 export function mayActAsOwnerOrFirstRun(auth: RouteContext['auth'], req: http.IncomingMessage | undefined, why: FirstRunPath): boolean {
   if (mayActAsOwner(auth, req)) return true
   // DELIBERATE DIVERGENCE from upstream OWNERGATE4-1104 (MikroB decision, msg 32033, card e3639e67):
   // the shared fleet token never creates a dashboard login, zero users or not (card 49960046 / RedHat 17005 X1).
+  // CYBERSEC NO-GO F-1 (comment 44879, MikroB decision re 44815): a FULL device key does not qualify for
+  // 'first-login' either -- the earlier device-key widening reopened the same self-escalation one credential
+  // type over (any agent's own device key, scope full, could mint the first dashboard login at zero users).
+  // No credential except the owner's proof may create it.
   let firstRun = why === 'first-login' ? false : firstRunSharedToken(auth)
-  if (!firstRun && why === 'first-login') {
-    firstRun = auth?.kind === 'device' && auth.scope === 'full' && countDashboardUsers(true) === 0
-  }
   if (firstRun && why === 'first-device' && deviceKeyEverIssued()) firstRun = false
   if (!firstRun) return false
   logger.info({ why, path: req?.url?.split('?')[0], method: req?.method, auth: auth?.kind }, 'owner action on the first-run setup: no dashboard login exists yet')
@@ -550,12 +550,10 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     // DIFFERENT action, OWNERGATE4-1104's adopted 'first-login' first-run path (see FIRST_RUN_PATHS's
     // doc, mayActAsOwnerOrFirstRun below) -- but here the fork DIVERGES from upstream (MikroB decision,
     // msg 32033, card e3639e67): the shared MAIN token does NOT pass 'first-login', unlike every other
-    // first-run reason. Only a FULL device key qualifies, bounded by the "no dashboard user yet" window,
-    // closing itself the moment the first login is created -- a sub-agent's own token still never
-    // qualifies either way. firstLoginKey below only widens the EARLIER kind gate (USER_ADMIN_KINDS) so
-    // a device-key caller can reach that second check too; it does not narrow the token path.
-    const firstLoginKey = auth?.kind === 'device' && auth.scope === 'full' && countDashboardUsers(true) === 0
-    if (!kindAllowed(auth, USER_ADMIN_KINDS) && !bridgeOwner(auth, req) && !firstLoginKey) {
+    // first-run reason. CYBERSEC NO-GO F-1 (comment 44879): a FULL device key does not qualify for it
+    // either, for the same reason -- no credential except the owner's own proof may create the first
+    // dashboard login. There is therefore no first-run widening of this kind gate at all.
+    if (!kindAllowed(auth, USER_ADMIN_KINDS) && !bridgeOwner(auth, req)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
