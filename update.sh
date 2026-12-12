@@ -1088,7 +1088,7 @@ EOF
   return 0
 }
 
-# GROMZONOPROVIDER1108 (Samu 73573): migrates a Bridge install stuck on CHANNEL_PROVIDER=telegram
+# GROMZONOPROVIDER1108 (finding 73573): migrates a Bridge install stuck on CHANNEL_PROVIDER=telegram
 # with no bot token (see the script's own header for the exact shape). Never fails the update: the
 # script itself exits 0 on skip or error, and this wrapper discards stderr on top of that.
 # NOT inside run_unit_maintenance's own body, same reasoning as scrub_rc_secrets right below it:

@@ -528,10 +528,12 @@ describe('the Claude plan delete uses it', () => {
       }
       return { ok: true, json: async () => ({ ok: true }) }
     }
-    const run = new Function('confirmDialog', 't', 'fetch', 'showToast', 'loadClaudePlansList',
+    const run = new Function('confirmDialog', 't', 'fetch', 'showToast', 'loadClaudePlansList', 'readActionReply', 'refusalReason',
       `${USERS}\n}\n${DEL}\n}\nreturn deleteClaudePlan`)(
       async (o: { message: string }) => { asked.push(o.message); return answer },
       tr, fetchStub, () => {}, async () => {},
+      async (res: { ok: boolean; json: () => Promise<unknown> }) => ({ ok: res.ok, body: await res.json().catch(() => ({})) }),
+      (res: { status?: number }, body: { error?: string }) => body?.error || `HTTP ${res.status ?? ''}`,
     ) as (plan: Record<string, unknown>, rotationUsers?: string[]) => Promise<void>
     return { run, asked, calls }
   }
