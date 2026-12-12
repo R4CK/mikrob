@@ -49094,3 +49094,25 @@ került fel; nincs backend-változás (mindkét fetch egy már létező, generik
 **Hivatkozás:** kártya 9be531e3, dashboard-audit 03-retired-unused-features.md szakasz 1 és 3,
 Peti 15765/15014, önaudit 1e1ba781 (self-audit-2026-12-01-peti-decisions.md), kanban kártya
 e41f45ee + 0c9727f0 (created_at 1796116005).
+
+
+## 2026-12-11 -- fix round 2: kg HTML slice-window widened to 6000 chars (kártya 9be531e3)
+
+**Döntés:** a `kg-dashboard-widget.test.ts` "HTML wiring" tesztje egy fix 5000-karakteres
+`HTML.slice(pageIdx, pageIdx + 5000)` ablakot vizsgált a kg-oldal szekciójában; a fenti
+`kgBackfillPausedBanner` blokk (a magyarázó komment is) a `kgGraphCanvas` elemet +5165 offsetre
+tolta, túl az ablakon. Javítás: az ablak 6000 karakterre nőtt, commit `2c15ac2a7`.
+
+**Hogyan ellenőrizve:** teljes `fleet-test.sh --ref card/9be531e3` futás, sha `2c15ac2a773383df99423e61c674515025352e4b`
+(6. próbálkozásra futott le, az 1-5. próbálkozás a megosztott fleet-lock 900s időtúllépésébe
+futott, nem a kártya kódja miatt): Test Files 1679 passed | 3 skipped (1682), Tests 60298 passed
+| 163 skipped (60461), Duration 975.51s. lint-ratchet.sh: egy szabály javult
+(`@typescript-eslint/no-unsafe-argument` 254 -> 253), semelyik nem romlott (380 lelet, a
+baseline tartja).
+
+**Nincs benne:** a banner-logika és a providers-panel nem módosult ebben a körben, csak a teszt
+slice-ablaka; a fenti 2026-12-11-i fő döntés tartalma érvényben marad.
+
+**Ki döntött:** fron-ted (javítás), gate (QA) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 9be531e3, commit 2c15ac2a773383df99423e61c674515025352e4b.
