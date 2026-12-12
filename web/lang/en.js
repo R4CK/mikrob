@@ -1084,6 +1084,12 @@ window._i18n.en = {
   'vault.stat.encryption':       'Encryption',
   'vault.stat.bindings':         'Bindings',
   'vault.stat.storage':          'Local',
+  'vault.btn.sync':              'Sync',
+  'vault.stat.storage_value':    'Local',
+  'vault.ssh.title':             'Key Store',
+  'vault.ssh.subtitle':          'Generated ed25519 key pairs -- assign these to servers',
+  'vault.ssh.empty_msg':         'No keys yet',
+  'vault.ssh.empty_hint':        'Generate one, then assign it to a server',
 
 
   // --- Token Usage ---

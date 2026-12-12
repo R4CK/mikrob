@@ -2572,9 +2572,9 @@
               <option value="active" selected data-i18n="ideas.filter.status_active">Aktív (új + átnézett)</option>
               <option value="new" data-i18n="ideas.filter.status_new">Új</option>
               <option value="reviewed" data-i18n="ideas.filter.status_reviewed">Átnézve</option>
-              <option value="kanban">Kanbanban</option>
+              <option value="kanban" data-i18n="ideas.filter.status_kanban">Kanbanban</option>
               <option value="rejected" data-i18n="ideas.filter.status_rejected">Elutasítva</option>
-              <option value="">Mind</option>
+              <option value="" data-i18n="ideas.filter.status_all">Mind</option>
             </select>
             <button class="btn-secondary btn-compact" id="ideaUploadBtn" data-i18n="ideas.upload.button">Feltöltés</button>
             <input type="file" id="ideaUploadInput" multiple accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.docx,.xlsx" style="display:none">
@@ -2728,7 +2728,7 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               Scan &amp; Import
             </button>
-            <button class="btn-secondary btn-compact" id="vaultSyncBtn" title="Vault ertekek szinkronizalasa a .mcp.json fajlokba">
+            <button class="btn-secondary btn-compact" id="vaultSyncBtn" data-i18n="vault.btn.sync" title="Vault ertekek szinkronizalasa a .mcp.json fajlokba">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
               Szinkron
             </button>
@@ -2759,7 +2759,7 @@
           <div class="stat-label" data-i18n="vault.stat.bindings">Kotes</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value">Helyi</div>
+          <div class="stat-value" data-i18n="vault.stat.storage_value">Helyi</div>
           <div class="stat-label" data-i18n="vault.stat.storage">Tarolas</div>
         </div>
       </div>
@@ -2812,11 +2812,11 @@
       <div class="ssh-section ssh-key-store-section">
         <div class="ssh-section-header">
           <div>
-            <h2 class="ssh-section-title">
+            <h2 class="ssh-section-title" data-i18n="vault.ssh.title">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
               Kulcstároló
             </h2>
-            <p class="ssh-section-sub">Generált ed25519 kulcspárok – ezeket rendelheted a szerverekhez</p>
+            <p class="ssh-section-sub" data-i18n="vault.ssh.subtitle">Generált ed25519 kulcspárok – ezeket rendelheted a szerverekhez</p>
           </div>
           <div class="ssh-section-actions">
             <button class="btn-primary btn-compact" id="sshKeyNewBtn">
@@ -2842,8 +2842,8 @@
         </div>
         <div id="sshKeysEmpty" class="vault-empty">
           <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-          <p>Még nincs kulcs</p>
-          <p class="vault-empty-hint">Generálj egyet, majd rendeld hozzá a szerverekhez</p>
+          <p data-i18n="vault.ssh.empty_msg">Még nincs kulcs</p>
+          <p class="vault-empty-hint" data-i18n="vault.ssh.empty_hint">Generálj egyet, majd rendeld hozzá a szerverekhez</p>
         </div>
       </div>
 

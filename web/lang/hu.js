@@ -1426,6 +1426,12 @@ window._i18n.hu = {
   'vault.stat.encryption':       'Titkosítás',
   'vault.stat.bindings':         'Kötés',
   'vault.stat.storage':          'Helyi',
+  'vault.btn.sync':              'Szinkron',
+  'vault.stat.storage_value':    'Helyi',
+  'vault.ssh.title':             'Kulcstároló',
+  'vault.ssh.subtitle':          'Generált ed25519 kulcspárok – ezeket rendelheted a szerverekhez',
+  'vault.ssh.empty_msg':         'Még nincs kulcs',
+  'vault.ssh.empty_hint':        'Generálj egyet, majd rendeld hozzá a szerverekhez',
 
 
   // --- Token Usage ---
