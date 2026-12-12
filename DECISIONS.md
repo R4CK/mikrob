@@ -49289,3 +49289,38 @@ explicit nem-blokkolóként jelölte őket.
 sha-ra hátra van.
 
 **Hivatkozás:** kártya de3d661b, CYBERSEC NO-GO komment 44733, QA FAIL komment 44737.
+
+## 2026-12-12 -- sidebar navigáció a recall/archived oldalaknak, elhalt activity-route törlése (kártya 2491fb58)
+
+**Döntés:** a `#recallPage` és `#archivedPage` már létező, de sehonnan el nem érhető oldalak
+kaptak sidebar-linket (`Napló` a Tudás csoportban, `Archivált` a Csapat csoportban), és törölve
+lett az `app-page-switch.js`-ben megmaradt, élő link és DOM-cél nélküli `activity` route
+speciális ága (aktivitás-poll start/stop). `app-activity.js` maga NEM került törlésre: a kanban
+widget frissítő funkciói élők és máshonnan hívottak.
+
+**Hogyan ellenőrizve:** böngészőben (Playwright, saját lokális static+proxy szerveren, a
+megosztott 3420-as élő dashboardot SOHA nem érintve) asztali és 390px nézetben is: mindkét oldal
+sidebar-kattintással elérhető, valós API-adatot tölt (archivált: 500 valós kanban kártya,
+visszaállítás gombbal; napló: valós audit-idővonal "10 naplóbejegyzés, 3 emlék, ágensek:
+mikrob/qa2"). 6 képernyőkép (asztali archivált/napló, 390px összecsukott-nav/nyitott-sidebar/
+archivált/napló). `command grep` négy célzott kereséssel megerősítve: zéró `activity`
+route-maradvány (`data-page="activity"`, `id="activityPage"`, `'activity'` a
+sidebar-groups.js-ben, `pageId.*activity` a page-switch.js-ben). Teljes `fleet-test.sh --ref
+card/2491fb58` a végső tip-en (5703d6523...): Test Files 1681 passed | 3 skipped (1684), Tests
+60353 passed | 163 skipped (60516), 0 failed.
+
+Fix-kör: a `recall` link beszúrása közvetlenül a `memories` link után elmozdította a
+`kg-dashboard-widget.test.ts` egy FIX 1200-karakteres offset-ablakban végzett
+`data-i18n="nav.kg"` assert-jét (merve: 1209-es offszet, 9 karakterrel a határon túl). Javítás:
+a `recall` linket a `kg` és a pre-existing `naplo` link UTÁN helyeztem át -- ez funkcionálisan
+semleges, mert `app-sidebar-groups.js` a statikus linkeket boot-kor a `SIDEBAR_GROUPS` map
+szerint parentálja át, nem a HTML-sorrend szerint.
+
+**Nincs benne:** a `nav.recall` (HU: "Napló") és a pre-existing, külön `naplo` page (ugyanúgy
+"Napló" címke, de a `system` csoportba tartozik) közti elnevezés-ütközés nem lett feloldva --
+ez most látszik először, mert a `recall` linknek korábban nem volt sidebar-helye. Kártya-körön
+kívülinek ítélve, a REVIEW-ban jelzve.
+
+**Ki döntött:** fron-ted (kódolás + böngésző-verifikáció), gate (QA + CYBERSEC) hátra van.
+
+**Hivatkozás:** kártya 2491fb58, Peti 15765 pont 2 (dashboard audit fixek, fázis 31eb006f).
