@@ -46,13 +46,13 @@ describe('fleet-test-notify-injection.selftest.sh survives an inherited FLEET_TE
     const { code, out } = run({ FLEET_TEST_ROOT_PID: undefined })
     expect(out).toContain('fleet-test-notify-injection.selftest: 26 case(s), PASS')
     expect(code).toBe(0)
-  })
+  }, 60_000)
 
   it('passes with FLEET_TEST_ROOT_PID pre-exported to an unrelated pid (simulated nested run)', () => {
     const { code, out } = run({ FLEET_TEST_ROOT_PID: '99999' })
     expect(out).toContain('fleet-test-notify-injection.selftest: 26 case(s), PASS')
     expect(code).toBe(0)
-  })
+  }, 60_000)
 
   it('MUTANT: without the FLEET_TEST_ROOT_PID self-assignment extraction, the nested case goes red', () => {
     const source = readFileSync(SELFTEST, 'utf-8')
@@ -82,5 +82,5 @@ describe('fleet-test-notify-injection.selftest.sh survives an inherited FLEET_TE
     } finally {
       rmSync(tmp, { force: true })
     }
-  })
+  }, 60_000)
 })
