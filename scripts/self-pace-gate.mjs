@@ -4911,6 +4911,19 @@ function scanDequoted(command, inherited) {
       }
     }
     const plain = schedulerRuleView(seg.own.trim())
+    // QA FAIL on comment 44873 (card e3639e67, gate-sha 93763e829): the read exemption added
+    // below must only cover a WHOLE command-word hidden by quoting (`"crontab" -l`, `crontab
+    // "-l"`) -- the shape self-pace-quoted-scheduler-name.test.ts's own "DENIES ... quoted,
+    // glued from quotes" and "DENIES a $VAR command word" invariants require to stay denied
+    // EVEN on a read flag, because a glued-quote splice (`cr""ontab -l`) or a variable
+    // resolution (`X=crontab\n$X -l`) is an obfuscation this gate exists to catch, not a plain
+    // read. A whole-token quote BLANKS the entire word to spaces, so it disappears from
+    // `plain`'s own word count; a spliced or resolved word leaves visible fragments behind
+    // (`cr""ontab` -> `cr  ontab`, one extra word) or is untouched by masking at all (`$X`,
+    // same word count). Comparing word counts tells the two apart without needing to track
+    // which quote/variable piece built which character of the merged word.
+    const plainWords = splitCodeWords(plain)
+    const wholeTokenMasked = plainWords != null && plainWords.length < words.length
     for (const reading of combinations) {
       const values = reading.filter((v) => v != null)
       let lead = 0
@@ -4921,8 +4934,9 @@ function scanDequoted(command, inherited) {
       // without it, a quoted pure read ("crontab" "-l", 'crontab' -l) that only this path catches
       // (SCHEDULER_RX matches joined, not plain) was denied as a write. SCHEDULER_CMDWORD_READ_RX,
       // not SCHEDULER_READ_RX, because `joined` is already lead-trimmed command-word text, the
-      // same shape SCHEDULER_CMDWORD_READ_RX's ^\s* anchor expects.
-      if (SCHEDULER_RX.test(joined) && !SCHEDULER_RX.test(plain) && !SCHEDULER_CMDWORD_READ_RX.test(joined)) deny = true
+      // same shape SCHEDULER_CMDWORD_READ_RX's ^\s* anchor expects. Gated on wholeTokenMasked
+      // (above) so the exemption cannot also lift a glued-quote or variable-resolved NAME.
+      if (SCHEDULER_RX.test(joined) && !SCHEDULER_RX.test(plain) && !(wholeTokenMasked && SCHEDULER_CMDWORD_READ_RX.test(joined))) deny = true
     }
   }
   const out = new Map()
