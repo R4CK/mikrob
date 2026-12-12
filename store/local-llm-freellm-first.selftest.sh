@@ -125,6 +125,29 @@ printf '#!/bin/sh\nexit 0\n' > "$VRAM_STUB"; chmod +x "$VRAM_STUB"
 FAKE_USAGE_LOG="$TMPDIR/usage.log"
 export LOCAL_LLM_USAGE_LOG="$FAKE_USAGE_LOG"
 
+# LLM_LEDGER_DB override (card 14e32b11, same bug class as the LOCAL_LLM_USAGE_LOG fix just above):
+# local-llm.sh's log_usage() ALSO calls llm-ledger-append.py on every call, unconditionally, and that
+# script defaults to the LIVE store/claudeclaw.db whenever LLM_LEDGER_DB is unset -- the usage-log
+# override above never reached it. Measured directly (sqlite3 -readonly store/claudeclaw.db): every
+# run_llm() and standalone bash "$SCRIPT" call below using FAKE_MODEL against board-reconcile/
+# daily-log landed an `ok=0, fail_reason='err'` row in the real llm_ledger table, which is what made
+# card 14e32b11's dashboard-audit numbers (7663/7664 board-reconcile, 560/561 daily-log, all-time)
+# read as a 100%-failing feature instead of selftest noise. Same throwaway-sqlite-file pattern as
+# offload-dispatch.selftest.sh's GC_LEDGER_DB.
+FAKE_LEDGER_DB="$TMPDIR/ledger.db"
+python3 -c "
+import sqlite3
+con = sqlite3.connect('$FAKE_LEDGER_DB')
+con.execute('''CREATE TABLE llm_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, agent_id TEXT NOT NULL,
+  card_id TEXT, task_type TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK(provider IN (\"local\",\"gemini\",\"freellm\")), model TEXT,
+  ok INTEGER NOT NULL, fail_reason TEXT, latency_ms INTEGER, prompt_chars INTEGER,
+  response_chars INTEGER, draft_accepted INTEGER, claude_token_equiv INTEGER)''')
+con.commit()
+"
+export LLM_LEDGER_DB="$FAKE_LEDGER_DB"
+
 FAKE_MODEL="nonexistent-freellm-first-selftest-model:latest"
 CLEAN_KANBAN_TEXT="Card a1b2c3d4 moved to waiting. QA PASS, Gate-SHA abc123. 3 in_progress, 2 planned."
 CLEAN_LOG_TEXT="1796152598 ERROR build failed: 12 tests failed, timeout after 30000ms, see CI run 4821."
@@ -326,6 +349,17 @@ if [[ -s "$FAKE_USAGE_LOG" ]]; then
   ok "selftest usage rows landed in the isolated FAKE_USAGE_LOG, not the live production ledger"
 else
   bad "LOCAL_LLM_USAGE_LOG override not honored -- rows may have leaked into the live ledger" ""
+fi
+
+# --- 14. LEDGER-DB ISOLATION (card 14e32b11): same proof as case 13, for the SQLITE llm_ledger
+# table that log_usage() ALSO writes to on every call via llm-ledger-append.py. A non-zero row
+# count proves LLM_LEDGER_DB was actually honored -- if the export above were removed,
+# llm-ledger-append.py would fall back to its hardcoded DEFAULT_DB (the live store/claudeclaw.db).
+LEDGER_ROWS="$(sqlite3 -readonly "$FAKE_LEDGER_DB" "SELECT COUNT(*) FROM llm_ledger" 2>/dev/null)"
+if [[ "${LEDGER_ROWS:-0}" -gt 0 ]]; then
+  ok "selftest ledger rows landed in the isolated FAKE_LEDGER_DB ($LEDGER_ROWS row(s)), not the live production ledger"
+else
+  bad "LLM_LEDGER_DB override not honored -- rows may have leaked into the live ledger" "rows=${LEDGER_ROWS:-<query failed>}"
 fi
 
 echo

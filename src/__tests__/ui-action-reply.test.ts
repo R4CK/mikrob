@@ -83,7 +83,11 @@ function fakeRowDocument() {
     addEventListener() {},
     querySelector(sel: string) {
       const m = /data-action="(\w+)"/.exec(sel)
-      return { addEventListener: (_: string, fn: (e: { stopPropagation(): void }) => Promise<void>) => { handlers[m![1]] = fn } }
+      // card 807d6afb added a non-action querySelector (avatar <img> error listener) ahead of the
+      // action-button ones; a selector outside the data-action shape gets a no-op stub instead of
+      // crashing on the non-null assertion below.
+      if (!m) return { addEventListener: () => {} }
+      return { addEventListener: (_: string, fn: (e: { stopPropagation(): void }) => Promise<void>) => { handlers[m[1]] = fn } }
     },
   }
   return { document: { createElement: () => row }, row, handlers }

@@ -49,6 +49,7 @@ const STORE = join(REPO_ROOT, 'store')
 const SELFTEST_SRC = join(STORE, 'local-llm-model-routing.selftest.sh')
 const LOCAL_LLM_SRC = join(STORE, 'local-llm.sh')
 const STATE_DIR_SRC = join(STORE, 'local-llm-state-dir.sh')
+const LEDGER_APPEND_SRC = join(STORE, 'llm-ledger-append.py')
 
 let workDir: string
 
@@ -69,6 +70,10 @@ function makeWorkingCopy(): { selftest: string; localLlm: string } {
   copyFileSync(SELFTEST_SRC, selftest)
   copyFileSync(LOCAL_LLM_SRC, localLlm)
   copyFileSync(STATE_DIR_SRC, join(workDir, 'local-llm-state-dir.sh'))
+  // card 14e32b11: local-llm.sh's log_usage() resolves llm-ledger-append.py via $HERE (its own
+  // directory, i.e. workDir here) -- without this copy, the ledger write silently fails inside the
+  // copy, and the ledger-isolation/fail_reason checks this card added to the selftest go [FAIL].
+  copyFileSync(LEDGER_APPEND_SRC, join(workDir, 'llm-ledger-append.py'))
   // local-llm.sh's state-dir resolver falls back to $HERE itself (workDir) when workDir is not
   // inside a recognizable checkout -- so the model name + per-task skill prompts it reads need to
   // exist right here, the same files the cases below actually exercise (board-reconcile, code).

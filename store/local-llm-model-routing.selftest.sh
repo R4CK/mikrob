@@ -70,7 +70,7 @@ for _ in $(seq 1 30); do
   curl -fsS -m1 "$STUB_OLLAMA_HOST/api/tags" >/dev/null 2>&1 && break
   sleep 0.1
 done
-cleanup_stub() { kill "$STUB_PID" 2>/dev/null; wait "$STUB_PID" 2>/dev/null; rm -f "$STUB_PY" "$FAKE_USAGE_LOG"; }
+cleanup_stub() { kill "$STUB_PID" 2>/dev/null; wait "$STUB_PID" 2>/dev/null; rm -f "$STUB_PY" "$FAKE_USAGE_LOG" "$FAKE_LEDGER_DB"; }
 trap cleanup_stub EXIT
 
 TMPCFG="$(mktemp)"
@@ -85,6 +85,32 @@ JSON
 # morning-brief/summarize/daily-log showing a 140/152 "fail" rate in the fleet's weekly usage
 # signal. Isolate this selftest's rows in a throwaway file instead.
 FAKE_USAGE_LOG="$(mktemp)"
+
+# card 14e32b11: the SAME bug class as card 35ca2aae above, but on the llm_ledger SQLITE table
+# instead of the usage-log TSV -- card 35ca2aae's fix isolated LOCAL_LLM_USAGE_LOG but local-llm.sh's
+# log_usage() ALSO calls llm-ledger-append.py unconditionally, which defaults to the LIVE
+# store/claudeclaw.db (DEFAULT_DB) whenever LLM_LEDGER_DB is unset. Measured directly
+# (sqlite3 -readonly store/claudeclaw.db): every one of this selftest's FAKE_MODEL/
+# explicit-override-model runs against board-reconcile landed an `ok=0, fail_reason='err'` row in
+# the real llm_ledger table -- 7660 of the 7663 all-time board-reconcile failures and all 560
+# all-time daily-log failures matched this selftest's or the sibling freellm-first selftest's known
+# synthetic model names, which is what made card 14e32b11's dashboard-audit numbers read as a
+# 100%-failing feature when the real call path (verified live) works. Same fix shape as the usage
+# log: a throwaway sqlite file with the llm_ledger schema (offload-dispatch.selftest.sh's
+# GC_LEDGER_DB already establishes this exact pattern for a different caller), never the live DB.
+FAKE_LEDGER_DB="$(mktemp)"
+rm -f "$FAKE_LEDGER_DB"
+python3 -c "
+import sqlite3
+con = sqlite3.connect('$FAKE_LEDGER_DB')
+con.execute('''CREATE TABLE llm_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, agent_id TEXT NOT NULL,
+  card_id TEXT, task_type TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK(provider IN (\"local\",\"gemini\",\"freellm\")), model TEXT,
+  ok INTEGER NOT NULL, fail_reason TEXT, latency_ms INTEGER, prompt_chars INTEGER,
+  response_chars INTEGER, draft_accepted INTEGER, claude_token_equiv INTEGER)''')
+con.commit()
+"
 
 # card 368395d4: local-llm.sh's `generate` mode runs vram-guard-check.sh as a choke point BEFORE
 # it ever reaches the routing/model-pull-check logic this file is actually testing (see the "this
@@ -105,7 +131,7 @@ if bash -n "$SCRIPT" 2>/dev/null; then ok "local-llm.sh parses (bash -n)"; else 
 run() { # $1 = extra env (space-separated VAR=val), rest = args to local-llm.sh
   local envs="$1"; shift
   env $envs OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \
-    LOCAL_LLM_USAGE_LOG="$FAKE_USAGE_LOG" bash "$SCRIPT" "$@" 2>&1
+    LOCAL_LLM_USAGE_LOG="$FAKE_USAGE_LOG" LLM_LEDGER_DB="$FAKE_LEDGER_DB" bash "$SCRIPT" "$@" 2>&1
 }
 
 # --- 1. a --task with a routing-config override picks that model, not the plain default -------
@@ -116,12 +142,24 @@ run() { # $1 = extra env (space-separated VAR=val), rest = args to local-llm.sh
 # local-llm.sh now honours LOCAL_LLM_MODEL_ROUTING_FILE, so every case below points at a temp file
 # and the live config is never opened, let alone written. That is what made wiring this safe.
 ENVCFG="LOCAL_LLM_MODEL_ROUTING_FILE=$TMPCFG"
-cleanup() { rm -f "$TMPCFG" "$VRAM_STUB"; cleanup_stub; }
+cleanup() { rm -f "$TMPCFG" "$VRAM_STUB" "$FAKE_LEDGER_DB"; cleanup_stub; }
 trap cleanup EXIT
 
 # NEEDS OLLAMA TO ANSWER: the proof is that the "model not pulled" error names the routed model.
 # Answered by the hermetic stub above, never the real OLLAMA_HOST.
 out="$(run "$ENVCFG" --task board-reconcile "id=x1 status=waiting" --caller selftest)"
+
+# --- 1b. FAIL_REASON MAPPING (card 14e32b11): the call just above hit the hermetic stub's
+# POST /api/generate, which answers 404 -> curl -fsS exits 22 -> fail_reason_for_rc(22) must map to
+# "http_error", never the bare "err" that made every real failure indistinguishable before this
+# card (measured: fail_reason='err' on 100% of this task's non-selftest ledger rows pre-fix).
+LEDGER_REASON="$(sqlite3 -readonly "$FAKE_LEDGER_DB" "SELECT fail_reason FROM llm_ledger WHERE task_type='board-reconcile' ORDER BY id DESC LIMIT 1" 2>/dev/null)"
+if [[ "$LEDGER_REASON" == "http_error" ]]; then
+  ok "ledger fail_reason for a 404 generate response is 'http_error', not the generic 'err'"
+else
+  bad "ledger fail_reason must be specific, not generic 'err'" "got: ${LEDGER_REASON:-<query failed>}"
+fi
+
 if echo "$out" | grep -q "$FAKE_MODEL"; then
   ok "routed --task uses the overridden model (error names '$FAKE_MODEL')"
 else
@@ -177,6 +215,19 @@ if [[ -s "$FAKE_USAGE_LOG" ]]; then
   ok "selftest usage rows landed in the isolated FAKE_USAGE_LOG, not the live production ledger"
 else
   bad "LOCAL_LLM_USAGE_LOG override not honored -- rows may have leaked into the live ledger" ""
+fi
+
+# --- 6. LEDGER-DB ISOLATION (card 14e32b11): same proof as case 5, for the SQLITE llm_ledger
+# table -- the FAKE_MODEL/explicit-override-model runs above must have logged into our own
+# throwaway FAKE_LEDGER_DB, never the live store/claudeclaw.db. A non-zero row count proves
+# LLM_LEDGER_DB was actually honored (if the override in local-llm.sh's log_usage() were removed,
+# llm-ledger-append.py would fall back to its hardcoded DEFAULT_DB and this file would stay empty
+# with no llm_ledger table at all: the SELECT itself would error, also counted as RED here).
+LEDGER_ROWS="$(sqlite3 -readonly "$FAKE_LEDGER_DB" "SELECT COUNT(*) FROM llm_ledger WHERE task_type='board-reconcile'" 2>/dev/null)"
+if [[ "${LEDGER_ROWS:-0}" -gt 0 ]]; then
+  ok "selftest ledger rows landed in the isolated FAKE_LEDGER_DB ($LEDGER_ROWS row(s)), not the live production ledger"
+else
+  bad "LLM_LEDGER_DB override not honored -- rows may have leaked into the live ledger" "rows=${LEDGER_ROWS:-<query failed>}"
 fi
 
 echo

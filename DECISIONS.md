@@ -49100,3 +49100,192 @@ note a legacy riportot).
 kör/3) hátra van.
 
 **Hivatkozás:** kártya 40cfee40, CYBERSEC NO-GO komment 44692, Gate-SHA 22606bd2be4eb84487e2f97cabec386b6dff6e1c.
+
+## 2026-12-11 -- CSP inline event handlers swept out of web/*.js (kártya 807d6afb)
+
+**Döntés:** Peti 15765/Telegram 15763 audit (FIND-01/02, QA 44628) mérte, hogy a CSP
+`script-src` (nincs `unsafe-inline`) blokkolja a renderelt HTML-stringekbe sütött inline
+event-handler attribútumokat (`onerror=`, `onclick=`) -- `web/app-messages.js:42`
+(`onerror=chatImgError`) és `:235` (`onclick=loadChatThread`), emiatt a kép-fallback és a
+chat-thread megnyitás nem futott le, az updates oldal pedig +64 CSP hibát dobott egy betöltésen.
+A kártya kérte a TELJES `web/` fa átfésülését, nem csak a két mért sort. Átfésülve: 9 fájl
+(`src/__tests__/csp.test.ts`, `web/app-agents-team.js`, `web/app-bg-tasks.js`,
+`web/app-connectors.js`, `web/app-device-keys.js`, `web/app-ideas.js`, `web/app-messages.js`,
+`web/app-schedules.js`, `web/app-settings-auth.js`), minden maradék inline handler
+`addEventListener`/delegated listenerre cserélve, a CSP-t NEM lazítottuk.
+
+**Skill-eltérés:** a kártya a `csp-inline-style-sweep`-et jelölte meg, de az a skill
+`style-src-elem` (`<style>`-elem CSSOM/insertRule) sértésekről szól React/TSX SPA-kban -- itt
+`script-src` inline event-handler attribútumokról van szó vanilla `web/*.js`-ben, más
+problémadomain. A skill STOP-szekciója szerint ez nem illik rá, ezért a konverziós mintáit nem
+alkalmaztuk; a megfelelő minta (`addEventListener`) a kártya saját leírásából jött. A `break-ui`
+teljes workflow-ja (worst-case adat + toggle) aránytalan lett volna, mert a változás nem vezetett
+be új renderelő logikát -- helyette egy könnyített id-típus-egyezőség ellenőrzést végeztünk.
+
+**Hogyan ellenőrizve:** `npx tsc --noEmit` tiszta; `node --check` mind a 9 érintett fájlon
+`OK <fájlnév>`; `store/fleet-test.sh --ref card/807d6afb` a 14 érintett teszt-fájlra (két korábbi
+futás 900 mp-es LOCK-TIMEOUT-tal elbukott, pusztán flotta-szintű lock-contention, nem kód-hiba --
+3. próbára zöld): Test Files 1678 passed | 3 skipped (1681), Tests 60295 passed | 163 skipped
+(60458), exit 0. Élő böngészőben (Playwright, izolált teszt-szerver, port 3421): 0
+`securitypolicyviolation` esemény a team/org-chart nézeten, a messages oldalon (beleértve egy
+kényszerített hiba-tesztet, ami megerősítette, hogy az új `addEventListener('error', ...)`
+fallback `display`-t `inline`-ról `none`-ra kapcsolja) és az updates oldalon (pontosan az, amin
+az audit a +64 hibát mérte); a chat-thread frissítő gomb klikk-handlere konverzió után is
+lefut. Új guard teszt a `csp.test.ts`-ben (vörös-zöld: hamis pozitív volt az `app.js:495` saját
+kommentsorán, javítva a `//`-prefixű trimmelt sorok kihagyásával).
+
+**Nincs benne:** az `openIdeaEdit`/`openIdeaDetail` szigorú-egyezőségi típuskockázata (az idea
+`id`-je `INTEGER AUTOINCREMENT`, de a régi `jsArg()` helper már a változás ELŐTT is
+string-kényszerítette) -- ez nem regresszió, előzetes kockázat, gate-figyelemre jelezve.
+
+**Ki döntött:** fron-ted (implementáció + ellenőrzés), gate (QA + CYBERSEC) hátra van.
+
+**Gate-SHA:** 8827de46f42458acebf041468993c1f97cc60456
+
+**Hivatkozás:** kártya 807d6afb, fázis f6e9d3af, Peti 15765 (Telegram 15763, audit fázis 31eb006f).
+
+## 2026-12-11 -- local-LLM call "100%-os" bukása board-reconcile/daily-log-nál: selftest ledger pollution, nem valós kiesés (kártya 14e32b11, Peti 15765 fix-lista)
+
+**Döntés:** a dashboard-audit (Telegram 15763) mért 7563/7563 ill. 546/546 `llm_ledger`
+fail-aránya board-reconcile/daily-log-nál NEM valós local-LLM kiesés. Gyökér-ok
+(sp-systematic-debugging): `local-llm-model-routing.selftest.sh` és
+`local-llm-freellm-first.selftest.sh` szándékosan fake modellnévvel hívja a
+`local-llm.sh`-t ÉPP ezekre a task-típusokra, a hibaágat tesztelve -- de a `log_usage()`
+feltétel nélkül hívja az `llm-ledger-append.py`-t, ami `LLM_LEDGER_DB` hiányában a LIVE
+`store/claudeclaw.db`-be ír. A meglévő `LOCAL_LLM_USAGE_LOG` izoláció (kártya 35ca2aae) csak
+az egyik sinket fedte, ezt a másodikat nem. Mért: 7660/7663 all-time board-reconcile bukás és
+mind az 560 daily-log bukás a selftestek saját fake modellneveivel egyezett. Egy élő, kézi
+hívás (`CALLER=debug-14e32b11`) sikeres volt, megerősítve, hogy a valós call path működik.
+
+**Javítás:** mindkét selftest `LLM_LEDGER_DB`-t egy eldobható sqlite fájlra állítja, előre
+létrehozott `llm_ledger` sémával (az `offload-dispatch.selftest.sh` `GC_LEDGER_DB`-mintája),
+nem-vacuous regresszióval az override tényleges hatására. `local-llm.sh` `log_usage()` kapott
+egy opcionális 6. paramétert (ledger fail_reason override) és egy `fail_reason_for_rc()`
+mappert (dns/conn_refused/http_error/timeout/err_`<code>`), mindkét valós GEN_CMD/GATEWAY_CMD
+hibaágon alkalmazva -- a USAGE_LOG `$1` státuszoszlopa szándékosan változatlan, mert
+`src/web/routes/local-llm.ts` `buildUsage()`-je bármilyen nem-literális-"err" státuszt ok-nak
+számol, egy szélesebb `$1` hamisan felpumpálta volna a dashboard-statot.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref 147d0c2322a6a8a7c8fb5e30629f7b1ca8ff70fa`
+a 5 célzott fájlon (`local-llm-busy-status-log`, `local-llm-model-usage-swimlane`,
+`local-llm-gateway-mode`, `local-llm-sh-task-allowlist`, `store-selftests-all-run`):
+`Test Files 5 passed (5)`, `Tests 268 passed (268)`, exit 0. A két selftest külön futtatva
+(korábbi menet): routing 8/8, freellm-first 19/20 (1 bukás pre-existing, nem kapcsolódik).
+
+**Nincs benne:** `morning-brief` (571/576 bukás) és `summarize` (297/299 bukás) a dashboard
+auditban hasonló tünetalakot mutatott, de ebben a kártyában nem mértük meg, hogy ugyanez a
+selftest-pollution okozza-e -- külön kártya kell hozzá, ha indokolt. A friss 1 órás valós
+forgalom `ok>0` száma még nincs mérve, azt a kártya `Kész, ha:` sora is kéri, és a REVIEW-ban
+jelezve lesz, ha nem fér bele a gate előtti időbe.
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) hátravan.
+
+**Hivatkozás:** kártya 14e32b11, Peti 15765 (dashboard-audit fix-lista jóváhagyás), audit
+evidencia `/home/neon/marveen/store/research/dashboard-audit/02-data-validity.md` 2. szakasz.
+
+## 2026-12-11 -- land REFUSED fix: a hermetikus working-copy teszt-helper nem másolta az új ledger-sink scriptet (kártya 14e32b11, land-refuse mikrob üzenet)
+
+**Döntés:** MikroB `marveen-land.sh`-futása a 041ab26ca0cbe14f377000a78841a7ff5b77a646
+merge-eredményen 1 bukó tesztet jelzett: `src/__tests__/local-llm-guard-sanctioned-skip.test.ts:145`
+(`withFlags.code` 1, elvárt 0), a "stale .gpu-crashloop-guard-masked.json flag changes nothing"
+esetben. Gyökér-ok (sp-systematic-debugging, reprodukálva kézzel egy saját working-copy-n):
+a fenti commit (147d0c232) két új, `llm_ledger` sqlite3-ra épülő esetet adott a selftesthez
+(1b fail_reason-mapping, 6. ledger-izoláció), ezek `local-llm.sh` `log_usage()`-jén át futnak,
+ami az `llm-ledger-append.py`-t `$HERE/llm-ledger-append.py` úton oldja fel (saját könyvtára).
+A teszt-fájl `makeWorkingCopy()` segítője (kártya afdd60f9-ből, ÉRINTETLEN ebben a kártyában)
+a selftest + `local-llm.sh` + `local-llm-state-dir.sh` + `local-llm-model` +
+`local-llm-skills/*.txt` fájlokat másolja egy scratch tmpdir-be, de az `llm-ledger-append.py`-t
+NEM -- a másolatban `$HERE` a scratch dir, tehát a ledger-írás csendben elhasal, az új
+ellenőrzések `<query failed>`-et / 0 sort látnak, és a selftest `[FAIL]`-re megy, PONT akkor,
+amikor a `makeWorkingCopy()`-n át futtatott másolatot a `SELFTEST_SRC`-n direktben futó
+baseline-hoz hasonlítja a teszt (ez a 145. sor pontos split-je). Kézzel épített másolaton
+reprodukálva: a script hiányzó fájllal 6 passed/2 failed, a fájl bemásolásával 8 passed/0
+failed, és bájtra egyező kimenet a `SELFTEST_SRC` baseline-nal (inert `GPU_GUARD_STATE_DIR`
+env mellett) -- pontosan amit a teszt állít.
+
+**Javítás:** `makeWorkingCopy()` a `store/llm-ledger-append.py`-t is bemásolja a workDir-be.
+A `local-llm-model-routing.selftest.sh` és `local-llm.sh` tartalma NEM változott -- csak a
+hermetikus teszt-infrastruktúra hiányzó függősége.
+
+**Hogyan ellenőrizve:** kézi reprodukció (fenti), majd `store/fleet-test.sh --ref
+f0e3bda0dd834785697148cb566bc6292d6e7711` a célzott fájlon
+(`local-llm-guard-sanctioned-skip`, `store-selftests-all-run`) -- az eredmény a REVIEW-ban.
+
+**Nincs benne:** a `local-llm-model-routing.selftest.sh` és `local-llm.sh` tartalma nem
+változott ebben a körben; a fenti bejegyzés (147d0c232) döntései érvényben maradnak.
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) hátravan ezen az új Gate-SHA-n.
+
+**Hivatkozás:** kártya 14e32b11, mikrob land-refuse üzenete (msg_id:31444, `marveen-land.sh`
+exit 4 a 14e32b11 merge-eredményen), Gate-SHA f0e3bda0dd834785697148cb566bc6292d6e7711.
+
+## 2026-12-11 -- clitools port, MikroB scope narrowed to clitools-only (kártya de3d661b, MikroB 31229)
+
+**Döntés:** a de3d661b kártya eredeti köre (agentCatalog + clitools + web/colleague restore, Peti
+15765 pont 3) MikroB döntésével leszűkült CSAK clitools-ra (31229): agentCatalog -> 1a1bb34f,
+colleague -> 77586128, mindkettő BLOKKOLT-Peti amíg a kártyán idézett Peti-jóváhagyás nincs. A
+clitools funkciót (`loadCliTools`, `clitoolsPage`) portoltuk az upstreamből, alapból KIKAPCSOLVA és
+owner-gated, ugyanúgy ahogy upstream tartja -- a `settings.ts` meglévő `rejectIfNotHumanAuth(ctx)`
+útja minden `/api/settings` írást a `def.loosens`/`def.ownerGated` ág ELŐTT elutasít a shared
+tokennel, ami pre-existing, nem ez a kártya vezette be (git log -S, commit b84b2eaff). Ez a
+viselkedés a `net-target-owner-gated.test.ts` mintáját követi, ezért a
+`cli-inventory-setting-gate.test.ts` két `it()` blokkja a shared `token` Bridge-kulcs helyett egy
+bare `{kind:'device', scope:'full'}` kulcsot használ, hogy valóban az owner-gate logikát
+gyakorolja, ne a korábbi, mindig-elutasító shared-token útvonalat.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref edf6b28e4b44126ff3fe94b823391ad44f786db0` a 3
+célzott fájlon (`cli-inventory-route.test.ts`, `cli-inventory-setting-gate.test.ts`,
+`cli-inventory-ui-contract.test.ts` + a Python-oldali `cli-inventory.test.py`): 3 Test Files
+passed, 36 Tests passed, 0 bukás. Több korábbi futás (8-13. kör) infra LOCK-TIMEOUT-on bukott
+(megosztott fleet-test szemafor-torlódás, nem ez a commit) -- minden esetben diagnosztizálva
+(holder pid élő, haladó gyermek-folyamatok `ps`/`pstree`/`sleep`-recheck-kel), nem valódi hiba.
+
+**Nincs benne:** agentCatalog és web/colleague restore -- külön kártyák (1a1bb34f, 77586128),
+Peti-jóváhagyásig nem nyúlok hozzájuk (MikroB 31229, kifejezett tiltás).
+
+**Ki döntött:** backend2 (port + owner-gate teszt-javítás), MikroB (kör szűkítése 31229), gate
+(QA + CYBERSEC) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya de3d661b, MikroB msg_id 31229, Peti Telegram 15765 pont 3.
+
+## 2026-12-11 -- clitools fix round 2: i18n snapshot drift + sidebar guard, full fleet-test green (kártya de3d661b, CYBERSEC NO-GO 44733 / QA FAIL 44737)
+
+**Döntés:** a de3d661b kártya CYBERSEC NO-GO (44733) és QA FAIL (44737) verdiktje ugyanazt a
+B-1 leletet jelölte: `lang-overlay-pilot-zero-drift.test.ts` piros volt, mert a clitools-port 4 új
+i18n kulcsa hiányzott a pinnelt snapshot-fixture-ökből. Mindkét fixture-t regeneráltam a teszt saját
+merge-mechanizmusával (vm-be töltött hu.js+fork-hu.js / en.js+fork-en.js), nem kézzel.
+
+A kártya saját "Kesz, ha: fleet-test green" sorát teljesítő ELSŐ teljes `store/fleet-test.sh` futás
+(nem csak a célzott fájlok -- ezt QA 44737 pont 3 explicit hiányként jelezte) KÉT ÚJ, a sha-n belül
+még nem jelentett regressziót talált, amit a korábbi célzott ellenőrzések nem értek el:
+
+1. `src/__tests__/settings-row-desc-fallback.test.ts` (hu+en): a port új `CLI_INVENTORY_DIRS`
+   settings-registry kulcsához nem volt `settings.desc.CLI_INVENTORY_DIRS` bejegyzés a `web/lang/
+   hu.js`-ben és `en.js`-ben. Pótoltam (hu szöveg szó szerint a registry saját magyar leírásából, en
+   a szomszédos bejegyzés stílusát követve).
+2. `src/__tests__/federation-ui-contract.test.ts`: a `connections` sidebar-group pontos tömb- és
+   HTML-sorrendet pinnelő őr még a régi 3-elemű alakot várta; a port helyesen tette be a
+   `clitools`-t a `web/app-sidebar-groups.js`-be és a `web/index.html`-be (grep-pel ellenőrizve a
+   tényleges markup-sorrend: connectors -> clitools -> federation -> migrate), de az őrt soha nem
+   frissítette. Az őrt a helyes új alakra frissítettem (guards-that-pin-behaviour: a valós, helyes
+   állapotot kell rögzíteni, nem a funkciót visszavonni).
+
+Mindkettő valódi regresszió, nem öröklött piros: `store/fleet-test.sh --ref c4dc67455`
+(origin/develop csúcs) ugyanezen két fájlon 2/2 Test Files, 17/17 Teszt zöld volt, mielőtt
+hozzányúltam.
+
+Az (1) javítás egy ÚJABB, önmaga okozta 1-kulcsos driftet nyitott a zero-drift snapshot-ban
+(3193 vs 3192 kulcs) -- a fixture-öket másodszor is regeneráltam, diff-fel megerősítve pontosan
+1 hozzáadott kulcsot nyelvenként (`settings.desc.CLI_INVENTORY_DIRS`), 0 törölve.
+
+Teljes `store/fleet-test.sh --ref c89dfd3e2cfefc9a7d8ad5475c2f9b70cf72ddeb` eredmény
+(`/home/neon/marveen-fleet-test-logs/20261211T195253Z-2498567.log`): Test Files 1681 passed |
+3 skipped (1684), Tests 60351 passed | 163 skipped (60514), 0 bukás.
+
+**Nincs benne:** J-1, J-3, J-4 (CYBERSEC advisory-only leletek) -- ezt a kört nem érintik, CYBERSEC
+explicit nem-blokkolóként jelölte őket.
+
+**Ki döntött:** backend2 (i18n fixture regen + sidebar-guard frissítés), gate (QA + CYBERSEC) az ÚJ
+sha-ra hátra van.
+
+**Hivatkozás:** kártya de3d661b, CYBERSEC NO-GO komment 44733, QA FAIL komment 44737.

@@ -15,7 +15,7 @@ const SIDEBAR_GROUPS = [
   { key: 'stats',       labelKey: 'nav.group.stats',       pages: ['costs', 'tokenUsage', 'llmMonitor'] },
   { key: 'stats',       labelKey: 'nav.group.stats',       pages: ['llmLedger'] },
   { key: 'system',      labelKey: 'nav.group.system',      pages: ['status', 'naplo', 'updates', 'repos', 'settings', 'vault', 'providers'] },
-  { key: 'connections', labelKey: 'nav.group.connections', pages: ['connectors', 'federation', 'migrate'] },
+  { key: 'connections', labelKey: 'nav.group.connections', pages: ['connectors', 'clitools', 'federation', 'migrate'] },
 ]
 const sidebarGroupEls = document.querySelectorAll('.sb-group[data-group]')
 // data-page -> group key, derived from the map (not the DOM) so the map wins.
