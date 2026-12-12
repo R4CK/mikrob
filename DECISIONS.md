@@ -49329,3 +49329,38 @@ kovetkezo meres terv: 2026-12-13 ~07:28 utan egy teljes, kizarolag land-utani na
 
 **Hivatkozas:** kartya d7de42b0, mikrob komment 44713 (Peti dontes), Gate-SHA
 54b1c1d72b3a372740eebe13c71139ef850bcac2 (es az elozo 746440cb6e99367a613f627b494e4c132557013e).
+
+## 2026-12-12: d7de42b0 fix round 2 -- lang-overlay-pilot fixture drift (QA2 FAIL 44793)
+
+**Mi tortent:** a `web/lang/fork-{en,hu}.js`-be tett `llmLedger.budget.advisory_note` kulcs
+(a budget advisory-label scope resze, lasd a fenti dontesnaplo-bejegyzest) nem lett
+beledolgozva a `src/__tests__/fixtures/lang-overlay-pilot-snapshot-{en,hu}.json` pillanatkepbe,
+ezert a `lang-overlay-pilot-zero-drift` teszt pirosra valt QA2-nel (44793).
+
+**Valtoztatas:** a ket pillanatkep-fajl ujragenerálva a teszt sajat `mergedDict()`
+logikajaval (`vm.createContext` + `vm.runInContext` a `{lang}.js`-en majd a `fork-{lang}.js`-en,
+`ctx.window._i18n[lang]` kiolvasva) -- nem kezzel irva. Az elso probalkozas alfabetikusan
+rendezte a kulcsokat irás elott; ez visszavonva (nem illett a precedenshez, lasd `e8643adaa`
+kartya 9be531e3: egy 4-kulcsos bovites is teljes atrendezest ad, mert a generator a termeszetes
+`vm`-merge sorrendet tartja meg, nem az abc-t). A javitott verzio ezt a termeszetes sorrendet
+tartja, igy illik a precedenshez.
+
+**Hogyan ellenorizve:** celzott (`lang-overlay-pilot-zero-drift.test.ts` + `lang-parity.test.ts`)
+-> 2 Test Files passed (2), 10 Tests passed (10), 349ms. Teljes suite
+(`FLEET_TEST_NO_CACHE=1 FLEET_TEST_CALLER_AGENT=backend store/fleet-test.sh --ref 952468b8f...`)
+-> 1682 Test Files passed | 3 skipped (1685); 60357 Tests passed | 163 skipped (60520); 0 bukas.
+Testver kartya b2794428 (ugyanezeket a fixture-oket erinti) ellenorizve: `waiting`, nem landolt --
+nincs szukseg ujra-merge-re.
+
+**Korrekcio a sajat 44792 kommentemhez:** a leak-timing kovetkeztetesem ("a 07:49-07:51-es
+ablakban nincs fleet-test-logs bejegyzes, tehat a szivarogtatas nem fleet-test.sh-n ment at")
+HIBAS volt ket okbol: (1) mikrob sqlite3-kimenete LOKALIS (CET) ido volt, nem UTC; (2) a
+`src/__tests__/local-llm-guard-sanctioned-skip.test.ts` (kartya afdd60f9) `run()` segitoje
+sikeres futasnal SOHA nem ir ki semmit a selftest sajat stdout-jabol, fuggetlenul attol, hogy
+atment-e fleet-test.sh-n -- a log-hiany tehat nem bizonyitja, hogy nem fleet-test.sh-n ment at.
+A pontos folyamat/worktree/idopont azonositasa ISMERETLEN marad; a reszletes mechanizmus a
+kartya uj REVIEW-jaban.
+
+**Ki dontott:** backend (fixture-javitas + verifikacio + korrekcio dokumentalasa), gate (QA) hatra van.
+
+**Hivatkozas:** kartya d7de42b0, mikrob komment 31873/44784, Gate-SHA 952468b8fad847017f8f4288cb3257283f6b5721.
