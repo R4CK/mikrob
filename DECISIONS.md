@@ -49352,6 +49352,7 @@ uj meresre kell hivatkozni.
 44741), gate (QA/CYBERSEC/QA2 delta re-gate) az UJ sha-ra var.
 
 **Hivatkozás:** kártya b2794428, Gate-SHA ee0d9e384cab687b97271a626c01080a7f290324.
+
 ## 2026-12-11 -- providers routing panel + kg page: retired-state banners (kártya 9be531e3)
 
 **Döntés:** a dashboard audit (03-retired-unused-features.md szakasz 1, 3; Peti 15765) szerint a
@@ -49482,47 +49483,25 @@ meg, ez kívül esik ezen a kártyán, külön kártyának hagyva.
 
 **Hivatkozás:** kártya fed2dcb6, fron-ted REVIEW 44715 a b2794428 kártyán (eredeti flag).
 
----
+## 2026-12-12 -- csp.test.ts inline-handler guard widened to cover uppercase/mixed-case, escaped-quote and unquoted shapes
 
-**Döntés:** kártya 2c38b64e (14e32b11 utómunkája, Peti 15765 / dashboard-audit fázis f6e9d3af) --
-az audit llm_ledger morning-brief 571/576 és summarize 297/299 bukását MÉRT, nem GYANÍTOTT okra
-vezettük vissza: a store/local-llm-usage.log caller/model szerinti felbontása szerint minden
-morning-brief/summarize bukás caller="direct" (1 sor caller="test-probe") és
-model="nonexistent-freellm-first-selftest-model:latest" (vagy "nonexistent-model-xyz:latest") --
-pontosan a store/local-llm-freellm-first.selftest.sh által szándékosan hajtott hamis modellnév.
-Minden VALÓS hívó (mikrob, backend2, gate-pretriage, backend, backend-diag) sora ok=1.
+**Mi tortent:** CYBERSEC GO round 2 (Gate-SHA 334ebf3f1f3854bab041f7b653135b190378a0f5) jelezte,
+hogy a round-1 narrowed csp.test.ts regex (az app-onboarding.js camelCase JS identifier false
+positive miatt szukitve) elveszitette a kepesseget az ONCLICK/onClick (uppercase/mixed-case),
+escaped-quote (`\"onclick=...\"`) es unquoted (`onclick=foo()`) handler-alakok elkapasara --
+ezeket a round-1 regex meg elkapta. A web/ fa 0 ilyen alakot tartalmaz ma (cybersec meres),
+tehat ez hardening, nem elo rest.
 
-Ez UGYANAZ a hibaosztály, mint 14e32b11 (selftest ledger-szennyezés), és 14e32b11 már
-GENERIKUSAN lefedi: a LOCAL_LLM_USAGE_LOG + LLM_LEDGER_DB felülírás a selftest-fájl ELEJÉN,
-minden run_llm()/bare "$SCRIPT" hívás ELŐTT exportálódik -- tehát a scriptben vezérelt MINDEN
---task-ra vonatkozik (morning-brief, summarize is), nem csak a board-reconcile/daily-log-ra,
-amire a 14e32b11 saját commit-üzenete fókuszált. Nincs új forráskód-javítás ezen a kártyán --
-csak egy regressziós teszt, ami ezt a lefedettséget PONTOSAN morning-brief/summarize-re rögzíti.
+**Mit csinaltam:** 9 uj RED fixture (egy-egy alak-variansra), megnezve hogy a pre-fix regex ellen
+elbuknak, majd a `hasInlineHandlerAttr` guard kiszelesitese ugy, hogy mind a 9 uj fixture GREEN
+legyen, es a camelCase-identifier fixture (amely az eredeti szukitest kikenyszeritette) tovabbra
+is GREEN maradjon. Lokalis teszt: 17/17 passing (8 regi + 9 uj). `tsc --noEmit` tiszta. web/*.js
+fa: tovabbra is 0 valos talalat mind a negy alakra (merve, valtozatlan a CYBERSEC GO round-2
+lelethez kepest).
 
-**Hogyan ellenőrizve:** mindkét selftest-script (local-llm-freellm-first.selftest.sh,
-local-llm-model-routing.selftest.sh) élőben lefuttatva a valós /home/neon/marveen/store/ fa
-ellen: a store/local-llm-usage.log sorszáma VÁLTOZATLAN (12801) futás előtt és után mindkét
-esetben, plusz mindkét selftest saját izolációs önellenőrzése [ok]-kal zárt. Egy, a kártya
-hatókörén KÍVÜLI, előzetesen létező hiba (local-llm-freellm-first.selftest.sh:
-"[FAIL] log-summary: enabled success short-circuit (rc=9)") jelen van a sha-n -- NEM ehhez a
-kártyához kapcsolódik, nem javítottam, külön kártyára jelölve (lásd a kártya kommentjei).
-A valós hívásláncot post-land is leteszteltem: egy kézi --task morning-brief és egy --task
-summarize hívás a live local-llm.sh-n (szintetikus szöveggel) mindkettő ok=1-et írt
-(epoch 1797060291, 1797060326), jóval a 14e32b11 land (1797019682) után.
+**Ki döntött:** fron-ted (guard-szelesites + TDD), gate (QA + CYBERSEC) az uj sha-ra var.
 
-Új regressziós teszt: src/__tests__/local-llm-morning-brief-summarize-isolation.test.ts.
-Fix-kör: az első fleet-test futás (865433523) vitest alapértelmezett 5000ms teszt-timeoutban
-elszállt, mert a selftest-script valós futásideje ~5-6s -- NEM logikai hiba, a tesztek saját
-timeoutját 30s-ra emeltem (839c2a86a). Store/fleet-test.sh --ref 839c2a86a: Test Files 1 passed
-(1), Tests 3 passed (3), 11.01s.
-
-**Nincs benne:** a board-reconcile root-cause+fix (az maga 14e32b11-ben van, nem itt); a
-log-summary short-circuit hiba (előzetesen létező, külön kártyára jelölve).
-
-**Ki döntött:** backend (diagnózis + regressziós teszt, nincs mögötte termékdöntés -- a
-mechanizmus már létezett, csak a lefedettséget rögzítettük).
-
-**Hivatkozás:** kártya 2c38b64e, 14e32b11 (merge f72de874e), mikrob dispatch msg_id:31702.
+**Hivatkozás:** kártya 71ecafd4, Gate-SHA 2e5cbe7f184a994e05d787a1c6530f7184b2448b.
 
 ## 2026-12-12: 2c38b64e fix round -- QA2 FAIL 44796 + CYBERSEC NO-GO 44801 (F-1, F-2)
 
@@ -49624,3 +49603,20 @@ hand-merge. No other files conflicted this round.
 product decision).
 
 **Hivatkozás:** kártya 2c38b64e, mikrob dispatch msg_id:32739.
+
+## 2026-12-12: 2c38b64e land-refusal merge fix, round 4 (71ecafd4 landed, byte-prefix check added)
+
+**Döntés:** merge origin/develop (29a807e76, merge 5259c0949 / 71ecafd4 landing) into
+card/2c38b64e. Develop moved past the previous merge tip (d92223ab6) by one more landed card
+(71ecafd4). Only conflict was DECISIONS.md tail-append, same pattern as the previous rounds:
+kept develop's content byte-for-byte, appended this card's own entries at the tail. No other
+files conflicted this round (package.json and src/__tests__/csp.test.ts merged cleanly from
+develop).
+
+**Byte-prefix check (mikrob msg_id:33067, stricter verification requirement after 71ecafd4's
+land was refused for positional drift):** `python3 -c "import subprocess;d=subprocess.run(['git','show','origin/develop:DECISIONS.md'],capture_output=True).stdout;print(open('DECISIONS.md','rb').read().startswith(d))"` printed `True` after this resolution.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob dispatch msg_id:33067.
