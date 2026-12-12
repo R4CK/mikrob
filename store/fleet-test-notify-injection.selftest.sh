@@ -60,6 +60,15 @@ grep -m1 "^trap 'exit 143' TERM$" "$SRC" >> "$FUNCS_WITH_TRAP"
 grep -m1 "^trap 'exit 130' INT$" "$SRC" >> "$FUNCS_WITH_TRAP"
 grep -m1 "^trap 'exit 129' HUP$" "$SRC" >> "$FUNCS_WITH_TRAP"
 grep -q "^trap 'exit 143' TERM$" "$FUNCS_WITH_TRAP" || { echo "FAIL: could not find the real TERM trap in $SRC -- source and selftest have drifted"; exit 1; }
+# Card 39f52399 fix round (land refusal 44809): fleet_test_on_exit now gates notify on
+# `$$ = $FLEET_TEST_ROOT_PID`, but that pid is assigned by a TOP-LEVEL line in the real script
+# (run once, before the trap could ever fire), not by the function itself -- so a child that only
+# sources the extracted FUNCTIONS never gets it, and the gate compares the child's $$ against an
+# empty/stale value and always loses. Extracted from source (not hand-written) so a mutant
+# deleting this self-assignment is caught the same way the trap lines already are.
+grep -m1 '^FLEET_TEST_ROOT_PID="\${FLEET_TEST_ROOT_PID:-\$\$}"$' "$SRC" >> "$FUNCS_WITH_TRAP"
+grep -q '^FLEET_TEST_ROOT_PID="\${FLEET_TEST_ROOT_PID:-\$\$}"$' "$FUNCS_WITH_TRAP" || { echo "FAIL: could not find the real FLEET_TEST_ROOT_PID self-assignment in $SRC -- source and selftest have drifted"; exit 1; }
+echo 'export FLEET_TEST_ROOT_PID' >> "$FUNCS_WITH_TRAP"
 # shellcheck disable=SC1090
 . "$FUNCS"
 
@@ -208,6 +217,11 @@ n=$((n+1))
 : > "$STUB_POST_LOG"
 DIE3_TMPDIR="$(mktemp -d)"
 bash -c '
+  # Card 39f52399 fix round: this child simulates the ROOT fleet-test.sh process (the one allowed
+  # to notify), so any FLEET_TEST_ROOT_PID inherited from a real outer run (this selftest running
+  # nested) must not leak in -- the sourced self-assignment below then sets it to THIS child'"'"'s
+  # own $$, matching a genuine top-level invocation.
+  unset FLEET_TEST_ROOT_PID
   . "$1"
   export TMPDIR="$2"
   export FLEET_TEST_CALLER_AGENT="$3"
@@ -233,6 +247,7 @@ n=$((n+1))
 : > "$STUB_POST_LOG"
 PASS_TMPDIR="$(mktemp -d)"
 bash -c '
+  unset FLEET_TEST_ROOT_PID
   . "$1"
   export TMPDIR="$2"
   export FLEET_TEST_CALLER_AGENT="$3"
@@ -260,6 +275,7 @@ n=$((n+1))
 : > "$STUB_POST_LOG"
 TERM_TMPDIR="$(mktemp -d)"
 bash -c '
+  unset FLEET_TEST_ROOT_PID
   . "$1"
   export TMPDIR="$2"
   export FLEET_TEST_CALLER_AGENT="$3"
