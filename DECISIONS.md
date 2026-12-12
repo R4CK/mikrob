@@ -49352,3 +49352,58 @@ uj meresre kell hivatkozni.
 44741), gate (QA/CYBERSEC/QA2 delta re-gate) az UJ sha-ra var.
 
 **Hivatkozás:** kártya b2794428, Gate-SHA ee0d9e384cab687b97271a626c01080a7f290324.
+
+## 2026-12-11 -- providers routing panel + kg page: retired-state banners (kártya 9be531e3)
+
+**Döntés:** a dashboard audit (03-retired-unused-features.md szakasz 1, 3; Peti 15765) szerint a
+providers "Feladat-routing" panel a top-50 döntés "last N hrs" spreadjét mutatta, ami a router
+2026-12-01-i leállítása (Peti 15014, kártya e41f45ee) óta egyre inkább csak egy állott klaszter
+szélességét jelenti, nem frissességet. A kg oldalon a kg-backfill-heartbeat ütemezés
+ugyanazóta (kártya 0c9727f0) ki van kapcsolva, 161 elem várakozik, és semmi nem jelezte ezt az
+oldalon. Javítás: a providers panelen a legújabb döntés abszolút kora + "A router leállítva:
+<dátum> (Peti 15014)" megjegyzés váltja a gap-metrikát, amint a retirement aktív; a kg oldalon egy
+állandó banner (a kgOllamaBanner mintájára) jelenik meg, amíg `/api/kg/stats`
+`backfill.workerActive === false`-t jelez. MINDKÉT dátum `fetch('/api/kanban/<id>')`-ből jön
+(e41f45ee / 0c9727f0, `created_at` mező), nem beégetett string -- ha a retirement visszafordul,
+mindkét UI automatikusan visszaesik az eredeti (pre-card) viselkedésre.
+
+**Hogyan ellenőrizve:** `fleet-test.sh --ref card/9be531e3` az új unit-teszt fájlra
+(`local-llm-decision-age.test.ts`) + két érintett meglévő suite-ra: 1678 fájl / 60290 teszt zöld,
+exit 0. Éles böngészős ellenőrzés (Playwright, saját worktree-s statikus szerver proxyval a valós
+`localhost:3420` backendre): a providers panel valós adatokkal "10.1 napja · A router leállítva:
+2026. 12. 01. (Peti 15014)"-t mutatott (HU) / "10.1 days ago · Router retired: 12/1/2026 (Peti
+15014)" (EN); a kg banner "161 elem vár... 2026. 12. 01. óta" (HU) / "161 item(s) waiting...
+since 12/1/2026" (EN) -- mindkét szám és dátum a VALÓDI `/api/kanban/e41f45ee`,
+`/api/kanban/0c9727f0` és `/api/kg/stats` válaszból, nem kitalálva.
+
+**Nincs benne:** a router/backfill adat és a meglévő oldalak nem változtak, csak a két banner
+került fel; nincs backend-változás (mindkét fetch egy már létező, generikus
+`/api/kanban/<id>` végpontot hív).
+
+**Ki döntött:** fron-ted (implementáció), gate (QA) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 9be531e3, dashboard-audit 03-retired-unused-features.md szakasz 1 és 3,
+Peti 15765/15014, önaudit 1e1ba781 (self-audit-2026-12-01-peti-decisions.md), kanban kártya
+e41f45ee + 0c9727f0 (created_at 1796116005).
+
+
+## 2026-12-11 -- fix round 2: kg HTML slice-window widened to 6000 chars (kártya 9be531e3)
+
+**Döntés:** a `kg-dashboard-widget.test.ts` "HTML wiring" tesztje egy fix 5000-karakteres
+`HTML.slice(pageIdx, pageIdx + 5000)` ablakot vizsgált a kg-oldal szekciójában; a fenti
+`kgBackfillPausedBanner` blokk (a magyarázó komment is) a `kgGraphCanvas` elemet +5165 offsetre
+tolta, túl az ablakon. Javítás: az ablak 6000 karakterre nőtt, commit `2c15ac2a7`.
+
+**Hogyan ellenőrizve:** teljes `fleet-test.sh --ref card/9be531e3` futás, sha `2c15ac2a773383df99423e61c674515025352e4b`
+(6. próbálkozásra futott le, az 1-5. próbálkozás a megosztott fleet-lock 900s időtúllépésébe
+futott, nem a kártya kódja miatt): Test Files 1679 passed | 3 skipped (1682), Tests 60298 passed
+| 163 skipped (60461), Duration 975.51s. lint-ratchet.sh: egy szabály javult
+(`@typescript-eslint/no-unsafe-argument` 254 -> 253), semelyik nem romlott (380 lelet, a
+baseline tartja).
+
+**Nincs benne:** a banner-logika és a providers-panel nem módosult ebben a körben, csak a teszt
+slice-ablaka; a fenti 2026-12-11-i fő döntés tartalma érvényben marad.
+
+**Ki döntött:** fron-ted (javítás), gate (QA) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 9be531e3, commit 2c15ac2a773383df99423e61c674515025352e4b.
