@@ -47,6 +47,7 @@ describe('morning-brief/summarize selftest traffic never reaches the live ledger
     const before = readUsageLogLineCount()
     const result = run()
     const after = readUsageLogLineCount()
+    // The script itself takes ~5-6s (measured) -- past vitest's 5000ms default test timeout.
 
     // Non-vacuity: the selftest actually exercises morning-brief and summarize with its fake model
     // (both task names appear in its own "NOT in the default allowlist" / "freellm never attempted"
@@ -58,13 +59,13 @@ describe('morning-brief/summarize selftest traffic never reaches the live ledger
     // The actual property: zero net new lines in the LIVE usage log, no matter how many fake-model
     // calls the selftest made internally (it isolates them into its own throwaway FAKE_USAGE_LOG).
     expect(after).toBe(before)
-  })
+  }, 30_000)
 
   it("the selftest's own isolation self-checks pass (its proof that the override is honored)", () => {
     const result = run()
     expect(result.out).toContain('[ok ] selftest usage rows landed in the isolated FAKE_USAGE_LOG, not the live production ledger')
     expect(result.out).toContain('[ok ] selftest ledger rows landed in the isolated FAKE_LEDGER_DB')
-  })
+  }, 30_000)
 
   it('CONTROL: the line-count check would catch a real leak (sanity on the detection itself)', () => {
     // Proves the assertion above is not vacuous: a run that DID leak would add lines, and
