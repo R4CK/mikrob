@@ -49289,3 +49289,66 @@ explicit nem-blokkolóként jelölte őket.
 sha-ra hátra van.
 
 **Hivatkozás:** kártya de3d661b, CYBERSEC NO-GO komment 44733, QA FAIL komment 44737.
+
+## 2026-12-11 -- i18n: hianyzo ideas.* kulcsok, unaccented HU sweep a #vault-on (kartya b2794428)
+
+**Döntés:** a dashboard-audit FIND-03/04 (QA 44628) ket lelete: `ideas.scope.munka/szemelyes/all`
+es `ideas.upload.button` hianyzott `hu.js`/`en.js`-bol, bar `index.html` data-i18n attributumai
+hivatkoztak rajuk -- felvettem mind a ket szotarba, teljes ekezettel (Munka/Szemelyes/Mind,
+Feltoltes). Ellenoriztem `fork-hu.js`/`fork-en.js`-t is: 0 `ideas.*` es 0 `vault.*` kulcs
+mindketton -- a fork build nem rendereli sem a #ideas, sem a #vault lapot, tehat ott nincs mit
+felvenni. A #vaultPage teljes blokkjat (index.html:2688-3112) megsepertem ekezet nelkuli magyar
+szovegert: 34 talalat (page subtitle, mind a 4 stat-label, panel-cim, mezo-cimkek, ures-allapot
+uzenet+hint, kereses-placeholder, env-var mezo-cimke, az SSH-kulcs tablazat be-nem-kotott
+"Cimke" cimkeje ket helyen) -- mindet javitottam. Ahol mar volt data-i18n/-title/-placeholder
+kotes a helyes szotar-ertekkel, csak a statikus HTML fallback-szoveget igazitottam hozza. Ahol
+nem volt semmilyen i18n kotes (az SSH-kulcs tablazat "Cimke" oszlopfejlece es a kulcsgeneralo
+urlap mezo-cimkeje), uj kulcsot vettem fel (`vault.ssh.label_col`, HU: Cimke -> helyesen Címke,
+EN: Label) es mindket helyet ratettem.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref card/b2794428` a `lang-parity.test.ts`,
+`i18n-nav-module.test.ts`, `bridge-pairing-i18n.test.ts` fajlokra (plusz a fleet-test.sh
+teljes-suite viselkedese): 1678 passed | 3 skipped (1681) test file, 60290 passed | 163 skipped
+(60453) teszt, exit code 0. `node --check` tiszta mindket szotarfajlon. Böngészoben, statikusan
+kiszolgalt web/ gyokerrel, hash-routing-gal (#ideas, #vault) es `window.setLang('hu'/'en')`
+valtassal elleno rizve mindket lapon mindket nyelven -- screenshotok a REVIEW-ban.
+
+**Nincs benne:** a #vault EN "Szinkron" gomb, a "Helyi" stat-ertek es a teljes SSH Key Store
+szekcio (cim, alcim, ures-allapot) meg nincs EN-re forditva -- ez korabban is hianyzo,
+FIND-03/04-tol fuggetlen teljes-parity res, nem ekezet-hiba, kulon kartyara jelezve. A #ideas
+status-szuro legordulo "Kanbanban"/"Mind" opcioi nem renderelodnek ujra nyelvvaltaskor -- ez is
+korabban is meglevo, kulonallo rendereles-ut hiany, nem a kert 4 kulcs.
+
+**Ki döntött:** fron-ted (i18n javitas + sweep), gate (QA) az UJ sha-ra var.
+
+**Hivatkozás:** kártya b2794428, Gate-SHA c0e5604d5126c16a2f2f15b6a1cbf7c2eff012e0.
+
+## 2026-12-11 -- i18n: lang-overlay-pilot-zero-drift snapshot fixtures regeneralasa (kartya b2794428, land-refusal fix)
+
+**Döntés:** MikroB land-refusal (komment 44741, Gate-SHA 52ccbf37) szerint a C kartya 4 uj
+`ideas.*` kulcsa es a D kartya (9be531e3) uj `vault.ssh.label_col` kulcsa megsertette a
+`src/__tests__/lang-overlay-pilot-zero-drift.test.ts` pre-split snapshot pinjet
+(`lang-overlay-pilot-snapshot-{hu,en}.json`): a merged dict 3169 kulcs lett a fixturekben rogzitett
+3153 helyett. A fixture NEM egy permanens freeze -- a korabbi DECISIONS.md bejegyzesek (ee132dfc,
+133a9ec2, 9aeac76f) szerint minden legitim uj kulcs eseten a fixturet a teszt SAJAT
+`mergedDict()`-jevel kell regeneralni, nem kezzel szerkeszteni. Egy egyszeri Node szkripttel
+(`vm.runInContext` a `web/lang/{hu,en}.js` + `fork-{hu,en}.js` fajlokon, pontosan a teszt
+logikaja) ujra irtam mindket fixturet (hu es en), MEASURED elotte=3153, utana=3169 kulcs --
+egyezik a land-refusal altal jelzett szammal.
+
+**Hogyan ellenőrizve:** `lang-overlay-pilot-zero-drift.test.ts` izolaltan: 6/6 passed a fix utan
+(elotte 2 failed/4 passed). Ellenorizve, hogy a regeneralt fixture NEM csak kulcsszam-egyezes,
+hanem a korabbi `52ccbf37` sha-n (kulon, eldobhato worktree-ben checkoutolva) a teszt MAR ott is
+elbukott -- tehat a hiba a kartya-agon all fenn, nem a develop-mergetol fuggo artefakt. Teljes
+`store/fleet-test.sh --ref card/b2794428` az uj sha-n: 1678 passed | 3 skipped (1681) test file,
+60290 passed | 163 skipped (60453) teszt, 0 failure.
+
+**Nincs benne:** a korabbi REVIEW-ban (44715) allitott "1678 passed | 0 failures 52ccbf37-n" szam
+nem rekonstrualhato -- nem talalhato log sehol a vart helyeken, es a direkt reprodukcio szerint a
+teszt mar akkor is piros volt azon a sha-n. Ezt a szamot innentol ervenytelennek kell tekinteni,
+uj meresre kell hivatkozni.
+
+**Ki döntött:** fron-ted (fixture-regeneralas), MikroB (land-refusal + fix-direction, komment
+44741), gate (QA/CYBERSEC/QA2 delta re-gate) az UJ sha-ra var.
+
+**Hivatkozás:** kártya b2794428, Gate-SHA ee0d9e384cab687b97271a626c01080a7f290324.
