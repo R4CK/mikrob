@@ -49331,3 +49331,52 @@ log-summary short-circuit hiba (előzetesen létező, külön kártyára jelölv
 mechanizmus már létezett, csak a lefedettséget rögzítettük).
 
 **Hivatkozás:** kártya 2c38b64e, 14e32b11 (merge f72de874e), mikrob dispatch msg_id:31702.
+
+## 2026-12-12: 2c38b64e fix round -- QA2 FAIL 44796 + CYBERSEC NO-GO 44801 (F-1, F-2)
+
+**Döntés:** a korábbi (308df818e) kör két gate-leletét zártuk le, nem a kártya fő diagnózisát
+bővítettük.
+
+**F-1 (QA2 FAIL 44796 == CYBERSEC F-1):** `fail_reason_for_rc()` (store/local-llm.sh) nulla
+táblateszttel futott; M6 (timeout) és M7 (conn_refused) mutáns zölden maradt. Új fájl:
+src/__tests__/local-llm-fail-reason-for-rc.test.ts -- a függvény szövegét regexpel kinyeri a
+valós local-llm.sh-ból, izolált bash -c alshellben sourceolja, lefedi: rc 6=dns, 7=conn_refused,
+22=http_error, 28/124/137=timeout (it.each), ismeretlen=err_<code>, plusz egy mutáció-kontroll
+(a valós szöveg tartalmazza a dns/conn_refused ágat; kivéve belőle piros lesz). Commit 7883e2126.
+
+**F-2 (CYBERSEC NO-GO 44801):** a korábbi izolációs teszt csak AGGREGÁT jelenlétet ellenőrzött
+(nem-üres fájl, változatlan sorszám), nem azt, hogy KONKRÉTAN morning-brief/summarize sora landol
+az izolált ledgerben és NEM landol az élőben -- a `guards-that-pin-behaviour` skill szerinti
+"pins presence, not the operation" hiba. Újraírtam a tesztet
+(src/__tests__/local-llm-morning-brief-summarize-isolation.test.ts): `task_type` szerint számolja
+a sorokat egy, a teszt által megadott, nevesített ledger-DB-ben (a selftest-script két apró,
+additív módosítása -- store/local-llm-freellm-first.selftest.sh -- most már tiszteletben tartja
+az előre beállított LOCAL_LLM_USAGE_LOG/LLM_LEDGER_DB-t, visszafelé kompatibilisen: aki nem
+állítja be, az eredeti mktemp-útvonalat kapja). A MUTÁNS (M4) a valós selftest-script szövegét
+két ponton patcheli (run_llm() ÉS a case-11 direkt `bash "$SCRIPT"` hívás, mindkettő anchor-
+ellenőrzött, nem kézzel másolt szöveg): morning-brief/summarize env-jét egy üres táblás DB-re
+szűkíti. A mutáns MINDKÉT hívási útvonal nélkül (1. iteráció) hamis zöldet adott, mert a mutáns
+rossz helyre (TMPDIR, nem store/) íródott, és a $HERE/$SCRIPT feloldás elromlott (rc=127) --
+`sp-systematic-debugging`-gal önállóan reprodukálva (bash -n, majd közvetlen futtatás), javítva:
+a mutáns a store/ mappába íródik, afterAll törli. 2. iteráció: a board-reconcile kontroll zöld
+lett, de morning-brief 1 sort szivárgott -- ismét önállóan reprodukálva (sqlite3 GROUP BY
+task_type), kiderült: a case-11 ciklus (LOCAL_LLM_FREELLM_FIRST_TASKS env-override teszt) egy
+MÁSODIK, run_llm()-et megkerülő direkt bash-hívás, amit az első mutáns-verzió nem patchelt.
+3. iterációban a case-11 hívást is patchelve mind morning-brief, mind summarize 0 sorra esett,
+board-reconcile és daily-log (szándékosan nem szűkítve) továbbra is landolt. Commitok: 3490b12b6,
+593b3f7ba, 87f307163.
+
+**Hogyan ellenőrizve:** targeted fleet-test (87f307163, a két fájl): Test Files 2 passed (2),
+Tests 11 passed (11), 16.44s. Teljes suite (FLEET_TEST_NO_CACHE=1, 87f307163): Test Files 1683
+passed | 3 skipped (1686), Tests 60366 passed | 163 skipped (60529), 0 failed, Duration 989.36s,
+lint-ratchet.sh: no rule got worse.
+
+**Nincs benne:** a J-1/J-2 nem-blokkoló észrevételek (mikrob msg_id:31939) mellékhatásként
+megoldódtak az F-2 átíráskor (a REAL teszt a teszt-adta izolált útra olvas, nem egy
+hardcode-olt élő logra; a CONTROL maga a nem-tautologikus M4 mutáns), de ezen a körön nem volt
+hozzájuk külön commit.
+
+**Ki döntött:** backend (diagnózis + fix + mutáció-igazolás; nincs mögötte termékdöntés).
+
+**Hivatkozás:** kártya 2c38b64e, QA2 FAIL 44796, CYBERSEC NO-GO 44801 (komment 44801), mikrob
+dispatch msg_id:31936, 31939.
