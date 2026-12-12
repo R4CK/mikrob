@@ -49289,3 +49289,43 @@ explicit nem-blokkolóként jelölte őket.
 sha-ra hátra van.
 
 **Hivatkozás:** kártya de3d661b, CYBERSEC NO-GO komment 44733, QA FAIL komment 44737.
+
+### d7de42b0 -- agent_llm_budget: TAJEKOZTATO jelzes, nincs futasidejű enforcement
+
+**Mit dontottunk:** Peti dontese (Telegram 15785, 2026-12-11, valasz 15775/15784-re): az
+`agent_llm_budget` tabla (napi budzse nem-Claude LLM hivasokra, ugynokenkent) marad
+TAJEKOZTATO jellegu -- nincs futasideju enforcement epitve ra. Meresunk szerint (grep `src/`
+es `store/*.sh` a `agent_llm_budget`/`getAgentLlmBudget`/`LLM_LEDGER_DEFAULT_DAILY_BUDGET`
+kifejezesekre, tesztfajlok nelkul): csak `src/config-registry.ts`, `src/db.ts` es
+`src/web/routes/llm-ledger.ts` erinti; semmilyen `local-llm*.sh` hivas nem olvassa.
+
+**Valtoztatas:**
+1. `src/config-registry.ts`: a `LLM_LEDGER_DEFAULT_DAILY_BUDGET` leirasa most kimondja, hogy
+   a futo kod semmilyen utja nem ellenorzi az erteket hivas elott.
+2. `web/index.html` + `web/lang/fork-hu.js`/`fork-en.js`: tajekozto megjegyzes a dashboard
+   per-agent buzdse tablaja alatt.
+3. Uj guard teszt (`src/__tests__/llm-ledger-agent-budget-advisory.test.ts`): pinneli az
+   enforcement-ut hianyat -- fehlistazza a ket fajlt, ami a tablat/accessor-t erintheti
+   (`src/db.ts`, az llm-ledger route), plusz a `config-registry.ts` leiro-string-jet (ez nem
+   hivas, csak proza, ami a tablat megnevezi egy embernek szolo leirasban). Non-vacuity
+   kontroll (allFiles.length > 50), pozitiv kontroll (allowedHits === ALLOWED_FILES.size), es
+   egy plantalt-talalat kontroll igazolja, hogy a scan tenyleg talal, nem csak hianyt jelez.
+
+**Hogyan ellenorizve:** elso kor (`store/fleet-test.sh --ref 746440cb6e99367a613f627b494e4c132557013e`,
+3 celzott fajl) PIROS volt -- a guard sajat ALLOWED_FILES listaja nem tartalmazta a
+`config-registry.ts`-t, es a mar-meglevo (nem altalam irt) leiro-string a tabla nevet
+prozaban emliti, ezert false positive-ot adott. Javitas: `src/config-registry.ts` felvetele
+FEHERLISTAra, indoklassal (statikus settings-metaadat fajl, nincs DB-hivasa). Masodik kor
+(`store/fleet-test.sh --ref 54b1c1d72b3a372740eebe13c71139ef850bcac2`, ugyanaz a 3 fajl): Test
+Files 3 passed (3), Tests 93 passed (93), 1.49s.
+
+**Board-reconcile reszkerdes:** a kartya masik resze (board-reconcile 1180 hivas, 0 ok) a
+14e32b11 fix azonositasa es landolasa utan zarul; teljes, csak-landolas-utani ablakkal meg
+nem merheto (API csak egesz-napos `days` granularitassal ad vissza erteket, a land
+~10.6 oraval a merest megelozoen tortent) -- reszletek a kartya 44778 kommentjeben,
+kovetkezo meres terv: 2026-12-13 ~07:28 utan egy teljes, kizarolag land-utani nap.
+
+**Ki dontott:** backend (javitas + guard teszt + verifikacio), gate (QA) hatra van.
+
+**Hivatkozas:** kartya d7de42b0, mikrob komment 44713 (Peti dontes), Gate-SHA
+54b1c1d72b3a372740eebe13c71139ef850bcac2 (es az elozo 746440cb6e99367a613f627b494e4c132557013e).
