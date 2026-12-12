@@ -49289,3 +49289,45 @@ explicit nem-blokkolóként jelölte őket.
 sha-ra hátra van.
 
 **Hivatkozás:** kártya de3d661b, CYBERSEC NO-GO komment 44733, QA FAIL komment 44737.
+
+---
+
+**Döntés:** kártya 2c38b64e (14e32b11 utómunkája, Peti 15765 / dashboard-audit fázis f6e9d3af) --
+az audit llm_ledger morning-brief 571/576 és summarize 297/299 bukását MÉRT, nem GYANÍTOTT okra
+vezettük vissza: a store/local-llm-usage.log caller/model szerinti felbontása szerint minden
+morning-brief/summarize bukás caller="direct" (1 sor caller="test-probe") és
+model="nonexistent-freellm-first-selftest-model:latest" (vagy "nonexistent-model-xyz:latest") --
+pontosan a store/local-llm-freellm-first.selftest.sh által szándékosan hajtott hamis modellnév.
+Minden VALÓS hívó (mikrob, backend2, gate-pretriage, backend, backend-diag) sora ok=1.
+
+Ez UGYANAZ a hibaosztály, mint 14e32b11 (selftest ledger-szennyezés), és 14e32b11 már
+GENERIKUSAN lefedi: a LOCAL_LLM_USAGE_LOG + LLM_LEDGER_DB felülírás a selftest-fájl ELEJÉN,
+minden run_llm()/bare "$SCRIPT" hívás ELŐTT exportálódik -- tehát a scriptben vezérelt MINDEN
+--task-ra vonatkozik (morning-brief, summarize is), nem csak a board-reconcile/daily-log-ra,
+amire a 14e32b11 saját commit-üzenete fókuszált. Nincs új forráskód-javítás ezen a kártyán --
+csak egy regressziós teszt, ami ezt a lefedettséget PONTOSAN morning-brief/summarize-re rögzíti.
+
+**Hogyan ellenőrizve:** mindkét selftest-script (local-llm-freellm-first.selftest.sh,
+local-llm-model-routing.selftest.sh) élőben lefuttatva a valós /home/neon/marveen/store/ fa
+ellen: a store/local-llm-usage.log sorszáma VÁLTOZATLAN (12801) futás előtt és után mindkét
+esetben, plusz mindkét selftest saját izolációs önellenőrzése [ok]-kal zárt. Egy, a kártya
+hatókörén KÍVÜLI, előzetesen létező hiba (local-llm-freellm-first.selftest.sh:
+"[FAIL] log-summary: enabled success short-circuit (rc=9)") jelen van a sha-n -- NEM ehhez a
+kártyához kapcsolódik, nem javítottam, külön kártyára jelölve (lásd a kártya kommentjei).
+A valós hívásláncot post-land is leteszteltem: egy kézi --task morning-brief és egy --task
+summarize hívás a live local-llm.sh-n (szintetikus szöveggel) mindkettő ok=1-et írt
+(epoch 1797060291, 1797060326), jóval a 14e32b11 land (1797019682) után.
+
+Új regressziós teszt: src/__tests__/local-llm-morning-brief-summarize-isolation.test.ts.
+Fix-kör: az első fleet-test futás (865433523) vitest alapértelmezett 5000ms teszt-timeoutban
+elszállt, mert a selftest-script valós futásideje ~5-6s -- NEM logikai hiba, a tesztek saját
+timeoutját 30s-ra emeltem (839c2a86a). Store/fleet-test.sh --ref 839c2a86a: Test Files 1 passed
+(1), Tests 3 passed (3), 11.01s.
+
+**Nincs benne:** a board-reconcile root-cause+fix (az maga 14e32b11-ben van, nem itt); a
+log-summary short-circuit hiba (előzetesen létező, külön kártyára jelölve).
+
+**Ki döntött:** backend (diagnózis + regressziós teszt, nincs mögötte termékdöntés -- a
+mechanizmus már létezett, csak a lefedettséget rögzítettük).
+
+**Hivatkozás:** kártya 2c38b64e, 14e32b11 (merge f72de874e), mikrob dispatch msg_id:31702.
