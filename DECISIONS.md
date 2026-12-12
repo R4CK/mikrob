@@ -49026,3 +49026,50 @@ divergencia-bejegyzésről (üzenet 32502); a konkrét javítás backend3-tól.
 `src/__tests__/approvals-approve-owner-only.test.ts`; `src/__tests__/autonomy-raise-owner-gate.test.ts`;
 `src/__tests__/fleet-freeze.test.ts`; `src/__tests__/credential-issuance-federation-operator.test.ts`.
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- kártya e3639e67 gate-kör 1 (folytatás 2): CYBERED NO-GO 44881 R-1 hop-1 zárása
+('first-device' is megtagadja a megosztott tokent)
+
+**Mit:** CYBERSEC F-1 (előbbi bejegyzés) a lánc 2. ugrását zárta (eszközkulcs nem minthet első
+bejelentkezést). CYBERED R-1 saját PoC-ja (komment 44881) megmutatta, hogy az 1. ugrás nyitva maradt:
+a megosztott token `'first-device'`-del nulla eszközkulcs mellett 201-et kapott az első eszközkulcs
+mintelésére (a merge-base-en 403 volt). MikroB kiegészítő döntése (üzenet 32503, 44883/44884 addendum)
+kötelezővé tette ennek zárását is, ugyanazzal a mintával, mint a `'first-login'`-nál: a megosztott
+token `firstRunSharedToken`-ből `'first-device'`-re is kizárva, nincs HTTP-s út, amin bármilyen
+hitelesítő a nulla-felhasználós állapotban eszközkulcsot mintene az owner saját bizonyítéka
+(session) nélkül -- az első Bridge-párosítás a helyi CLI-n megy. A `deviceKeyEverIssued`-re épülő
+korábbi, finomabb (csak az ELSŐ kulcsig engedő) kaput törölve: szükségtelenné vált, és a saját
+változás tette azzá (import is törölve, `src/web/routes/auth.ts`).
+
+**Mutáns-ellenőrzés:** a kizárás visszavonásával (`why === 'first-login' ? false : ...` a `||
+why === 'first-device'` nélkül) a két új `owner-gate-first-run.test.ts` assertion PIROSRA vált (a
+nulla-kulcsos mint 201-et ad, a predikátum `true`-t ad `'first-device'`-re) -- visszaállítva zöld.
+Parancs: `npx vitest run src/__tests__/owner-gate-first-run.test.ts -t "first-device"` a kártya
+worktree-jében.
+
+**Mellékesen talált és javított, a kártyától FÜGGETLEN, saját hiba:** a `'first-login'` leíró blokk
+három tesztje (korábbi F-1 commit, b43829c10) hibásan várta, hogy egy bare FULL eszközkulcs a
+`refuseOwner`-féle `owner_session_required` alakot kapja -- valójában a `POST /api/auth/users`
+route saját, korábbi kind-kapuja (`kindAllowed(auth, USER_ADMIN_KINDS) && !bridgeOwner(...)`)
+tagadja meg előbb, `FORBIDDEN_KIND` alakkal (ugyanaz a mintázat, mint a fájl más KEEP-FORK korai
+kind-kapu blokkjai). Ez azért derült ki csak most, mert a teljes `owner-gate-first-run.test.ts`
+fájlt a F-1 commit óta nem futtattam le egyben -- pontosan a korábban jelzett
+`fleet-test.sh`-cwd/HEAD mérési hiba miatt (lásd a backend3 -> mikrob üzenet 32528). Javítás: a
+három assertion most `r.status).toBe(403)`-ot vár FULL_KEY-re, nem a kódolt `owner_session_required`
+alakot.
+
+**Miért:** biztonság-releváns, nem szándékos nyitottság, amit CYBERED mért és MikroB kötelezővé tett;
+a teszt-hibát a saját, korábbi hiányos ellenőrzésem hagyta benn.
+
+**Ellenőrzés:** `npx tsc --noEmit` tiszta. `npx vitest run` a kártya worktree-jéből:
+`owner-gate-first-run.test.ts`, `owner-gate-first-run-pin.test.ts`, `owner-action-bridge-key.test.ts`,
+`approvals-approve-owner-only.test.ts`, `autonomy-raise-owner-gate.test.ts`, `fleet-freeze.test.ts`,
+`credential-issuance-federation-operator.test.ts` -- 7 fájl, 188/188 teszt zöld (log-útvonal és
+`store/fleet-test.sh --ref <Gate-SHA>` pontos szám a REVIEW-ban).
+
+**Ki döntött:** CYBERED (komment 44881, R-1) mérte és találta; MikroB kötelezővé tette (üzenet
+32503); a konkrét javítás és a mellékesen talált teszt-hiba feltárása backend3-tól.
+**Hivatkozás:** kártya e3639e67; MikroB üzenet 32503; CYBERED NO-GO komment 44881 (R-1);
+`src/web/routes/auth.ts`; `src/__tests__/owner-gate-first-run.test.ts`; backend3 -> mikrob üzenet
+32528 (a cwd/HEAD mérési hiba bejelentése).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
