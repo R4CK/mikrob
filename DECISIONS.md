@@ -49353,26 +49353,6 @@ uj meresre kell hivatkozni.
 
 **Hivatkozás:** kártya b2794428, Gate-SHA ee0d9e384cab687b97271a626c01080a7f290324.
 
-## 2026-12-12 -- csp.test.ts inline-handler guard widened to cover uppercase/mixed-case, escaped-quote and unquoted shapes
-
-**Mi tortent:** CYBERSEC GO round 2 (Gate-SHA 334ebf3f1f3854bab041f7b653135b190378a0f5) jelezte,
-hogy a round-1 narrowed csp.test.ts regex (az app-onboarding.js camelCase JS identifier false
-positive miatt szukitve) elveszitette a kepesseget az ONCLICK/onClick (uppercase/mixed-case),
-escaped-quote (`\"onclick=...\"`) es unquoted (`onclick=foo()`) handler-alakok elkapasara --
-ezeket a round-1 regex meg elkapta. A web/ fa 0 ilyen alakot tartalmaz ma (cybersec meres),
-tehat ez hardening, nem elo rest.
-
-**Mit csinaltam:** 9 uj RED fixture (egy-egy alak-variansra), megnezve hogy a pre-fix regex ellen
-elbuknak, majd a `hasInlineHandlerAttr` guard kiszelesitese ugy, hogy mind a 9 uj fixture GREEN
-legyen, es a camelCase-identifier fixture (amely az eredeti szukitest kikenyszeritette) tovabbra
-is GREEN maradjon. Lokalis teszt: 17/17 passing (8 regi + 9 uj). `tsc --noEmit` tiszta. web/*.js
-fa: tovabbra is 0 valos talalat mind a negy alakra (merve, valtozatlan a CYBERSEC GO round-2
-lelethez kepest).
-
-**Ki döntött:** fron-ted (guard-szelesites + TDD), gate (QA + CYBERSEC) az uj sha-ra var.
-
-**Hivatkozás:** kártya 71ecafd4, Gate-SHA 2e5cbe7f184a994e05d787a1c6530f7184b2448b.
-
 ## 2026-12-11 -- providers routing panel + kg page: retired-state banners (kártya 9be531e3)
 
 **Döntés:** a dashboard audit (03-retired-unused-features.md szakasz 1, 3; Peti 15765) szerint a
@@ -49502,3 +49482,23 @@ meg, ez kívül esik ezen a kártyán, külön kártyának hagyva.
 **Ki döntött:** fron-ted (kódolás + böngésző-verifikáció), gate (QA + CYBERSEC) hátra van.
 
 **Hivatkozás:** kártya fed2dcb6, fron-ted REVIEW 44715 a b2794428 kártyán (eredeti flag).
+
+## 2026-12-12 -- csp.test.ts inline-handler guard widened to cover uppercase/mixed-case, escaped-quote and unquoted shapes
+
+**Mi tortent:** CYBERSEC GO round 2 (Gate-SHA 334ebf3f1f3854bab041f7b653135b190378a0f5) jelezte,
+hogy a round-1 narrowed csp.test.ts regex (az app-onboarding.js camelCase JS identifier false
+positive miatt szukitve) elveszitette a kepesseget az ONCLICK/onClick (uppercase/mixed-case),
+escaped-quote (`\"onclick=...\"`) es unquoted (`onclick=foo()`) handler-alakok elkapasara --
+ezeket a round-1 regex meg elkapta. A web/ fa 0 ilyen alakot tartalmaz ma (cybersec meres),
+tehat ez hardening, nem elo rest.
+
+**Mit csinaltam:** 9 uj RED fixture (egy-egy alak-variansra), megnezve hogy a pre-fix regex ellen
+elbuknak, majd a `hasInlineHandlerAttr` guard kiszelesitese ugy, hogy mind a 9 uj fixture GREEN
+legyen, es a camelCase-identifier fixture (amely az eredeti szukitest kikenyszeritette) tovabbra
+is GREEN maradjon. Lokalis teszt: 17/17 passing (8 regi + 9 uj). `tsc --noEmit` tiszta. web/*.js
+fa: tovabbra is 0 valos talalat mind a negy alakra (merve, valtozatlan a CYBERSEC GO round-2
+lelethez kepest).
+
+**Ki döntött:** fron-ted (guard-szelesites + TDD), gate (QA + CYBERSEC) az uj sha-ra var.
+
+**Hivatkozás:** kártya 71ecafd4, Gate-SHA 2e5cbe7f184a994e05d787a1c6530f7184b2448b.
