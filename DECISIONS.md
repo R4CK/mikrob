@@ -49426,3 +49426,26 @@ kartya uj REVIEW-jaban.
 **Ki dontott:** backend (fixture-javitas + verifikacio + korrekcio dokumentalasa), gate (QA) hatra van.
 
 **Hivatkozas:** kartya d7de42b0, mikrob komment 31873/44784, Gate-SHA 952468b8fad847017f8f4288cb3257283f6b5721.
+
+---
+
+## 2026-12-12: d7de42b0 land-refusal merge fix (DECISIONS.md + lang-overlay fixtures conflict with develop)
+
+**Döntés:** merge origin/develop into card/d7de42b0. The land refusal (marveen-land exit 4) was
+caused by b2794428 landing (24ecfba45) after this card's tip (91e97638c); conflicts were in
+DECISIONS.md (tail-append collision) and both lang-overlay-pilot snapshot fixtures. Resolved per
+mikrob's Fix-Direction (msg_id:32228): DECISIONS.md kept develop's file byte-for-byte with this
+card's own entries appended at the very end; the two fixtures were regenerated with the test's
+own mergedDict() logic (not hand-merged), both coming out to 3211 keys. web/index.html and
+web/lang/{hu,en}.js merged cleanly from develop without conflict.
+
+**Hogyan ellenőrizve:** full fleet-test (FLEET_TEST_NO_CACHE=1, e4cf06eb2): Test Files 1 failed |
+1681 passed | 3 skipped (1685), Tests 1 failed | 60356 passed | 163 skipped (60520), Duration
+1034.83s. The 1 failure (`fleet-test-land-priority-verified.test.ts`, 5000ms timeout) was
+confirmed shared-tree congestion flake, not a merge regression: a targeted re-run of just that
+file on the same tip gave Test Files 1 passed (1), Tests 17 passed (17), Duration 1.86s.
+
+**Ki döntött:** backend (merge-conflict resolution + fixture regeneration per mikrob's explicit
+instruction, no new product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob land refusal msg_id:32228.
