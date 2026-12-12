@@ -239,14 +239,15 @@ function bridgeOwnerAudited(auth: RouteContext['auth'], req?: http.IncomingMessa
  *     ONLY while the install has no plan at all yet, the first plan (the call site checks noPlanExistsYet: no registry
  *     entry, no plan token in the vault; unreadable counts as one). A further plan could be the rotate target.
  *   - 'first-login': POST /api/auth/users. Creating the FIRST dashboard login; without this path a login could
- *     never be created from the dashboard, and every refuseOwner answer sends the user here. The shared MAIN token
- *     qualifies the same generic way every other reason here does (firstRunSharedToken: no dashboard user yet, not
- *     a sub-agent's own token) -- this is NOT the bearer break-glass card 49960046 retired (file-top comment): that
- *     one let the token mint credentials/sessions and self-escalate from a position no dashboard login could ever
- *     revoke; this one-time bootstrap action is bounded by the SAME "no dashboard user yet" window as every other
- *     first-run reason, closes itself the moment the first login exists, and a sub-agent's own token still never
- *     qualifies (tokenAgent set). Additionally, a FULL device key also qualifies on its own (not only via the
- *     bearer) -- a device key already requires the separate 'first-device' pairing below.
+ *     never be created from the dashboard, and every refuseOwner answer sends the user here. DELIBERATE DIVERGENCE
+ *     from upstream OWNERGATE4-1104 (MikroB decision, msg 32033, card e3639e67, re card 49960046 / RedHat 17005 X1):
+ *     the shared MAIN token does NOT qualify here, even though firstRunSharedToken would otherwise grant every other
+ *     first-run reason the same generic way. Card 49960046 retired exactly "the shared bearer token can mint the
+ *     first dashboard login", because every fleet agent holds that token and could self-escalate from a position no
+ *     dashboard login could ever revoke (card 68254bd7/9655494c chain) -- upstream's bootstrap UX does not outweigh
+ *     that threat model. Only a FULL device key (already vetted by the separate 'first-device' pairing below)
+ *     qualifies for 'first-login'; see firstRunSharedToken's own comment for the exclusion. See
+ *     src/fork-upstream/acknowledged-conflicts.ts and DECISIONS.md.
  *   - 'first-device': POST /api/security/bridge-enroll and POST /api/auth/device-keys (mint). Pairing the owner's
  *     first device (the Bridge); only while no device key was ever issued on this install (deviceKeyEverIssued). */
 export const FIRST_RUN_PATHS = [
@@ -263,7 +264,9 @@ export type FirstRunPath = (typeof FIRST_RUN_PATHS)[number]
 
 /** OWNERGATE4-1104: the shared token as the owner while no dashboard login exists. Only the shared token (never a
  *  sub-agent's own token), only with zero dashboard users (counted with the disabled ones: a disabled account still
- *  means a login was set up, so it must not reopen this path). Its single caller is mayActAsOwnerOrFirstRun. */
+ *  means a login was set up, so it must not reopen this path). Its single caller is mayActAsOwnerOrFirstRun, which
+ *  excludes why === 'first-login' from this check entirely (deliberate divergence from upstream, see
+ *  mayActAsOwnerOrFirstRun's own 'first-login' comment and card 49960046 / RedHat 17005 X1). */
 function firstRunSharedToken(auth: RouteContext['auth']): boolean {
   if (auth?.kind !== 'token' || auth.tokenAgent) return false
   return countDashboardUsers(true) === 0
@@ -283,7 +286,9 @@ function firstRunSharedToken(auth: RouteContext['auth']): boolean {
  *  here. Each first-run pass writes one audit line { why, path, method } (no credential in it). */
 export function mayActAsOwnerOrFirstRun(auth: RouteContext['auth'], req: http.IncomingMessage | undefined, why: FirstRunPath): boolean {
   if (mayActAsOwner(auth, req)) return true
-  let firstRun = firstRunSharedToken(auth)
+  // DELIBERATE DIVERGENCE from upstream OWNERGATE4-1104 (MikroB decision, msg 32033, card e3639e67):
+  // the shared fleet token never creates a dashboard login, zero users or not (card 49960046 / RedHat 17005 X1).
+  let firstRun = why === 'first-login' ? false : firstRunSharedToken(auth)
   if (!firstRun && why === 'first-login') {
     firstRun = auth?.kind === 'device' && auth.scope === 'full' && countDashboardUsers(true) === 0
   }
@@ -543,11 +548,12 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     // mayIssueCredentials (session-only, no bearer exception, any dashboard-user count) is the gate
     // for everything that mints a credential. Creating the FIRST dashboard login itself is a
     // DIFFERENT action, OWNERGATE4-1104's adopted 'first-login' first-run path (see FIRST_RUN_PATHS's
-    // doc, mayActAsOwnerOrFirstRun below): the shared MAIN token passes it the same generic way it
-    // passes every other first-run reason, bounded by the "no dashboard user yet" window, closing
-    // itself the moment the first login is created -- a sub-agent's own token still never qualifies.
-    // firstLoginKey below only widens the EARLIER kind gate (USER_ADMIN_KINDS) so a device-key
-    // caller can reach that second check too; it does not narrow the token path.
+    // doc, mayActAsOwnerOrFirstRun below) -- but here the fork DIVERGES from upstream (MikroB decision,
+    // msg 32033, card e3639e67): the shared MAIN token does NOT pass 'first-login', unlike every other
+    // first-run reason. Only a FULL device key qualifies, bounded by the "no dashboard user yet" window,
+    // closing itself the moment the first login is created -- a sub-agent's own token still never
+    // qualifies either way. firstLoginKey below only widens the EARLIER kind gate (USER_ADMIN_KINDS) so
+    // a device-key caller can reach that second check too; it does not narrow the token path.
     const firstLoginKey = auth?.kind === 'device' && auth.scope === 'full' && countDashboardUsers(true) === 0
     if (!kindAllowed(auth, USER_ADMIN_KINDS) && !bridgeOwner(auth, req) && !firstLoginKey) {
       json(res, FORBIDDEN_KIND, 403)

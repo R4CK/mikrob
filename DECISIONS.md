@@ -48833,3 +48833,45 @@ ugyanaz a mintakövetés, mint a self-pace-gate DEFERRED #3-nál).
 `src/__tests__/gromzo-protection-doctor.test.ts`; `src/__tests__/gromzo-owner-qr-bridge-text.test.ts`;
 `src/web/routes/gromzo.ts`; `web/app.js`; `web/index.html`; MikroB üzenet 31550.
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- upstream-sync cluster A (kártya e3639e67): deliberate divergence from upstream OWNERGATE4-1104 mayActAsOwnerOrFirstRun -- first-login excluded from firstRunSharedToken
+
+**A konfliktus:** upstream OWNERGATE4-1104 (`cade4b5184e78c81bec683803fadbfc85a267a3e`, "the owner gate
+is strict by default; first-run is an explicit, closed list", #2536) `mayActAsOwnerOrFirstRun`-ja
+minden `FIRST_RUN_PATHS` okra (`agent-create`, `channel-setup`, `first-pairing`, `onboarding-identity`,
+`claude-plans-login`, `first-login`, `first-device`) ugyanazt a generikus `firstRunSharedToken` ágat
+futtatta: a megosztott MAIN bearer token átmegy, ha `countDashboardUsers(true) === 0`. Ez `'first-login'`
+esetén pontosan azt az útvonalat nyitná vissza, amit a kártya 49960046 (RedHat 17005 X1, session
+self-escalation chain 68254bd7 F1) véglegesen lezárt: a megosztott flotta-bearer tokent MINDEN flotta-
+ügynök birtokolja, tehát ha az első dashboard-belépést is a token hozhatná létre, az ismét önmagát
+escalálhatná egy olyan pozícióból, amit semmilyen dashboard-login sosem tudna visszavonni.
+
+**MikroB döntés (üzenet 32033, 2026-12-12, re backend3 kártya-komment 44814 / üzenet 32032):** a kártya
+49960046 lezárását MEGTARTJUK. A kódot szűkítjük: `firstRunSharedToken` nem elégítheti ki a
+`why === 'first-login'` esetet (a megosztott flotta-token sosem hoz létre dashboard-belépést, akár nulla
+a felhasználószám, akár nem). A többi, upstream által átvett first-run fajta (`agent-create`,
+`channel-setup`, `first-pairing`, `onboarding-identity`, `claude-plans-login`, `first-device`)
+változatlanul marad. A kártya 49960046 3 tesztje (`auth-routes.test.ts` x2, `auth-recovery.test.ts` x1)
+módosítás nélkül marad, és a szűkített kódon zölden kell futnia. A `DOCKERHTTPS1119` 'setup' ágat ez a
+kártya NEM veszi át.
+
+**Miért:** a lezárás egy RedHat-lelet volt ennek a forknak a saját threat modelljére (a megosztott
+bearer tokent MINDEN flotta-ügynök birtokolja) -- ezt upstream bootstrap-UX kényelme nem írja felül, és
+egy biztonsági lezárás visszavonása security sign-off nélkül nem megengedett (ilyen sign-off most
+nincs). A szűkítés későbbi visszaállítása olcsó; a lyuk újranyitása nem.
+
+**A kód:** `src/web/routes/auth.ts`, `mayActAsOwnerOrFirstRun` -- `let firstRun = why === 'first-login'
+? false : firstRunSharedToken(auth)` (korábban feltétel nélkül `firstRunSharedToken(auth)`). A
+`firstRunSharedToken` saját komment-blokkja és a `POST /api/auth/users` handler komment-blokkja is
+frissült, hogy a jövőbeli upstream-szinkron ÉSZREVEGYE és NE vegye át némán újra ezt a generikus ágat
+`'first-login'`-ra.
+
+**Mutáns-ellenőrzés kötelező a gate-nek:** a szűkítés eltávolításával (a `? false :` feltétel
+visszacserélve puszta `firstRunSharedToken(auth)`-ra) a kártya 49960046 mindhárom tesztjének PIROSRA
+kell válnia.
+
+**Ki döntött:** MikroB (CYBERED és CYBERSEC gateeli ezt a pontot közvetlenül, keep-or-adopt).
+**Hivatkozás:** kártya e3639e67; kártya 49960046; kártya 68254bd7; MikroB üzenet 32033; backend3
+kártya-komment 44814; backend3 üzenet 32032; `src/web/routes/auth.ts`; `src/__tests__/auth-routes.test.ts`;
+`src/__tests__/auth-recovery.test.ts`; upstream commit `cade4b5184e78c81bec683803fadbfc85a267a3e` (#2536).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
