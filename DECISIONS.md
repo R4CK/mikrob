@@ -49128,3 +49128,50 @@ hibaosztály valós, menet közbeni reprodukciója, nem hardcode és nem stub-by
 **Ki döntött:** backend (javítás + guard teszt + verifikáció), gate (QA) hátra van.
 
 **Hivatkozás:** kártya 39f52399, Gate-SHA 48fc39db9ac16f643d2a33ea9670764d55c943e0.
+
+### 39f52399 -- land refusal 44809 fix round: selftests that nest fleet-test.sh on purpose must not look like a top-level run
+
+**Mit döntöttünk:** a mikrob land refusal (comment 44809) azt mutatta, hogy a `$$ = $FLEET_TEST_ROOT_PID`
+új guard (az előző fix-round eredménye) helyesen szűri ki a nem kívánt beágyazott notify-t, de a
+`fleet-test-notify-injection.selftest.sh` saját, SZÁNDÉKOS notify-tesztesetei (early die(), PASS
+run_log-gal, SIGTERM) valódi fleet-test.sh futás gyerekeként futva maguk is elvesztették a
+notify-t: a kiterjesztett `$FUNCS_WITH_TRAP` fájl nem tartalmazta a valós script top-level
+`FLEET_TEST_ROOT_PID="${FLEET_TEST_ROOT_PID:-$$}"` önhozzárendelését, ezért a gyerek sosem állította
+be a SAJÁT root-pidjét -- a guard mindig a külső, örökölt értékkel hasonlított össze és vesztett.
+Javítás (945b55d8c): a sort magából a forrásból (`$SRC`) kinyerve hozzáfűzve a
+`$FUNCS_WITH_TRAP`-hoz, mielőtt a tesztesetek bash -c gyerekei forrásolnák, plusz `unset
+FLEET_TEST_ROOT_PID` minden ilyen gyerek elején, hogy a self-assignment tényleg lefusson.
+
+**Regressziós teszt timeout (4b9ef0177):** az új regressziós eset (fuss a selftest-et
+FLEET_TEST_ROOT_PID=<másik pid> exportálva, kövessd meg hogy mégis zöld) az 5mp-es vitest
+default timeoutot túllépte valódi, nem-cache-elt bash-subshell-lánc alatt -- egyedi, hosszabb
+timeout a tesztesetre, nem globális timeout-emelés.
+
+**Strukturális javítás, nem call-site-onkénti patch (4dd4d57f8):** a 44809 kérte call-site grep
+seep kb. 20 `store/*.selftest.sh` fájlt talált, ami valódi beágyazott fleet-test.sh gyereket indít
+CALLER_AGENT/ROOT_PID nélkül (pl. `cleancore-suite-run.selftest.sh`, `mopsion-suite-run.selftest.sh`
+"case 15") -- ezek örökölik a külső futás CALLER_AGENT-jét, és mivel nincs ős ROOT_PID-jük, a
+gyerek saját magát nézi top-level futásnak, és VALÓDI önüzenetet küld. Az egyenkénti patch nagy és
+hiányos lenne. Szerkezeti javítás: `FLEET_TEST_CALLER_AGENT` üresre állítása minden vitest worker
+`process.env`-jében a `vitest.config.ts` setupFiles-ából (`DEAD_LAND_SELFTEST_ENV`, az
+`isolate-land-selftest-state.ts` KANBAN_COMMENT_API/GATE_CHECK_API/LAND_RUN_JOURNAL_FILE mintáját
+követve), az importok előtt -- ez a notify-gate `-n CALLER_AGENT` felét bukja minden jelenlegi és
+jövőbeli, beágyazott fleet-test.sh-t indító selftestnél, call-site-onkénti szerkesztés nélkül. A
+valós külső futás saját befejező üzenetét nem érinti (az egy külön bash-processzből, a
+fleet-test.sh-ból megy, nem egy vitest worker belsejéből).
+
+**Hogyan ellenőrizve:** a notify-injection selftest 3 korábban piros esete (early die, PASS
+run_log, SIGTERM) a 945b55d8c + 4b9ef0177 után a mikrob-féle "valódi külső fleet-test.sh alatt"
+szcenárióban is zöld (standalone ÉS beágyazott futásban egyaránt). A `selftest-harness-env-isolation.test.ts`
+új guard-párja a `cleancore-suite-run.selftest.sh` "case 15" alakját reprodukálja (curl-stub
+technika): 0 notify-hit az `applyDeadLandSelftestEnv` lefutása után, 1 hit (mutáció) nélküle.
+
+**Nincs benne:** ezen entry commitjainak önálló, teljes-suite-ra vonatkozó mérése -- az a
+következő REVIEW-ban kerül a kártyára (teljes `store/fleet-test.sh` futás a 4dd4d57f8 tippen).
+
+**Ki döntött:** backend (javítás + guard tesztek + verifikáció), gate (QA) hátra van.
+
+**Hivatkozás:** kártya 39f52399, mikrob land refusal comment 44809. Commitok (git rev-parse):
+945b55d8c6fb2d1826619f4466ccd9276a3a0a03 (ROOT_PID self-assignment fix),
+4b9ef0177932a31f8234fc40c8029c7518c85e14 (regressziós teszt timeout), végső tipp
+4dd4d57f88403db531f11ad95ef8bd207d394759 (szerkezeti CALLER_AGENT-blank javítás).
