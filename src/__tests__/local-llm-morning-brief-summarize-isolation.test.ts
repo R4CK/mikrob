@@ -1,40 +1,103 @@
-// Card 2c38b64e (follow-up of 14e32b11, owner request Peti 15765 / dashboard-audit phase f6e9d3af):
-// the audit measured llm_ledger morning-brief 571/576 fail, summarize 297/299 fail (provider=local).
-// Root cause, confirmed by splitting store/local-llm-usage.log by caller/model (sp-systematic-
-// debugging): every failing row for these two task types has caller="direct" and
-// model="nonexistent-freellm-first-selftest-model:latest" -- the exact fake model name
-// store/local-llm-freellm-first.selftest.sh drives against local-llm.sh to test its failure path.
-// Every REAL-caller row (mikrob, backend2, gate-pretriage, backend, backend-diag) is ok=1. This is
-// the SAME bug class as 14e32b11 (selftest ledger pollution), already fixed there generically
-// (LOCAL_LLM_USAGE_LOG + LLM_LEDGER_DB overrides exported once at the top of the selftest script,
-// before any run_llm()/bare "$SCRIPT" call -- covers every --task the script drives, morning-brief
-// and summarize included, not just board-reconcile/daily-log). This guard pins that coverage
-// specifically for morning-brief/summarize, so a future edit that narrows the override (e.g. scopes
-// it to only board-reconcile/daily-log) goes red instead of silently reopening the leak for these
-// two task types.
+// Card 2c38b64e, CYBERSEC NO-GO 44801 F-2 (addendum to msg_id 31939, same cycle as QA2 FAIL 44796):
+// the previous version of this test only checked AGGREGATE isolation -- any non-empty FAKE file, and
+// the LIVE src/__tests__-worktree usage-log line count unchanged overall. It never pinned that
+// morning-brief/summarize SPECIFICALLY land in the isolated ledger. Mutant M4 (the override narrowed
+// for exactly those two task types) stayed fully green under that version: other tasks in the same
+// selftest run still populate the fake files (so the aggregate non-empty self-checks still pass), and
+// the live-log line count never moves either way, because this test's own worktree was never where a
+// real leak would land anyway (see store/local-llm-state-dir.sh) -- CYBERSEC's J-1.
+//
+// Fix: the test now OWNS the isolation paths instead of trusting the script's own internal mktemp
+// ones. store/local-llm-freellm-first.selftest.sh now honors a pre-set LOCAL_LLM_USAGE_LOG/
+// LLM_LEDGER_DB (falls back to its own mktemp path only when unset -- additive, no behavior change
+// for any existing caller), so this test can point it at a known path and query llm_ledger BY
+// task_type directly, on BOTH the real script and a mutant.
+//
+// The M4 mutant is a text-patched copy of run_llm() (anchored to the real text, read fresh from the
+// script every run -- not hand-copied, so a future edit to run_llm cannot drift silently from this
+// mutant) that re-points LOCAL_LLM_USAGE_LOG/LLM_LEDGER_DB at a path with NO llm_ledger table for
+// exactly task=morning-brief/summarize, restoring the test-provided isolated path for every other
+// call. This is deliberately never a real `unset` (which would fall through to
+// llm-ledger-append.py's hardcoded live DEFAULT_DB, /home/neon/marveen/store/claudeclaw.db) -- this
+// test must never risk writing to that file for real, even to prove a mutant. Since
+// llm-ledger-append.py is fail-open by design (a missing table/db never raises, see its own
+// docstring), redirecting to a table-less path makes the row vanish exactly the way a narrowed
+// override would make it vanish from the real isolated ledger, with zero risk to production.
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it, expect } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { describe, it, expect, afterAll } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const STORE = join(REPO_ROOT, 'store')
-const SELFTEST = join(STORE, 'local-llm-freellm-first.selftest.sh')
-const USAGE_LOG = join(STORE, 'local-llm-usage.log')
+const SELFTEST_SRC = join(STORE, 'local-llm-freellm-first.selftest.sh')
+const FAKE_MODEL = 'nonexistent-freellm-first-selftest-model:latest'
+const LIVE_LEDGER_DB = '/home/neon/marveen/store/claudeclaw.db'
 
-function readUsageLogLineCount(): number {
+const RUN_LLM_BASELINE = `run_llm() { # ENABLED_MODE TASK INPUT_TEXT FREELLM_STUB -> stdout+stderr combined
+  local enabled_mode="$1" task="$2" input="$3" freellm_stub="$4"
+  local settings_info port_pid settings_url
+  read -r settings_url settings_pid < <(start_settings_stub "$enabled_mode")
+  echo "$settings_pid" >> "$PIDFILE"
+  OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \\
+    LOCAL_LLM_FREELLM_CALL="$freellm_stub" LOCAL_LLM_SETTINGS_API="$settings_url" \\
+    LOCAL_LLM_DASH_TOKEN_FILE="$DASH_TOKEN" \\
+    bash "$SCRIPT" --model "$FAKE_MODEL" --task "$task" "$input" 2>&1
+}`
+
+const RUN_LLM_M4_NARROWED = `run_llm() { # ENABLED_MODE TASK INPUT_TEXT FREELLM_STUB -> stdout+stderr combined
+  local enabled_mode="$1" task="$2" input="$3" freellm_stub="$4"
+  local settings_info port_pid settings_url
+  read -r settings_url settings_pid < <(start_settings_stub "$enabled_mode")
+  echo "$settings_pid" >> "$PIDFILE"
+  local narrow_env=()
+  if [[ "$task" == "morning-brief" || "$task" == "summarize" ]]; then
+    narrow_env=(LOCAL_LLM_USAGE_LOG="$TMPDIR/m4-narrowed-usage.log" LLM_LEDGER_DB="$TMPDIR/m4-narrowed-no-table.db")
+  fi
+  env "\${narrow_env[@]}" \\
+    OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \\
+    LOCAL_LLM_FREELLM_CALL="$freellm_stub" LOCAL_LLM_SETTINGS_API="$settings_url" \\
+    LOCAL_LLM_DASH_TOKEN_FILE="$DASH_TOKEN" \\
+    bash "$SCRIPT" --model "$FAKE_MODEL" --task "$task" "$input" 2>&1
+}`
+
+function makeMutant(tmpRoot: string): string {
+  const src = readFileSync(SELFTEST_SRC, 'utf-8')
+  if (!src.includes(RUN_LLM_BASELINE)) {
+    throw new Error(
+      'run_llm() in store/local-llm-freellm-first.selftest.sh no longer matches the text this ' +
+        'M4 mutant anchors to -- update RUN_LLM_BASELINE/RUN_LLM_M4_NARROWED in this test before ' +
+        'trusting its result.',
+    )
+  }
+  const mutantPath = join(tmpRoot, 'local-llm-freellm-first.selftest.m4.sh')
+  writeFileSync(mutantPath, src.replace(RUN_LLM_BASELINE, RUN_LLM_M4_NARROWED))
+  chmodSync(mutantPath, 0o755)
+  return mutantPath
+}
+
+function countRows(dbPath: string, taskType: string): number {
   try {
-    const content = readFileSync(USAGE_LOG, 'utf-8')
-    return content === '' ? 0 : content.split('\n').filter((l) => l.length > 0).length
+    const out = execFileSync(
+      'sqlite3',
+      ['-readonly', dbPath, `SELECT COUNT(*) FROM llm_ledger WHERE task_type='${taskType}' AND model='${FAKE_MODEL}'`],
+      { encoding: 'utf-8' },
+    ).trim()
+    return Number(out) || 0
   } catch {
-    return 0 // file does not exist yet in a fresh worktree -- that is a valid "0 lines" baseline
+    return 0 // db/table does not exist -- same as zero rows for this test's purposes
   }
 }
 
-function run(): { code: number; out: string } {
+function run(scriptPath: string, usageLog: string, ledgerDb: string): { code: number; out: string } {
   try {
-    const out = execFileSync('bash', [SELFTEST], { encoding: 'utf-8', timeout: 120_000 })
+    const out = execFileSync('bash', [scriptPath], {
+      encoding: 'utf-8',
+      timeout: 120_000,
+      env: { ...process.env, LOCAL_LLM_USAGE_LOG: usageLog, LLM_LEDGER_DB: ledgerDb },
+    })
     return { code: 0, out }
   } catch (err) {
     const e = err as { status?: number; stdout?: string; stderr?: string }
@@ -42,37 +105,44 @@ function run(): { code: number; out: string } {
   }
 }
 
-describe('morning-brief/summarize selftest traffic never reaches the live ledger (card 2c38b64e)', () => {
-  it('running the freellm-first selftest leaves the live usage-log line count unchanged', () => {
-    const before = readUsageLogLineCount()
-    const result = run()
-    const after = readUsageLogLineCount()
-    // The script itself takes ~5-6s (measured) -- past vitest's 5000ms default test timeout.
+const tmpRoot = mkdtempSync(join(tmpdir(), 'local-llm-mb-sum-isolation-'))
+afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
 
-    // Non-vacuity: the selftest actually exercises morning-brief and summarize with its fake model
-    // (both task names appear in its own "NOT in the default allowlist" / "freellm never attempted"
-    // case titles) -- if this stops matching, the selftest itself changed and the test below would
-    // otherwise pass for the wrong reason (nothing exercised).
-    expect(result.out).toContain('morning-brief')
-    expect(result.out).toContain('summarize')
+describe('morning-brief/summarize selftest traffic lands in the isolated ledger, not the live one (card 2c38b64e)', () => {
+  it('REAL script: morning-brief and summarize rows land in the test-provided isolated ledger, exit code 0', () => {
+    const usageLog = join(tmpRoot, 'real-usage.log')
+    const ledgerDb = join(tmpRoot, 'real-ledger.db')
+    const result = run(SELFTEST_SRC, usageLog, ledgerDb)
 
-    // The actual property: zero net new lines in the LIVE usage log, no matter how many fake-model
-    // calls the selftest made internally (it isolates them into its own throwaway FAKE_USAGE_LOG).
-    expect(after).toBe(before)
+    expect(result.code).toBe(0)
+    expect(countRows(ledgerDb, 'morning-brief')).toBeGreaterThan(0)
+    expect(countRows(ledgerDb, 'summarize')).toBeGreaterThan(0)
   }, 30_000)
 
-  it("the selftest's own isolation self-checks pass (its proof that the override is honored)", () => {
-    const result = run()
-    expect(result.out).toContain('[ok ] selftest usage rows landed in the isolated FAKE_USAGE_LOG, not the live production ledger')
-    expect(result.out).toContain('[ok ] selftest ledger rows landed in the isolated FAKE_LEDGER_DB')
+  it('REAL script: the live production ledger gains no morning-brief/summarize row from this run (read-only check)', () => {
+    const usageLog = join(tmpRoot, 'real-usage-2.log')
+    const ledgerDb = join(tmpRoot, 'real-ledger-2.db')
+    const before = { mb: countRows(LIVE_LEDGER_DB, 'morning-brief'), sum: countRows(LIVE_LEDGER_DB, 'summarize') }
+    run(SELFTEST_SRC, usageLog, ledgerDb)
+    const after = { mb: countRows(LIVE_LEDGER_DB, 'morning-brief'), sum: countRows(LIVE_LEDGER_DB, 'summarize') }
+
+    expect(after).toEqual(before)
   }, 30_000)
 
-  it('CONTROL: the line-count check would catch a real leak (sanity on the detection itself)', () => {
-    // Proves the assertion above is not vacuous: a run that DID leak would add lines, and
-    // `after === before` would then be false. Simulated directly rather than by breaking the real
-    // script (which would require a mutant copy + cleanup for a single arithmetic fact).
-    const before = 12801
-    const leaked = before + 2
-    expect(leaked).not.toBe(before)
-  })
+  it('MUTANT M4 (override narrowed to exactly morning-brief/summarize): those two rows go RED -- missing from the isolated ledger', () => {
+    const mutantPath = makeMutant(tmpRoot)
+    const usageLog = join(tmpRoot, 'mutant-usage.log')
+    const ledgerDb = join(tmpRoot, 'mutant-ledger.db')
+    const result = run(mutantPath, usageLog, ledgerDb)
+
+    // Non-vacuity: the mutant still ran all the other cases (board-reconcile etc. keep their rows),
+    // proving the absence below is specific to the narrowed tasks, not a broken/empty run.
+    expect(countRows(ledgerDb, 'board-reconcile')).toBeGreaterThan(0)
+
+    // The defect this guard exists to catch: under M4, these are 0 where the REAL script's
+    // equivalent assertion (first test above) is > 0.
+    expect(countRows(ledgerDb, 'morning-brief')).toBe(0)
+    expect(countRows(ledgerDb, 'summarize')).toBe(0)
+    void result
+  }, 30_000)
 })
