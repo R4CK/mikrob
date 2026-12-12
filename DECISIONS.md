@@ -48875,3 +48875,37 @@ kell válnia.
 kártya-komment 44814; backend3 üzenet 32032; `src/web/routes/auth.ts`; `src/__tests__/auth-routes.test.ts`;
 `src/__tests__/auth-recovery.test.ts`; upstream commit `cade4b5184e78c81bec683803fadbfc85a267a3e` (#2536).
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- upstream-sync cluster B+C (kártya e3639e67): self-pace-gate.mjs scanDequoted -- hiányzó read-kivétel + O(n^2) DoS lezárva
+
+**Döntés / javítás:** a batch-23 port (upstream #2552/44d7c919e, kártya e3639e67) `scanDequoted()`
+függvénye (`dequotedSchedulerDeny` rész, `scripts/self-pace-gate.mjs`) a dequoted/feloldott olvasatot
+csak a WRITE regexszel (`SCHEDULER_RX`) nézte, READ-kivétel nélkül -- minden más ütemező-ellenőrző
+hívási pont a fájlban párosítja a write-mintát a megfelelő read-kivétellel, ez az egy ág nem. Egy
+idézett tisztán olvasó parancs (`"crontab" -l`) ezért hamisan íróként lett megtagadva. Javítás:
+`!SCHEDULER_CMDWORD_READ_RX.test(joined)` hozzáadva harmadik feltételként a deny-ághoz (nem a
+szegmens-horgonyolt `SCHEDULER_READ_RX`, mert a `joined` már lead-trimmelt parancsszó-helyzetű
+szöveg). Ugyanebben a függvényben egy másik hiba is volt: minden szónál nulláról épült fel a
+kombináció-tömb ([...prefix, v]), ami sűrű egy-opciós szósorra O(wordCount^2) futásidőt adott
+(mérve: n=32000 escapelt `;`, 5,66s csak a kombináció-épitésben). Javítás: a meglévő
+per-kombináció tömbök helyben mutálása, amikor nincs mit elágazni (options.length === 1); a valódi
+szétágazó út (options.length > 1, MAX_WORD_COMBINATIONS korlátos) változatlan.
+
+**Miért:** mindkettő a MikroB üzenet 31895 post-resume regresszió-söprésének backend3-ra osztott
+tétele (B: hamis-tiltás read-only parancson; C: DoS-szerű kombinatorikus robbanás ugyanabban a
+függvényben). Mindkettő a self-pace kapu helyességét/rendelkezésre állását érinti, tehát
+biztonság-releváns, nem tiszta refaktor.
+
+**Ellenőrzés:** cluster B -- `src/__tests__/governance-gates.test.ts` 270 passed/2 failed (272) ->
+272/272 zöld; write-forma kontroll (`"crontab" -r`) közvetlen node-teszttel továbbra is tiltva.
+Cluster C -- önálló időzítő harness: n=8000->32000 138ms->343ms (2,5x), korábban 174ms->5979ms
+(~34x). Teljes suite (`store/fleet-test.sh`, path-szűrés nélkül) a Gate-SHA-n: 1681 passed | 3
+skipped (1684 fájl); 60353 passed | 163 skipped (60516 teszt); lint-ratchet baseline tartja (381
+lelet).
+
+**Ki döntött:** MikroB (üzenet 31895, cluster B/C kiosztás); a konkrét gyökérok-elemzés és javítás
+backend3-tól.
+**Hivatkozás:** kártya e3639e67; MikroB üzenet 31895; `scripts/self-pace-gate.mjs`;
+`src/__tests__/governance-gates.test.ts`; commit 1ff989eb4b44a0a3ddc35238828d7c409ddc9529 (cluster
+B); commit 674d72dab8d8d7ae5517ed12f0d00c1c61fdd04d (cluster C, QUADWORDCOMBO1212).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
