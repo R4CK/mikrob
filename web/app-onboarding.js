@@ -283,7 +283,8 @@ function wireOnboarding(step) {
           showSudoModal(d.sudoCommand, () => botBtn.click())
           return
         }
-        if (!res.ok) { botBtn.disabled = false; onbMsg(d.error || t('onboarding.error'), true); return }
+        // OWNERGATE2-1104: an owner refusal is said in the page language (ownerSessionText); setup_required also opens the create-login form.
+        if (!res.ok) { botBtn.disabled = false; onbMsg(ownerSessionText(d) || d.error || t('onboarding.error'), true); return }
         // #1878 (6): a failed restart is said at once, not after the ~2 min wait below.
         if (d.restartError) { botBtn.disabled = false; onbMsg(t('onboarding.step2.saved_restart_failed', { cmd: d.restartCommand || '' }), true); return }
         // The server restarts the channels session so the new bot token goes
@@ -353,7 +354,9 @@ function wireOnboarding(step) {
           try {
             const res = await fetch(`/api/agents/${encodeURIComponent(onboardingAgentId || mainAgentId())}/channels/${onboardingChannelProvider}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: b.dataset.code }) })
             const d = await res.json().catch(() => ({}))
-            if (!res.ok) { b.disabled = false; onbMsg(d.error || t('onboarding.error'), true); return }
+            // OWNERGATE2-1104: only the channel's FIRST pairing keeps the token before a login exists; a later one is refused
+            // with setup_required, which ownerSessionText says in the page language and answers by opening the create-login form.
+            if (!res.ok) { b.disabled = false; onbMsg(ownerSessionText(d) || d.error || t('onboarding.error'), true); return }
             onbMsg(t('onboarding.step3.approved'))
             setTimeout(refreshOnboarding, 1500)
           } catch (e) { b.disabled = false; onbMsg((e && e.message) || t('onboarding.error'), true) }

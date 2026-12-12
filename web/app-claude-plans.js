@@ -126,7 +126,10 @@ async function deleteClaudePlan(plan, rotationUsers) {
     danger: true,
   })
   if (!confirmed) return
-  await fetch(`/api/claude-plans/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  // OWNERGATE2-1104: the server may refuse (403); show why instead of a silent no-op.
+  const res = await fetch(`/api/claude-plans/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const reply = await readActionReply(res)
+  if (!reply.ok) showToast(refusalReason(res, reply.body))
   await loadClaudePlansList()
 }
 

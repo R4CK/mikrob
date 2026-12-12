@@ -7,6 +7,9 @@
 //   escapeHtml(), STATUS_COMPONENT_LABELS
 
 function showToast(msg, duration = 3000) {
+  // Some callers pass a type word ('error') where the duration goes. The delay was then NaN, which setTimeout runs
+  // at once: the toast was gone before it could be seen. Anything but a finite number means the default.
+  if (typeof duration !== 'number' || !Number.isFinite(duration)) duration = 3000
   toast.textContent = msg
   toast.classList.add('visible')
   setTimeout(() => toast.classList.remove('visible'), toastDuration(msg, duration))
@@ -30,8 +33,38 @@ async function readActionReply(res) {
   return { ok: res.ok, status: res.status, body: body && typeof body === 'object' ? body : {} }
 }
 
+// OWNERGATE2-1104: a strict owner gate refused and no dashboard login exists yet (setup_required: true). Signing in
+// cannot help then, so the text says to CREATE the login first, and the create-login form is opened for it.
 function ownerSessionText(body) {
-  return body && body.code === 'owner_session_required' ? t('common.owner_session_required') : ''
+  if (!body || body.code !== 'owner_session_required') return ''
+  if (body.setup_required === true) {
+    openCreateLoginSettings()
+    return t('common.owner_login_setup_required')
+  }
+  return t('common.owner_session_required')
+}
+
+// OWNERGATE2-1104: opens the create-login form (renderCreateLoginForm), which lives only in the Dashboard login card on
+// Settings, the Security tab: the same way the setup banner's button gets there. Open modals close through their own
+// guard first (unsaved input asks; a modal kept open keeps the user where they are). The onboarding overlay is only
+// hidden for this page load, never dismissed, so it comes back on the next load once the login exists.
+let createLoginOpening = false
+async function openCreateLoginSettings() {
+  if (createLoginOpening) return
+  createLoginOpening = true
+  try {
+    for (const ov of document.querySelectorAll('.modal-overlay.active')) {
+      if (ov.id === 'onboardingOverlay') { ov.classList.remove('active'); ov.hidden = true; document.body.style.overflow = ''; continue }
+      await requestOverlayClose(ov)
+      if (ov.classList.contains('active')) return
+    }
+    try { localStorage.setItem(SETTINGS_ACTIVE_TAB_KEY, 'security') } catch { /* storage blocked */ }
+    if (typeof switchPage === 'function') switchPage('settings')
+    const link = document.querySelector('.sb-link[data-page="settings"]')
+    if (link) { document.querySelectorAll('.sb-link').forEach((l) => l.classList.remove('active')); link.classList.add('active') }
+  } finally {
+    createLoginOpening = false
+  }
 }
 
 function refusalReason(res, body) {

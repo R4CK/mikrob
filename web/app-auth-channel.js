@@ -834,7 +834,10 @@ document.getElementById('chDisconnectBtn').addEventListener('click', async () =>
   const provLabel = getProviderLabel()
   if (!confirm(`Biztosan levalasztod a ${provLabel} csatornat?`)) return
   try {
-    await fetch(`${channelApiBase()}`, { method: 'DELETE' })
+    // OWNERGATE2-1104: the server may refuse (403 owner_session_required); a refusal is never shown as done.
+    const res = await fetch(`${channelApiBase()}`, { method: 'DELETE' })
+    const reply = await readActionReply(res)
+    if (!reply.ok) { showToast(refusalReason(res, reply.body)); return }
     showToast(`${provLabel} levalasztva`)
     await openAgentDetail(currentAgent.name)
     loadAgents()

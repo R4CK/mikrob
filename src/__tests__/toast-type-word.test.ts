@@ -4,7 +4,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
+// showToast/toastDuration live in app-helpers.js (slice 41: Toast, SVG icons, escapeHtml, STATUS labels), not app.js.
+const APP = readFileSync(new URL('../../web/app-helpers.js', import.meta.url), 'utf-8')
 const slice = (from: string) => {
   const i = APP.indexOf(from)
   const j = i < 0 ? -1 : APP.indexOf('\n}\n', i)

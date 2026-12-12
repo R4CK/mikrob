@@ -968,20 +968,21 @@ describe('End-to-end: the X1/X3 chain cannot reach /rotate (card ed1f3e9c)', () 
     await tryHandleClaudePlans(fakeCtx('POST', '/api/claude-plans', plan({ id: 'team', label: 'Team Seat' })).ctx)
   }
 
-  // OWNERGATE4-1104 'first-login' (owner-gate-first-run.test.ts, agent-tokens-scope.test.ts): the bare
-  // MAIN token DOES bootstrap the first dashboard user over HTTP now, by design -- the window the
-  // first-run setup opens is bounded by "no dashboard login exists yet" and closes the moment the
-  // login is created. The X1 security property that still holds: the token itself never OBTAINS A
-  // SESSION this way (no setCookie), so the same request's own token has no cookie to ride on, and
-  // /rotate -- gated by mayActAsOwner, which requires a session or a cookie -- stays 403.
-  it('X1: the token bootstraps the first user (first-login) but gets no session itself -- /rotate stays 403', async () => {
+  // KEEP FORK (card e3639e67 / CYBERSEC NO-GO 44879 F-1, see mayActAsOwnerOrFirstRun's comment in auth.ts):
+  // upstream's OWNERGATE4-1104 'first-login' would let the bare MAIN token bootstrap the first dashboard
+  // user over HTTP; this fork excludes 'first-login' from the shared token's first-run exception
+  // entirely (card 49960046 / RedHat 17005 X1 self-escalation chain) -- no credential but the owner's
+  // own proof may create the first dashboard login. So the token cannot even reach step one of the X1
+  // chain: /api/auth/users is refused, no user is created, and /rotate stays 403 as before (now trivially,
+  // since there is still no session to ride on either way).
+  it('X1: the token cannot bootstrap the first user either (first-login excluded) -- /rotate stays 403', async () => {
     expect(getDb().prepare('SELECT COUNT(*) AS c FROM dashboard_users').get()).toEqual({ c: 0 })
     const create = await callAuth('POST', '/api/auth/users', { auth: { kind: 'token' }, body: { username: 'alice', password: GOOD_PW } })
-    expect(create.statusCode).toBe(201)
+    expect(create.statusCode).toBe(403)
     expect(create.setCookie).toBeUndefined()
-    expect(getDb().prepare('SELECT COUNT(*) AS c FROM dashboard_users').get()).toEqual({ c: 1 })
+    expect(getDb().prepare('SELECT COUNT(*) AS c FROM dashboard_users').get()).toEqual({ c: 0 })
 
-    // The attacker has nothing but the token it started with (no cookie from the create above) -- try it directly against /rotate.
+    // The attacker has nothing but the token it started with -- try it directly against /rotate.
     await seedTwoPlansLocal()
     const { ctx, out } = fakeCtx('POST', '/api/claude-plans/rotate', { targetPlanId: 'team' }, { kind: 'token' })
     await tryHandleClaudePlans(ctx)
