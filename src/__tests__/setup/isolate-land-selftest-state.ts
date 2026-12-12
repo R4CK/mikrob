@@ -20,12 +20,28 @@
 // stub still wins: it re-points one of these keys afterward in its OWN call's env
 // object, and that spread is applied after process.env, same as before this file
 // existed.
+// Card 39f52399 (land refusal 44809, decided 44812): the SAME class of leak, for
+// store/fleet-test.sh's own completion notifier. A selftest that shells out to the real
+// fleet-test.sh (e.g. store/cleancore-suite-run.selftest.sh and store/mopsion-suite-run.selftest.sh
+// case 15, which deliberately drives a REAL nested fleet-test.sh child to prove this script's own
+// CPU-slot/lock behaviour against it) never sets FLEET_TEST_CALLER_AGENT itself, so it inherits
+// whatever the REAL outer fleet-test.sh run that is executing this very test suite set it to --
+// and fleet-test.sh's notify gate (`$$ = $FLEET_TEST_ROOT_PID`) only catches a TRUE nested
+// invocation that inherited an ancestor's ROOT_PID; a test-spawned child with no such ancestor in
+// its process tree looks exactly like a genuine top-level run and notifies for real (measured:
+// bursts of fake PASS/FAIL self-messages with "(no test run output -- exited before vitest started
+// or printed anything)" placeholder logs, card description). Blanking it to '' here means the
+// `[ -n "${FLEET_TEST_CALLER_AGENT:-}" ]` half of that gate is false regardless of ROOT_PID, for
+// every selftest-spawned fleet-test.sh child in every worker -- the outer real run's OWN final
+// notification is unaffected, because that fires from the separate bash process running
+// fleet-test.sh itself, never from inside a vitest worker.
 export const DEAD_LAND_SELFTEST_ENV = Object.freeze({
   KANBAN_COMMENT_API: 'http://127.0.0.1:1',
   KANBAN_COMMENT_TOKEN_FILE: '/nonexistent/no-such-dir/no-token',
   GATE_CHECK_API: 'http://127.0.0.1:1',
   GATE_CHECK_TOKEN_FILE: '/nonexistent/no-such-dir/no-token',
   LAND_RUN_JOURNAL_FILE: '/nonexistent/no-such-dir/land-runs.jsonl',
+  FLEET_TEST_CALLER_AGENT: '',
 })
 
 // Exported (not just a module-load side effect) so the proof test can call the REAL
