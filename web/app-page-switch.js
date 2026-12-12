@@ -3,7 +3,7 @@
 // Globals from app-elements.js: (all these load after app.js before other mods)
 // Globals from app-sidebar-groups.js: openSidebarGroupForPage
 // Globals from app-settings-auth.js: settingsDirty (typeof-safe, only in fn body)
-// Globals from app-activity.js: stopActivityPoll, startActivityPoll, stopKanbanRefresh, startKanbanRefresh
+// Globals from app-activity.js: stopKanbanRefresh, startKanbanRefresh
 // Globals from app-agents.js: stopAgentsBusyPoll, startAgentsBusyPoll, loadAgents
 // Globals from app-agents-team.js: _agentsActiveView, _setAgentsView
 // ... plus many more page-load fns from other modules (all resolved at call time)
@@ -102,9 +102,6 @@ function switchPage(pageId) {
   openSidebarGroupForPage(pageId)
   // Kanban needs full-width layout (overrides main's max-width: 1200px)
   document.querySelector('main').classList.toggle('kanban-active', pageId === 'kanban')
-  // Activity page runs a live poll; stop it whenever we navigate away.
-  if (pageId !== 'activity') stopActivityPoll()
-  if (pageId === 'activity') startActivityPoll()
   // Agents page tints each Terminal button green while that agent is working;
   // same 3s poll + source as Activity. Stop it when we leave the page.
   if (pageId !== 'agents') stopAgentsBusyPoll()
