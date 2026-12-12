@@ -4916,7 +4916,13 @@ function scanDequoted(command, inherited) {
       let lead = 0
       while (values.length - lead > 1 && RESERVED_LEAD.has(values[lead])) lead++
       const joined = values.slice(lead).map((v) => v.replace(/[\s;&|(`]/g, '_')).join(' ')
-      if (SCHEDULER_RX.test(joined) && !SCHEDULER_RX.test(plain)) deny = true
+      // card e3639e67: this dequoted/resolved reading needs the SAME read exemption every other
+      // scheduler-check call site in this file carries (crontab -l / launchctl list / atq) --
+      // without it, a quoted pure read ("crontab" "-l", 'crontab' -l) that only this path catches
+      // (SCHEDULER_RX matches joined, not plain) was denied as a write. SCHEDULER_CMDWORD_READ_RX,
+      // not SCHEDULER_READ_RX, because `joined` is already lead-trimmed command-word text, the
+      // same shape SCHEDULER_CMDWORD_READ_RX's ^\s* anchor expects.
+      if (SCHEDULER_RX.test(joined) && !SCHEDULER_RX.test(plain) && !SCHEDULER_CMDWORD_READ_RX.test(joined)) deny = true
     }
   }
   const out = new Map()
