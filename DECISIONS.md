@@ -49099,3 +49099,32 @@ anélkül hogy egy teljes suite-futást kellene indítani csak a mérés megism�
 **Ki döntött:** backend (javítás + guard teszt + verifikáció), gate (QA) hátra van.
 
 **Hivatkozás:** kártya 39f52399, Gate-SHA d941aa00c403a5a510cc4f8a9020b7446a156c9c.
+
+
+### 39f52399 -- QA FAIL 44725 fix-round: guard test env-merge leaked ambient FLEET_TEST_ROOT_PID
+
+**Mit döntöttünk:** a `fleet-test-nested-invocation-no-notify.test.ts` `runPath()` helperje a
+gyerek env-et `{...process.env, ...}` szóráselsőbbséggel építette, ezért a "top-level/unset"
+teszteset nem volt valóban unset, ha a guard teszt maga is egy valódi `fleet-test.sh` futás
+gyerekeként futott (minden szabályos futás, 17. szabály) -- az ambiens `FLEET_TEST_ROOT_PID`
+túlélte a szórást. Javítás: név szerinti `mergedEnv` objektum, majd
+`if (!('FLEET_TEST_ROOT_PID' in env)) delete mergedEnv.FLEET_TEST_ROOT_PID`, mielőtt
+`execFileSync`-nek átadnánk.
+
+**Hogyan ellenőrizve:** célzott futás (`fleet-test-nested-invocation-no-notify.test.ts` önállóan):
+1/1 fájl, 4/4 teszt zöld, 455ms. Mind a 18 `fleet-test-*.test.ts` fájl együtt,
+`store/fleet-test.sh`-n át, `--ref 48fc39db9ac16f643d2a33ea9670764d55c943e0`: 18/18 fájl, 132/132
+teszt zöld, 13.22s -- a log tartalmát közvetlenül olvastam a futás pid-jét ellenőrizve, nem
+önüzenetre hagyatkozva (a futás alatt más futásokhoz tartozó zaj érkezett, pid-eltérés alapján
+zajként zárva). Mutáció: a fix visszaállítása (plain spread, mergedEnv/delete nélkül) a guard
+tesztet pirosra fordítja beágyazott futás alatt, tehát a teszt nem vákuum.
+
+**Élő bizonyíték a hibaosztályra:** 2026-12-11 ~18:34, backend2 valódi külső `fleet-test.sh`
+futása (pid 437728, `--ref 6255a59d`) örökölte a `FLEET_TEST_CALLER_AGENT=backend2` env-et minden
+beágyazott `fleet-test.sh`-hívásba, 20+ hamis "[fleet-test.sh] PASS/FAIL" önüzenetet generálva
+(üzenet-id 31500-31522) a develop-en akkor élő, javítatlan kódon -- ez a kártya által javított
+hibaosztály valós, menet közbeni reprodukciója, nem hardcode és nem stub-bypass.
+
+**Ki döntött:** backend (javítás + guard teszt + verifikáció), gate (QA) hátra van.
+
+**Hivatkozás:** kártya 39f52399, Gate-SHA 48fc39db9ac16f643d2a33ea9670764d55c943e0.
