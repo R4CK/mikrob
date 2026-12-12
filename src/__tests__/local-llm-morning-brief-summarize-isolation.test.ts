@@ -63,7 +63,12 @@ const RUN_LLM_M4_NARROWED = `run_llm() { # ENABLED_MODE TASK INPUT_TEXT FREELLM_
     bash "$SCRIPT" --model "$FAKE_MODEL" --task "$task" "$input" 2>&1
 }`
 
-function makeMutant(tmpRoot: string): string {
+// Written INSIDE store/, next to local-llm.sh, not in an unrelated tmp dir: the script resolves
+// HERE from its own BASH_SOURCE and derives $SCRIPT="$HERE/local-llm.sh" from it -- a copy placed
+// elsewhere can never find local-llm.sh and every case fails with "No such file" (measured:
+// mutant produced rc=127 "No such file" on every case except the two that need no subprocess,
+// giving a false "all narrowed" result for the wrong reason). Removed again in afterAll.
+function makeMutant(): string {
   const src = readFileSync(SELFTEST_SRC, 'utf-8')
   if (!src.includes(RUN_LLM_BASELINE)) {
     throw new Error(
@@ -72,10 +77,9 @@ function makeMutant(tmpRoot: string): string {
         'trusting its result.',
     )
   }
-  const mutantPath = join(tmpRoot, 'local-llm-freellm-first.selftest.m4.sh')
-  writeFileSync(mutantPath, src.replace(RUN_LLM_BASELINE, RUN_LLM_M4_NARROWED))
-  chmodSync(mutantPath, 0o755)
-  return mutantPath
+  writeFileSync(MUTANT_PATH, src.replace(RUN_LLM_BASELINE, RUN_LLM_M4_NARROWED))
+  chmodSync(MUTANT_PATH, 0o755)
+  return MUTANT_PATH
 }
 
 function countRows(dbPath: string, taskType: string): number {
@@ -106,7 +110,11 @@ function run(scriptPath: string, usageLog: string, ledgerDb: string): { code: nu
 }
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'local-llm-mb-sum-isolation-'))
-afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
+const MUTANT_PATH = join(STORE, '.local-llm-freellm-first.selftest.m4.tmp.sh')
+afterAll(() => {
+  rmSync(tmpRoot, { recursive: true, force: true })
+  rmSync(MUTANT_PATH, { force: true })
+})
 
 describe('morning-brief/summarize selftest traffic lands in the isolated ledger, not the live one (card 2c38b64e)', () => {
   it('REAL script: morning-brief and summarize rows land in the test-provided isolated ledger, exit code 0', () => {
@@ -130,7 +138,7 @@ describe('morning-brief/summarize selftest traffic lands in the isolated ledger,
   }, 30_000)
 
   it('MUTANT M4 (override narrowed to exactly morning-brief/summarize): those two rows go RED -- missing from the isolated ledger', () => {
-    const mutantPath = makeMutant(tmpRoot)
+    const mutantPath = makeMutant()
     const usageLog = join(tmpRoot, 'mutant-usage.log')
     const ledgerDb = join(tmpRoot, 'mutant-ledger.db')
     const result = run(mutantPath, usageLog, ledgerDb)
