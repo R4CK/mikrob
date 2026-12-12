@@ -1003,6 +1003,7 @@ Object.assign(window._i18n.hu, {
   'llmLedger.budget.input_label': '{agent} napi büdzséje',
   'llmLedger.budget.source.platform': '(platform alapértelmezés)',
   'llmLedger.budget.source.override': '(egyedi)',
+  'llmLedger.budget.advisory_note': 'Ez a büdzsé csak tájékoztató jellegű (nem blokkol és nem irányít át hívást): a futó kódnak nincs olyan útja, amely ezt az értéket ellenőrizné hívás előtt.',
 
   // "alfeladat", not upstream's "részfeladat" -- fork terminology (card ee132dfc zero-drift pin,
   // upstream re-wrote the base hu.js value non-conflictingly this round; restored here).

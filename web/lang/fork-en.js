@@ -1003,6 +1003,7 @@ Object.assign(window._i18n.en, {
   'llmLedger.budget.input_label': 'Daily budget for {agent}',
   'llmLedger.budget.source.platform': '(platform default)',
   'llmLedger.budget.source.override': '(override)',
+  'llmLedger.budget.advisory_note': 'This budget is advisory only (it does not block or reroute a call): the running code has no path that checks this value before a call.',
 
   // Fork's terser confirm-dialog wording, not upstream's more verbose re-write (card ee132dfc
   // zero-drift pin; upstream re-wrote the base en.js value non-conflictingly this round; restored

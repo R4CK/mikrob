@@ -1036,7 +1036,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     default: 50000,
     min: 0,
     max: 10000000,
-    description: 'Platform-alapértelmezett napi büdzsé (becsült Claude-token-egyenérték, llm_ledger.claude_token_equiv összege) a nem-Claude LLM hívásokra (local/gemini/freellm) ügynökönként. Az agent_llm_budget táblában lévő per-agent override felülírja egy adott ügynökre; hiányzó sor esetén ez az alapérték érvényes.',
+    description: 'Platform-alapértelmezett napi büdzsé (becsült Claude-token-egyenérték, llm_ledger.claude_token_equiv összege) a nem-Claude LLM hívásokra (local/gemini/freellm) ügynökönként. Az agent_llm_budget táblában lévő per-agent override felülírja egy adott ügynökre; hiányzó sor esetén ez az alapérték érvényes. TÁJÉKOZTATÓ JELLEGŰ (Peti döntés, 2026-12-11, Telegram 15785): a futó kód jelenleg semmilyen útja nem ellenőrzi ezt az értéket hívás előtt, tehát se nem blokkol, se nem irányít át -- csak megjelenik a dashboardon.',
     module: 'system',
     secret: false,
     requiresRestart: false,
