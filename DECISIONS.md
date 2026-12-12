@@ -49502,3 +49502,121 @@ lelethez kepest).
 **Ki döntött:** fron-ted (guard-szelesites + TDD), gate (QA + CYBERSEC) az uj sha-ra var.
 
 **Hivatkozás:** kártya 71ecafd4, Gate-SHA 2e5cbe7f184a994e05d787a1c6530f7184b2448b.
+
+## 2026-12-12: 2c38b64e fix round -- QA2 FAIL 44796 + CYBERSEC NO-GO 44801 (F-1, F-2)
+
+**Döntés:** a korábbi (308df818e) kör két gate-leletét zártuk le, nem a kártya fő diagnózisát
+bővítettük.
+
+**F-1 (QA2 FAIL 44796 == CYBERSEC F-1):** `fail_reason_for_rc()` (store/local-llm.sh) nulla
+táblateszttel futott; M6 (timeout) és M7 (conn_refused) mutáns zölden maradt. Új fájl:
+src/__tests__/local-llm-fail-reason-for-rc.test.ts -- a függvény szövegét regexpel kinyeri a
+valós local-llm.sh-ból, izolált bash -c alshellben sourceolja, lefedi: rc 6=dns, 7=conn_refused,
+22=http_error, 28/124/137=timeout (it.each), ismeretlen=err_<code>, plusz egy mutáció-kontroll
+(a valós szöveg tartalmazza a dns/conn_refused ágat; kivéve belőle piros lesz). Commit 7883e2126.
+
+**F-2 (CYBERSEC NO-GO 44801):** a korábbi izolációs teszt csak AGGREGÁT jelenlétet ellenőrzött
+(nem-üres fájl, változatlan sorszám), nem azt, hogy KONKRÉTAN morning-brief/summarize sora landol
+az izolált ledgerben és NEM landol az élőben -- a `guards-that-pin-behaviour` skill szerinti
+"pins presence, not the operation" hiba. Újraírtam a tesztet
+(src/__tests__/local-llm-morning-brief-summarize-isolation.test.ts): `task_type` szerint számolja
+a sorokat egy, a teszt által megadott, nevesített ledger-DB-ben (a selftest-script két apró,
+additív módosítása -- store/local-llm-freellm-first.selftest.sh -- most már tiszteletben tartja
+az előre beállított LOCAL_LLM_USAGE_LOG/LLM_LEDGER_DB-t, visszafelé kompatibilisen: aki nem
+állítja be, az eredeti mktemp-útvonalat kapja). A MUTÁNS (M4) a valós selftest-script szövegét
+két ponton patcheli (run_llm() ÉS a case-11 direkt `bash "$SCRIPT"` hívás, mindkettő anchor-
+ellenőrzött, nem kézzel másolt szöveg): morning-brief/summarize env-jét egy üres táblás DB-re
+szűkíti. A mutáns MINDKÉT hívási útvonal nélkül (1. iteráció) hamis zöldet adott, mert a mutáns
+rossz helyre (TMPDIR, nem store/) íródott, és a $HERE/$SCRIPT feloldás elromlott (rc=127) --
+`sp-systematic-debugging`-gal önállóan reprodukálva (bash -n, majd közvetlen futtatás), javítva:
+a mutáns a store/ mappába íródik, afterAll törli. 2. iteráció: a board-reconcile kontroll zöld
+lett, de morning-brief 1 sort szivárgott -- ismét önállóan reprodukálva (sqlite3 GROUP BY
+task_type), kiderült: a case-11 ciklus (LOCAL_LLM_FREELLM_FIRST_TASKS env-override teszt) egy
+MÁSODIK, run_llm()-et megkerülő direkt bash-hívás, amit az első mutáns-verzió nem patchelt.
+3. iterációban a case-11 hívást is patchelve mind morning-brief, mind summarize 0 sorra esett,
+board-reconcile és daily-log (szándékosan nem szűkítve) továbbra is landolt. Commitok: 3490b12b6,
+593b3f7ba, 87f307163.
+
+**Hogyan ellenőrizve:** targeted fleet-test (87f307163, a két fájl): Test Files 2 passed (2),
+Tests 11 passed (11), 16.44s. Teljes suite (FLEET_TEST_NO_CACHE=1, 87f307163): Test Files 1683
+passed | 3 skipped (1686), Tests 60366 passed | 163 skipped (60529), 0 failed, Duration 989.36s,
+lint-ratchet.sh: no rule got worse.
+
+**Nincs benne:** a J-1/J-2 nem-blokkoló észrevételek (mikrob msg_id:31939) mellékhatásként
+megoldódtak az F-2 átíráskor (a REAL teszt a teszt-adta izolált útra olvas, nem egy
+hardcode-olt élő logra; a CONTROL maga a nem-tautologikus M4 mutáns), de ezen a körön nem volt
+hozzájuk külön commit.
+
+**Ki döntött:** backend (diagnózis + fix + mutáció-igazolás; nincs mögötte termékdöntés).
+
+**Hivatkozás:** kártya 2c38b64e, QA2 FAIL 44796, CYBERSEC NO-GO 44801 (komment 44801), mikrob
+dispatch msg_id:31936, 31939.
+
+---
+
+## 2026-12-12: 2c38b64e land-refusal merge fix (DECISIONS.md tail conflict with develop)
+
+**Döntés:** merge origin/develop into card/2c38b64e. The land refusal (marveen-land exit 4) was
+caused by b2794428 landing (24ecfba45) after this card's tip (b63d6b4d9); the only true conflict
+was DECISIONS.md (tail-append collision). Resolved per mikrob's Fix-Direction (msg_id:32228):
+kept develop's DECISIONS.md byte-for-byte, appended this card's own entries at the very end, no
+hand-merge of content. package.json, lang-overlay fixtures and web/{index.html,lang/*.js} merged
+cleanly from develop without conflict.
+
+**Hogyan ellenőrizve:** targeted fleet-test (6df010009, the card's own two test files):
+Test Files 2 passed (2), Tests 11 passed (11), Duration 16.40s.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob land refusal msg_id:32228.
+
+---
+
+## 2026-12-12: 2c38b64e land-refusal merge fix, round 2 (develop moved again)
+
+**Döntés:** merge origin/develop (182541fa1) into card/2c38b64e. Develop moved past the previous
+merge tip (120674bf7) by two more landed cards (9be531e3, 2491fb58); land refused again (mikrob
+land refusal, 2026-12-12 ~15:3x). Only true conflict was DECISIONS.md tail-append, same pattern
+as the previous round: kept develop's content byte-for-byte (including the two newly-landed
+entries), appended this card's own entries at the tail, no hand-merge. package.json, the two
+lang-overlay-pilot-snapshot fixtures, and the web/* files (kg-dashboard-widget.test.ts, app-kg.js,
+app-local-llm.js, app-page-switch.js, app-sidebar-groups.js, index.html, lang/{fork-en,fork-hu}.js)
+all merged cleanly from develop, not touched by hand.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob land refusal round 2 (comment 1797085015).
+
+---
+
+## 2026-12-12: 2c38b64e land-refusal merge fix, round 3 (develop moved again, fed2dcb6 landed)
+
+**Döntés:** merge origin/develop (d92223ab67cdc9339e0d90b0d8693851f1eb51fe) into card/2c38b64e.
+Develop moved past the previous merge tip (182541fa1) by one more landed card (fed2dcb6, merge
+7a373cd33). Only conflict was DECISIONS.md tail-append, same pattern as both previous rounds:
+kept develop's content byte-for-byte, appended this card's own entries at the tail, no
+hand-merge. No other files conflicted this round.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob dispatch msg_id:32739.
+
+## 2026-12-12: 2c38b64e land-refusal merge fix, round 4 (71ecafd4 landed, byte-prefix check added)
+
+**Döntés:** merge origin/develop (29a807e76, merge 5259c0949 / 71ecafd4 landing) into
+card/2c38b64e. Develop moved past the previous merge tip (d92223ab6) by one more landed card
+(71ecafd4). Only conflict was DECISIONS.md tail-append, same pattern as the previous rounds:
+kept develop's content byte-for-byte, appended this card's own entries at the tail. No other
+files conflicted this round (package.json and src/__tests__/csp.test.ts merged cleanly from
+develop).
+
+**Byte-prefix check (mikrob msg_id:33067, stricter verification requirement after 71ecafd4's
+land was refused for positional drift):** `python3 -c "import subprocess;d=subprocess.run(['git','show','origin/develop:DECISIONS.md'],capture_output=True).stdout;print(open('DECISIONS.md','rb').read().startswith(d))"` printed `True` after this resolution.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob dispatch msg_id:33067.

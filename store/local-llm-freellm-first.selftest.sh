@@ -122,7 +122,10 @@ printf '#!/bin/sh\nexit 0\n' > "$VRAM_STUB"; chmod +x "$VRAM_STUB"
 # labels, indistinguishable from real traffic (measured: 405 leaked rows). Exported once here
 # so every call site -- run_llm() and the standalone bash "$SCRIPT" invocations alike --
 # inherits it without having to be touched individually.
-FAKE_USAGE_LOG="$TMPDIR/usage.log"
+# Honors a pre-set LOCAL_LLM_USAGE_LOG (card 2c38b64e, CYBERSEC F-2): a caller (a test) can point
+# this at a known path instead of this script's own mktemp one, to inspect it afterward by name.
+# Falls back to the original mktemp path when unset -- no change for every existing caller.
+FAKE_USAGE_LOG="${LOCAL_LLM_USAGE_LOG:-$TMPDIR/usage.log}"
 export LOCAL_LLM_USAGE_LOG="$FAKE_USAGE_LOG"
 
 # LLM_LEDGER_DB override (card 14e32b11, same bug class as the LOCAL_LLM_USAGE_LOG fix just above):
@@ -134,11 +137,13 @@ export LOCAL_LLM_USAGE_LOG="$FAKE_USAGE_LOG"
 # card 14e32b11's dashboard-audit numbers (7663/7664 board-reconcile, 560/561 daily-log, all-time)
 # read as a 100%-failing feature instead of selftest noise. Same throwaway-sqlite-file pattern as
 # offload-dispatch.selftest.sh's GC_LEDGER_DB.
-FAKE_LEDGER_DB="$TMPDIR/ledger.db"
+# Honors a pre-set LLM_LEDGER_DB (card 2c38b64e, CYBERSEC F-2), same reasoning as
+# LOCAL_LLM_USAGE_LOG just above -- falls back to the original mktemp path when unset.
+FAKE_LEDGER_DB="${LLM_LEDGER_DB:-$TMPDIR/ledger.db}"
 python3 -c "
 import sqlite3
 con = sqlite3.connect('$FAKE_LEDGER_DB')
-con.execute('''CREATE TABLE llm_ledger (
+con.execute('''CREATE TABLE IF NOT EXISTS llm_ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, agent_id TEXT NOT NULL,
   card_id TEXT, task_type TEXT NOT NULL,
   provider TEXT NOT NULL CHECK(provider IN (\"local\",\"gemini\",\"freellm\")), model TEXT,
