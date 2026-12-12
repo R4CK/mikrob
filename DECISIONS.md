@@ -48958,3 +48958,71 @@ kommentek 44873 (QA FAIL), 44879 (CYBERSEC NO-GO); `scripts/self-pace-gate.mjs`;
 `src/__tests__/owner-gate-first-run.test.ts`; commit 1c691fb77 (cluster B, QA FAIL 44873);
 commit b43829c10 (F-1, CYBERSEC NO-GO 44879).
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- kártya e3639e67 gate-kör 1 (folytatás): CYBERED NO-GO 44881 R-2 -- `mayActAsOwner`
+token+cookie ágának visszavonása, szándékos divergencia az upstream-sync bővítéstől
+
+**Mit:** az upstream-sync batch (a kártya e3639e67 saját commitja korábban ebben a körben)
+`mayActAsOwner`-t (`src/web/routes/auth.ts`) kibővítette egy `auth?.kind === 'token'` ággal
+(`!auth.tokenAgent && ownerCookieSession(req) !== null`), ami a megosztott flotta-tokent, ha egy
+érvényes owner session-cookie kísérte, ismét az owner-jogkörbe emelte minden `mayActAsOwner`-re
+épülő útvonalon (approvals, autonomy, fleet-freeze, federation, operator-access, auth.ts saját
+útvonalai). CYBERED R-2 (komment 44881) ezt az `src/web/routes/auth.ts` fájl SAJÁT doc-kommentje
+ellen mérte: a komment már a módosítás ELŐTT is azt írta, hogy "never the SHARED token either,
+even with a valid owner cookie beside it (KEEP FORK, card 49960046)" -- a kód a sajat dokumentációja
+ellen tért el, és az egyetlen idézett indoklás ("BRIDGEPWLOGIN1101 PR-2, commit a59f9eea1,
+pre-existing on develop") nem állt meg: `git show` szerint `origin/develop` (f51e8be84) SAJÁT
+`mayActAsOwner`-je is session-only maradt, a bővítés tehát csak ezen a kártyán, az upstream-sync
+commitban jelent meg, nem egy már meglévő develop-viselkedés tükrözése.
+
+**Döntés (MikroB, üzenet 32502, R-2):** a token-ág VISSZAVONVA -- `mayActAsOwner` ismét
+`session`-only plusz az auditált bridge-key út (`bridgeOwnerAudited`), ahogy `f51e8be84`-en. Ez
+SZÁNDÉKOS divergencia az upstream-sync irányától, nem hiba: a flotta minden ágense a megosztott
+tokent birtokolja, tehát egy token-plusz-bármilyen-owner-cookie kombináció pontosan az a
+self-escalation felszín, amit a kártya 49960046 (RedHat 17005 X1) már egyszer lezárt. A visszaállás
+öt, a bővítés által megfordított assertiont állít helyre:
+`src/__tests__/owner-action-bridge-key.test.ts` (B5, a "the shared token with the owner cookie is
+the owner" eset, és R3d token-sáv), `src/__tests__/approvals-approve-owner-only.test.ts` ("the main
+token with a live owner session cookie counts as the owner"), `src/__tests__/autonomy-raise-owner-gate.test.ts`
+("a valid session cookie alongside the main token upgrades it to the owner") és
+`src/__tests__/fleet-freeze.test.ts` ("a token caller with the owner's live session cookie counts as
+the owner") -- mindegyik 200/201-ről 403-ra fordítva, a bridge-key-es (device+cookie) testvér-esetek
+változatlanok. `src/__tests__/credential-issuance-federation-operator.test.ts`-ben egy hatodik,
+ugyanabból az okból hibás assertiont (federation addPeer/listUsers token+cookie) is javítottam --
+ez nem volt a megnevezett öt között, de a revert közvetlen, szükséges következménye (TS-helyesség),
+nem scope-bővítés. `src/__tests__/owner-action-bridge-key.test.ts`-ben két, EZZEL A REVERTTEL
+FÜGGETLEN, régebbi (cluster-A narrowing, msg 32033/414322250) staleness is előjött és javítva lett:
+B6 (a bare token korábban hibásan 'first-login'-re is `true`-t várt, miközben a cluster-A szűkítés
+már régóta `false`-t ad rá), és a "which call site" forráspin ([`!bridgeOwner(auth, req) &&
+!firstLoginKey)`]) -- ez utóbbi a kártya SAJÁT F-1 commitjától (b43829c10) vált elavulttá, hiszen az
+törölte a `firstLoginKey` változót.
+
+**Nem fogadjuk el az upstream bővítést** -- ez az explicit divergencia-bejegyzés a fentivel
+(F-1, "first-login" zárás) egy sorban: mindkettő a megosztott flotta-token jogkörét szűkíti
+vissza az upstream irányával szemben, a kártya 49960046 lezárásának védelmében.
+
+**CYBERED hop-1 residual (nem blokkoló, csak dokumentálva, komment 44881 R-1 záró megjegyzése):**
+a három-ugrásos PoC lánc (megosztott token -> `'first-device'`-del FULL kulcsot mint -> az a kulcs
+az owner cookie-val F-1 előtt a login-t hozta létre -> jelszavas bejelentkezés) 2. ugrását ez a
+kártya zárta (F-1); az 1. ugrás (a megosztott token saját magának minthet FULL eszközkulcsot
+`'first-device'`-del) változatlanul nyitva marad -- CYBERED szerint ez token-ekvivalens
+persistence (T1098), NEM blokkoló, és MikroB üzenete (32502) sem bővítette a kötelező listát ide.
+Dokumentálva, nem javítva ezen a kártyán; külön kártya dönthet a `'first-device'` további
+szűkítéséről.
+
+**Miért:** biztonság-releváns, nem szándékos regresszió, amit az upstream-sync maga okozott; a saját
+doc-komment és a develop-összevetés is azt mutatta, hogy a bővítés hibás volt, nem egy tudatos
+felvétel.
+
+**Ellenőrzés:** `npx tsc --noEmit` tiszta. `src/__tests__/owner-action-bridge-key.test.ts`,
+`approvals-approve-owner-only.test.ts`, `autonomy-raise-owner-gate.test.ts`, `fleet-freeze.test.ts`,
+`credential-issuance-federation-operator.test.ts` `store/fleet-test.sh --ref <Gate-SHA>`-n (log-útvonal
+és pontos szám a REVIEW-ban).
+
+**Ki döntött:** CYBERED (komment 44881, R-2) mérte és találta; MikroB döntött a visszavonásról és a
+divergencia-bejegyzésről (üzenet 32502); a konkrét javítás backend3-tól.
+**Hivatkozás:** kártya e3639e67; kártya 49960046; MikroB üzenet 32502; CYBERED NO-GO komment 44881
+(R-1, R-2, R-3); `src/web/routes/auth.ts`; `src/__tests__/owner-action-bridge-key.test.ts`;
+`src/__tests__/approvals-approve-owner-only.test.ts`; `src/__tests__/autonomy-raise-owner-gate.test.ts`;
+`src/__tests__/fleet-freeze.test.ts`; `src/__tests__/credential-issuance-federation-operator.test.ts`.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
