@@ -137,11 +137,13 @@ const BRIDGE: Auth = { kind: 'device', scope: 'full', device: 'Bridge' }
 const OPERATOR: Auth = { kind: 'device', scope: 'operator', device: 'Op' }
 const OWNER_LANES: Array<[string, Auth, () => Record<string, string>]> = [
   ['session', SESSION, () => ({})],
-  ['token + owner cookie', TOKEN, ownerCookie],
   ['full device key + owner cookie', BRIDGE, ownerCookie],
 ]
 const NON_OWNER: Array<[string, Auth, () => Record<string, string>]> = [
   ['bare shared token', TOKEN, () => ({})],
+  // KEEP FORK (card 49960046 / RedHat 17005 X1, see auth.ts's mayActAsOwner comment): the shared token is never the
+  // owner even with the owner cookie beside it -- self-escalation every sub-agent could reach via the shared token.
+  ['token + owner cookie', TOKEN, ownerCookie],
   ['sub-agent token + owner cookie', SUBAGENT, ownerCookie],
   ['bare full device key', BRIDGE, () => ({})],
   ['operator key + owner cookie', OPERATOR, ownerCookie],
@@ -529,15 +531,19 @@ describe('OWNERGATE2-1104: pairing approve keeps the first-run branch for a chan
     expect(refusedByOwnerGate(await hit(tryHandleAgents, 'POST', `/api/agents/${AGENT}/channels/telegram/approve`, SUBAGENT, { code: 'FIRST1' }))).toBe(true)
     expect(read(accessPath)).toBe(before)
   })
-  it('a dashboard login exists: the first pairing is strict too (bare token 403, no setup_required); the owner cookie passes', async () => {
+  // KEEP FORK (card 49960046 / RedHat 17005 X1): the shared token plus the owner cookie is refused too, same as a
+  // bare token -- see auth.ts's mayActAsOwner comment. Only the owner's own session (or the Bridge's full key with
+  // that cookie) passes once a dashboard login exists; the token never does, cookie or not.
+  it('a dashboard login exists: the first pairing is strict too (bare token 403, no setup_required); the token+cookie is refused too', async () => {
     seedFirstPairing()
     const before = read(accessPath)
     const r = await hit(tryHandleAgents, 'POST', `/api/agents/${AGENT}/channels/telegram/approve`, TOKEN, { code: 'FIRST1' })
     expect(refusedByOwnerGate(r)).toBe(true)
     expect(r.body.setup_required).toBeUndefined()
     expect(read(accessPath)).toBe(before)
-    const ok = await hit(tryHandleAgents, 'POST', `/api/agents/${AGENT}/channels/telegram/approve`, TOKEN, { code: 'FIRST1' }, ownerCookie())
-    expect(ok.status).toBe(200)
+    const stillRefused = await hit(tryHandleAgents, 'POST', `/api/agents/${AGENT}/channels/telegram/approve`, TOKEN, { code: 'FIRST1' }, ownerCookie())
+    expect(refusedByOwnerGate(stillRefused)).toBe(true)
+    expect(read(accessPath)).toBe(before)
   })
 })
 

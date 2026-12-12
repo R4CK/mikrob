@@ -1,9 +1,11 @@
 // APIAGENTWRITE1104: the shared access token (every sub-agent can read it) must not change what another agent is told
 // (CLAUDE.md, SOUL.md), what it runs (.mcp.json), where its prompt goes (customProvider, custom providers), which login
 // it runs under (authMode, apiKey, claudePlan), its memory boundary, its security profile, where it runs (remote) or
-// replace it wholesale (import with overwrite). Those need the owner: the browser login, the token with the owner's
-// session cookie beside it, or the Bridge's full key with that cookie (mayActAsOwner, strict since OWNERGATE2-1104 / OWNERGATE4-1104: no first-run branch). model and
-// modelProfile stay token-writable (Samu 69185). A refused call writes NOTHING, measured on the bytes.
+// replace it wholesale (import with overwrite). Those need the owner: the browser login, or the Bridge's full key
+// with the owner cookie beside it (mayActAsOwner, strict since OWNERGATE2-1104 / OWNERGATE4-1104: no first-run
+// branch) -- NOT the shared token plus the owner cookie (KEEP FORK, card 49960046 / RedHat 17005 X1: see
+// mayActAsOwner's own comment in auth.ts). model and modelProfile stay token-writable (Samu 69185). A refused call
+// writes NOTHING, measured on the bytes.
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
@@ -126,7 +128,6 @@ describe('PUT /api/agents/:name with the bare shared token', () => {
 describe('PUT /api/agents/:name on the owner lanes', () => {
   const lanes: Array<[string, Auth, () => Record<string, string>]> = [
     ['session (browser login)', SESSION, () => ({})],
-    ['token + owner cookie', TOKEN, ownerCookie],
     ['full device key + owner cookie (the Bridge)', { kind: 'device', scope: 'full', device: 'Bridge' }, ownerCookie],
   ]
   for (const [label, auth, headers] of lanes) {
@@ -139,6 +140,16 @@ describe('PUT /api/agents/:name on the owner lanes', () => {
       expect(readFileSync(join(DIR, '.mcp.json'), 'utf-8')).toBe(body.mcpJson)
     })
   }
+
+  // KEEP FORK (card 49960046 / RedHat 17005 X1, see auth.ts's mayActAsOwner comment): the shared token is never the
+  // owner even with a valid owner cookie beside it -- token-plus-cookie is exactly the self-escalation that finding
+  // retired, since every sub-agent holds the same shared token. Not a lane here; refused like a bare token.
+  it('token + owner cookie: refused too (KEEP FORK, card 49960046), nothing written', async () => {
+    const before = snapshot()
+    const r = await hit(tryHandleAgents, 'PUT', `/api/agents/${AGENT}`, TOKEN, { claudeMd: '# by token+cookie\n' }, ownerCookie())
+    expect(refusedByOwnerGate(r)).toBe(true)
+    expect(snapshot()).toEqual(before)
+  })
 
   // OWNERGATE2-1104 (review finding, tech lead decision): the first-run branch no longer reaches these gates. Before the
   // first dashboard login the bare token is refused too, with setup_required (create a login first).

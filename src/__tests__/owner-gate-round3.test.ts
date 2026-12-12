@@ -113,11 +113,13 @@ const BRIDGE: Auth = { kind: 'device', scope: 'full', device: 'Bridge' }
 const OPERATOR: Auth = { kind: 'device', scope: 'operator', device: 'Op' }
 const OWNER_LANES: Array<[string, Auth, () => Record<string, string>]> = [
   ['session', SESSION, () => ({})],
-  ['token + owner cookie', TOKEN, ownerCookie],
   ['full device key + owner cookie', BRIDGE, ownerCookie],
 ]
 const NON_OWNER: Array<[string, Auth, () => Record<string, string>]> = [
   ['bare shared token', TOKEN, () => ({})],
+  // KEEP FORK (card 49960046 / RedHat 17005 X1, see auth.ts's mayActAsOwner comment): the shared token is never the
+  // owner even with the owner cookie beside it -- self-escalation every sub-agent could reach via the shared token.
+  ['token + owner cookie', TOKEN, ownerCookie],
   ['sub-agent token + owner cookie', SUBAGENT, ownerCookie],
   ['bare full device key', BRIDGE, () => ({})],
   ['operator key + owner cookie', OPERATOR, ownerCookie],
@@ -484,13 +486,18 @@ describe('OWNERGATE3-1104: PUT context-guard on the route', () => {
     seed(ARMED)
     expect(refusedByOwnerGate(await put(TOKEN, { enabled: true }))).toBe(false)
   })
-  it('the owner (session, or token + owner cookie) may weaken: 200 and written', async () => {
+  it('the owner session may weaken: 200 and written', async () => {
     seed(ARMED)
     expect((await put(SESSION, { enabled: false })).status).toBe(200)
     expect(JSON.parse(fileNow())[AGENT].enabled).toBe(false)
+  })
+  // KEEP FORK (card 49960046 / RedHat 17005 X1, see auth.ts's mayActAsOwner comment): the shared token plus the
+  // owner cookie is refused too, same as a bare token -- it never becomes the owner.
+  it('token + owner cookie may NOT weaken: refused, unchanged', async () => {
     seed(ARMED)
-    expect((await put(TOKEN, { saturationRestart: false }, ownerCookie())).status).toBe(200)
-    expect(JSON.parse(fileNow())[AGENT].saturationRestart).toBe(false)
+    const before = fileNow()
+    expect(refusedByOwnerGate(await put(TOKEN, { saturationRestart: false }, ownerCookie()))).toBe(true)
+    expect(fileNow()).toBe(before)
   })
   it('a sub-agent token with the owner cookie may not weaken', async () => {
     seed(ARMED)
