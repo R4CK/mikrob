@@ -16,11 +16,13 @@ import { join } from 'node:path'
 const REPO_ROOT = join(__dirname, '..', '..')
 
 // The only files allowed to reference agent_llm_budget / getAgentLlmBudget: the DB layer that
-// owns the table and CRUD, and the dashboard route that displays/edits it over HTTP. Anything
-// else that starts reading it is, by definition, a candidate enforcement path.
+// owns the table and CRUD, the dashboard route that displays/edits it over HTTP, and the setting
+// registry's own description string (prose naming the table for a human reader, not a call).
+// Anything else that starts reading it is, by definition, a candidate enforcement path.
 const ALLOWED_FILES = new Set([
   'src/db.ts',
   'src/web/routes/llm-ledger.ts',
+  'src/config-registry.ts',
 ])
 
 const FORBIDDEN_TOKENS = ['agent_llm_budget', 'getAgentLlmBudget']
