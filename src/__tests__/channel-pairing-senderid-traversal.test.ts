@@ -32,6 +32,7 @@ import { tryHandleAgents } from '../web/routes/agents.js'
 import type { RouteContext } from '../web/routes/types.js'
 import { runInviteMonitorTick } from '../web/channel-invites.js'
 import { MAIN_AGENT_ID } from '../config.js'
+import { initDatabase } from '../db.js'
 
 vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -94,6 +95,7 @@ describe('POST /api/agents/:name/channels/telegram/approve -- senderId traversal
   let prevStateDirEnv: string | undefined
 
   beforeEach(() => {
+    initDatabase(':memory:')
     stateDir = mkdtempSync(join(tmpdir(), 'pairing-traversal-state-'))
     webDir = mkdtempSync(join(tmpdir(), 'pairing-traversal-web-'))
     prevStateDirEnv = process.env.TELEGRAM_STATE_DIR

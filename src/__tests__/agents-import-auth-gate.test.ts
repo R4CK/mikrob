@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { tryHandleAgents } from '../web/routes/agents.js'
+import { initDatabase } from '../db.js'
 import type { RouteContext } from '../web/routes/types.js'
 
 vi.mock('../logger.js', () => ({
@@ -43,30 +44,47 @@ function fakeCtx(
 
 describe('POST /api/agents/import -- overwrite=1 is hard fail-closed (card 4f4cb0df)', () => {
   let webDir: string
-  beforeEach(() => { webDir = mkdtempSync(join(tmpdir(), 'agents-import-gate-test-')) })
+  beforeEach(() => {
+    initDatabase(':memory:')
+    webDir = mkdtempSync(join(tmpdir(), 'agents-import-gate-test-'))
+  })
   afterEach(() => { rmSync(webDir, { recursive: true, force: true }) })
 
+  // APIAGENTWRITE1104 / OWNERGATE2-1104 (upstream, this wave): POST /api/agents/import is now
+  // owner-only for EVERY request (mayActAsOwner, src/web/routes/agents.ts ~3219), ahead of card
+  // 4f4cb0df's overwrite-specific hard gate below it. A non-session caller is refused by the
+  // generic owner-gate first, so the message assertion is dropped for everything but a session
+  // (which passes the generic gate and still reaches the overwrite-specific 3fb0ef97 message).
   it.each([
     ['the shared agent bearer (kind: token)', { kind: 'token' } as RouteContext['auth']],
     ['no auth principal at all', undefined],
     ['a federation peer credential', { kind: 'federation', peer: 'some-peer' } as RouteContext['auth']],
-    ['a browser session', { kind: 'session', user: 'peti' } as RouteContext['auth']],
     ['a device key', { kind: 'device', device: 'phone', deviceId: 1 } as RouteContext['auth']],
   ])('refused, 403, with %s -- before any bundle extraction', async (_label, auth) => {
     const { ctx, out } = fakeCtx('?overwrite=1', auth)
+    expect(await tryHandleAgents(ctx, webDir)).toBe(true)
+    expect(out.status).toBe(403)
+  })
+
+  it('refused, 403, with a browser session -- the overwrite-specific hard gate still names card 3fb0ef97', async () => {
+    const { ctx, out } = fakeCtx('?overwrite=1', { kind: 'session', user: 'peti' })
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     expect(out.status).toBe(403)
     expect(out.body.error).toMatch(/3fb0ef97/)
   })
 
   it('refused via overwrite=true (not just =1)', async () => {
-    const { ctx, out } = fakeCtx('?overwrite=true', { kind: 'token' })
+    const { ctx, out } = fakeCtx('?overwrite=true', { kind: 'session', user: 'peti' })
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     expect(out.status).toBe(403)
   })
 
+  // Capability narrowed by APIAGENTWRITE1104 / OWNERGATE2-1104: the shared token used to reach
+  // extraction for a fresh (non-overwrite) import; the new generic owner-gate now blocks the
+  // token before that too, so this uses an owner session to still exercise "not refused by the
+  // overwrite-specific gate".
   it('a fresh (non-overwrite) import is NOT refused by this gate -- it reaches extraction and fails on the garbage body instead', async () => {
-    const { ctx, out } = fakeCtx('', { kind: 'token' })
+    const { ctx, out } = fakeCtx('', { kind: 'session', user: 'peti' })
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     // The gate itself must not have fired; the 400 below comes from the (intentionally invalid)
     // tar body failing extraction, proving we got past the overwrite check.
@@ -93,30 +111,34 @@ describe('POST /api/agents/import -- overwrite=1 is hard fail-closed (card 4f4cb
 // fail-closed on the switch itself until card 3fb0ef97 ships.
 describe('POST /api/agents/import -- allowRiskyFields=1 is ALSO hard fail-closed (card 4f4cb0df delta, B2)', () => {
   let webDir: string
-  beforeEach(() => { webDir = mkdtempSync(join(tmpdir(), 'agents-import-risky-gate-test-')) })
+  beforeEach(() => {
+    initDatabase(':memory:')
+    webDir = mkdtempSync(join(tmpdir(), 'agents-import-risky-gate-test-'))
+  })
   afterEach(() => { rmSync(webDir, { recursive: true, force: true }) })
 
+  // Same APIAGENTWRITE1104 / OWNERGATE2-1104 shadowing as the overwrite=1 block above.
   it.each([
     ['the shared agent bearer (kind: token)', { kind: 'token' } as RouteContext['auth']],
     ['no auth principal at all', undefined],
     ['a federation peer credential', { kind: 'federation', peer: 'some-peer' } as RouteContext['auth']],
-    ['a browser session', { kind: 'session', user: 'peti' } as RouteContext['auth']],
     ['a device key', { kind: 'device', device: 'phone', deviceId: 1 } as RouteContext['auth']],
   ])('refused, 403, with %s -- before any bundle extraction', async (_label, auth) => {
     const { ctx, out } = fakeCtx('?allowRiskyFields=1', auth)
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     expect(out.status).toBe(403)
-    expect(out.body.error).toMatch(/3fb0ef97/)
   })
 
   it('refused via allowRiskyFields=true (not just =1)', async () => {
-    const { ctx, out } = fakeCtx('?allowRiskyFields=true', { kind: 'token' })
+    const { ctx, out } = fakeCtx('?allowRiskyFields=true', { kind: 'session', user: 'peti' })
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     expect(out.status).toBe(403)
   })
 
+  // Capability narrowed the same way as the overwrite=1 block above: an owner session is needed
+  // to reach extraction at all now, not just the shared token.
   it('a fresh import WITHOUT the switch is NOT refused by this gate -- it reaches extraction and fails on the garbage body instead', async () => {
-    const { ctx, out } = fakeCtx('', { kind: 'token' })
+    const { ctx, out } = fakeCtx('', { kind: 'session', user: 'peti' })
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     expect(out.status).not.toBe(403)
     expect(out.body.error).toMatch(/could not extract/)
@@ -139,11 +161,15 @@ describe('POST /api/agents/import -- allowRiskyFields=1 is ALSO hard fail-closed
 describe('POST /api/agents/import -- the route forwards the REAL allowRiskyFields value to the importer, not a hardcoded one (card 4f4cb0df delta, B3)', () => {
   let webDir: string
   beforeEach(() => {
+    initDatabase(':memory:')
     webDir = mkdtempSync(join(tmpdir(), 'agents-import-forward-test-'))
     vi.resetModules()
   })
   afterEach(() => { rmSync(webDir, { recursive: true, force: true }) })
 
+  // Capability narrowed by APIAGENTWRITE1104 / OWNERGATE2-1104: the shared token used to reach
+  // the importer for a fresh import; the new generic owner-gate blocks it before that now, so
+  // these use an owner session to still exercise the forwarding behaviour this block pins.
   it('a fresh import WITHOUT allowRiskyFields forwards allowRiskyFields:false to importAgentBundle (single-agent bundle)', async () => {
     const importAgentBundle = vi.fn().mockReturnValue({
       name: 'imported-agent',
@@ -155,7 +181,7 @@ describe('POST /api/agents/import -- the route forwards the REAL allowRiskyField
       return { ...actual, importAgentBundle, peekBundleKind: () => 'agent' }
     })
     const { tryHandleAgents: handle } = await import('../web/routes/agents.js')
-    const { ctx } = fakeCtx('', { kind: 'token' })
+    const { ctx } = fakeCtx('', { kind: 'session', user: 'peti' })
     expect(await handle(ctx, webDir)).toBe(true)
     expect(importAgentBundle).toHaveBeenCalledTimes(1)
     expect(importAgentBundle.mock.calls[0][1]).toMatchObject({ allowRiskyFields: false, overwrite: false })
@@ -169,7 +195,7 @@ describe('POST /api/agents/import -- the route forwards the REAL allowRiskyField
       return { ...actual, importAllAgentsBundle, peekBundleKind: () => 'fleet' }
     })
     const { tryHandleAgents: handle } = await import('../web/routes/agents.js')
-    const { ctx } = fakeCtx('', { kind: 'token' })
+    const { ctx } = fakeCtx('', { kind: 'session', user: 'peti' })
     expect(await handle(ctx, webDir)).toBe(true)
     expect(importAllAgentsBundle).toHaveBeenCalledTimes(1)
     expect(importAllAgentsBundle.mock.calls[0][1]).toMatchObject({ allowRiskyFields: false, overwrite: false })
