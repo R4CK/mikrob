@@ -152,7 +152,7 @@ describe('PATCH status=approved', () => {
     const own = await post({ agent_id: 'soma', category: 'email_send', action_description: 'v', content_hash: anchor }, TOKEN)
     const r = await patch(own.body.id, { status: 'approved', resolved_by: 'dashboard' }, TOKEN, { cookie: ownerCookie() })
     expect(r.status).toBe(403)
-    expect(getApproval(own.body.id)?.status).toBe('pending')
+    expect(getApproval(own.body.id as string)?.status).toBe('pending')
     expect(gate(p).code).toBe(2)
   })
 
@@ -202,6 +202,6 @@ describe('before the first dashboard login exists', () => {
     expect(r.status).toBe(403)
     expect(r.body.code).toBe('owner_session_required')
     expect(r.body.setup_required).toBe(true)
-    expect(getApproval(own.body.id)?.status).toBe('pending')
+    expect(getApproval(own.body.id as string)?.status).toBe('pending')
   })
 })
