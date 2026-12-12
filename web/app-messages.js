@@ -18,8 +18,12 @@ function chatMonogramEl(agentName, size) {
   return `<div class="chat-avatar chat-avatar-mono" style="width:${size}px;height:${size}px;background:${color};font-size:${Math.round(size*0.4)}px">${letter}</div>`
 }
 
-// Global onerror handler — avoids HTML-in-attribute escaping issues
-window.chatImgError = function(img) {
+// chatImgError: replaces a broken avatar <img> with its letter monogram.
+// Bound via a document-level CAPTURING 'error' listener below, not an inline
+// handler -- 'error' events on <img> do not bubble, but the capture phase
+// still reaches every descendant regardless, so one listener on document
+// covers every chat-avatar img ever inserted (sidebar, thread header, bubbles).
+function chatImgError(img) {
   const name = img.getAttribute('data-agent-name') || img.alt || '?'
   const size = parseInt(img.width) || 32
   const letter = name.charAt(0).toUpperCase()
@@ -31,6 +35,11 @@ window.chatImgError = function(img) {
   div.textContent = letter
   img.replaceWith(div)
 }
+document.addEventListener('error', (e) => {
+  if (e.target instanceof HTMLImageElement && e.target.classList.contains('chat-avatar')) {
+    chatImgError(e.target)
+  }
+}, true)
 
 function chatAvatarHtml(agentName, size = 32) {
   const lower = agentName.toLowerCase()
@@ -39,7 +48,7 @@ function chatAvatarHtml(agentName, size = 32) {
   const src = lower === mainAgentId().toLowerCase()
     ? `/api/marveen/avatar${avatarBust()}`
     : `/api/agents/${encodeURIComponent(lower)}/avatar${avatarBust()}`
-  return `<img class="chat-avatar" src="${src}" width="${size}" height="${size}" alt="${escapeHtml(agentName)}" data-agent-name="${escapeHtml(agentName)}" onerror="chatImgError(this)">`
+  return `<img class="chat-avatar" src="${src}" width="${size}" height="${size}" alt="${escapeHtml(agentName)}" data-agent-name="${escapeHtml(agentName)}">`
 }
 
 // Guard against the boot race: the Messages page can be opened before the
@@ -232,7 +241,7 @@ async function loadChatThread(agentName) {
     <div class="chat-thread-header">
       ${chatAvatarHtml(agentName, 32)}
       <span class="chat-thread-title">${escapeHtml(threadDisplayName)}</span>
-      <button class="btn-secondary btn-compact" style="margin-left:auto" onclick="loadChatThread(${jsArg(agentName)})">
+      <button class="btn-secondary btn-compact chat-thread-refresh" style="margin-left:auto">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
       </button>
     </div>
@@ -245,6 +254,7 @@ async function loadChatThread(agentName) {
     </div>
   `
 
+  panel.querySelector('.chat-thread-refresh')?.addEventListener('click', () => loadChatThread(agentName))
   document.getElementById('chatSendBtn')?.addEventListener('click', () => sendChatMessage(agentName))
   document.getElementById('chatComposeText')?.addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendChatMessage(agentName) }

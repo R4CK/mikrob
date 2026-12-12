@@ -102,7 +102,7 @@ function renderCatalog() {
           <div class="catalog-card-name">
             ${escapeHtml(item.name)}
             <span class="catalog-card-type ${escapeHtml(item.type)}">${escapeHtml(item.type)}</span>
-            ${safeHref(item.infoUrl, { relative: true }) ? `<a href="${escapeHtml(safeHref(item.infoUrl, { relative: true }))}" target="_blank" rel="noopener" class="catalog-card-link" title="${t('connectors.tooltip.docs')}" onclick="event.stopPropagation()">&#x2197;</a>` : ''}
+            ${safeHref(item.infoUrl, { relative: true }) ? `<a href="${escapeHtml(safeHref(item.infoUrl, { relative: true }))}" target="_blank" rel="noopener" class="catalog-card-link" title="${t('connectors.tooltip.docs')}">&#x2197;</a>` : ''}
           </div>
           <div class="catalog-card-desc">${escapeHtml(item.description)}</div>
         </div>
@@ -114,6 +114,9 @@ function renderCatalog() {
         }
       </div>
     `
+    // Docs link (opens in a new tab -- must not also trigger the card's own click)
+    const docsLink = card.querySelector('.catalog-card-link')
+    if (docsLink) docsLink.addEventListener('click', (e) => e.stopPropagation())
     // Install button
     const installBtn = card.querySelector('.catalog-install-btn.install')
     if (installBtn) {

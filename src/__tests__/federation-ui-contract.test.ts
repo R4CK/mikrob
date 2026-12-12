@@ -33,15 +33,19 @@ describe('federation UI wiring', () => {
     // boot. Assert the mechanism that is true today (browser-verified
     // 2026-07-29: rendered DOM matches the map): the map places federation
     // inside connections between connectors and migrate, and the markup
-    // snapshot already keeps the three links inside the connections container.
-    expect(APP).toMatch(/key: 'connections',[^\n]*pages: \['connectors', 'federation', 'migrate'\]/)
+    // snapshot already keeps the links inside the connections container.
+    // clitools (card de3d661b) joined the group between connectors and
+    // federation -- the map and the markup both carry it, update together.
+    expect(APP).toMatch(/key: 'connections',[^\n]*pages: \['connectors', 'clitools', 'federation', 'migrate'\]/)
     const connectionsGroup = HTML.indexOf('data-group="connections"')
     const connectors = HTML.indexOf('data-page="connectors"')
+    const clitools = HTML.indexOf('data-page="clitools"')
     const federation = HTML.indexOf('data-page="federation"')
     const migrate = HTML.indexOf('data-page="migrate"')
     expect(connectionsGroup).toBeGreaterThan(-1)
     expect(connectors).toBeGreaterThan(connectionsGroup)
-    expect(federation).toBeGreaterThan(connectors)
+    expect(clitools).toBeGreaterThan(connectors)
+    expect(federation).toBeGreaterThan(clitools)
     expect(migrate).toBeGreaterThan(federation)
   })
 
