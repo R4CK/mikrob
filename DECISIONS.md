@@ -49442,3 +49442,43 @@ kívülinek ítélve, a REVIEW-ban jelzve.
 **Ki döntött:** fron-ted (kódolás + böngésző-verifikáció), gate (QA + CYBERSEC) hátra van.
 
 **Hivatkozás:** kártya 2491fb58, Peti 15765 pont 2 (dashboard audit fixek, fázis 31eb006f).
+
+## 2026-12-12 -- vault EN missing strings + ideas filter dropdown i18n re-render fix (kártya fed2dcb6)
+
+**Döntés:** a C kártyán (b2794428) flagelt két, kártyán kívüli hiányosságot javítottam. (1) A
+`#vaultPage`-en a Sync gomb, a storage stat-érték ("Helyi"), és a teljes SSH Key Store szekció
+(cím/alcím/üres-állapot) nem volt `data-i18n`-nel kötve, ezért EN nézetben is magyar szöveg
+jelent meg. 6 új `vault.*` kulcs (btn.sync, stat.storage_value, ssh.title/subtitle/empty_msg/
+empty_hint) hozzáadva mindkét szótárhoz, a markup bekötve. (2) A `#ideaStatusFilter` dropdown
+"kanban" és "" (Mind) opcióihoz hiányzott a `data-i18n` attribútum -- a `ideas.filter.
+status_kanban`/`status_all` kulcsok már léteztek mindkét szótárban, csak be nem kötve, ezért
+sosem renderelődtek újra nyelvváltáskor.
+
+**Hogyan ellenőrizve:** piros-zöld TDD (a markup-fixet visszavontam, 10/12 teszt elbukott a
+várt módon, visszaállítva, mind zöld). Új teszt (`vault-en-ideas-dropdown-i18n.test.ts`): a
+HTML-kötést ellenőrzi string-contract mintával, és a `app-i18n-nav.js` VALÓS generikus
+data-i18n-sweepjét futtatja (kivonat, nem újraírt másolat) egy kézzel épített `<option>`
+stand-in ellen, bizonyítva, hogy nyelvváltáskor a szöveg valóban frissül. Böngészőben
+(Playwright, saját lokális static+proxy szerveren, a megosztott 3420-as élő dashboardot sosem
+érintve) mindkét oldal HU és EN nézetben, a dropdown HU->EN->HU->EN kör újrarenderelve reload
+nélkül, `window.setLang` hívással. 4 képernyőkép (vault-hu/en, ideas-hu/en). Teljes
+`fleet-test.sh` a végső tip-en (lásd a Gate-SHA-t a REVIEW-ban).
+
+Merge: `origin/develop` (120674bf7, C kártya landolása utáni tip) belemergelve. Ütközés a
+várt 3 fájlban (`web/index.html`, `web/lang/{en,hu}.js`): a C kártya a vault szekció
+ékezet-hibáit és a sync/bind/scan tooltipeket javította, az én diffem a vizuális EN
+szöveg-hiányokat -- a két oldal additív volt, mindkettő megmaradt a feloldásban. A
+`lang-overlay-pilot-zero-drift.test.ts` snapshot fixture-öket a teszt saját `mergedDict()`
+generátorával regeneráltam (nem kézzel), nem a fixtúra-hézagból adódó land-refusal
+ismétlődött meg.
+
+**Nincs benne:** a `kg-dashboard-widget.test.ts` offset-ütközés osztálya (fix offset-ablakos
+string-slice tesztek) ezen a kártyán nem jelent meg újra -- a módosítás a vault/ideas szekciók
+MEGLÉVŐ sorain belül volt (attribútum hozzáadás, nem új sor beszúrás a HTML-be a kg-horgony
+elé), ezért nem kellett semmit áthelyezni. Teljes SSH Servers szekció (külön, "SSH Szerverek"
+címsor) NEM lett EN-re fordítva -- az eredeti flag csak az "SSH Key Store" szekciót nevezte
+meg, ez kívül esik ezen a kártyán, külön kártyának hagyva.
+
+**Ki döntött:** fron-ted (kódolás + böngésző-verifikáció), gate (QA + CYBERSEC) hátra van.
+
+**Hivatkozás:** kártya fed2dcb6, fron-ted REVIEW 44715 a b2794428 kártyán (eredeti flag).
