@@ -49442,3 +49442,22 @@ hozzájuk külön commit.
 
 **Hivatkozás:** kártya 2c38b64e, QA2 FAIL 44796, CYBERSEC NO-GO 44801 (komment 44801), mikrob
 dispatch msg_id:31936, 31939.
+
+---
+
+## 2026-12-12: 2c38b64e land-refusal merge fix (DECISIONS.md tail conflict with develop)
+
+**Döntés:** merge origin/develop into card/2c38b64e. The land refusal (marveen-land exit 4) was
+caused by b2794428 landing (24ecfba45) after this card's tip (b63d6b4d9); the only true conflict
+was DECISIONS.md (tail-append collision). Resolved per mikrob's Fix-Direction (msg_id:32228):
+kept develop's DECISIONS.md byte-for-byte, appended this card's own entries at the very end, no
+hand-merge of content. package.json, lang-overlay fixtures and web/{index.html,lang/*.js} merged
+cleanly from develop without conflict.
+
+**Hogyan ellenőrizve:** targeted fleet-test (6df010009, the card's own two test files):
+Test Files 2 passed (2), Tests 11 passed (11), Duration 16.40s.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob land refusal msg_id:32228.
