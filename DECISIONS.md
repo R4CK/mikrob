@@ -49352,6 +49352,96 @@ uj meresre kell hivatkozni.
 44741), gate (QA/CYBERSEC/QA2 delta re-gate) az UJ sha-ra var.
 
 **Hivatkozás:** kártya b2794428, Gate-SHA ee0d9e384cab687b97271a626c01080a7f290324.
+## 2026-12-11 -- providers routing panel + kg page: retired-state banners (kártya 9be531e3)
+
+**Döntés:** a dashboard audit (03-retired-unused-features.md szakasz 1, 3; Peti 15765) szerint a
+providers "Feladat-routing" panel a top-50 döntés "last N hrs" spreadjét mutatta, ami a router
+2026-12-01-i leállítása (Peti 15014, kártya e41f45ee) óta egyre inkább csak egy állott klaszter
+szélességét jelenti, nem frissességet. A kg oldalon a kg-backfill-heartbeat ütemezés
+ugyanazóta (kártya 0c9727f0) ki van kapcsolva, 161 elem várakozik, és semmi nem jelezte ezt az
+oldalon. Javítás: a providers panelen a legújabb döntés abszolút kora + "A router leállítva:
+<dátum> (Peti 15014)" megjegyzés váltja a gap-metrikát, amint a retirement aktív; a kg oldalon egy
+állandó banner (a kgOllamaBanner mintájára) jelenik meg, amíg `/api/kg/stats`
+`backfill.workerActive === false`-t jelez. MINDKÉT dátum `fetch('/api/kanban/<id>')`-ből jön
+(e41f45ee / 0c9727f0, `created_at` mező), nem beégetett string -- ha a retirement visszafordul,
+mindkét UI automatikusan visszaesik az eredeti (pre-card) viselkedésre.
+
+**Hogyan ellenőrizve:** `fleet-test.sh --ref card/9be531e3` az új unit-teszt fájlra
+(`local-llm-decision-age.test.ts`) + két érintett meglévő suite-ra: 1678 fájl / 60290 teszt zöld,
+exit 0. Éles böngészős ellenőrzés (Playwright, saját worktree-s statikus szerver proxyval a valós
+`localhost:3420` backendre): a providers panel valós adatokkal "10.1 napja · A router leállítva:
+2026. 12. 01. (Peti 15014)"-t mutatott (HU) / "10.1 days ago · Router retired: 12/1/2026 (Peti
+15014)" (EN); a kg banner "161 elem vár... 2026. 12. 01. óta" (HU) / "161 item(s) waiting...
+since 12/1/2026" (EN) -- mindkét szám és dátum a VALÓDI `/api/kanban/e41f45ee`,
+`/api/kanban/0c9727f0` és `/api/kg/stats` válaszból, nem kitalálva.
+
+**Nincs benne:** a router/backfill adat és a meglévő oldalak nem változtak, csak a két banner
+került fel; nincs backend-változás (mindkét fetch egy már létező, generikus
+`/api/kanban/<id>` végpontot hív).
+
+**Ki döntött:** fron-ted (implementáció), gate (QA) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 9be531e3, dashboard-audit 03-retired-unused-features.md szakasz 1 és 3,
+Peti 15765/15014, önaudit 1e1ba781 (self-audit-2026-12-01-peti-decisions.md), kanban kártya
+e41f45ee + 0c9727f0 (created_at 1796116005).
+
+
+## 2026-12-11 -- fix round 2: kg HTML slice-window widened to 6000 chars (kártya 9be531e3)
+
+**Döntés:** a `kg-dashboard-widget.test.ts` "HTML wiring" tesztje egy fix 5000-karakteres
+`HTML.slice(pageIdx, pageIdx + 5000)` ablakot vizsgált a kg-oldal szekciójában; a fenti
+`kgBackfillPausedBanner` blokk (a magyarázó komment is) a `kgGraphCanvas` elemet +5165 offsetre
+tolta, túl az ablakon. Javítás: az ablak 6000 karakterre nőtt, commit `2c15ac2a7`.
+
+**Hogyan ellenőrizve:** teljes `fleet-test.sh --ref card/9be531e3` futás, sha `2c15ac2a773383df99423e61c674515025352e4b`
+(6. próbálkozásra futott le, az 1-5. próbálkozás a megosztott fleet-lock 900s időtúllépésébe
+futott, nem a kártya kódja miatt): Test Files 1679 passed | 3 skipped (1682), Tests 60298 passed
+| 163 skipped (60461), Duration 975.51s. lint-ratchet.sh: egy szabály javult
+(`@typescript-eslint/no-unsafe-argument` 254 -> 253), semelyik nem romlott (380 lelet, a
+baseline tartja).
+
+**Nincs benne:** a banner-logika és a providers-panel nem módosult ebben a körben, csak a teszt
+slice-ablaka; a fenti 2026-12-11-i fő döntés tartalma érvényben marad.
+
+**Ki döntött:** fron-ted (javítás), gate (QA) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 9be531e3, commit 2c15ac2a773383df99423e61c674515025352e4b.
+
+## 2026-12-12 -- sidebar navigáció a recall/archived oldalaknak, elhalt activity-route törlése (kártya 2491fb58)
+
+**Döntés:** a `#recallPage` és `#archivedPage` már létező, de sehonnan el nem érhető oldalak
+kaptak sidebar-linket (`Napló` a Tudás csoportban, `Archivált` a Csapat csoportban), és törölve
+lett az `app-page-switch.js`-ben megmaradt, élő link és DOM-cél nélküli `activity` route
+speciális ága (aktivitás-poll start/stop). `app-activity.js` maga NEM került törlésre: a kanban
+widget frissítő funkciói élők és máshonnan hívottak.
+
+**Hogyan ellenőrizve:** böngészőben (Playwright, saját lokális static+proxy szerveren, a
+megosztott 3420-as élő dashboardot SOHA nem érintve) asztali és 390px nézetben is: mindkét oldal
+sidebar-kattintással elérhető, valós API-adatot tölt (archivált: 500 valós kanban kártya,
+visszaállítás gombbal; napló: valós audit-idővonal "10 naplóbejegyzés, 3 emlék, ágensek:
+mikrob/qa2"). 6 képernyőkép (asztali archivált/napló, 390px összecsukott-nav/nyitott-sidebar/
+archivált/napló). `command grep` négy célzott kereséssel megerősítve: zéró `activity`
+route-maradvány (`data-page="activity"`, `id="activityPage"`, `'activity'` a
+sidebar-groups.js-ben, `pageId.*activity` a page-switch.js-ben). Teljes `fleet-test.sh --ref
+card/2491fb58` a végső tip-en (5703d6523...): Test Files 1681 passed | 3 skipped (1684), Tests
+60353 passed | 163 skipped (60516), 0 failed.
+
+Fix-kör: a `recall` link beszúrása közvetlenül a `memories` link után elmozdította a
+`kg-dashboard-widget.test.ts` egy FIX 1200-karakteres offset-ablakban végzett
+`data-i18n="nav.kg"` assert-jét (merve: 1209-es offszet, 9 karakterrel a határon túl). Javítás:
+a `recall` linket a `kg` és a pre-existing `naplo` link UTÁN helyeztem át -- ez funkcionálisan
+semleges, mert `app-sidebar-groups.js` a statikus linkeket boot-kor a `SIDEBAR_GROUPS` map
+szerint parentálja át, nem a HTML-sorrend szerint.
+
+**Nincs benne:** a `nav.recall` (HU: "Napló") és a pre-existing, külön `naplo` page (ugyanúgy
+"Napló" címke, de a `system` csoportba tartozik) közti elnevezés-ütközés nem lett feloldva --
+ez most látszik először, mert a `recall` linknek korábban nem volt sidebar-helye. Kártya-körön
+kívülinek ítélve, a REVIEW-ban jelzve.
+
+**Ki döntött:** fron-ted (kódolás + böngésző-verifikáció), gate (QA + CYBERSEC) hátra van.
+
+**Hivatkozás:** kártya 2491fb58, Peti 15765 pont 2 (dashboard audit fixek, fázis 31eb006f).
+
 ---
 
 **Döntés:** kártya 2c38b64e (14e32b11 utómunkája, Peti 15765 / dashboard-audit fázis f6e9d3af) --
@@ -49461,3 +49551,21 @@ Test Files 2 passed (2), Tests 11 passed (11), Duration 16.40s.
 product decision).
 
 **Hivatkozás:** kártya 2c38b64e, mikrob land refusal msg_id:32228.
+
+---
+
+## 2026-12-12: 2c38b64e land-refusal merge fix, round 2 (develop moved again)
+
+**Döntés:** merge origin/develop (182541fa1) into card/2c38b64e. Develop moved past the previous
+merge tip (120674bf7) by two more landed cards (9be531e3, 2491fb58); land refused again (mikrob
+land refusal, 2026-12-12 ~15:3x). Only true conflict was DECISIONS.md tail-append, same pattern
+as the previous round: kept develop's content byte-for-byte (including the two newly-landed
+entries), appended this card's own entries at the tail, no hand-merge. package.json, the two
+lang-overlay-pilot-snapshot fixtures, and the web/* files (kg-dashboard-widget.test.ts, app-kg.js,
+app-local-llm.js, app-page-switch.js, app-sidebar-groups.js, index.html, lang/{fork-en,fork-hu}.js)
+all merged cleanly from develop, not touched by hand.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob land refusal round 2 (comment 1797085015).

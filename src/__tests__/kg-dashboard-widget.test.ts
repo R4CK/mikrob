@@ -575,7 +575,9 @@ describe('kg: HTML wiring', () => {
     expect(pageIdx).toBeGreaterThan(-1)
     // 4000 -> 5000: card dcb196f9 inserted the nebula toggle + section between the toolbar and
     // kg-layout, pushing kgGraphView/kgGraphCanvas/etc. further into the page markup.
-    const slice = HTML.slice(pageIdx, pageIdx + 5000)
+    // 5000 -> 6000: card 9be531e3 inserted the kgBackfillPausedBanner block (with its
+    // explanatory comment) right after kgOllamaBanner, pushing kgGraphCanvas to +5165.
+    const slice = HTML.slice(pageIdx, pageIdx + 6000)
     for (const id of [
       'kgOllamaBanner', 'kgStats', 'kgSearchInput', 'kgProjectSelect', 'kgTypeFilter',
       'kgStrictToggle', 'kgResultsMeta', 'kgResultsBody', 'kgDetailPanel', 'kgTabDetail',
