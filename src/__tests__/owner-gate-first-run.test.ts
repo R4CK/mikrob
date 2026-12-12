@@ -1,15 +1,16 @@
 // OWNERGATE4-1104 (tech lead decision): mayActAsOwner is strict, and the first-run setup (the bare SHARED token as the
 // owner while no dashboard login exists) is a closed list, mayActAsOwnerOrFirstRun with a reason from FIRST_RUN_PATHS.
 // Measured here on the real route handlers with zero dashboard users:
-//   - every FIRST_RUN_PATHS route lets the bare token past the owner gate (it then stops at its own validation);
+//   - every FIRST_RUN_PATHS route except 'first-login' and 'first-device' lets the bare token past the owner gate
+//     (it then stops at its own validation);
 //   - a representative set of every other formerly-loose route refuses it with 403 owner_session_required +
 //     setup_required: true, and the state it would write is unchanged;
-//   - 'first-device' (Bridge enrolment, key mint) only while no device key was EVER issued (a revoked one counts);
-//   - 'first-login' (POST /api/auth/users) passes for NO credential at all, not even at zero users -- CYBERSEC
-//     NO-GO F-1 (card e3639e67, comment 44879) closed the shared-token path (MikroB 32033/44815) AND the FULL
-//     device-key path the same way: only the owner's own proof (a session, or a full key WITH the owner's cookie)
-//     may create a dashboard login, so the very FIRST one is created by the local CLI (dashboard-user.ts), never
-//     over HTTP;
+//   - 'first-login' (POST /api/auth/users) and 'first-device' (Bridge enrolment, key mint) pass for NO credential
+//     at all, not even at zero users -- CYBERSEC NO-GO F-1 (card e3639e67, comment 44879) closed the shared-token
+//     and FULL-device-key paths to 'first-login'; CYBERED NO-GO 44881 R-1 (MikroB msg 32503) closed the shared
+//     token's own 'first-device' path the same way, one hop earlier in the same self-escalation chain. Only the
+//     owner's own proof (mayActAsOwner) may create a login or pair a device, so the very first one of each is
+//     created by the local CLI (dashboard-user.ts / the Bridge pairing tools), never over HTTP;
 //   - a sub-agent token never passes any first-run path.
 // Side effects that would leave the process are mocked; PROJECT_ROOT/STORE_DIR point at a throwaway directory.
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest'
@@ -93,7 +94,7 @@ vi.mock('../settings-store.js', async (orig) => ({
 const { initDatabase, createDashboardUser, getDashboardUser, listDashboardUsers, getApproval } = await import('../db.js')
 const { _clearSessionCacheForTest, createSession } = await import('../web/auth-sessions.js')
 const { SESSION_COOKIE_NAME } = await import('../web/auth-gate.js')
-const { createDeviceKey, revokeDeviceKey, listDeviceKeys, deviceKeyEverIssued, _clearDeviceKeyCacheForTest } = await import('../web/auth-device-keys.js')
+const { createDeviceKey, listDeviceKeys, _clearDeviceKeyCacheForTest } = await import('../web/auth-device-keys.js')
 const { tryHandleAuth, mayActAsOwner, mayActAsOwnerOrFirstRun, FIRST_RUN_PATHS } = await import('../web/routes/auth.js')
 const { tryHandleSecurity } = await import('../web/routes/security.js')
 const { tryHandleOnboarding } = await import('../web/routes/onboarding.js')
@@ -177,19 +178,15 @@ const FIRST_RUN_ROUTES: Array<{ why: string; handler: Handler; method: string; p
     expect: (r) => { expect(r.status).toBe(400); expect(r.body.reason).toBe('missing') } },
   { why: 'claude-plans-login', handler: tryHandleClaudePlansLogin, method: 'GET', path: '/api/claude-plans/login/status',
     expect: (r) => { expect(r.status).toBe(200); expect(r.body.active).toBe(false) } },
-  // 'first-login' is DELIBERATELY not a row here (CYBERSEC NO-GO F-1, comment 44879): unlike every other
-  // FIRST_RUN_PATHS entry, it never lets the bare token (or any other non-owner credential) past the gate, even
-  // at zero users -- see the "'first-login': creating the FIRST dashboard login" describe block below instead.
-  // KEEP FORK (security.ts ENROLL_KINDS = ['session']): unlike upstream, bridge-enroll excludes the bare token
-  // at the earliest kind check, so it never reaches this first-run gate -- 'first-device' is only exercised
-  // through device-key minting below (bridge-enroll's own coverage lives in owner-gate-first-run-pin.test.ts).
-  { why: 'first-device', handler: tryHandleAuth, method: 'POST', path: '/api/auth/device-keys', body: { name: 'First Bridge' },
-    expect: (r) => { expect(r.status).toBe(201); expect(listDeviceKeys()).toHaveLength(1) } },
+  // 'first-login' and 'first-device' are DELIBERATELY not rows here (CYBERSEC NO-GO F-1, comment 44879; CYBERED
+  // NO-GO 44881 R-1): unlike every other FIRST_RUN_PATHS entry, neither ever lets the bare token (or any other
+  // non-owner credential) past the gate, even at zero users -- see the "'first-login'" and "'first-device'"
+  // describe blocks below instead.
 ]
 
 describe('zero dashboard users: every FIRST_RUN_PATHS route lets the bare shared token past the owner gate', () => {
-  it('the route table covers every entry of FIRST_RUN_PATHS except first-login (its own describe block below)', () => {
-    expect([...new Set(FIRST_RUN_ROUTES.map((c) => c.why))].sort()).toEqual([...FIRST_RUN_PATHS].filter((w) => w !== 'first-login').sort())
+  it('the route table covers every entry of FIRST_RUN_PATHS except first-login and first-device (their own describe blocks below)', () => {
+    expect([...new Set(FIRST_RUN_ROUTES.map((c) => c.why))].sort()).toEqual([...FIRST_RUN_PATHS].filter((w) => w !== 'first-login' && w !== 'first-device').sort())
   })
   for (const c of FIRST_RUN_ROUTES) {
     it(`${c.why}: ${c.method} ${c.path} passes (then stops at its own validation or succeeds)`, async () => {
@@ -301,11 +298,13 @@ describe('zero dashboard users: the formerly-loose routes off the list refuse th
 })
 
 // --- first-device ----------------------------------------------------------------------------------------------
-// KEEP FORK (routes/security.ts, ENROLL_KINDS = ['session']): unlike upstream, bridge-enroll excludes the bare
-// token at the EARLIEST kind check, before mayActAsOwnerOrFirstRun is ever reached -- so enroll(TOKEN) is always
-// 403 FORBIDDEN_KIND (no 'owner_session_required' code, no setup_required), regardless of first-run state. The
-// 'first-device' first-run exception is therefore only reachable through device-key minting (mint), not enrolment.
-describe("'first-device': only while no device key was ever issued", () => {
+// CYBERED NO-GO 44881 R-1 (card e3639e67, MikroB msg 32503): the shared token minting even the FIRST device key
+// at zero users was the same self-escalation chain card 49960046 closed for 'first-login' one hop earlier (mint a
+// key, then the key mints a login) -- F-1 (comment 44879) closed hop 2 only; this closes hop 1 too. Mint now
+// passes for NO credential at zero users, same shape as 'first-login'. KEEP FORK (routes/security.ts, ENROLL_KINDS
+// = ['session']): bridge-enroll excludes the bare token at the EARLIEST kind check regardless, so enroll(TOKEN) is
+// always 403 FORBIDDEN_KIND (no 'owner_session_required' code, no setup_required).
+describe("'first-device': no credential mints the first device key either, not even the shared token", () => {
   const enroll = (auth: Auth) => hit(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', auth, { key_line: 'x', name: '' })
   const mint = (auth: Auth, name = 'Second') => hit(tryHandleAuth, 'POST', '/api/auth/device-keys', auth, { name })
   const enrollForbidden = async (auth: Auth) => {
@@ -315,33 +314,14 @@ describe("'first-device': only while no device key was ever issued", () => {
     expect(r.body.setup_required).toBeUndefined()
   }
 
-  it('zero users and no key: mint passes the gate, enrolment stays forbidden for the bare token', async () => {
-    expect(deviceKeyEverIssued()).toBe(false)
-    await enrollForbidden(TOKEN)
-    expect((await mint(TOKEN, 'First')).status).toBe(201)
-  })
-  it('zero users and one existing key: mint 403 setup_required, no second key; enrolment still forbidden', async () => {
-    createDeviceKey('Existing')
-    const r = await mint(TOKEN)
-    expect(refused(r)).toBe(true)
+  it('zero users, no key yet: the shared token still cannot mint it; nothing is issued', async () => {
+    const r = await mint(TOKEN, 'First')
+    expect(refused(r), JSON.stringify(r.body)).toBe(true)
     expect(r.body.setup_required).toBe(true)
-    await enrollForbidden(TOKEN)
-    expect(listDeviceKeys()).toHaveLength(1)
-  })
-  it('zero users and a REVOKED key (no row left): mint still 403, the key once existed', async () => {
-    revokeDeviceKey(createDeviceKey('Gone').id)
     expect(listDeviceKeys()).toHaveLength(0)
-    expect(deviceKeyEverIssued()).toBe(true)
     await enrollForbidden(TOKEN)
-    expect(refused(await mint(TOKEN))).toBe(true)
-    expect(listDeviceKeys()).toHaveLength(0)
   })
-  it('zero users and an EXPIRED key row: still 403', async () => {
-    createDeviceKey('Old', { expiresInDays: 1 })
-    expect(deviceKeyEverIssued()).toBe(true)
-    expect(refused(await mint(TOKEN))).toBe(true)
-  })
-  it('with a dashboard user it is strict: the bare token is 403 (no setup_required), the session passes', async () => {
+  it('with a dashboard user it is strict too: the bare token is 403 (no setup_required), the session passes', async () => {
     createDashboardUser('owner', 'x'.repeat(60))
     const r = await mint(TOKEN)
     expect(refused(r)).toBe(true)
@@ -360,10 +340,20 @@ describe("'first-device': only while no device key was ever issued", () => {
 // local CLI (npm run dashboard-user), never over HTTP.
 describe("'first-login': creating the FIRST dashboard login", () => {
   const addUser = (auth: Auth, username: string) => hit(tryHandleAuth, 'POST', '/api/auth/users', auth, { username, password: 'super-secret-pw' })
+  // FULL_KEY and OPERATOR_KEY (kind 'device') are not in USER_ADMIN_KINDS and carry no owner cookie here, so this
+  // route's own kind gate (kindAllowed(...) && !bridgeOwner(...)) refuses them with FORBIDDEN_KIND (no
+  // 'owner_session_required' code) BEFORE mayActAsOwnerOrFirstRun is ever reached -- same shape as every other
+  // "KEEP FORK" early-kind-gate block in this file (operator-access.ts, skills.ts). Only TOKEN and SUBAGENT reach
+  // refuseOwner's owner_session_required shape here.
   it('zero users: NO credential creates it -- not the shared token, not a FULL device key, not an operator key', async () => {
-    for (const [auth, username] of [[TOKEN, 'owner'], [FULL_KEY, 'owner'], [OPERATOR_KEY, 'op'], [SUBAGENT, 'owner']] as const) {
+    for (const [auth, username] of [[TOKEN, 'owner'], [SUBAGENT, 'owner']] as const) {
       const r = await addUser(auth, username)
       expect(refused(r), JSON.stringify(r.body)).toBe(true)
+      expect(getDashboardUser(username)).toBeUndefined()
+    }
+    for (const [auth, username] of [[FULL_KEY, 'owner'], [OPERATOR_KEY, 'op']] as const) {
+      const r = await addUser(auth, username)
+      expect(r.status, JSON.stringify(r.body)).toBe(403)
       expect(getDashboardUser(username)).toBeUndefined()
     }
     expect(listDashboardUsers()).toHaveLength(0)
@@ -371,7 +361,7 @@ describe("'first-login': creating the FIRST dashboard login", () => {
   it('once a login exists (created outside HTTP, as the local CLI would): the bare token and a bare FULL key still cannot add a second one', async () => {
     createDashboardUser('owner', 'x'.repeat(60))
     expect(refused(await addUser(TOKEN, 'mallory'))).toBe(true)
-    expect(refused(await addUser(FULL_KEY, 'mallory'))).toBe(true)
+    expect((await addUser(FULL_KEY, 'mallory')).status).toBe(403)
     expect(getDashboardUser('mallory')).toBeUndefined()
   })
   it('the owner session adds a second login directly, no notice (there was no key-made first login to announce)', async () => {
@@ -415,12 +405,17 @@ describe('ONBOARDOWNERPW1107: the first login is created once, even when request
   // there is no race window left to close for them -- both parallel attempts are refused regardless of timing,
   // and this pins exactly that (no row created either way), rather than the one-wins-one-loses shape upstream
   // tested before the fix.
-  for (const [name, auth] of [['a FULL key', FULL_KEY], ['the shared token', TOKEN]] as const) {
+  // FULL_KEY hits the route's own kind gate (FORBIDDEN_KIND), never refuseOwner's owner_session_required shape --
+  // see the "zero users: NO credential creates it" test's own comment above; the status-403 check below is what
+  // this race test actually pins for it, the shared token gets the full refused() shape as before.
+  for (const [name, auth, checkCode] of [['a FULL key', FULL_KEY, false], ['the shared token', TOKEN, true]] as const) {
     it(`two parallel first-login attempts with ${name}, two names: both refused, no row ever created`, async () => {
       const [a, b] = await Promise.all([addUser(auth, 'first-a'), addUser(auth, 'first-b')])
       expect([a.status, b.status]).toEqual([403, 403])
-      expect(refused(a)).toBe(true)
-      expect(refused(b)).toBe(true)
+      if (checkCode) {
+        expect(refused(a)).toBe(true)
+        expect(refused(b)).toBe(true)
+      }
       expect(listDashboardUsers()).toHaveLength(0)
     })
   }
@@ -451,26 +446,26 @@ describe('ONBOARDOWNERPW1107: the first login is created once, even when request
 })
 
 // --- BRIDGEFIRSTLOGIN1106: who can hold a FULL device key while no dashboard login exists ---------------------
-// The first login accepts a FULL device key at zero users. Over HTTP such a key comes only from the first-device path
-// (while no key was ever issued); the owner-session branch cannot exist with zero users. The machine-local CLIs
-// (scripts/bridge-device-key.ts, scripts/remote-access-enroll.ts --device-key) write the key store directly: they need
-// a shell as the install user, which also reads the shared token, and the shared token creates the first login on its
-// own ('first-login'), so a CLI key adds no power. The issuer list is pinned below: a new issuer cannot appear unseen.
-describe('BRIDGEFIRSTLOGIN1106: at zero users the HTTP issuers give a FULL key only on the first-device path', () => {
+// CYBERED NO-GO 44881 R-1 (card e3639e67, MikroB msg 32503): no HTTP issuer gives a FULL key at zero users any
+// more, not even the shared token on the 'first-device' path (closed alongside 'first-login', same chain, one
+// hop earlier). The machine-local CLIs (scripts/bridge-device-key.ts, scripts/remote-access-enroll.ts
+// --device-key) write the key store directly: they need a shell as the install user, which also reads the shared
+// token, and the local dashboard-user.ts CLI creates the first login on its own, so a CLI-minted key adds no
+// power. The issuer list is pinned below: a new issuer cannot appear unseen.
+describe('BRIDGEFIRSTLOGIN1106: at zero users no HTTP issuer gives out a FULL key, not even the shared token', () => {
   const enroll = (auth: Auth) => hit(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', auth, { key_line: 'x', name: '' })
   const mint = (auth: Auth, name = 'Probe') => hit(tryHandleAuth, 'POST', '/api/auth/device-keys', auth, { name })
-  it('a sub-agent token, an operator key and a FULL key cannot mint or enrol at zero users; nothing is issued', async () => {
-    for (const a of [SUBAGENT, OPERATOR_KEY, FULL_KEY]) {
+  it('a sub-agent token, an operator key, a FULL key and the shared token cannot mint or enrol at zero users; nothing is issued', async () => {
+    for (const a of [SUBAGENT, OPERATOR_KEY, FULL_KEY, TOKEN]) {
       expect((await mint(a)).status).toBe(403)
       expect((await enroll(a)).status).toBe(403)
     }
-    expect(deviceKeyEverIssued()).toBe(false)
+    expect(listDeviceKeys()).toHaveLength(0)
   })
-  it('the shared token mints only the FIRST key; after it, mint is refused (enrol stays forbidden either way), one key exists', async () => {
-    expect((await mint(TOKEN, 'First')).status).toBe(201)
-    expect(refused(await mint(TOKEN, 'Second'))).toBe(true)
-    // KEEP FORK (security.ts ENROLL_KINDS = ['session']): the bare token never reaches the first-run check here.
-    expect((await enroll(TOKEN)).status).toBe(403)
+  it('once a login exists, the owner session mints it; the shared token still cannot', async () => {
+    createDashboardUser('owner', 'x'.repeat(60))
+    expect((await mint(SESSION, 'By the owner')).status).toBe(201)
+    expect(refused(await mint(TOKEN, 'Nope'))).toBe(true)
     expect(listDeviceKeys()).toHaveLength(1)
   })
   it('the issuers of a device key are exactly the known ones (routes, the Bridge pairing, the two machine-local CLIs)', () => {
@@ -488,18 +483,20 @@ describe('BRIDGEFIRSTLOGIN1106: at zero users the HTTP issuers give a FULL key o
 })
 
 // --- the predicate ---------------------------------------------------------------------------------------------
-describe('the predicate: a sub-agent token never passes, the bare token passes only the list minus first-login, and only with zero users', () => {
+describe('the predicate: a sub-agent token never passes, the bare token passes only the list minus first-login/first-device, and only with zero users', () => {
   it('zero users', () => {
     expect(mayActAsOwner(TOKEN)).toBe(false)
     for (const why of FIRST_RUN_PATHS) {
-      // CYBERSEC NO-GO F-1 (comment 44879): 'first-login' is the one FIRST_RUN_PATHS reason the bare token (and,
-      // per the same decision, a FULL device key -- checked separately below) never passes, even at zero users.
-      expect([why, mayActAsOwnerOrFirstRun(TOKEN, undefined, why)]).toEqual([why, why === 'first-login' ? false : true])
+      // CYBERSEC NO-GO F-1 (comment 44879) + CYBERED NO-GO 44881 R-1: 'first-login' and 'first-device' are the two
+      // FIRST_RUN_PATHS reasons the bare token (and, per the same decisions, a FULL device key -- checked
+      // separately below) never passes, even at zero users.
+      expect([why, mayActAsOwnerOrFirstRun(TOKEN, undefined, why)]).toEqual([why, why !== 'first-login' && why !== 'first-device'])
       expect([why, mayActAsOwnerOrFirstRun(SUBAGENT, undefined, why)]).toEqual([why, false])
       expect([why, mayActAsOwnerOrFirstRun(OPERATOR_KEY, undefined, why)]).toEqual([why, false])
       expect([why, mayActAsOwnerOrFirstRun(undefined, undefined, why)]).toEqual([why, false])
     }
     expect(mayActAsOwnerOrFirstRun(FULL_KEY, undefined, 'first-login')).toBe(false)
+    expect(mayActAsOwnerOrFirstRun(FULL_KEY, undefined, 'first-device')).toBe(false)
   })
   it('one dashboard user', () => {
     createDashboardUser('owner', 'x'.repeat(60))

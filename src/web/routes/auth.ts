@@ -57,7 +57,6 @@ import {
 } from '../login-throttle.js'
 import {
   createDeviceKey,
-  deviceKeyEverIssued,
   listDeviceKeys,
   revokeDeviceKey,
   getDeviceKey,
@@ -244,11 +243,14 @@ function bridgeOwnerAudited(auth: RouteContext['auth'], req?: http.IncomingMessa
  *     first-run reason the same generic way. Card 49960046 retired exactly "the shared bearer token can mint the
  *     first dashboard login", because every fleet agent holds that token and could self-escalate from a position no
  *     dashboard login could ever revoke (card 68254bd7/9655494c chain) -- upstream's bootstrap UX does not outweigh
- *     that threat model. Only a FULL device key (already vetted by the separate 'first-device' pairing below)
- *     qualifies for 'first-login'; see firstRunSharedToken's own comment for the exclusion. See
- *     src/fork-upstream/acknowledged-conflicts.ts and DECISIONS.md.
- *   - 'first-device': POST /api/security/bridge-enroll and POST /api/auth/device-keys (mint). Pairing the owner's
- *     first device (the Bridge); only while no device key was ever issued on this install (deviceKeyEverIssued). */
+ *     that threat model. CYBERSEC NO-GO 44879 F-1 (card e3639e67) closed the FULL-device-key path the same way: NO
+ *     credential except the owner's own proof (mayActAsOwner) may create it; see firstRunSharedToken's own comment.
+ *     See src/fork-upstream/acknowledged-conflicts.ts and DECISIONS.md.
+ *   - 'first-device': POST /api/security/bridge-enroll and POST /api/auth/device-keys (mint). CYBERED NO-GO 44881
+ *     R-1 (card e3639e67, MikroB msg 32503): the shared token minting even the FIRST device key is the same
+ *     self-escalation card 49960046 retired for 'first-login' one hop earlier in the chain (token mints a key,
+ *     that key would otherwise mint a login) -- also excluded from firstRunSharedToken. No HTTP path pairs a
+ *     device before a dashboard login exists; the operator pairs the first Bridge through the local CLI. */
 export const FIRST_RUN_PATHS = [
   'agent-create',
   'channel-setup',
@@ -264,8 +266,8 @@ export type FirstRunPath = (typeof FIRST_RUN_PATHS)[number]
 /** OWNERGATE4-1104: the shared token as the owner while no dashboard login exists. Only the shared token (never a
  *  sub-agent's own token), only with zero dashboard users (counted with the disabled ones: a disabled account still
  *  means a login was set up, so it must not reopen this path). Its single caller is mayActAsOwnerOrFirstRun, which
- *  excludes why === 'first-login' from this check entirely (deliberate divergence from upstream, see
- *  mayActAsOwnerOrFirstRun's own 'first-login' comment and card 49960046 / RedHat 17005 X1). */
+ *  excludes why === 'first-login' AND why === 'first-device' from this check entirely (deliberate divergence from
+ *  upstream, see mayActAsOwnerOrFirstRun's own comments and card 49960046 / RedHat 17005 X1). */
 function firstRunSharedToken(auth: RouteContext['auth']): boolean {
   if (auth?.kind !== 'token' || auth.tokenAgent) return false
   return countDashboardUsers(true) === 0
@@ -274,14 +276,14 @@ function firstRunSharedToken(auth: RouteContext['auth']): boolean {
 /** OWNERGATE4-1104: mayActAsOwner, plus the first-run setup for the closed list of paths in FIRST_RUN_PATHS.
  *  Why first-run exists: on a fresh customer install no dashboard login exists yet, so no request can carry the
  *  owner's proof, and the shared token is the one credential there is. The onboarding wizard (identity, Claude
- *  credential, first agent, its channel, the owner's pairing), creating the first login and pairing the first device
- *  must work then. Everything else waits for the login (mayActAsOwner, refuseOwner says to create one).
+ *  credential, first agent, its channel, the owner's pairing) must work then. Everything else -- including
+ *  creating the first login and pairing the first device -- waits for the owner's own proof (mayActAsOwner,
+ *  refuseOwner says to create one via the local CLI).
  *  Passes when mayActAsOwner passes; or when the caller is the shared token (kind 'token', not a sub-agent's token)
- *  and no dashboard user exists, EXCEPT 'first-login' (see the divergence comment above: no credential but the
- *  owner's own proof may create the first dashboard login, not the shared token and not a device key either --
- *  card e3639e67 / CYBERSEC NO-GO 44879, F-1). For 'first-device' additionally no device key may ever have been
- *  issued on this install (revoked and expired ones count: a key that existed means a device was already
- *  paired; fail closed). Each first-run pass writes one audit line { why, path, method } (no credential in it). */
+ *  and no dashboard user exists, EXCEPT 'first-login' and 'first-device' (see the divergence comment above: no
+ *  credential but the owner's own proof may create the first dashboard login or pair the first device, not the
+ *  shared token and not a device key either -- card e3639e67 / CYBERSEC NO-GO 44879 F-1, CYBERED NO-GO 44881 R-1).
+ *  Each first-run pass writes one audit line { why, path, method } (no credential in it). */
 export function mayActAsOwnerOrFirstRun(auth: RouteContext['auth'], req: http.IncomingMessage | undefined, why: FirstRunPath): boolean {
   if (mayActAsOwner(auth, req)) return true
   // DELIBERATE DIVERGENCE from upstream OWNERGATE4-1104 (MikroB decision, msg 32033, card e3639e67):
@@ -289,9 +291,10 @@ export function mayActAsOwnerOrFirstRun(auth: RouteContext['auth'], req: http.In
   // CYBERSEC NO-GO F-1 (comment 44879, MikroB decision re 44815): a FULL device key does not qualify for
   // 'first-login' either -- the earlier device-key widening reopened the same self-escalation one credential
   // type over (any agent's own device key, scope full, could mint the first dashboard login at zero users).
-  // No credential except the owner's proof may create it.
-  let firstRun = why === 'first-login' ? false : firstRunSharedToken(auth)
-  if (firstRun && why === 'first-device' && deviceKeyEverIssued()) firstRun = false
+  // CYBERED NO-GO R-1 (comment 44881, MikroB msg 32503): the shared token minting the FIRST device key
+  // ('first-device') is the same chain one hop earlier (that key could then try to mint a login) -- excluded too.
+  // No credential except the owner's own proof may create either.
+  const firstRun = why === 'first-login' || why === 'first-device' ? false : firstRunSharedToken(auth)
   if (!firstRun) return false
   logger.info({ why, path: req?.url?.split('?')[0], method: req?.method, auth: auth?.kind }, 'owner action on the first-run setup: no dashboard login exists yet')
   return true
@@ -634,7 +637,9 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
-    // OWNERGATE4-1104: before the first login the shared token mints only the FIRST device key ('first-device').
+    // CYBERED NO-GO 44881 R-1 (card e3639e67): 'first-device' is still checked through
+    // mayActAsOwnerOrFirstRun for the closed-list source pin, but it never passes for the shared token
+    // any more -- only the owner's own proof (mayActAsOwner) mints a device key, same as 'first-login'.
     if (!mayActAsOwnerOrFirstRun(auth, req, 'first-device')) {
       refuseOwner(res, 'Issuing a device key needs the dashboard login (an owner session).')
       return true
