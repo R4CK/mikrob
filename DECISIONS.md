@@ -48909,3 +48909,52 @@ backend3-tól.
 `src/__tests__/governance-gates.test.ts`; commit 1ff989eb4b44a0a3ddc35238828d7c409ddc9529 (cluster
 B); commit 674d72dab8d8d7ae5517ed12f0d00c1c61fdd04d (cluster C, QUADWORDCOMBO1212).
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- kártya e3639e67 gate-kör 1: QA FAIL 44873 (cluster B túl tág read-kivétel) + CYBERSEC NO-GO 44879 F-1 (owner-gate device-key önemelés) javítva
+
+**Döntés / javítás (QA FAIL 44873, cluster B):** a 1ff989eb-es javítás read-kivétele
+(`SCHEDULER_CMDWORD_READ_RX.test(joined)`) feltétel nélkül mentesítette a dequoted olvasatot,
+tehát egy idézet-darabolt (`cr""ontab -l`) vagy változó-feloldott (`X=crontab\n$X -l`) ütemező-NÉV
+is átment, ha a maradék olvasási mintára hasonlított -- ez pont azt az obfuszkációt nyitotta meg
+vissza, amit a `src/__tests__/self-pace-quoted-scheduler-name.test.ts` fájl rögzít (hiba
+reprodukálva: 9/11 zöld, 2 piros). Javítás (`scripts/self-pace-gate.mjs`, `scanDequoted`): a
+read-kivétel csak akkor érvényes, ha a maszkolt (`plain`) nézetben a parancsszó TELJES EGÉSZBEN
+eltűnt (kevesebb szó, mint az eredeti -- `splitCodeWords(plain).length < splitCodeWords(seg.own).length`),
+azaz a teljes token egyetlen idézetként volt eltüntetve, nem darabolva vagy változóból feloldva.
+Mind a 12 kézi node-próba (`cr""ontab -l`, `X=crontab\n$X -l` -> deny; `"crontab" -l`, `crontab
+"-l"` -> allow; stb.) egyezik az elvárt viselkedéssel.
+
+**Döntés / javítás (CYBERSEC NO-GO 44879, F-1, HIGH):** az OWNERGATE4-1104 narrowing (414322250,
+msg 32033) csak a megosztott flotta-tokent zárta ki a `'first-login'` útból -- egy FULL scope
+eszközkulcs (minden flotta-ágens saját kulcsa, `device_keys` 18 sor, mind scope `full`) változatlanul
+át tudott menni a `src/web/routes/auth.ts` `firstLoginKey`/`mayActAsOwnerOrFirstRun`
+device-ágán, tehát a kártya 49960046 (RedHat 17005 X1) által lezárt önemelés egy másik
+hitelesítő-típuson újra kinyílt. Mért: egy teljes-scope eszközkulcs nulla dashboard-felhasználó
+mellett POST `/api/auth/users`-sel 201-et és új sort kapott (merge-base-en 403 volt). Javítás: a
+`firstLoginKey` kind-gate bővítés és a `mayActAsOwnerOrFirstRun`-beli `why === 'first-login'`
+eszközkulcs-ág törölve -- `'first-login'` immár NINCS hitelesítő-típusra nyitva, csak a már létező
+owner-bizonyítékra (session, vagy FULL kulcs az owner cookie-jával együtt); az első bejelentkezést
+innentől csak a helyi CLI (`npm run dashboard-user`) hozhatja létre. A `src/__tests__/owner-gate-first-run.test.ts`
+upstream-saját fájl 5 elavult tesztje (a megosztott token/eszközkulcs első-bejelentkezés-eseteit,
+az értesítés-eseteket, a verseny-eseteket és a predikátum-esetet rögzítő tesztek) frissítve az új
+viselkedésre (QA FAIL 44873 F-2 / CYBERSEC NO-GO 44879 J-4).
+
+**Miért:** mindkettő biztonság-releváns regresszió, amit ennek a kártyának a saját javításai
+(cluster B self-pace-gate, cluster A owner-gate) okoztak; mindkettőt a kijelölt gate (QA, CYBERSEC)
+találta meg az első gate-körben, nem én magam.
+
+**Ellenőrzés:** cluster B -- kézi node-próba 12/12 egyezik; `self-pace-quoted-scheduler-name.test.ts`
++ `governance-gates.test.ts` + `self-pace-repo-copy-of-task-dir.test.ts` `store/fleet-test.sh`-n
+(log-útvonal és pontos szám a REVIEW-ban). F-1 -- `npx tsc --noEmit` tiszta; `owner-gate-first-run.test.ts`
++ `auth-routes.test.ts` + `auth-recovery.test.ts` `store/fleet-test.sh`-n (log-útvonal és pontos
+szám a REVIEW-ban).
+
+**Ki döntött:** QA (komment 44873) és CYBERSEC (komment 44879) találta a hibát; MikroB jóváhagyta a
+Fix-Direction-t (üzenet 32499, F-1 pinned fix, F-2 reprodukálás + saját fájl frissítés
+kötelezettség); a konkrét javítás backend3-tól.
+**Hivatkozás:** kártya e3639e67; kártya 49960046; MikroB üzenet 32499; backend3-nak szóló
+kommentek 44873 (QA FAIL), 44879 (CYBERSEC NO-GO); `scripts/self-pace-gate.mjs`;
+`src/web/routes/auth.ts`; `src/__tests__/self-pace-quoted-scheduler-name.test.ts`;
+`src/__tests__/owner-gate-first-run.test.ts`; commit 1c691fb77 (cluster B, QA FAIL 44873);
+commit b43829c10 (F-1, CYBERSEC NO-GO 44879).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
