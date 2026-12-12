@@ -4886,8 +4886,23 @@ function scanDequoted(command, inherited) {
       const lit = literalAssignment(args[k])
       if (lit) addTo(childEnv, lit[0], lit[1])
     }
+    // QUADWORDCOMBO1212: the common case (no $VAR/${VAR} resolution anywhere in the segment) has
+    // every options array at length 1 -- no real branching, just one reading. The old
+    // flatMap/spread below rebuilds every combination array from scratch on each word, so a
+    // segment of many words (a dense run of escaped command-position anchors, each its own
+    // one-char word -- the exact adversarial shape card 39cc3460 already guards PATH_PREFIX/
+    // CMD_POSITION against) costs O(wordCount^2) copying the growing prefix: measured n=32000,
+    // 5.66s. Mutating the (always word-count-many, never shared) existing arrays in place when
+    // there is nothing to branch on keeps every word O(1); the real fan-out path (options.length
+    // > 1, bounded by MAX_WORD_COMBINATIONS) is unchanged, since only that path needs a fresh copy
+    // per branch.
     let combinations = [[]]
     for (const options of candidates) {
+      if (options.length === 1) {
+        const v = options[0]
+        for (const prefix of combinations) prefix.push(v)
+        continue
+      }
       combinations = combinations.flatMap((prefix) => options.map((v) => [...prefix, v]))
       if (combinations.length > MAX_WORD_COMBINATIONS) {
         deny = true
