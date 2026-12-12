@@ -63,6 +63,22 @@ const RUN_LLM_M4_NARROWED = `run_llm() { # ENABLED_MODE TASK INPUT_TEXT FREELLM_
     bash "$SCRIPT" --model "$FAKE_MODEL" --task "$task" "$input" 2>&1
 }`
 
+const CASE11_BASELINE = `  ERR="$(OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \\
+    LOCAL_LLM_FREELLM_CALL="$STUB" LOCAL_LLM_SETTINGS_API="$settings_url11" \\
+    LOCAL_LLM_DASH_TOKEN_FILE="$DASH_TOKEN" \\
+    LOCAL_LLM_FREELLM_FIRST_TASKS="board-reconcile log-summary $task" \\
+    bash "$SCRIPT" --model "$FAKE_MODEL" --task "$task" "email: teszt" 2>&1)"`
+
+const CASE11_M4_NARROWED = `  narrow_env11=()
+  if [[ "$task" == "morning-brief" || "$task" == "summarize" ]]; then
+    narrow_env11=(LOCAL_LLM_USAGE_LOG="$TMPDIR/m4-narrowed-usage.log" LLM_LEDGER_DB="$TMPDIR/m4-narrowed-no-table.db")
+  fi
+  ERR="$(env "\${narrow_env11[@]}" OLLAMA_HOST="$STUB_OLLAMA_HOST" LOCAL_LLM_VRAM_GUARD="$VRAM_STUB" \\
+    LOCAL_LLM_FREELLM_CALL="$STUB" LOCAL_LLM_SETTINGS_API="$settings_url11" \\
+    LOCAL_LLM_DASH_TOKEN_FILE="$DASH_TOKEN" \\
+    LOCAL_LLM_FREELLM_FIRST_TASKS="board-reconcile log-summary $task" \\
+    bash "$SCRIPT" --model "$FAKE_MODEL" --task "$task" "email: teszt" 2>&1)"`
+
 // Written INSIDE store/, next to local-llm.sh, not in an unrelated tmp dir: the script resolves
 // HERE from its own BASH_SOURCE and derives $SCRIPT="$HERE/local-llm.sh" from it -- a copy placed
 // elsewhere can never find local-llm.sh and every case fails with "No such file" (measured:
@@ -70,14 +86,17 @@ const RUN_LLM_M4_NARROWED = `run_llm() { # ENABLED_MODE TASK INPUT_TEXT FREELLM_
 // giving a false "all narrowed" result for the wrong reason). Removed again in afterAll.
 function makeMutant(): string {
   const src = readFileSync(SELFTEST_SRC, 'utf-8')
-  if (!src.includes(RUN_LLM_BASELINE)) {
+  if (!src.includes(RUN_LLM_BASELINE) || !src.includes(CASE11_BASELINE)) {
     throw new Error(
-      'run_llm() in store/local-llm-freellm-first.selftest.sh no longer matches the text this ' +
-        'M4 mutant anchors to -- update RUN_LLM_BASELINE/RUN_LLM_M4_NARROWED in this test before ' +
-        'trusting its result.',
+      'store/local-llm-freellm-first.selftest.sh no longer matches the text this M4 mutant ' +
+        'anchors to (run_llm() and/or case 11, the direct bash "$SCRIPT" call for morning-brief/' +
+        'daily-log) -- update the BASELINE/M4_NARROWED pairs in this test before trusting its result.',
     )
   }
-  writeFileSync(MUTANT_PATH, src.replace(RUN_LLM_BASELINE, RUN_LLM_M4_NARROWED))
+  const patched = src
+    .replace(RUN_LLM_BASELINE, RUN_LLM_M4_NARROWED)
+    .replace(CASE11_BASELINE, CASE11_M4_NARROWED)
+  writeFileSync(MUTANT_PATH, patched)
   chmodSync(MUTANT_PATH, 0o755)
   return MUTANT_PATH
 }
