@@ -32,12 +32,25 @@ set -euo pipefail
 [ "${SKIP_SECRET_GATE:-0}" = "1" ] && { echo "pre-commit: SKIP_SECRET_GATE=1 -- the CI job still runs." >&2; exit 0; }
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
-if ! command -v npx >/dev/null 2>&1; then
-  echo "pre-commit: npx not found, cannot run the secret gate -- BLOCKING (fail-closed)." >&2
+# Resolve tsx from the MAIN checkout's node_modules FIRST (card 5c767d6a). A
+# worktree's own node_modules is a symlink that may simply not exist (e.g. a
+# disposable marveen-land.sh scratch worktree) -- `npx --no-install tsx` then
+# falls back to the registry, and that resolution breaks the instant a newer
+# tsx release (4.23.16) appears there, canceling with no YES option and
+# failing closed on every commit in every such worktree.
+COMMON_DIR="$(git rev-parse --git-common-dir)"
+case "$COMMON_DIR" in /*) ;; *) COMMON_DIR="$ROOT/$COMMON_DIR" ;; esac
+MAIN_ROOT="$(cd "$COMMON_DIR/.." && pwd)"
+TSX_BIN="$MAIN_ROOT/node_modules/.bin/tsx"
+if [ -x "$TSX_BIN" ]; then
+  "$TSX_BIN" scripts/secret-gate.ts --staged
+elif command -v npx >/dev/null 2>&1; then
+  npx --no-install tsx scripts/secret-gate.ts --staged
+else
+  echo "pre-commit: no tsx found ($TSX_BIN missing, npx not on PATH either) -- BLOCKING (fail-closed)." >&2
   echo "Install Node, or bypass knowingly with SKIP_SECRET_GATE=1 (the CI job will still catch it)." >&2
   exit 1
 fi
-npx --no-install tsx scripts/secret-gate.ts --staged
 EOF
 chmod +x "$GUARD"
 
