@@ -50885,4 +50885,21 @@ mechanikai hibája, nem ennek a kártyának a hatóköre -- jelezve MikroB-nak.
 backend/i18n/markup wiring-ja).
 **Hivatkozás:** kártya 4807e9b2, backend3 FINDING msg 31552, e3639e67 batch 23, upstream
 `6a8f7d254`, strip-commit `68a43b1e1`.
-Gate-SHA: PLACEHOLDER-FILL-AFTER-MERGE-COMMIT
+
+## 2026-12-13: card 4807e9b2 merge round -- origin/develop (c2b15b4d1) merged into card/4807e9b2
+
+**Döntés:** merged origin/develop into card/4807e9b2 per MikroB's instruction (msg_id:34030), so
+the gate re-runs once on the sha that actually lands. Base was 215f4ade9; develop moved to
+c2b15b4d15fe312beb06788dfde172f4eb89c559 after card d9425eee landed (merge 2cc95b692). Only
+DECISIONS.md conflicted (same tail-append pattern as the other merge rounds this cycle): kept
+develop's content byte-for-byte, appended this card's own entry at the tail, verified with a
+Python byte-prefix check against origin/develop:DECISIONS.md, result True. web/style.css,
+package.json, web/app-ideas.js and src/__tests__/confirm-dialog.test.ts merged automatically,
+untouched by hand (d9425eee's own files did not overlap this card's delta).
+
+**Ki döntött:** fron-ted (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 4807e9b2, MikroB msg_id:34030.
+Gate-SHA: see REVIEW comment on card 4807e9b2 for the exact tip (this entry is written before
+the final test/push round, so the tip sha is not yet known at commit time).
