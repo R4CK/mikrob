@@ -2733,7 +2733,20 @@ export const ACKNOWLEDGED_CONFLICTS = {
     "pre-merge blob + tsc + fork-upstream-conflict-guard.test.ts, all clean). Resolution unchanged " +
     "-- the fork's allowlist mechanism still covers the same ground on a first read; a full side-" +
     "by-side against BASH_EGRESS_HOST_ALLOW specifically is deferred to its own LOW research card " +
-    "(card a93874fb, MikroB dispatch msg 19457/19483), not decided here. Blob bumped.",
+    "(card a93874fb, MikroB dispatch msg 19457/19483), not decided here. Blob bumped. " +
+    "Re-measured 2026-12-13 (backend3, card e3639e67, Hullam 29-31 part 3/3): upstream moved again " +
+    "within this card's 100-commit range (commit 8c60375415006896f29b56c4c817a9e52150d0ac, " +
+    "GATECOMMENTQUOTE1104 -- shared maskInertLiterals gains shell-comment masking so a quote inside " +
+    "a comment stops pairing with one on a later line). Checked the diff directly: 5 " +
+    "insertions/1 deletion, only extends the shared comment-masking the egress parser's own " +
+    "classify() reads words through; the fork-owned side of this fix (self-pace-gate.mjs, " +
+    "db-write-gate) lands via the ordinary merge, not through this un-adopted hook. Separately: " +
+    "this card's own merge (c9f2adad5) accidentally DROPPED the fork's tracked copy of this file " +
+    "from the tree entirely; restored byte-identical to its pre-merge content in commit 8efca490d " +
+    "(executable bit fixed in 67a26ceb2) -- a mechanical undo of the merge casualty, not a " +
+    "re-adoption or edit. CYBERSEC (comment 45011) confirmed post-restore the hook is still absent " +
+    "from .claude/settings.json (0 matches) -- the NOT ADOPTED resolution is unaffected by either " +
+    "event. Blob bumped.",
 
   // Card 1eae1b41 (test/docs group of the 7f0efce3 drift decomposition, DevO, 2026-10-17). The
   // argv-token pattern: upstream's side of all three template files below puts the dashboard
@@ -3928,7 +3941,10 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   // Re-measured 2026-11-29 (backend2, card a9417631, Hullam 29-31 part 1): upstream added the
   // measure-only host class (EGRESSMEASURE1025, #2259) on top. NOT ADOPTED decision unchanged
   // (see ACKNOWLEDGED_CONFLICTS entry above); blob bumped to track it.
-  'scripts/hooks/bash-egress-parser.mjs': 'a8e35d820f787852f6c5f982150545984c575b0a',
+  // Re-measured 2026-12-13 (backend3, card e3639e67, Hullam 29-31 part 3): upstream commit
+  // 8c60375415006896f29b56c4c817a9e52150d0ac (GATECOMMENTQUOTE1104) extended the shared comment
+  // masking. NOT ADOPTED decision unchanged (see ACKNOWLEDGED_CONFLICTS entry above); blob bumped.
+  'scripts/hooks/bash-egress-parser.mjs': 'a38fe2e0c10f10e027374d95c5acded284664158',
   'src/__tests__/bash-egress-measure.test.ts': '37b52fc3f97c4ab252be48b6badcf20d21f555e9',
   'src/__tests__/connector-install-scripts.test.ts': 'a20eba1b0d727a8f0e7e5b8d26d540f08c94f37d',
   'src/web/agent-scaffold.ts': '351cb47f5c60aa7e7cd41f6f1c3aca937a771a7b',
