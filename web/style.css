@@ -1520,6 +1520,10 @@ main {
 }
 @media (pointer: coarse) {
   .ovw-llmdist-lane-link { min-height: 44px; }
+  /* Rule 13 (card d9425eee): the idea-attachment download/delete buttons reuse
+     .btn-compact at 11px, whose padding alone (34px measured) does not clear
+     the 44px touch target. */
+  .attachment-item .btn-compact { min-height: 44px; }
 }
 .ovw-llmdist-block {
   position: absolute;

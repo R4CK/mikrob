@@ -50799,6 +50799,58 @@ forrásából. Mért: `npx vitest run` a három agent-package teszt-fájlra -- 3
 **Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33957 és msg_id:33965 (a végső merge-only kör), cybered
 R-3 (owner-gate / mayActAsOwner re-check).
 
+## 2026-12-13: Idea attachments frontend (upload/list/download/delete)
+
+**Döntés:** a backend (src/web/routes/ideas.ts) már teljes volt, csak a frontend hiányzott
+(web/app-ideas.js). Az upstream-spec literal `onclick="deleteIdeaAttachmentItem(...)"` törlés-
+bekötését NEM alkalmaztuk: ez a fork CSP-je (script-src, nincs 'unsafe-inline') némán eldobja az
+innerHTML-be épített onclick= attribútumot (csp.test.ts, kártya bac41395/807d6afb pontosan
+app-ideas.js-t nevezi meg korábbi hordozóként). Helyette a projekt meglévő `data-action`
+delegálás-mintáját használtuk (data-action="delete-attachment" + delegated click listener),
+ugyanúgy mint `deleteIdeaItem` saját gombja. A `src/__tests__/confirm-dialog.test.ts` upstream-
+parkolt tesztjét ennek megfelelően élesítettük (nem az eredeti onclick= asszerciót, hanem a
+data-action mintát ellenőrzi).
+
+A `.attachment-item .btn-compact` gombok élő böngészős méréssel 34px magasnak adódtak (44px
+minimum alatt, 13. szabály) -- javítva a meglévő `@media (pointer: coarse)` blokkban, web/style.css.
+
+**Ki döntött:** fron-ted (kártya d9425eee, önálló frontend-munka, backend-szerződés változatlan).
+**Hivatkozás:** kártya d9425eee; kártya bac41395/807d6afb (CSP onclick= előzmény); src/__tests__/csp.test.ts; src/__tests__/confirm-dialog.test.ts.
+Gate-SHA: 8133636ae271961e7a0a4995fd14ca9657a4af6c
+
+## 2026-12-13: d9425eee merge round -- origin/develop (0397e1f6c) merged into card/d9425eee
+
+**Döntés:** merged origin/develop into card/d9425eee per MikroB's instruction (msg_id:33987), so
+the gate runs once on the sha that actually lands. Base was d5635221d; develop moved to
+0397e1f6c40b19a1fb7942ad2b4c39626739c6f0 after card 1a1bb34f landed. Only DECISIONS.md conflicted
+(tail-append, same pattern as other cards this cycle: kept develop's content byte-for-byte,
+appended this card's own entry at the tail -- verified with a Python byte-prefix check against
+origin/develop:DECISIONS.md, result True). This card's own 3 files (web/app-ideas.js,
+web/style.css, src/__tests__/confirm-dialog.test.ts) did not overlap develop's delta; everything
+else (package.json, agent-package/* files, lang-overlay snapshot fixtures, config-registry.ts,
+store-watcher.ts, web.ts, fork-{hu,en}.js) merged automatically, untouched by hand.
+
+Full gate suite re-run via store/fleet-test.sh --ref aa8d50138da853c90bf89e8985a3e99ac5fbe119,
+wrapper exit code 0: 1772/1775 test files passed (3 skipped), 64163/64329 tests passed (166
+skipped), lint-ratchet.sh no regression (410 findings, baseline holds).
+
+**Ki döntött:** fron-ted (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya d9425eee, MikroB msg_id:33987.
+Gate-SHA: aa8d50138da853c90bf89e8985a3e99ac5fbe119
+
+## 2026-12-13: d9425eee -- dated the entry header for the append-union guard
+
+**Döntés:** the "Idea attachments frontend" entry header above was missing the required
+`YYYY-MM-DD` date prefix (decisions-header-guard, card 84f90b4e's scope-add); corrected to
+`## 2026-12-13: Idea attachments frontend (upload/list/download/delete)` in the prior commit, no
+content change beyond the header line.
+
+**Ki döntött:** fron-ted (kártya d9425eee).
+**Hivatkozás:** kártya d9425eee.
+Gate-SHA: 0124f47933d4150956a6942ed6ffd296cbd4f8e9
+
 ## 2026-12-13: card 4807e9b2 -- Gromzo agents panel frontend (upstream port)
 
 **Döntés:** a `setupGromzoAgents()` JS panel a `web/app.js`-be bekerült, kinyerve az upstream
@@ -50833,3 +50885,4 @@ mechanikai hibája, nem ennek a kártyának a hatóköre -- jelezve MikroB-nak.
 backend/i18n/markup wiring-ja).
 **Hivatkozás:** kártya 4807e9b2, backend3 FINDING msg 31552, e3639e67 batch 23, upstream
 `6a8f7d254`, strip-commit `68a43b1e1`.
+Gate-SHA: PLACEHOLDER-FILL-AFTER-MERGE-COMMIT

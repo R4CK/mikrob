@@ -201,8 +201,9 @@ async function openIdeaDetail(id) {
   updateDetailScoreChip()
   document.getElementById('ideaCommentsList').innerHTML = ''
   document.getElementById('ideaCommentContent').value = ''
+  document.getElementById('ideaAttachmentsList').innerHTML = ''
   openModal(document.getElementById('ideaDetailOverlay'))
-  await loadIdeaComments(id)
+  await Promise.all([loadIdeaComments(id), loadIdeaAttachments(id)])
 }
 
 function updateDetailScoreChip() {
@@ -283,6 +284,100 @@ document.getElementById('ideaCommentSubmit')?.addEventListener('click', async ()
     await loadIdeaComments(ideaDetailId)
   } catch { showToast(t('ideas.toast.comment_error'), 'error') }
 })
+
+// --- Idea detail: attachments (upload / list / download / delete) ---
+
+function formatAttachmentSize(bytes) {
+  const n = Number(bytes)
+  if (!Number.isFinite(n) || n < 0) return ''
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function renderIdeaAttachments(attachments) {
+  const list = document.getElementById('ideaAttachmentsList')
+  if (!list) return
+  if (!attachments.length) {
+    list.innerHTML = `<div style="color:var(--text-muted);font-size:12px;padding:4px 0">${t('ideas.detail.attach.empty')}</div>`
+    return
+  }
+  list.innerHTML = attachments.map(a => `
+    <div class="attachment-item" style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(a.filename)}">${escapeHtml(a.filename)}</div>
+        <div style="font-size:11px;color:var(--text-muted)">${formatAttachmentSize(a.size)}${a.has_text ? ` · <span title="${escapeHtml(t('ideas.detail.attach.has_text'))}">${escapeHtml(t('ideas.detail.attach.text_marker'))}</span>` : ''}</div>
+      </div>
+      <a class="btn-secondary btn-compact" style="font-size:11px;flex-shrink:0" href="/api/ideas/attachments/${encodeURIComponent(a.id)}/download" target="_blank" rel="noopener">${t('ideas.detail.attach.download')}</a>
+      <button class="btn-secondary btn-compact" style="font-size:11px;color:#ef4444;flex-shrink:0" data-action="delete-attachment" data-attachment-id="${escapeHtml(encodeURIComponent(a.id))}" data-attachment-filename="${escapeHtml(a.filename)}">${t('ideas.detail.attach.delete')}</button>
+    </div>
+  `).join('')
+}
+
+async function loadIdeaAttachments(id) {
+  const list = document.getElementById('ideaAttachmentsList')
+  if (!list) return
+  try {
+    const res = await fetch(`/api/ideas/${encodeURIComponent(id)}/attachments`)
+    if (!res.ok) throw new Error('load failed')
+    const data = await res.json()
+    renderIdeaAttachments(data.attachments || [])
+  } catch {
+    list.innerHTML = `<div style="color:var(--danger);font-size:12px">${t('ideas.detail.attach.load_error')}</div>`
+  }
+}
+
+async function uploadIdeaAttachment(id, file) {
+  const status = document.getElementById('ideaAttachmentStatus')
+  if (status) { status.style.display = 'block'; status.textContent = t('ideas.detail.attach.uploading', { name: file.name }) }
+  try {
+    const formData = new FormData()
+    formData.append('file', file)
+    const res = await fetch(`/api/ideas/${encodeURIComponent(id)}/attachments`, { method: 'POST', body: formData })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('ideas.detail.attach.upload_error'), 'error')
+      return
+    }
+    await loadIdeaAttachments(id)
+  } catch {
+    showToast(t('ideas.detail.attach.upload_error'), 'error')
+  } finally {
+    if (status) { status.style.display = 'none'; status.textContent = '' }
+  }
+}
+
+document.getElementById('ideaAttachmentInput')?.addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files || [])
+  e.target.value = ''
+  if (!files.length || !ideaDetailId) return
+  for (const file of files) await uploadIdeaAttachment(ideaDetailId, file)
+})
+
+document.getElementById('ideaAttachmentsList')?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-action="delete-attachment"]')
+  if (!btn) return
+  deleteIdeaAttachmentItem(btn.dataset.attachmentId, btn.dataset.attachmentFilename)
+})
+
+async function deleteIdeaAttachmentItem(id, filename) {
+  const confirmed = await confirmDialog({
+    title: t('ideas.detail.attach.confirm_delete_title'),
+    message: t('ideas.detail.attach.confirm_delete', { name: filename || '' }),
+    okLabel: t('ideas.detail.attach.confirm_delete_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
+  try {
+    const res = await fetch(`/api/ideas/attachments/${id}`, { method: 'DELETE' })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      showToast(err.error || t('ideas.detail.attach.delete_error'), 'error')
+      return
+    }
+  } catch { showToast(t('ideas.detail.attach.delete_error'), 'error'); return }
+  if (ideaDetailId) await loadIdeaAttachments(ideaDetailId)
+}
 
 document.getElementById('ideaDetailClose')?.addEventListener('click', () => closeModal(document.getElementById('ideaDetailOverlay')))
 document.getElementById('ideaDetailCloseBtn')?.addEventListener('click', () => closeModal(document.getElementById('ideaDetailOverlay')))
