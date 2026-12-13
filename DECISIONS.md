@@ -49620,3 +49620,171 @@ land was refused for positional drift):** `python3 -c "import subprocess;d=subpr
 product decision).
 
 **Hivatkozás:** kártya 2c38b64e, mikrob dispatch msg_id:33067.
+## 2026-12-12: d7de42b0 fix round 2 -- lang-overlay-pilot fixture drift (QA2 FAIL 44793)
+
+**Mi tortent:** a `web/lang/fork-{en,hu}.js`-be tett `llmLedger.budget.advisory_note` kulcs
+(a budget advisory-label scope resze, lasd a fenti dontesnaplo-bejegyzest) nem lett
+beledolgozva a `src/__tests__/fixtures/lang-overlay-pilot-snapshot-{en,hu}.json` pillanatkepbe,
+ezert a `lang-overlay-pilot-zero-drift` teszt pirosra valt QA2-nel (44793).
+
+**Valtoztatas:** a ket pillanatkep-fajl ujragenerálva a teszt sajat `mergedDict()`
+logikajaval (`vm.createContext` + `vm.runInContext` a `{lang}.js`-en majd a `fork-{lang}.js`-en,
+`ctx.window._i18n[lang]` kiolvasva) -- nem kezzel irva. Az elso probalkozas alfabetikusan
+rendezte a kulcsokat irás elott; ez visszavonva (nem illett a precedenshez, lasd `e8643adaa`
+kartya 9be531e3: egy 4-kulcsos bovites is teljes atrendezest ad, mert a generator a termeszetes
+`vm`-merge sorrendet tartja meg, nem az abc-t). A javitott verzio ezt a termeszetes sorrendet
+tartja, igy illik a precedenshez.
+
+**Hogyan ellenorizve:** celzott (`lang-overlay-pilot-zero-drift.test.ts` + `lang-parity.test.ts`)
+-> 2 Test Files passed (2), 10 Tests passed (10), 349ms. Teljes suite
+(`FLEET_TEST_NO_CACHE=1 FLEET_TEST_CALLER_AGENT=backend store/fleet-test.sh --ref 952468b8f...`)
+-> 1682 Test Files passed | 3 skipped (1685); 60357 Tests passed | 163 skipped (60520); 0 bukas.
+Testver kartya b2794428 (ugyanezeket a fixture-oket erinti) ellenorizve: `waiting`, nem landolt --
+nincs szukseg ujra-merge-re.
+
+**Korrekcio a sajat 44792 kommentemhez:** a leak-timing kovetkeztetesem ("a 07:49-07:51-es
+ablakban nincs fleet-test-logs bejegyzes, tehat a szivarogtatas nem fleet-test.sh-n ment at")
+HIBAS volt ket okbol: (1) mikrob sqlite3-kimenete LOKALIS (CET) ido volt, nem UTC; (2) a
+`src/__tests__/local-llm-guard-sanctioned-skip.test.ts` (kartya afdd60f9) `run()` segitoje
+sikeres futasnal SOHA nem ir ki semmit a selftest sajat stdout-jabol, fuggetlenul attol, hogy
+atment-e fleet-test.sh-n -- a log-hiany tehat nem bizonyitja, hogy nem fleet-test.sh-n ment at.
+A pontos folyamat/worktree/idopont azonositasa ISMERETLEN marad; a reszletes mechanizmus a
+kartya uj REVIEW-jaban.
+
+**Ki dontott:** backend (fixture-javitas + verifikacio + korrekcio dokumentalasa), gate (QA) hatra van.
+
+**Hivatkozas:** kartya d7de42b0, mikrob komment 31873/44784, Gate-SHA 952468b8fad847017f8f4288cb3257283f6b5721.
+
+---
+
+## 2026-12-12: d7de42b0 land-refusal merge fix (DECISIONS.md + lang-overlay fixtures conflict with develop)
+
+**Döntés:** merge origin/develop into card/d7de42b0. The land refusal (marveen-land exit 4) was
+caused by b2794428 landing (24ecfba45) after this card's tip (91e97638c); conflicts were in
+DECISIONS.md (tail-append collision) and both lang-overlay-pilot snapshot fixtures. Resolved per
+mikrob's Fix-Direction (msg_id:32228): DECISIONS.md kept develop's file byte-for-byte with this
+card's own entries appended at the very end; the two fixtures were regenerated with the test's
+own mergedDict() logic (not hand-merged), both coming out to 3211 keys. web/index.html and
+web/lang/{hu,en}.js merged cleanly from develop without conflict.
+
+**Hogyan ellenőrizve:** full fleet-test (FLEET_TEST_NO_CACHE=1, e4cf06eb2): Test Files 1 failed |
+1681 passed | 3 skipped (1685), Tests 1 failed | 60356 passed | 163 skipped (60520), Duration
+1034.83s. The 1 failure (`fleet-test-land-priority-verified.test.ts`, 5000ms timeout) was
+confirmed shared-tree congestion flake, not a merge regression: a targeted re-run of just that
+file on the same tip gave Test Files 1 passed (1), Tests 17 passed (17), Duration 1.86s.
+
+**Ki döntött:** backend (merge-conflict resolution + fixture regeneration per mikrob's explicit
+instruction, no new product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob land refusal msg_id:32228.
+
+---
+
+## 2026-12-12: d7de42b0 land-refusal merge fix, round 2 (develop moved again)
+
+**Döntés:** merge origin/develop (182541fa1) into card/d7de42b0. Develop moved past the previous
+merge tip by two more landed cards (9be531e3, 2491fb58); land refused again (mikrob land refusal,
+2026-12-12 ~15:3x). Conflicts in DECISIONS.md (tail-append, same pattern as before: kept
+develop's content byte-for-byte, appended this card's tail) and both lang-overlay-pilot-snapshot
+fixtures. The fixtures were regenerated with the test's own `mergedDict()` logic (vm-merge of
+web/lang/{hu,en}.js + fork-{hu,en}.js), not hand-merged -- both now 3215 keys (+4 vs the previous
+3211, matching the small i18n additions that landed with 9be531e3/2491fb58). package.json and
+web/{index.html, lang/fork-{en,hu}.js, app-kg.js, app-local-llm.js, app-page-switch.js,
+app-sidebar-groups.js}, src/__tests__/kg-dashboard-widget.test.ts and the new
+local-llm-decision-age.test.ts merged cleanly from develop, not touched by hand.
+
+**Ki döntött:** backend (merge-conflict resolution + fixture regeneration per mikrob's explicit
+instruction, no new product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob land refusal round 2 (comment 1797085015).
+
+---
+
+## 2026-12-12: d7de42b0 land-refusal merge fix, round 3 (develop moved again, fed2dcb6 landed)
+
+**Döntés:** merge origin/develop (d92223ab67cdc9339e0d90b0d8693851f1eb51fe) into card/d7de42b0.
+Develop moved past the previous merge tip (182541fa1) by one more landed card (fed2dcb6, merge
+7a373cd33). Conflicts in DECISIONS.md (tail-append, same pattern as before) and both
+lang-overlay-pilot-snapshot fixtures (fed2dcb6 added vault/ideas i18n keys). DECISIONS.md: kept
+develop's content byte-for-byte, appended this card's own entries at the tail. The two fixtures
+were regenerated with the test's own mergedDict() logic, not hand-merged.
+
+**Ki döntött:** backend (merge-conflict resolution + fixture regeneration per mikrob's explicit
+instruction, no new product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob dispatch msg_id:32739.
+
+## 2026-12-12: d7de42b0 land-refusal merge fix, round 4 (2c38b64e landed, byte-prefix check)
+
+**Döntés:** merge origin/develop (23678a153, 2c38b64e land) into card/d7de42b0. Develop moved
+past the previous merge base (d92223ab6) by one more landed card (2c38b64e). Only conflict was
+DECISIONS.md tail-append, same pattern as rounds 1-3: kept develop's content byte-for-byte,
+appended this card's own entries at the tail. No other files conflicted this round (package.json,
+src/__tests__/csp.test.ts, the two 2c38b64e test files, and
+store/local-llm-freellm-first.selftest.sh merged cleanly from develop).
+
+**Byte-prefix check (mikrob's required verification, same procedure used for 2c38b64e round 4
+after 71ecafd4's land was refused for positional drift):**
+`python3 -c "import subprocess;d=subprocess.run(['git','show','origin/develop:DECISIONS.md'],capture_output=True).stdout;print(open('DECISIONS.md','rb').read().startswith(d))"` printed `True` after this resolution.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob dispatch msg_id:33183.
+
+## 2026-12-12: addendum -- 2c38b64e root-cause block re-added (lost in 2c38b64e's own DECISIONS merge resolution, CYBERSEC J-5, comment 44957)
+
+**Döntés:** cybersec flagged (CYBERSEC GO 44957, follow-up J-5, non-blocking/LOW) that the
+original 2c38b64e root-cause block -- the one quoted below, naming the measured root cause of the
+audit's morning-brief 571/576 and summarize 297/299 failures -- dropped out of DECISIONS.md during
+2c38b64e's own land-refusal merge-fix rounds (0 hits for "571/576" at 2c38b64e's landed Gate-SHA,
+1 hit at the earlier 718ac4c8e, 0 hits in develop). Re-adding it here verbatim, as cybersec
+suggested, since it is pure text with no code change and the reference would otherwise dangle.
+
+**Eredeti bejegyzés (verbatim, 718ac4c8e23b379cc353dac47906d7ff2b9159d2:DECISIONS.md-ből):**
+
+**Döntés:** kártya 2c38b64e (14e32b11 utómunkája, Peti 15765 / dashboard-audit fázis f6e9d3af) --
+az audit llm_ledger morning-brief 571/576 és summarize 297/299 bukását MÉRT, nem GYANÍTOTT okra
+vezettük vissza: a store/local-llm-usage.log caller/model szerinti felbontása szerint minden
+morning-brief/summarize bukás caller="direct" (1 sor caller="test-probe") és
+model="nonexistent-freellm-first-selftest-model:latest" (vagy "nonexistent-model-xyz:latest") --
+pontosan a store/local-llm-freellm-first.selftest.sh által szándékosan hajtott hamis modellnév.
+Minden VALÓS hívó (mikrob, backend2, gate-pretriage, backend, backend-diag) sora ok=1.
+
+Ez UGYANAZ a hibaosztály, mint 14e32b11 (selftest ledger-szennyezés), és 14e32b11 már
+GENERIKUSAN lefedi: a LOCAL_LLM_USAGE_LOG + LLM_LEDGER_DB felülírás a selftest-fájl ELEJÉN,
+minden run_llm()/bare "$SCRIPT" hívás ELŐTT exportálódik -- tehát a scriptben vezérelt MINDEN
+--task-ra vonatkozik (morning-brief, summarize is), nem csak a board-reconcile/daily-log-ra,
+amire a 14e32b11 saját commit-üzenete fókuszált. Nincs új forráskód-javítás ezen a kártyán --
+csak egy regressziós teszt, ami ezt a lefedettséget PONTOSAN morning-brief/summarize-re rögzíti.
+
+**Hogyan ellenőrizve:** mindkét selftest-script (local-llm-freellm-first.selftest.sh,
+local-llm-model-routing.selftest.sh) élőben lefuttatva a valós /home/neon/marveen/store/ fa
+ellen: a store/local-llm-usage.log sorszáma VÁLTOZATLAN (12801) futás előtt és után mindkét
+esetben, plusz mindkét selftest saját izolációs önellenőrzése [ok]-kal zárt. Egy, a kártya
+hatókörén KÍVÜLI, előzetesen létező hiba (local-llm-freellm-first.selftest.sh:
+"[FAIL] log-summary: enabled success short-circuit (rc=9)") jelen van a sha-n -- NEM ehhez a
+kártyához kapcsolódik, nem javítottam, külön kártyára jelölve (lásd a kártya kommentjei).
+A valós hívásláncot post-land is leteszteltem: egy kézi --task morning-brief és egy --task
+summarize hívás a live local-llm.sh-n (szintetikus szöveggel) mindkettő ok=1-et írt
+(epoch 1797060291, 1797060326), jóval a 14e32b11 land (1797019682) után.
+
+Új regressziós teszt: src/__tests__/local-llm-morning-brief-summarize-isolation.test.ts.
+Fix-kör: az első fleet-test futás (865433523) vitest alapértelmezett 5000ms teszt-timeoutban
+elszállt, mert a selftest-script valós futásideje ~5-6s -- NEM logikai hiba, a tesztek saját
+timeoutját 30s-ra emeltem (839c2a86a). Store/fleet-test.sh --ref 839c2a86a: Test Files 1 passed
+(1), Tests 3 passed (3), 11.01s.
+
+**Nincs benne:** a board-reconcile root-cause+fix (az maga 14e32b11-ben van, nem itt); a
+log-summary short-circuit hiba (előzetesen létező, külön kártyára jelölve).
+
+**Ki döntött (eredeti bejegyzés):** backend (diagnózis + regressziós teszt, nincs mögötte
+termékdöntés -- a mechanizmus már létezett, csak a lefedettséget rögzítettük).
+
+**Hivatkozás (eredeti bejegyzés):** kártya 2c38b64e, 14e32b11 (merge f72de874e), mikrob dispatch
+msg_id:31702.
+
+**Ki döntött (ez az addendum):** backend, cybersec J-5 jelzésére (CYBERSEC GO 44957, komment
+d7de42b0 merge round 4).
+
+**Hivatkozás (ez az addendum):** kártya d7de42b0, mikrob dispatch msg_id:33183 (2. pont).
