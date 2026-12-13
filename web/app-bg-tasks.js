@@ -38,7 +38,7 @@ async function loadBgTasksPage() {
       if (!btn) return
       const id = btn.getAttribute('data-task-id')
       if (btn.dataset.action === 'view') viewBgTask(id)
-      else if (btn.dataset.action === 'cancel') cancelBgTask(id)
+      else if (btn.dataset.action === 'cancel') cancelBgTask(id, btn.getAttribute('data-agent-id') || undefined)
     })
   }
   loadBgTasks()
@@ -108,7 +108,7 @@ async function loadBgTasks() {
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <span style="font-size:12px;color:var(--text-muted)">${esc(task.started_label)}</span>
-            ${task.status === 'running' ? `<button class="btn btn-sm" data-action="view" data-task-id="${esc(task.id)}" style="font-size:11px;padding:2px 8px;">${t('bgTasks.output_btn')}</button><button class="btn btn-sm" data-action="cancel" data-task-id="${esc(task.id)}" style="font-size:11px;padding:2px 8px;color:var(--danger)">${t('bgTasks.stop_btn')}</button>` : ''}
+            ${task.status === 'running' ? `<button class="btn btn-sm" data-action="view" data-task-id="${esc(task.id)}" style="font-size:11px;padding:2px 8px;">${t('bgTasks.output_btn')}</button><button class="btn btn-sm" data-action="cancel" data-task-id="${esc(task.id)}" data-agent-id="${esc(task.agent_id)}" style="font-size:11px;padding:2px 8px;color:var(--danger)">${t('bgTasks.stop_btn')}</button>` : ''}
           </div>
         </div>
         <div style="font-size:13px;color:var(--text-primary);margin-bottom:4px;">${esc(task.prompt)}</div>

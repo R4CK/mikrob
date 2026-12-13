@@ -751,7 +751,12 @@ describe('the pending retry cancel and the background task stop use it', () => {
     expect(BG).toContain("okLabel: t('bgTasks.cancel.ok')")
     expect(BG).toContain('danger: true')
     expect(BG).not.toMatch(/(^|[^.\w])(confirm|alert)\(/)
-    expect(APP_BG_TASKS).toContain('onclick="cancelBgTask(${jsArg(task.id)}, ${jsArg(task.agent_id)})"')
+    // RE-WIRED (develop 8827de46f: inline onclick attributes replaced with addEventListener
+    // delegation, CSP/injection hardening). The button carries data-task-id/data-agent-id instead
+    // of baking the ids into an inline handler string; the delegated click listener must forward
+    // BOTH to cancelBgTask, or the confirm dialog silently loses the agent name on every stop.
+    expect(APP_BG_TASKS).toContain('data-action="cancel" data-task-id="${esc(task.id)}" data-agent-id="${esc(task.agent_id)}"')
+    expect(APP_BG_TASKS).toContain("cancelBgTask(id, btn.getAttribute('data-agent-id') || undefined)")
   })
 
   it('without an agent name the question has no empty parentheses', async () => {
