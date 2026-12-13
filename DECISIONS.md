@@ -49852,3 +49852,116 @@ MikroB dönt a pontos futtatásról (a telepített hook a repón kívül él, ne
 
 **Hivatkozás:** kártya 5c767d6a; store/marveen-land.sh:1960 (scratch worktree létrehozás);
 scripts/install-secret-gate-hook.sh; src/__tests__/secret-gate-hook-worktree-tsx-resolution.test.ts.
+## 2026-12-11 -- fleet-test.sh notifier fires once per real run, not per nested invocation (kártya 39f52399)
+
+**Döntés:** `FLEET_TEST_CALLER_AGENT` exportált env-változó, amit egy nested fleet-test.sh hívás
+(pl. `fleet-test-relative-tree-is-root.test.ts` és testvérei, amik a saját lock/priority
+viselkedésüket úgy tesztelik, hogy VALÓS fleet-test.sh-t indítanak) örököl a külső valódi futástól,
+és a kilépési trap (`fleet_test_on_exit` -> `fleet_test_notify_finish`) a beágyazott hívásra is
+küldött egy önálló, hamis befejezés-üzenetet. Mérve a kártya leírásában: 48 önüzenet
+backend3->backend3 egy ablakban. Élőben reprodukálva 2026-12-11-én kétszer: a 40cfee40 kártya
+saját ellenőrző futása alatt (10+ téves üzenet), és ennek a kártyának a saját
+`store/fleet-test.sh` ellenőrzése közben is (31 üzenet egy percen belül). Javítás:
+`FLEET_TEST_ROOT_PID`, csak akkor `$$`-ra állítva ha még nincs beállítva, a szkript elején exportolva
+(a sandbox re-exec ELŐTT, mert az `exec` megtartja a pid-et). A kilépési trap feltétele
+`FLEET_TEST_CALLER_AGENT` megléte MELLETT `"$$" = "$FLEET_TEST_ROOT_PID"` -- egy beágyazott hívás
+mindig a KÜLSŐ pid-et örökli, sosem a sajátját, tehát az összehasonlítás elbukik és nem küld
+hálózati üzenetet (helyette a már meglévő `fleet_test_persist_failure_log` ágra esik, csak lokális
+log, nincs regresszió).
+
+**Hogyan ellenőrizve:** új guard teszt
+(`src/__tests__/fleet-test-nested-invocation-no-notify.test.ts`, 4 eset, PATH-stubbolt curl, nincs
+valódi hálózat) -- top-level hívás 1x értesít, szimulált beágyazott hívás 0x, CONTROL ami pontosan
+ezt a sort visszaállítja a javítás előttire 1x-re ugrik vissza (nem vákuum), CONTROL ami a
+`FLEET_TEST_ROOT_PID` tényleges jelenlétét pinneli. `npx vitest run` az új fájlra önállóan: 1/1
+fájl, 4/4 teszt zöld (451ms). Mind a 18 `fleet-test-*.test.ts` fájl együtt: 18/18, 132/132 zöld
+(13.63s), nincs regresszió. `store/fleet-test.sh` (a kötelező teljes-pipeline belépési pont) ugyanaz
+a 18 fájl, `--ref d941aa00c403a5a510cc4f8a9020b7446a156c9c`: 18/18 fájl, 132/132 teszt zöld (Start
+16:34:35, Duration 15.48s) -- a log tartalmát közvetlenül olvastam, nem az önüzenetre hagyatkoztam,
+mert a futás alatt is érkezett zaj (más, nem ehhez a futáshoz tartozó önüzenetek), amiket a pid
+egyeztetése után zajként zártam le.
+
+**Nincs benne:** a kártya saját Kész-ha metrikájának ("48 helyett pontosan 1 üzenet, mérve
+agent_messages-ből") élő, teljes-suite-ra vonatkozó újramérése -- a javítás szerkezeti (pid-azonosság
+ellenőrzés), és a guard teszt count-alapú bizonyítéka (0 vs 1) ugyanazt igazolja determinisztikusan,
+anélkül hogy egy teljes suite-futást kellene indítani csak a mérés megismétlésére.
+
+**Ki döntött:** backend (javítás + guard teszt + verifikáció), gate (QA) hátra van.
+
+**Hivatkozás:** kártya 39f52399, Gate-SHA d941aa00c403a5a510cc4f8a9020b7446a156c9c.
+
+
+### 39f52399 -- QA FAIL 44725 fix-round: guard test env-merge leaked ambient FLEET_TEST_ROOT_PID
+
+**Mit döntöttünk:** a `fleet-test-nested-invocation-no-notify.test.ts` `runPath()` helperje a
+gyerek env-et `{...process.env, ...}` szóráselsőbbséggel építette, ezért a "top-level/unset"
+teszteset nem volt valóban unset, ha a guard teszt maga is egy valódi `fleet-test.sh` futás
+gyerekeként futott (minden szabályos futás, 17. szabály) -- az ambiens `FLEET_TEST_ROOT_PID`
+túlélte a szórást. Javítás: név szerinti `mergedEnv` objektum, majd
+`if (!('FLEET_TEST_ROOT_PID' in env)) delete mergedEnv.FLEET_TEST_ROOT_PID`, mielőtt
+`execFileSync`-nek átadnánk.
+
+**Hogyan ellenőrizve:** célzott futás (`fleet-test-nested-invocation-no-notify.test.ts` önállóan):
+1/1 fájl, 4/4 teszt zöld, 455ms. Mind a 18 `fleet-test-*.test.ts` fájl együtt,
+`store/fleet-test.sh`-n át, `--ref 48fc39db9ac16f643d2a33ea9670764d55c943e0`: 18/18 fájl, 132/132
+teszt zöld, 13.22s -- a log tartalmát közvetlenül olvastam a futás pid-jét ellenőrizve, nem
+önüzenetre hagyatkozva (a futás alatt más futásokhoz tartozó zaj érkezett, pid-eltérés alapján
+zajként zárva). Mutáció: a fix visszaállítása (plain spread, mergedEnv/delete nélkül) a guard
+tesztet pirosra fordítja beágyazott futás alatt, tehát a teszt nem vákuum.
+
+**Élő bizonyíték a hibaosztályra:** 2026-12-11 ~18:34, backend2 valódi külső `fleet-test.sh`
+futása (pid 437728, `--ref 6255a59d`) örökölte a `FLEET_TEST_CALLER_AGENT=backend2` env-et minden
+beágyazott `fleet-test.sh`-hívásba, 20+ hamis "[fleet-test.sh] PASS/FAIL" önüzenetet generálva
+(üzenet-id 31500-31522) a develop-en akkor élő, javítatlan kódon -- ez a kártya által javított
+hibaosztály valós, menet közbeni reprodukciója, nem hardcode és nem stub-bypass.
+
+**Ki döntött:** backend (javítás + guard teszt + verifikáció), gate (QA) hátra van.
+
+**Hivatkozás:** kártya 39f52399, Gate-SHA 48fc39db9ac16f643d2a33ea9670764d55c943e0.
+
+### 39f52399 -- land refusal 44809 fix round: selftests that nest fleet-test.sh on purpose must not look like a top-level run
+
+**Mit döntöttünk:** a mikrob land refusal (comment 44809) azt mutatta, hogy a `$$ = $FLEET_TEST_ROOT_PID`
+új guard (az előző fix-round eredménye) helyesen szűri ki a nem kívánt beágyazott notify-t, de a
+`fleet-test-notify-injection.selftest.sh` saját, SZÁNDÉKOS notify-tesztesetei (early die(), PASS
+run_log-gal, SIGTERM) valódi fleet-test.sh futás gyerekeként futva maguk is elvesztették a
+notify-t: a kiterjesztett `$FUNCS_WITH_TRAP` fájl nem tartalmazta a valós script top-level
+`FLEET_TEST_ROOT_PID="${FLEET_TEST_ROOT_PID:-$$}"` önhozzárendelését, ezért a gyerek sosem állította
+be a SAJÁT root-pidjét -- a guard mindig a külső, örökölt értékkel hasonlított össze és vesztett.
+Javítás (945b55d8c): a sort magából a forrásból (`$SRC`) kinyerve hozzáfűzve a
+`$FUNCS_WITH_TRAP`-hoz, mielőtt a tesztesetek bash -c gyerekei forrásolnák, plusz `unset
+FLEET_TEST_ROOT_PID` minden ilyen gyerek elején, hogy a self-assignment tényleg lefusson.
+
+**Regressziós teszt timeout (4b9ef0177):** az új regressziós eset (fuss a selftest-et
+FLEET_TEST_ROOT_PID=<másik pid> exportálva, kövessd meg hogy mégis zöld) az 5mp-es vitest
+default timeoutot túllépte valódi, nem-cache-elt bash-subshell-lánc alatt -- egyedi, hosszabb
+timeout a tesztesetre, nem globális timeout-emelés.
+
+**Strukturális javítás, nem call-site-onkénti patch (4dd4d57f8):** a 44809 kérte call-site grep
+seep kb. 20 `store/*.selftest.sh` fájlt talált, ami valódi beágyazott fleet-test.sh gyereket indít
+CALLER_AGENT/ROOT_PID nélkül (pl. `cleancore-suite-run.selftest.sh`, `mopsion-suite-run.selftest.sh`
+"case 15") -- ezek örökölik a külső futás CALLER_AGENT-jét, és mivel nincs ős ROOT_PID-jük, a
+gyerek saját magát nézi top-level futásnak, és VALÓDI önüzenetet küld. Az egyenkénti patch nagy és
+hiányos lenne. Szerkezeti javítás: `FLEET_TEST_CALLER_AGENT` üresre állítása minden vitest worker
+`process.env`-jében a `vitest.config.ts` setupFiles-ából (`DEAD_LAND_SELFTEST_ENV`, az
+`isolate-land-selftest-state.ts` KANBAN_COMMENT_API/GATE_CHECK_API/LAND_RUN_JOURNAL_FILE mintáját
+követve), az importok előtt -- ez a notify-gate `-n CALLER_AGENT` felét bukja minden jelenlegi és
+jövőbeli, beágyazott fleet-test.sh-t indító selftestnél, call-site-onkénti szerkesztés nélkül. A
+valós külső futás saját befejező üzenetét nem érinti (az egy külön bash-processzből, a
+fleet-test.sh-ból megy, nem egy vitest worker belsejéből).
+
+**Hogyan ellenőrizve:** a notify-injection selftest 3 korábban piros esete (early die, PASS
+run_log, SIGTERM) a 945b55d8c + 4b9ef0177 után a mikrob-féle "valódi külső fleet-test.sh alatt"
+szcenárióban is zöld (standalone ÉS beágyazott futásban egyaránt). A `selftest-harness-env-isolation.test.ts`
+új guard-párja a `cleancore-suite-run.selftest.sh` "case 15" alakját reprodukálja (curl-stub
+technika): 0 notify-hit az `applyDeadLandSelftestEnv` lefutása után, 1 hit (mutáció) nélküle.
+
+**Nincs benne:** ezen entry commitjainak önálló, teljes-suite-ra vonatkozó mérése -- az a
+következő REVIEW-ban kerül a kártyára (teljes `store/fleet-test.sh` futás a 4dd4d57f8 tippen).
+
+**Ki döntött:** backend (javítás + guard tesztek + verifikáció), gate (QA) hátra van.
+
+**Hivatkozás:** kártya 39f52399, mikrob land refusal comment 44809. Commitok (git rev-parse):
+945b55d8c6fb2d1826619f4466ccd9276a3a0a03 (ROOT_PID self-assignment fix),
+4b9ef0177932a31f8234fc40c8029c7518c85e14 (regressziós teszt timeout), végső tipp
+4dd4d57f88403db531f11ad95ef8bd207d394759 (szerkezeti CALLER_AGENT-blank javítás).
