@@ -87,11 +87,13 @@ function renderTeamGraph(container, data, opts = {}) {
       ? `/api/marveen/avatar${avatarBust()}`
       : `/api/agents/${encodeURIComponent(node.id)}/avatar${avatarBust()}`
     div.innerHTML = `
-      <div class="team-node-avatar"><img src="${avatarUrl}" alt="${escapeHtml(node.label || node.id)}" onerror="this.style.display='none'"></div>
+      <div class="team-node-avatar"><img src="${avatarUrl}" alt="${escapeHtml(node.label || node.id)}"></div>
       <div class="team-node-name">${escapeHtml(node.label || node.id)}</div>
       <div class="team-node-meta">${escapeHtml(tagline || roleLabel)}</div>
       <div class="team-node-meta">${running}</div>
     `
+    const avatarImg = div.querySelector('.team-node-avatar img')
+    if (avatarImg) avatarImg.addEventListener('error', () => { avatarImg.style.display = 'none' })
     if (node.id !== mainAgentId) {
       div.addEventListener('click', () => openAgentDetail(node.id))
     }

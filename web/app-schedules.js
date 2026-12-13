@@ -390,7 +390,7 @@ function makeScheduleRow(task) {
 
     row.innerHTML = `
       <div class="schedule-agent-avatar">
-        <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+        <img src="${agent.avatar}${avatarBust()}" alt="">
       </div>
       <div class="schedule-info">
         <div class="schedule-title">
@@ -419,6 +419,8 @@ function makeScheduleRow(task) {
         </button>
       </div>
     `
+
+    row.querySelector('.schedule-agent-avatar img')?.addEventListener('error', e => { e.target.style.display = 'none' })
 
     // Row click -> edit (but not action buttons)
     row.addEventListener('click', (e) => {
@@ -588,12 +590,13 @@ function renderTimeline(tasks) {
     row.innerHTML = `
       <div class="timeline-agent">
         <div class="timeline-agent-avatar">
-          <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+          <img src="${agent.avatar}${avatarBust()}" alt="">
         </div>
         <span class="timeline-agent-name">${escapeHtml(agent.label || agent.name)}</span>
       </div>
       <div class="timeline-track"></div>
     `
+    row.querySelector('.timeline-agent-avatar img')?.addEventListener('error', e => { e.target.style.display = 'none' })
 
     const track = row.querySelector('.timeline-track')
 
@@ -608,9 +611,10 @@ function renderTimeline(tasks) {
         marker.className = 'timeline-marker' + (task.enabled ? '' : ' disabled')
         marker.style.left = `calc(${pct}% - 16px)`
         marker.innerHTML = `
-          <img src="${agent.avatar}${avatarBust()}" alt="" onerror="this.style.display='none'">
+          <img src="${agent.avatar}${avatarBust()}" alt="">
           <div class="timeline-marker-tooltip">${escapeHtml(task.description || task.name)} - ${h.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}</div>
         `
+        marker.querySelector('img')?.addEventListener('error', e => { e.target.style.display = 'none' })
         marker.addEventListener('click', () => openEditSchedule(task))
         track.appendChild(marker)
       }

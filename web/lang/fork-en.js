@@ -228,6 +228,9 @@ Object.assign(window._i18n.en, {
   'localLlm.routing.verdict_decomposed': 'PARTIALLY LOCAL',
   'localLlm.routing.decision_calls': '{n} model calls',
   'localLlm.routing.decisions_window': 'last {hrs} hrs',
+  'localLlm.routing.decisions_age_hours': '{n} hours ago',
+  'localLlm.routing.decisions_age_days': '{n} days ago',
+  'localLlm.routing.router_retired': 'Router retired: {date} (Peti 15014)',
   'localLlm.routing.summary_decomposed': 'PARTIALLY LOCAL: {n}',
   'localLlm.routing.decision_decompose': '{n} subtask candidate(s): {types}',
   'localLlm.routing.coverage_unavailable': 'Dispatch coverage (route-check-audit) is unavailable.',
@@ -640,6 +643,7 @@ Object.assign(window._i18n.en, {
   'kg.type.skill': 'Skill',
   'kg.type.error_class': 'Error class',
   'kg.banner.fts_only': 'Ollama unavailable -- only text (FTS) search is running, hybrid ranking is off.',
+  'kg.banner.backfill_paused': 'Backfill paused since {since} (Peti 15014). {pending} item(s) waiting -- existing data stays, only automatic loading is stopped.',
   'kg.disabled': 'The Solution Store backend hasn\'t landed yet (or is disabled). Coming soon.',
   'kg.empty.type_to_search': 'Type a search term, or pick a type/project.',
   'kg.empty.no_results': 'No results.',
@@ -1003,6 +1007,7 @@ Object.assign(window._i18n.en, {
   'llmLedger.budget.input_label': 'Daily budget for {agent}',
   'llmLedger.budget.source.platform': '(platform default)',
   'llmLedger.budget.source.override': '(override)',
+  'llmLedger.budget.advisory_note': 'This budget is advisory only (it does not block or reroute a call): the running code has no path that checks this value before a call.',
 
   // Fork's terser confirm-dialog wording, not upstream's more verbose re-write (card ee132dfc
   // zero-drift pin; upstream re-wrote the base en.js value non-conflictingly this round; restored

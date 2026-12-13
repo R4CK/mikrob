@@ -162,6 +162,16 @@ describe('the landed guard stays out of the way', () => {
     expect((await landedGuardVerdict('c1', 'done', false, 'backend2')).blocked).toBe(false)
   })
 
+  // Card e49b30e4: Autopiac is research-only (artifacts under store/research/autopiac/, no repo).
+  // Every Autopiac card close needed force:true until this entry existed (measured on 4a1d3d91,
+  // 6e37a351). Stored project value is 'Autopiac' (capitalized) -- exercises the guard's own
+  // lowercase normalisation, not just a pre-lowercased literal.
+  it('does not fire for the research-only Autopiac project (stored capitalized)', async () => {
+    card.project = 'Autopiac'
+    comments = [{ content: `REVIEW -- ${SHA_A}` }]
+    expect((await landedGuardVerdict('c1', 'done', false, 'backend2')).blocked).toBe(false)
+  })
+
   // Card c5ac73ce (Cybersec's finding on 1b02ed3a delta #3, comment 4913): an UNKNOWN project --
   // neither mapped to a repo nor explicitly listed as repo-less -- used to take the same silent
   // allow as a genuinely repo-less one. That is fail-open on exactly the shape that hid the
@@ -172,11 +182,11 @@ describe('the landed guard stays out of the way', () => {
     expect((await landedGuardVerdict('c1', 'done', false, 'backend2')).blocked).toBe(true)
   })
 
-  // MUTATION-SENSITIVE: removing 'ingatlan' from NO_REPO_PROJECTS makes this test fail (block
-  // would flip to true), proving the allow for a legit repo-less project depends on the explicit
-  // list and is not just "anything unmapped passes".
-  it('MUTATION: dropping a NO_REPO_PROJECTS entry reddens the allow for that project', async () => {
-    card.project = 'ingatlan'
+  // MUTATION-SENSITIVE: removing 'ingatlan'/'autopiac' from NO_REPO_PROJECTS makes this test fail
+  // (block would flip to true), proving the allow for a legit repo-less project depends on the
+  // explicit list and is not just "anything unmapped passes".
+  it.each(['ingatlan', 'autopiac'])('MUTATION: dropping a NO_REPO_PROJECTS entry reddens the allow for %s', async (project) => {
+    card.project = project
     comments = [{ content: `REVIEW -- ${SHA_A}` }]
     expect((await landedGuardVerdict('c1', 'done', false, 'backend2')).blocked).toBe(false)
   })

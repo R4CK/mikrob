@@ -296,7 +296,28 @@ require_loopback_ollama_host
 # path). Defaults to the live path unchanged, same override shape as LOCAL_LLM_MODEL_ROUTING_FILE
 # above -- never a new default, only a way for a test to point elsewhere.
 USAGE_LOG="${LOCAL_LLM_USAGE_LOG:-$STATE_DIR/local-llm-usage.log}"
-log_usage() { # $1=status(ok|err|busy)  $2=elapsed_ms  $3=eval_count  $4=prompt_eval_count  $5=eval_duration_ms
+
+# Card 14e32b11: both GEN_CMD and GATEWAY_CMD below call log_usage with a bare "err" for every
+# non-busy failure, regardless of WHY curl (or the `timeout` wrapper around it) failed -- a
+# connection refused, a DNS failure, a timeout and an HTTP error all landed in the ledger as the
+# single string "err", so fail_reason could never answer "which of these happened" (measured:
+# 100% of this task's real, non-selftest failures were 'err', the dashboard-audit finding this
+# card exists to fix). Maps the curl/flock/timeout exit code actually available at each call site
+# to a specific reason string instead. Never returns the bare "err" literal: an exit code this
+# map does not name still comes back as "err_<code>", so the exit code itself (not just a bucket)
+# survives into fail_reason for any case not enumerated below.
+fail_reason_for_rc() { # $1=exit code from the failed curl/timeout invocation (never flock's rc=1, that's "busy" and handled separately by the caller)
+  case "$1" in
+    6)  echo dns ;;            # curl: couldn't resolve host
+    7)  echo conn_refused ;;   # curl: couldn't connect (e.g. ollama down between the health check and this call)
+    22) echo http_error ;;     # curl -fsS: HTTP response >=400 (exact status not available with -f, see card note if this needs sharpening further)
+    28) echo timeout ;;        # curl: operation timed out (-m "$TIMEOUT")
+    124|137) echo timeout ;;   # `timeout -k` escalation (SIGTERM then SIGKILL) killed a hung curl+flock chain
+    *) echo "err_$1" ;;
+  esac
+}
+
+log_usage() { # $1=status(ok|err|busy)  $2=elapsed_ms  $3=eval_count  $4=prompt_eval_count  $5=eval_duration_ms  $6=ledger fail_reason override (optional, defaults to $1; card 14e32b11 -- keeps the USAGE_LOG status column's existing ok/err/busy values unchanged, since src/web/routes/local-llm.ts's buildUsage() counts any non-literal-"err" status as ok)
   # Strip TAB/NEWLINE from free-text fields so a caller/task/source value can never
   # inject extra TSV columns or fake rows (metric-integrity hardening; Cybersec LOW).
   # LOG_TASK is the label ONLY (card ea3e4270). --task also picks a prompt template and is subject to
@@ -318,7 +339,7 @@ log_usage() { # $1=status(ok|err|busy)  $2=elapsed_ms  $3=eval_count  $4=prompt_
   # prompt_eval_count (actual local token counts) stands in for claude_token_equiv -- a documented
   # 1:1 estimate, not a precise conversion (none exists yet, see card context). Fail-open by design
   # (llm-ledger-append.py itself never raises); best-effort, never allowed to affect the real result.
-  local ledger_ok_flag=(--ok); [[ "$1" == ok ]] || ledger_ok_flag=(--fail --fail-reason "$1")
+  local ledger_ok_flag=(--ok); [[ "$1" == ok ]] || ledger_ok_flag=(--fail --fail-reason "${6:-$1}")
   local ledger_equiv=$(( ${3:-0} + ${4:-0} ))
   python3 "$HERE/llm-ledger-append.py" --agent "$c" --task-type "$t" --provider local --model "$m" \
     "${ledger_ok_flag[@]}" --latency-ms "${2:-0}" --claude-token-equiv "$ledger_equiv" >/dev/null 2>&1 || true
@@ -923,7 +944,11 @@ print(json.dumps(d))')
   GATEWAY_RESP=$("${GATEWAY_CMD[@]}" 2>/dev/null) || {
     gen_rc=$?
     rm -f "$GATEWAY_AUTH_HDR"
-    log_usage "$([[ "$gen_rc" -eq 1 ]] && echo busy || echo err)" "$(_elapsed)"
+    if [[ "$gen_rc" -eq 1 ]]; then
+      log_usage busy "$(_elapsed)"
+    else
+      log_usage err "$(_elapsed)" "" "" "" "$(fail_reason_for_rc "$gen_rc")"
+    fi
     _queue_finish fail
     if [[ "$gen_rc" -eq 1 ]]; then
       die 6 "gpu lock busy -- could not acquire within ${GPU_LOCK_WAIT}s (not a generation failure)"
@@ -982,7 +1007,11 @@ RESP=$("${GEN_CMD[@]}" 2>/dev/null) || {
   # reuses the SAME condition from rather than re-deriving it. Before this, every busy-vs-real-error
   # row logged identically, so the log itself could never answer "how often does contention happen",
   # the exact question 71188a2a asked and could not.
-  log_usage "$([[ "$gen_rc" -eq 1 ]] && echo busy || echo err)" "$(_elapsed)"
+  if [[ "$gen_rc" -eq 1 ]]; then
+    log_usage busy "$(_elapsed)"
+  else
+    log_usage err "$(_elapsed)" "" "" "" "$(fail_reason_for_rc "$gen_rc")"
+  fi
   _queue_finish fail
   # `flock -w N` exits 1, and ONLY 1, when it fails to acquire the lock within the wait -- it never
   # execs the wrapped curl in that case, so this is reliably flock's own status, not curl's. curl

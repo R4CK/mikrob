@@ -165,6 +165,57 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--selftest" ]; then
     ok "unconfirmed-liveness run is NEVER suppressed, even with MARK_SEEN=1 on every sweep"
   else no "unconfirmed-liveness sweep #2 wrongly suppressed: got: $u2"; fi
 
+  # 10. card 40cfee40 (legacy stale dedup): a `started` line with NO "pid" KEY at all (the shape a
+  #     pre-pid-tracking land-run-journal.sh wrote, as opposed to #9's explicit "pid":null, which
+  #     keeps re-alerting forever by design) is a DIFFERENT case from #9: it CAN be deduped, under
+  #     its own LEGACY/LEGACY-SEEN label, not the plain STALE/STALE-SEEN one -- the two must never
+  #     be printed under the same word, so a reader can tell "no pid ever existed for this format"
+  #     apart from "proven dead".
+  : >"$J"; rm -f "$S"
+  legacy_rid="legacy-test-$RANDOM"
+  legacy_ts=$(( $(date -u +%s) - 700 ))
+  printf '{"run_id":"%s","event":"started","script":"selftest-script","agent":"tester","card":"-","ts":%s}\n' "$legacy_rid" "$legacy_ts" >>"$J"
+  l1="$(run_check 600 1)"
+  if echo "$l1" | grep -q "^LEGACY run_id=$legacy_rid " && ! echo "$l1" | grep -q "^STALE run_id=$legacy_rid " && echo "$l1" | tail -1 | grep -qx "ALERT:yes"; then
+    ok "legacy (no-pid-key) started line reported LEGACY, not STALE, + ALERT:yes on first sweep"
+  else no "legacy sweep #1: got: $l1"; fi
+  l2="$(run_check 600 1)"
+  if echo "$l2" | grep -q "^LEGACY-SEEN run_id=$legacy_rid " && ! echo "$l2" | grep -q "^LEGACY run_id=$legacy_rid " && echo "$l2" | tail -1 | grep -qx "ALERT:no"; then
+    ok "legacy run suppressed to LEGACY-SEEN + ALERT:no on second sweep (the actual bug this card fixes: re-reported forever)"
+  else no "legacy sweep #2: got: $l2"; fi
+
+  # 11. card 40cfee40 (legacy finish, UNTRUSTED-FINISH count=5 symptom): a `finished` line paired
+  #     with a legacy (no-pid-key) `started` line for the SAME run_id is not forgery evidence --
+  #     there was never a pid to check against -- so it must NOT add to UNTRUSTED-FINISH, and the
+  #     run must not be reported STALE/LEGACY either (it did, textually, finish). Mutation control
+  #     folded into test 7 below proves a CURRENT (pid-bearing) run's forged finish still counts.
+  : >"$J"; rm -f "$S"
+  legacy_fin_rid="legacy-finish-test-$RANDOM"
+  printf '{"run_id":"%s","event":"started","script":"selftest-script","agent":"tester","card":"-","ts":%s}\n' "$legacy_fin_rid" "$(( $(date -u +%s) - 700 ))" >>"$J"
+  printf '{"run_id":"%s","event":"finished","ts":%s}\n' "$legacy_fin_rid" "$(date -u +%s)" >>"$J"
+  lf="$(run_check 600 1)"
+  if ! echo "$lf" | grep -q "run_id=$legacy_fin_rid " && ! echo "$lf" | grep -q "^UNTRUSTED-FINISH" && echo "$lf" | tail -1 | grep -qx "ALERT:no"; then
+    ok "a legacy started+finished pair is treated as closed, not counted as UNTRUSTED-FINISH, not reported STALE/LEGACY"
+  else no "legacy finish pair: got: $lf"; fi
+
+  # 12. CYBERSEC NO-GO 44692 B-1: a duplicate `started` line for the SAME run_id -- one pid-bearing
+  #     (real identity), one legacy-shaped (no pid key) -- must NEVER flip the run to legacy. If it
+  #     did, the legacy branch would trust any finish line without checking its pid, silently
+  #     honoring a forged finish against a run that DOES have a real pid to check. This must stay
+  #     UNTRUSTED-FINISH + ALERT:yes, same as a single pid-bearing started line would, and must go
+  #     RED if the "exactly one started record" requirement is reverted to a per-record flag.
+  ( sleep 0.05 ) & dup_pid=$!
+  wait "$dup_pid" 2>/dev/null
+  : >"$J"; rm -f "$S"
+  dup_rid="$(journal_start selftest-script tester - "$dup_pid")"
+  printf '{"run_id":"%s","event":"started","script":"selftest-script","agent":"tester","card":"-","ts":%s}\n' "$dup_rid" "$(date -u +%s)" >>"$J"
+  printf '{"run_id":"%s","event":"finished","ts":%s,"pid":1,"pid_start":"1"}\n' "$dup_rid" "$(date -u +%s)" >>"$J"
+  dup_out="$(run_check)"
+  if echo "$dup_out" | grep -q "^UNTRUSTED-FINISH count=1 " && echo "$dup_out" | tail -1 | grep -qx "ALERT:yes" \
+     && ! echo "$dup_out" | grep -q "^LEGACY"; then
+    ok "duplicate started line (one pid-bearing, one legacy-shaped) never flips the run to legacy -- forged finish still caught"
+  else no "duplicate-started/forged-finish: got: $dup_out"; fi
+
   # 6. MALFORMED detection still fires (unaffected by the dedup change) and is NOT itself deduped --
   #    it must re-raise ALERT:yes on every sweep while the bad line is still there.
   : >"$J"; rm -f "$S"
@@ -343,12 +394,29 @@ try:
     # a raw append of a fabricated finished line bypasses land-run-journal.sh entirely, so it
     # never gets those fields filled in correctly, and is caught here instead.
     started_identity = {}  # run_id -> (pid, pid_start)
+    started_count = {}  # run_id -> number of `started` records seen for it
+    legacy_started = {}  # run_id -> True when the `started` line predates pid tracking entirely
     runs = {}  # run_id -> {trusted_finished, last_ts, script, agent, card, started_ts}
     for rec in records:
         if rec.get("event") != "started":
             continue
         rid = str(rec.get("run_id"))
         started_identity[rid] = (rec.get("pid"), rec.get("pid_start"))
+        started_count[rid] = started_count.get(rid, 0) + 1
+        # card 40cfee40: a run started by a pre-pid-tracking version of land-run-journal.sh has no
+        # "pid" KEY at all in its `started` line -- distinct from a current-format line that has the
+        # key but recorded null (e.g. an unconfirmable caller-pid), which must keep re-alerting
+        # forever (CYBERSEC NO-GO 40025 F-2c) because it COULD still be a hung-but-alive land. A
+        # legacy line can never produce a future trustworthy finish either way (the land script that
+        # wrote it predates the pid fields), so it is eligible for its own one-time dedup instead.
+        # CYBERSEC NO-GO 44692 B-1: this must NOT be decided per-record (the last `started` line for
+        # a run_id would otherwise win), because a second, duplicate `started` line for the SAME
+        # run_id -- with or without a pid key -- would then flip a pid-bearing run to legacy and let
+        # the legacy branch below trust any finish line without checking its pid. A run is legacy
+        # only when there is EXACTLY ONE `started` record for it, and that one record lacks the pid
+        # key; a duplicate started line always disqualifies legacy status, regardless of its own
+        # shape, so the pid/pid_start check keeps judging the finish.
+        legacy_started[rid] = started_count[rid] == 1 and "pid" not in rec
         r = runs.setdefault(rid, {"last_ts": 0})
         ts = rec.get("ts", 0) or 0
         r["last_ts"] = max(r["last_ts"], ts)
@@ -373,6 +441,15 @@ try:
             if want is not None and want == got and want[0] is not None:
                 r["trusted_finished"] = True
                 r["last_ts"] = max(r["last_ts"], ts)
+            elif legacy_started.get(rid):
+                # card 40cfee40: this run OWN started line predates pid tracking, so there is no
+                # pid to match against in the first place -- this is not evidence of a forged finish,
+                # just an old-format pair that happens to have a (textually matching run_id) finish.
+                # Only a run whose started line DOES carry a pid falls through to the untrusted-finish
+                # branch below, so a forged finish against a current, pid-bearing run is still caught
+                # (no regression on the "wrong pid is still UNTRUSTED" requirement).
+                r["trusted_finished"] = True
+                r["last_ts"] = max(r["last_ts"], ts)
             else:
                 # Does NOT extend last_ts and does NOT count as finished -- an untrusted finished
                 # line must never make a genuinely stale/killed run look fresh or done.
@@ -391,31 +468,44 @@ try:
         if alive is True:
             continue  # confirmed alive, same process as started it -- never stale, regardless of age
         if alive is False:
-            stale.append((rid, r, age, True))  # confirmed dead/replaced -- stale now, not after the
-            continue                           # threshold; the only case eligible for dedup
-        # alive is None: liveness undeterminable (no pid recorded) -- fall back to age alone. NOT
-        # eligible for dedup (CYBERSEC NO-GO 40025 F-2c): we have no proof this run is actually
-        # dead, only that it has been quiet -- it could be a hung-but-alive land. It must keep
-        # alerting every sweep for as long as it stays in this state.
+            stale.append((rid, r, age, "dead"))  # confirmed dead/replaced -- stale now, not after
+            continue                             # the threshold; eligible for dedup
+        # card 40cfee40: a legacy (pre-pid-tracking) started line with no finish of any kind can
+        # never gain a trustworthy liveness signal -- the land script that wrote it predates the
+        # pid fields entirely, so `alive` is permanently None for it, for a reason unrelated to the
+        # F-2c "might still be a hung-but-alive land" concern below. Eligible for the SAME one-time
+        # dedup as a confirmed-dead run (reported once, then ignored), just under its own label so
+        # the two evidentiary strengths ("proven dead" vs "format predates proof") are never
+        # conflated in the output.
+        if legacy_started.get(rid):
+            stale.append((rid, r, age, "legacy"))
+            continue
+        # alive is None and not legacy: liveness undeterminable (no pid recorded) -- fall back to
+        # age alone. NOT eligible for dedup (CYBERSEC NO-GO 40025 F-2c): we have no proof this run
+        # is actually dead, only that it has been quiet -- it could be a hung-but-alive land. It
+        # must keep alerting every sweep for as long as it stays in this state.
         if age > threshold:
-            stale.append((rid, r, age, False))
+            stale.append((rid, r, age, None))
 
     seen = _load_seen(seen_file)
     now_int = int(now)
     newly_marked = []
     any_fresh_stale = False
-    for rid, r, age, confirmed_dead in sorted(stale, key=lambda x: -x[2]):
+    for rid, r, age, category in sorted(stale, key=lambda x: -x[2]):
         script = r["script"]; agent = r["agent"]; card = r["card"]
-        if confirmed_dead and rid in seen:
+        dedupable = category in ("dead", "legacy")
+        label = "STALE" if category != "legacy" else "LEGACY"
+        if dedupable and rid in seen:
             reported_min_ago = max(0, (now_int - int(seen[rid])) / 60)
-            print(f"STALE-SEEN run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f} first_reported_min_ago={reported_min_ago:.1f}")
+            print(f"{label}-SEEN run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f} first_reported_min_ago={reported_min_ago:.1f}")
         else:
-            print(f"STALE run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f}")
+            print(f"{label} run_id={rid} script={script} agent={agent} card={card} age_min={age/60:.1f}")
             any_fresh_stale = True
-            # Only the designated caller (LAND_RUN_STALE_MARK_SEEN=1) may consume a confirmed-dead
-            # run one-time alert; a read-only caller sees it as fresh STALE every time until that
-            # designated caller marks it (CYBERSEC NO-GO 40023 F-1 / 40025 F-2a).
-            if confirmed_dead and mark_seen:
+            # Only the designated caller (LAND_RUN_STALE_MARK_SEEN=1) may consume a dedupable
+            # (confirmed-dead or legacy) run one-time alert; a read-only caller sees it as fresh
+            # every time until that designated caller marks it (CYBERSEC NO-GO 40023 F-1 / 40025
+            # F-2a; the same opt-in gating now also covers the legacy category).
+            if dedupable and mark_seen:
                 newly_marked.append(rid)
 
     if newly_marked:

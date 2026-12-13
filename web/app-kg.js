@@ -275,9 +275,36 @@ async function kgArchiveNode(id) {
   void kgRunSearch()
 }
 
+// Card 9be531e3 (dashboard audit 03-retired-unused-features.md section 3): kg-backfill-heartbeat
+// has been disabled since 2026-12-01 (kanban card 0c9727f0, self-audit 1e1ba781, Peti 15014). The
+// LIVE gating signal is workerActive (from /api/kg/stats' backfill object, already real) so the
+// banner self-corrects if the schedule is ever re-enabled; the "since" date is a live fetch of
+// that decision card's created_at instead of a literal string, so nothing here needs editing if
+// the decision is reversed or the card archived -- it would just stop fetching anything useful
+// and the banner would stay hidden (fail-closed, same honest-absence posture as kgOllamaBanner).
+let _kgBackfillRetirement = null // { atMs: number } | null
+let _kgBackfillRetirementLoaded = false
+
+async function kgLoadBackfillRetirement() {
+  if (_kgBackfillRetirementLoaded) return _kgBackfillRetirement
+  _kgBackfillRetirementLoaded = true
+  try {
+    const res = await fetch('/api/kanban/0c9727f0')
+    if (res.ok) {
+      const card = await res.json()
+      if (card && card.status === 'done' && Number.isFinite(card.created_at)) {
+        _kgBackfillRetirement = { atMs: card.created_at * 1000 }
+      }
+    }
+  } catch { /* banner stays hidden -- same fail-closed posture as the rest of this page */ }
+  return _kgBackfillRetirement
+}
+
 async function kgLoadStats() {
   const statsEl = kgEl('kgStats')
   const banner = kgEl('kgOllamaBanner')
+  const pausedBanner = kgEl('kgBackfillPausedBanner')
+  const pausedText = kgEl('kgBackfillPausedBannerText')
   if (!statsEl) return
   let res
   try {
@@ -324,6 +351,24 @@ async function kgLoadStats() {
       body.innerHTML = backfill.workerActive
         ? `<p class="kg-empty">${escapeHtml(t('kg.empty.backfill_running', { done: backfill.done ?? 0, total: backfill.total ?? 0 }))}</p>`
         : `<p class="kg-empty">${escapeHtml(t('kg.empty.backfill_stalled', { pending: backfill.pending }))}</p>`
+    }
+  }
+
+  // Persistent, unlike the kgResultsBody message above: stays visible regardless of the search
+  // box or selected-node state, same positioning as kgOllamaBanner.
+  if (pausedBanner && pausedText) {
+    if (backfill && backfill.workerActive === false) {
+      const retirement = await kgLoadBackfillRetirement()
+      if (retirement) {
+        const dateLocale = window._lang === 'en' ? 'en-US' : 'hu-HU'
+        const since = new Date(retirement.atMs).toLocaleDateString(dateLocale)
+        pausedText.textContent = t('kg.banner.backfill_paused', { since, pending: backfill.pending ?? 0 })
+        pausedBanner.hidden = false
+      } else {
+        pausedBanner.hidden = true
+      }
+    } else {
+      pausedBanner.hidden = true
     }
   }
 
