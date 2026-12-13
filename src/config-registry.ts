@@ -1420,6 +1420,23 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     requiresRestart: false,
     loosens: (oldValue: string, newValue: string) => oldValue.trim() === '0' && newValue.trim() === '1',
   },
+  // Card 1a1bb34f (Peti 15765, Telegram 15769 "Mindegyik kell"): adopt of upstream's agentCatalog
+  // remote package-marketplace client (api.marveen.io). First landing is read-side only (credential
+  // connect/disconnect + catalog browse) -- no install/apply routes, no outbound call unless an
+  // owner explicitly turns this on. `loosens` mirrors FREELLM_FIRST_SUMMARIES_ENABLED above: a new
+  // outbound trust boundary + upstream key trust, so flipping it ON is a security-loosening change
+  // only an owner/full-scope key may make, not the shared fleet token.
+  {
+    key: 'AGENT_CATALOG_ENABLED',
+    type: 'boolean',
+    default: '0',
+    description: 'A csomag-piactér (api.marveen.io) kapcsolása. Alapból KI: amíg ez \'0\', a GET/POST/DELETE /api/agent-packages/credential és a GET /api/agent-packages/catalog 404-et ad, és SEMMILYEN kimenő hívás nem történik az api.marveen.io felé. Bekapcsolva: a tulajdonos csatlakoztathatja a fiókját (device-link redeem) és böngézheti a katalógust; a tényleges csomag-telepítés (install/check/apply) ezen a kártyán szándékosan NINCS portolva, külön kártyára (a7af3fe5) van ütemezve.',
+    module: 'agent-package',
+    secret: false,
+    requiresRestart: false,
+    ownerGated: true,
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() === '0' && newValue.trim() === '1',
+  },
 ]
 
 export function getSettingDefinition(key: string): SettingDefinition | undefined {

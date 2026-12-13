@@ -90,6 +90,7 @@ import { tryHandleCliInventory } from './web/routes/cli-inventory.js'
 import { tryHandleHomoglyphs } from './web/routes/homoglyphs.js'
 import { tryHandleMemories } from './web/routes/memories.js'
 import { tryHandleKg } from './web/routes/kg.js'
+import { tryHandleAgentPackages } from './web/routes/agent-packages.js'
 import { tryHandleMigrate } from './web/routes/migrate.js'
 import { tryHandleKanbanVerdicts } from './web/kanban-verdicts.js'
 import { tryHandleKanban } from './web/routes/kanban.js'
@@ -294,6 +295,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleHomoglyphs(routeCtx)) return
       if (await tryHandleMemories(routeCtx)) return
       if (await tryHandleKg(routeCtx)) return
+      if (await tryHandleAgentPackages(routeCtx)) return
       if (await tryHandleMigrate(routeCtx)) return
       if (await tryHandleKanbanVerdicts(routeCtx)) return
       if (await tryHandleKanban(routeCtx)) return

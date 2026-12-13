@@ -49620,3 +49620,55 @@ land was refused for positional drift):** `python3 -c "import subprocess;d=subpr
 product decision).
 
 **Hivatkozás:** kártya 2c38b64e, mikrob dispatch msg_id:33067.
+
+## 2026-12-13: 1a1bb34f adopt upstream agentCatalog, read-side only, off by default
+
+**Döntés:** adopted upstream's agentCatalog remote package-marketplace client
+(src/web/agent-package/{remote,keys,verify}.ts + src/web/routes/agent-packages.ts), scoped to
+READ-SIDE ONLY this landing: GET/POST/DELETE /api/agent-packages/credential (device-link
+connect/disconnect) and GET /api/agent-packages/catalog (browse). install-package / package/check
+/ package/apply, and the agent-creation machinery an install needs (upstream's
+fleetBaseRulesBlock/renderFleetBaseRules + deps agentUsesApiHelper/dashboardTokenPathFor/
+agentTextLang, none of which exist in this fork), are deliberately NOT ported here -- that whole
+install/apply subsystem is deferred to follow-up card a7af3fe5.
+
+**Off by default:** a new `AGENT_CATALOG_ENABLED` boolean (config-registry.ts, default '0',
+ownerGated: true), mirroring kg.ts's `KG_ENABLED`/`kgEnabled()` kill-switch pattern. Every route in
+`tryHandleAgentPackages` checks `agentCatalogEnabled()` first and answers 404
+`agent_catalog_disabled` when off -- before the owner-auth check even runs, and before
+`deps.remote` is ever reached. `makeRemote()` itself only builds closures (no call at
+construction), so a cold start makes zero outbound calls to api.marveen.io by default.
+
+**Egress-allowlist: deliberately NOT touched.** Adding `api.marveen.io` to the allowlist is
+Peti/root-only (MikroB comment 44649 on the card); the outbound call stays off by default
+(AGENT_CATALOG_ENABLED='0') until an owner explicitly turns it on AND the allowlist entry is added
+separately.
+
+**Adaptations from upstream (fork drift, not scope changes):** (1) this fork's bounded-body
+reader (`federation/http.ts` `readBoundedBody`) does a lossy UTF-8 decode (`Buffer#toString`),
+unlike upstream's strict `TextDecoder(fatal:true)` -- a local `readBoundedBytes` was added inside
+remote.ts instead of widening the shared federation helper, so malformed-UTF-8 upstream bodies are
+still rejected rather than silently decoded with replacement characters. (2) this fork's
+`mayActAsOwner` (KEEP FORK, card 49960046) does NOT let a bearer/shared token plus a valid owner
+cookie through -- only a FULL device key plus the cookie does; the ported routes test's "positive
+control" case was adjusted to match (and a new case added asserting the token+cookie combination
+is still refused, per this fork's own stricter posture). (3) `verify.ts` here is a deliberately
+partial port: only the `Jwk` type and the `SLUG_RE`/`VERSION_RE`/`MAX_DELIVERY_BYTES` constants
+that `remote.ts`/`keys.ts` need -- the actual signature-verification logic (`verifyDelivery`,
+`parseVersion`, `meetsMinMarveenVersion`) belongs to the install path and is deferred to a7af3fe5.
+(4) upstream's `download`/`downloadAt`/`DownloadResult` are NOT ported: no route in this landing
+calls them, and this fork's bounded-body helper returns a UTF-8 string, not raw bytes, which is
+wrong for a binary package delivery -- a raw-bytes-safe adapter is a real gap a7af3fe5 has to
+solve, not invented speculatively here.
+
+**Store-watcher wiring:** `agent-package-credential.json` added to both `SYSTEM_FILES` (Marveen-
+managed state, not agent-created noise) and `SENSITIVE_NAMES` (holds the mdt_ device token) in
+`store-watcher.ts`, matching upstream's posture. `removeCredentialTmpLeftovers()` wired into
+`index.ts` startup (after `initDatabase()`, before `startWebServer`), matching upstream's T3
+interrupted-write cleanup.
+
+**Ki döntött:** Peti approval for the agentCatalog scope (Telegram 15769 "Mindegyik kell", quoted
+on the card as comment 44649); MikroB's scope-narrowing decision to read-side-only for this first
+landing (comment 45002, in response to backend2's architecture blocker report on comment 45001).
+
+**Hivatkozás:** kártya 1a1bb34f (child of fázis f6e9d3af), follow-up kártya a7af3fe5 (install side).
