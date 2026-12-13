@@ -243,6 +243,9 @@ Object.assign(window._i18n.hu, {
   'localLlm.routing.verdict_decomposed': 'RÉSZBEN HELYI',
   'localLlm.routing.decision_calls': '{n} modellhívás',
   'localLlm.routing.decisions_window': 'utolsó {hrs} óra',
+  'localLlm.routing.decisions_age_hours': '{n} órája',
+  'localLlm.routing.decisions_age_days': '{n} napja',
+  'localLlm.routing.router_retired': 'A router leállítva: {date} (Peti 15014)',
   'localLlm.routing.summary_decomposed': 'RÉSZBEN HELYI: {n}',
   'localLlm.routing.decision_decompose': '{n} részfeladat-jelölt: {types}',
   'localLlm.routing.coverage_unavailable': 'A dispatch-lefedettség (route-check-audit) nem elérhető.',
@@ -639,6 +642,7 @@ Object.assign(window._i18n.hu, {
   'kg.type.skill': 'Skill',
   'kg.type.error_class': 'Hibaosztály',
   'kg.banner.fts_only': 'Ollama nem elérhető -- csak szöveges (FTS) keresés fut, a hibrid rangsor kikapcsolva.',
+  'kg.banner.backfill_paused': 'A visszamenőleges feltöltés szüneteltetve: {since} óta (Peti 15014). {pending} elem vár, a meglévő adat marad, csak az automatikus betöltés áll.',
   'kg.disabled': 'A Megoldás-tár backendje még nincs landolva (vagy ki van kapcsolva). Hamarosan.',
   'kg.empty.type_to_search': 'Írj be egy keresőszót, vagy válassz típust/projektet.',
   'kg.empty.no_results': 'Nincs találat.',
@@ -1003,6 +1007,7 @@ Object.assign(window._i18n.hu, {
   'llmLedger.budget.input_label': '{agent} napi büdzséje',
   'llmLedger.budget.source.platform': '(platform alapértelmezés)',
   'llmLedger.budget.source.override': '(egyedi)',
+  'llmLedger.budget.advisory_note': 'Ez a büdzsé csak tájékoztató jellegű (nem blokkol és nem irányít át hívást): a futó kódnak nincs olyan útja, amely ezt az értéket ellenőrizné hívás előtt.',
 
   // "alfeladat", not upstream's "részfeladat" -- fork terminology (card ee132dfc zero-drift pin,
   // upstream re-wrote the base hu.js value non-conflictingly this round; restored here).

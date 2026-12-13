@@ -30,7 +30,14 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 CEL="${UPDATE_SH:-$ROOT/update.sh}"
-MIN_CALLS=5
+# Bumped 5 -> 6 (card 3fda34bc, auto-recovery walk's own per-candidate health-check call site).
+# MIN_CALLS is a FLOOR against future regression, not a count derived from the file under test --
+# it must stay a static number someone bumps deliberately when a legitimate new gated call site is
+# added, same as this change. Left at the stale 5 after 01032b74a added the 6th call, the lost-call
+# and pkg-boundary self-tests below (which remove exactly one call) silently stopped catching their
+# own tamper: 6-1=5 still satisfied ">= 5". Measured (MikroB msg 30892): origin/develop is still at
+# 5 real calls, so this bump travels WITH the call site that justifies it, not ahead of it.
+MIN_CALLS=6
 FAILS=0
 CALL_RE='npm[[:space:]]+rebuild[[:space:]]+better-sqlite3([[:space:]]|;|\||&|$)'
 GATED_RE='^[[:space:]]*native_module_loads[[:space:]]*\|\|[[:space:]]*'"$CALL_RE"

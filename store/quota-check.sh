@@ -33,6 +33,12 @@ BACKOFF="${QUOTA_CHECK_BACKOFF_FILE:-$STORE/quota-resume-backoff.json}"
 # positive in 2026-06-30.)
 . "$STORE/session-limit-pattern.sh"
 RX="$SESSION_LIMIT_RX"
+# Card a8022881 round 2: shared reset-phrase extraction + bounded-staleness decision (same
+# helper pre-dispatch-check.sh uses), see limit-banner-reset.sh for why a bare "epoch <= now"
+# check is unsafe. Sourced relative to THIS script's own location, not the hardcoded $STORE
+# above -- a gate/selftest worktree copy of quota-check.sh must load the worktree's own copy of
+# the new helper, not a live install that may not have it yet (unlanded).
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/limit-banner-reset.sh"
 
 # SECURITY (Cybersec/gate-ops-scripts-token-in-argv, card edb7559f): the token must never be a curl
 # argv (/proc/<pid>/cmdline is world-readable). write_auth_header refreshes a private 0600 header file
@@ -68,11 +74,40 @@ _restart_probe() { # $1 = agent name
   curl -s -o /dev/null -X POST "$API/api/agents/$1/start" -H @"$hdr_file" -d '{}'
 }
 have_modal() { tmux capture-pane -t "$1" -p -S -25 2>/dev/null | grep -qiE "$RX"; }
-# Parse the banner's stated reset time (e.g. "resets 11:50am") -> epoch, or "".
+# Parse the banner's stated reset time (e.g. "resets 11:50am") -> epoch, or "". Extracted from
+# the LAST line that matched $RX (card a8022881 F-2), not from anywhere in the pane window.
 reset_epoch_of() {
-  local rt
-  rt=$(tmux capture-pane -t "$1" -p -S -25 2>/dev/null | grep -oiE 'resets [^()\n]+' | head -1 | sed -E 's/^[Rr]esets[[:space:]]+//')
-  [ -n "$rt" ] && date -d "$rt" +%s 2>/dev/null || echo ""
+  local pane rt
+  pane="$(tmux capture-pane -t "$1" -p -S -25 2>/dev/null)"
+  rt="$(limit_banner_reset_phrase "$pane" "$RX")"
+  limit_banner_reset_epoch "$rt"
+}
+# Card a8022881: a modal whose STATED reset time has already passed, RECENTLY (within
+# limit-banner-reset.sh's bounded window), is a stale client-side modal, not a live limit --
+# Claude Code does not self-clear it when the plan's window actually resets, only a session
+# restart does (measured 2026-12-10: qa/qa2 restarted 47 minutes AFTER the weekly reset and still
+# showed it). Echoes "1" (live -- count it) or "0" (stale -- do not). Round 2 (CYBERSEC NO-GO
+# 44387): an UNPARSEABLE reset, an out-of-allowlist phrase, or a resolved epoch outside the
+# bounded trailing window all stay "1" -- fail-closed, same direction as before this card.
+is_live_limit() {
+  local ep now
+  ep="$(reset_epoch_of "$1")"
+  [ -z "$ep" ] && { echo 1; return; }
+  now="$(date +%s)"
+  if [ "$(limit_banner_is_stale_epoch "$ep" "$now")" = "1" ]; then echo 0; else echo 1; fi
+}
+# Shared by every confirmation site below: appends $1 to confirmed[] (live) or recovered[]
+# (stale, reset already passed) and tracks the earliest known reset_epoch -- same bookkeeping
+# that used to be copy-pasted at each of the four "confirmed+=(...)" call sites.
+confirm_or_stale() {
+  local s="$1" ep
+  if [ "$(is_live_limit "$s")" = "1" ]; then
+    confirmed+=("$s")
+    ep=$(reset_epoch_of "$s")
+    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
+  else
+    recovered+=("$s")
+  fi
 }
 
 prev=$(cat "$STATE" 2>/dev/null || echo '[]')
@@ -91,26 +126,23 @@ for s in "${suspect[@]:-}"; do
   # receives Telegram). If it shows a modal it is a genuine live limit on the
   # controlling session -> report without probing.
   if [ "$s" = "mikrob-channels" ]; then
-    confirmed+=("$s"); ep=$(reset_epoch_of "$s")
-    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
+    confirm_or_stale "$s"
     continue
   fi
   agent="${s#agent-}"
   if [ "$PAUSE_ACTIVE" = "1" ]; then
-    confirmed+=("$s"); ep=$(reset_epoch_of "$s")
-    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
-    continue   # fa57aa48 F3: manual-dispatch-pause active -> can't probe -> treat as limited
+    confirm_or_stale "$s"
+    continue   # fa57aa48 F3: manual-dispatch-pause active -> can't probe -> treat as limited (unless stale)
   fi
   T=$(tok)
-  if [ -z "$T" ]; then confirmed+=("$s"); continue; fi   # fail-safe: can't probe -> treat as limited
+  if [ -z "$T" ]; then confirm_or_stale "$s"; continue; fi   # fail-safe: can't probe -> treat as limited (unless stale)
   write_auth_header "$T"
   # RESTART-PROBE: fresh session re-checks the limit on boot.
   _restart_probe "$agent"
   # wait for boot (no foreground sleep: bounded poll on a cheap endpoint)
   for _ in $(seq 1 40); do curl -s -o /dev/null "$API/api/kanban" -H @"$hdr_file"; done
   if have_modal "$s"; then
-    confirmed+=("$s"); ep=$(reset_epoch_of "$s")
-    [ -n "$ep" ] && { [ "$reset_epoch" -eq 0 ] || [ "$ep" -lt "$reset_epoch" ]; } && reset_epoch=$ep
+    confirm_or_stale "$s"
   else
     recovered+=("$s")
   fi

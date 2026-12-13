@@ -36,6 +36,9 @@ THRESHOLD_CONFIG="$STORE/weekly-threshold-config.json"
 # Canonical phrase source, shared with src/model-fallback.ts and 5 other scripts (card 115c21e7).
 . "$STORE/session-limit-pattern.sh"
 RX="$SESSION_LIMIT_RX"
+# Card a8022881 round 2: shared reset-phrase extraction + bounded-staleness decision, see the
+# file header there for why a bare "epoch <= now" check is unsafe.
+. "$STORE/limit-banner-reset.sh"
 
 # --- editable thresholds (cards f3248478 + d08b98f4) --------------------------
 # Card d08b98f4 (Peti): the three DAY-DEPENDENT thresholds are gone. Two day-independent
@@ -346,17 +349,15 @@ PY
     exit 0 ;;
 esac
 
-# --- 1) limit banner in any agent pane ----------------------------------------
-if command -v tmux >/dev/null 2>&1; then
-  for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep -E '^agent-|^mikrob-channels$' || true); do
-    pane="$(tmux capture-pane -t "$s" -p -S -20 2>/dev/null || true)"
-    if echo "$pane" | grep -qiE "$RX"; then
-      echo "DISPATCH:HOLD:limit-banner($s)"; exit 0
-    fi
-  done
-fi
-
-# --- 2) weekly threshold ------------------------------------------------------
+# --- 2) weekly threshold -------------------------------------------------------
+# Card a8022881: this recompute (and its write_hard_stop call) now runs UNCONDITIONALLY,
+# before the banner check below decides anything. It used to sit after the banner loop, which
+# could `exit 0` on a HOLD before this ever ran -- so a stale banner that never cleared kept
+# store/weekly-hard-stop.json frozen at whatever it last was (measured incident 2026-12-10: the
+# flag stayed at 99%/newDevStopActive=true from 08:00 for about an hour after the real weekly
+# reset at 15:00, because every tick exited on the banner first). The banner decision below is
+# captured in WEEKLY_HOLD_MSG and only ever PRINTED after this always runs.
+WEEKLY_HOLD_MSG=""
 try_oauth_usage >/dev/null 2>&1 || true   # refresh % if a token exists (else no-op)
 if [ -f "$WEEKLY_STATE" ]; then
   read -r pct reset < <(python3 - "$WEEKLY_STATE" <<'PY'
@@ -383,19 +384,64 @@ PY
     if [ "$flag_was_active" != "1" ]; then
       echo "WARN: hard-stop computed ACTIVE (weekly ${pct}% >= ${ts}%) but $HARD_STOP_FLAG is not active -- role agents may NOT be parked. Check the flag file." >&2
     fi
-    echo "DISPATCH:HOLD:HARD-STOP weekly-${pct}%>=test-stop-${ts}% -- gate work stops too, park every role agent (reset ${reset:-unknown})"; exit 0
+    WEEKLY_HOLD_MSG="DISPATCH:HOLD:HARD-STOP weekly-${pct}%>=test-stop-${ts}% -- gate work stops too, park every role agent (reset ${reset:-unknown})"
+  else
+    nd_active=0
+    if [ "$pct" -ge 0 ] 2>/dev/null && [ "$pct" -ge "$nd" ]; then
+      nd_active=1
+    fi
+    write_hard_stop 0 "$pct" "$ts" "$nd" "$nd_active"
+    if [ "$nd_active" = "1" ]; then
+      WEEKLY_HOLD_MSG="DISPATCH:HOLD:weekly-${pct}%>=new-dev-stop-${nd}% (gates still run; reset ${reset:-unknown})"
+    else
+      echo "# weekly ${pct}% < new-dev stop ${nd}% (test/gate stop ${ts}%, reset ${reset:-unknown})" >&2
+    fi
   fi
-  nd_active=0
-  if [ "$pct" -ge 0 ] 2>/dev/null && [ "$pct" -ge "$nd" ]; then
-    nd_active=1
-  fi
-  write_hard_stop 0 "$pct" "$ts" "$nd" "$nd_active"
-  if [ "$nd_active" = "1" ]; then
-    echo "DISPATCH:HOLD:weekly-${pct}%>=new-dev-stop-${nd}% (gates still run; reset ${reset:-unknown})"; exit 0
-  fi
-  echo "# weekly ${pct}% < new-dev stop ${nd}% (test/gate stop ${ts}%, reset ${reset:-unknown})" >&2
 else
   echo "# no weekly-usage.json -- relying on banner only; set with: pre-dispatch-check.sh set-weekly <pct> \"<reset>\"" >&2
+fi
+
+# --- 1) limit banner in any agent pane -----------------------------------------
+# Checked AFTER the weekly recompute above (never before it -- see the comment there), but still
+# PRINTED first when live, same priority order the header always documented.
+#
+# Card a8022881: a banner whose STATED reset time has already passed, RECENTLY (within
+# limit-banner-reset.sh's bounded window), is a stale client-side modal, not a live limit --
+# Claude Code does not self-clear the usage-limit modal when the plan's window actually resets,
+# only a session restart does (quota-check.sh's own header documents the same observation), and
+# on 2026-12-10 a restart at 15:47 (47 minutes after the 15:00 weekly reset) still showed the
+# banner. Round 2 (CYBERSEC NO-GO 44387): an UNPARSEABLE reset, an out-of-allowlist phrase (now,
+# today, an @-epoch, ...), or a resolved epoch that is NOT within the bounded trailing window all
+# stay fail-closed -- still counts as a live limit -- so neither a banner this logic does not
+# recognise, nor a bare time-of-day misread as "today" when the real reset is actually tomorrow,
+# can silently stop holding dispatch.
+BANNER_HOLD=""
+if command -v tmux >/dev/null 2>&1; then
+  for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep -E '^agent-|^mikrob-channels$' || true); do
+    pane="$(tmux capture-pane -t "$s" -p -S -20 2>/dev/null || true)"
+    if echo "$pane" | grep -qiE "$RX"; then
+      # `|| true` guards the whole pipeline: under `set -o pipefail` (this script has it), a
+      # banner with no "resets ..." phrase makes grep itself exit 1, which would otherwise abort
+      # the script right here via `set -e` even though sed still produces the correct empty
+      # string. The phrase is taken from the LAST line that matched $RX (limit_banner_reset_phrase),
+      # not from anywhere in the pane -- see limit-banner-reset.sh (CYBERSEC F-2).
+      rt="$(limit_banner_reset_phrase "$pane" "$RX" || true)"
+      rt_epoch="$(limit_banner_reset_epoch "$rt" || true)"
+      stale="$(limit_banner_is_stale_epoch "$rt_epoch" "$(date +%s)")"
+      if [ "$stale" = "1" ]; then
+        continue
+      fi
+      BANNER_HOLD="$s"
+      break
+    fi
+  done
+fi
+
+if [ -n "$BANNER_HOLD" ]; then
+  echo "DISPATCH:HOLD:limit-banner($BANNER_HOLD)"; exit 0
+fi
+if [ -n "$WEEKLY_HOLD_MSG" ]; then
+  echo "$WEEKLY_HOLD_MSG"; exit 0
 fi
 
 echo "DISPATCH:OK"

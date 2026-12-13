@@ -49167,3 +49167,1268 @@ self-pace-gate.mjs/bash-egress-parser.mjs megvalósítás, komment 44932); CYBER
 F-2; MikroB üzenet 32974/32975; komment 44923, 44924, 44932, 45011, 45013; `scripts/self-pace-
 gate.mjs`; `scripts/hooks/bash-egress-parser.mjs`.
 Gate-SHA: b82c35b9f4b83baf1d6166cb76af16dc5a6c6d16
+
+## 2026-12-10 -- orphan-tmux-server reap goes async, no longer blocks the dashboard event loop (kártya 2b9a116e, CYBERED GO 27460 follow-up 2)
+
+**Döntés:** `reapOrphanedLocalTmuxServerBeforeLaunch()` (src/web/agent-process.ts) mostantól a
+promisify-olt `execFile`-t hívja `await`-tel, nem a szinkron `execFileSync`-et. Mindkét hívási
+hely (`startAgentProcessUnlocked`, és az EPERM-fallback `checkEperm` poller) már eleve async
+függvényen belül volt, ezért a váltás csak a hívás elé egy `await`-et és a `checkEperm`
+deklarációhoz egy `async` kulcsszót igényelt (`setTimeout(checkEperm, ...)` -> `setTimeout(() =>
+void checkEperm(), ...)`, az ESLint `no-misused-promises` mintájára, a fájlban már meglévő
+`setTimeout(() => void ...())` konvenciót követve).
+
+**Miért:** a korábbi `execFileSync` hívás a TELJES Node event loopot blokkolta a hívás teljes
+idejére (mért ~2,2 mp a mezőn, CYBERED GO 27460 komment 27363) -- minden más kérés, timer és
+agent-indítás UGYANAZON a processzen állt, nem csak az adott indítás.
+
+**Mérés:** egy önálló Node-szkripttel (ugyanaz a `channels.sh --reap-orphaned-tmux-servers`
+hívás, valós orphan tmux-szerverrel) a szinkron hívás 2544 ms-ot vett igénybe, teljesen fagyasztva
+a processzt. Az async hívás 1449 ms-ot vett igénybe (hasonló nagyságrend, a reap tényleges munkája
+nem lett gyorsabb), DE egy párhuzamosan futó 5 ms-os `setInterval` eközben 283 alkalommal tiktakolt
+-- az event loop a hívás teljes ideje alatt szabad maradt.
+
+**Teszt:** `src/__tests__/agent-process-reap-before-launch.test.ts` -- a két meglévő tesztet
+`await`-re állítottam (a függvény visszatérési típusa `void` -> `Promise<void>`), és egy ÚJ
+tesztet adtam hozzá (`does not block the event loop while the reap subprocess runs`), amely egy
+5 ms-os `setInterval`-lel méri, hogy ticket-e az event loop a valós reap-hívás alatt. Mutáció-
+ellenőrzés: a hívást ideiglenesen visszaállítva `execFileSync`-re (a worktree fájlon, backup +
+restore ciklussal) a teszt PIROSRA vált (`expected 0 to be greater than 0`), vissza az async
+hívással ZÖLD (3/3 teszt).
+
+**Ki döntött:** backend (a kártya "async, vagy boot-onkénti" választási lehetőségéből az aszinkron
+utat választva -- a boot-onkénti variáns nem fedte volna a kártya saját komment-idézte incidens-
+mintát, ahol a socket bármely két tick között elévülhet, nem csak boot-kor).
+
+**Hivatkozás:** kártya 2b9a116e, kártya d4902522 (az eredeti KC4 reap), CYBERED GO 27460 komment
+27363 (a ~2,2 mp mérés forrása).
+
+## 2026-12-11 -- korrekcio + 2 regresszio-javitas a 2b9a116e round-2 CYBERSEC NO-GO-ra (kartya 2b9a116e)
+
+**Korrekcio a 2026-12-10-es bejegyzeshez:** a "Mindkent hivasi hely" mondat csak az
+agent-process.ts KET hivasi helyere igaz volt (startAgentProcessUnlocked, checkEperm poller).
+Egy HARMADIK hivo letezett agent-worker.ts launchWorkerSession-jeben (szinkron fuggveny), amit a
+round-1 REVIEW (44493) nem vett eszre -- CYBERSEC NO-GO 44500 B-1 talalta meg.
+
+**B-1 (MEDIUM regresszio) javitasa:** reapOrphanedLocalTmuxServerBeforeLaunch() async-ra
+valtasa ota launchWorkerSession bare statementkent hivta -- lebego promise, a reap mar nem
+futott le a sajat execFileSync `new-session` hivasa ELOTT (merve: cybersec probeja szerint a
+new-session ~11-12 ms-mal tert vissza, kb. 1,4 mp-cel a reap vege ELOTT). Javitas:
+reapOrphanedLocalTmuxServerBeforeLaunchSync() uj, dedikalt szinkron iker
+(src/web/agent-process.ts) -- pontosan az eredeti (kartya elotti) fuggvenytest -- es
+agent-worker.ts:724 ezt hivja. Uj pin: src/__tests__/agent-worker-reap-sync-call-site.test.ts,
+ami a sync iker hivasat ES a sorrendet (reap < new-session) is ellenorzi; mutacio-ellenorzott
+(bare async hivasra visszaalllitva piros, sorrend megcserelve piros, a javitassal zold).
+
+**B-2 (MEDIUM regresszio) javitasa:** src/__tests__/eperm-dialog-scope.test.ts ket literal
+locatora ('const checkEperm = () => {' es 'setTimeout(checkEperm, 1500)') a round-1 diff utan
+mar nem egyezett (checkEperm async lett, az utolso setTimeout `() => void checkEperm()`
+alakura valt) -- mind a 3 teszt pirosra valt. Javitas: a ket locator a jelenlegi forrasalakra
+frissult, a tenyleges dialog-scope assertion valtozatlan.
+
+**J-3 (LOW, advisory, nem javitva -- magyarazva):** execFile (promisify-olt) opcio-tipusa nem
+ismeri a `stdio` mezot (tsc hiba igazolta: csak execFileSync/spawnSync tamogatja) -- a
+sync ikernel visszakerult az eredeti `stdio: ['ignore','ignore','pipe']`, az async verzion
+NEM, mert ott nincs API ra. Inert marad (cybersec sajat levezetese szerint channels.sh
+--reap-orphaned-tmux-servers kilep az elso stdin-olvasas elott es kevés sort ir).
+
+**Mertek:** npx tsc --noEmit tiszta; npx eslint src/web/agent-worker.ts src/web/agent-process.ts
+tiszta (a 721:3 no-floating-promises hiba eltunt); a 4 erintett tesztfajl (12 teszt) kulon
+vitest run-nal zold; mutacio-ellenorzes mindharom uj/modositott guardra lefutott es pirosra
+valt a hiba visszaallitasakor.
+
+**Hivatkozas:** kartya 2b9a116e, CYBERSEC NO-GO 44500 (round 1 of 3).
+
+## 2026-12-11 -- full-suite regression on the merged sha: kanban-route-dispatch-wiring.test.ts mock missing execFile (kartya 2b9a116e)
+
+**Dontes:** src/__tests__/kanban-route-dispatch-wiring.test.ts `vi.mock('node:child_process', ...)`
+factory-ja most `execFile: vi.fn()`-t is ad, nem csak `spawn`-t.
+**Miert:** ez a teszt `importOriginal`-lal tolti be a VALOS agent-process.js-t (csak `isAgentRunning`-ot
+csereli ki), es annak modul-betoltes-ideju `const execFileAsync = promisify(execFile)` sora (lasd a
+2026-12-10-es CYBERED GO 27460 follow-up 2 bejegyzest) a mock node:child_process-en kerneszte `execFile`
+exportot -- a hianya miatt a `store/fleet-test.sh --ref 3dea4338d...` teljes-suite futasa ezt az
+EGY fajlt pirosra forditotta (58611 passed | 163 skipped, 1 failed tesztfajl), a tobbi 1608 fajl es
+az osszes tobbi teszt zold volt. Ez a card EGY KORABBI koreben bekerult `execFile` import
+kovetkezmenye, nem a round-2 CYBERSEC NO-GO 44500 B-1/B-2/J-3 javitasaie -- a teszt sosem hivja meg
+tenylegesen a reap-et (isAgentRunning mockolva), csak a modul-import pillanataban kell egy letezo
+fuggveny a promisify()-nak.
+**Teszt:** `npx vitest run src/__tests__/kanban-route-dispatch-wiring.test.ts` a javitas elott piros
+("No execFile export is defined on the node:child_process mock"), utana 5/5 zold. `npx tsc --noEmit`
+es `npx eslint` a 3 erintett fajlon tiszta.
+**Ki dontott:** backend.
+
+**Hivatkozas:** kartya 2b9a116e, a round-2 CYBERSEC NO-GO 44500 utani teljes-suite futas sajat lelete.
+
+## 2026-12-11 -- re-merge of origin/develop into card/2b9a116e: DECISIONS.md tail-append order repaired (CYBERSEC GO 44531, HC-1)
+
+**Dontes:** a korabbi `3dea4338d` merge (0d44ec1da bedolgozasa card/2b9a116e-be) a kartya sajat ket
+bejegyzeset (az orphan-tmux round-1/round-2 bejegyzes es a kanban-route-dispatch-wiring execFile-mock
+bejegyzes) a develop `b5a02eb5` (quota-bridge) sajat tail-bejegyzese ELE illesztette, nem utana --
+git sorszintu 3-way merge-je mindket oldalt "ugyanonnan" (df13f32a7) nezte, agak fuggetlenul, es a ket
+uj blokkot a kozos pont utan, nem egymas utan rendezte. A `store/decisions-tail-append-guard.sh
+--check-branch` ezt elutasitotta (CYBERSEC GO 44531 HC-1 feltetele, QA2 44530 fuggetlenul ugyanezt
+merte). A `ffe82d4db`-re tortent ujra-merge soran a fajl most [origin/develop TELJES tartalma
+ffe82d4db-ig, valtozatlanul] + [a kartya sajat ket bejegyzese, eredeti sorrendben, a VEGEN] sorrendben
+all -- byte-pontosan ellenorizve (`cmp` ffe82d4db tartalmara mint prefixre). Az elozo probalkozas
+(0d44ec1da tartalmat prefixkent hasznalva, a kartya bejegyzeseit MOGE, utana develop tovabbi
+bejegyzeseit) HELYTELEN volt: a guard a LANDOLASKOR aktualis merge-base-re (ami mar ffe82d4db, mert
+ez a commit mar bedolgozta) ellenoriz, es ffe82d4db teljes tartalmanak kell prefixkent allnia, nem
+csak 0d44ec1da-nak.
+**Miert:** a tail-append konvencio (project-decisions-log skill, root CLAUDE.md dontesnaplo szabaly)
+azt kivanja, hogy minden uj bejegyzes a fajl VEGEN alljon, a bazis tartalmat byte-pontosan
+erintetlenul hagyva -- ez teszi lehetove, hogy a guard egy egyszeru `cmp` prefix-ellenorzessel
+bizonyitsa, semmi nem tunt el vagy cserelt helyet.
+**Teszt:** `store/decisions-tail-append-guard.sh --check-branch` a tenyleges uj merge-base-re
+(ffe82d4db) futtatva: az elso (0d44ec1da-alapu) probalkozason exit 1 (divergencia azonnal
+ffe82d4db sajat tartalmanak vege utan); a vegleges, ffe82d4db-t teljes egeszeben prefixkent tarto
+elrendezesen exit 0.
+**Ki dontott:** backend (MikroB dispatch msg_id:31031, CYBERSEC GO 44531 HC-1 feltetele).
+
+**Hivatkozas:** kartya 2b9a116e, CYBERSEC GO 44531, QA2 PASS 44530 (ugyanezt a elterest mérte).
+
+## 2026-12-10 -- Kártya 24777c8c: rule 4h biztonsági-szelep szöveg + round-check/round-decide wiring + label-jelölés parser-javítás (cybersec INFO + cybersec2 M1/M2, kártya d3ed36a4 komment 44321)
+
+**Mi történt:** a 98cd429e (F3) landolása után cybersec és cybersec2 két élő (nem-blokkoló, mert
+a FÁZIS-t MikroB már lezárta közben) hiányosságot mért a d3ed36a4 FÁZIS-on: (1) a 4h bullet 3
+("2-3. kör") az eredeti elemzés ("más esetben eszkaláció") biztonsági szelepét elvesztette landolás
+közben -- egy a kártya SAJÁT korábbi diffjében talált, kerek 1. körben kimaradt CRITICAL/HIGH lelet
+csendben követő-kártyára megy, nem eszkalálódik; (2) a `round-check`/`round-decide` subcommand
+(98cd429e-ben épült) soha nem kapott valódi hívót -- a 4. kör "automatikus" eszkalációja csak a
+szöveg szintjén létezett; (3) a BLOKKOLÓ/JAVASLAT jelölés-felismerő regex (`gate-dispatch-check.sh`)
+nem ismerte fel a számozott/behúzott/blockquote/félkövér jelölési formákat, és egy FEL NEM ismert
+jelölésű sor a `label elsewhere switches off the fail-safe` módon CSENDBEN eltűnt a számolásból
+(P4 minta: `1. BLOKKOLÓ: a / 2. BLOKKOLÓ: b / JAVASLAT: c` -> PREV-BLOCKING:0 a helyes 2 helyett).
+
+**Döntés és javítás:**
+1. `docs/rules/munkavegzesi-szabalyok.md` 4h bullet 3: egy mondat hozzáadva -- egy a kártya saját
+   korábbi diffjében talált, futtatható bizonyítékkal alátámasztott CRITICAL/HIGH biztonsági lelet
+   azonnal MikroB-hoz eszkalálódik, ugyanazon az úton mint a 4. kör kérése, nem megy csendben
+   követő-kártyára.
+2. `store/gate-dispatch-check.sh` `_round_decide`: `_LABEL_PREFIX` kiterjesztve (szám+pont/zárójel,
+   blockquote `>`, behúzás, félkövér `**` a kettőspont előtt is); strukturális fail-safe -- ha egy
+   sor tartalmazza a BLOKKOL/JAVASLAT tokent, de SEM a blocking SEM az advisory regex nem fogadta el
+   (sor-közi vagy máshogy el nem ismert alak), a teljes törzs visszaesik az "egy jelöletlen =
+   blokkoló" alapértelmezésre, a résszeleges elismerés helyett.
+3. `store/fleet-nudger.sh`: a dispatch-ciklus a verdikt-döntés UGYANAZON komment-törzsén meghívja
+   a `round-decide`-ot; ESCALATE (exit 9) esetén NEM nudgolja a gate-ügynököt ezen a kártyán, hanem
+   inter-agent üzenetet küld MikroB-nak, és a következő jelölt kártyával folytatja. `CHECK` env-
+   felülírható (`GATE_DISPATCH_CHECK`), a `DASH` mintáját követve, tesztelhetőségért.
+
+**Hogyan ellenőrizve:** `store/gate-dispatch-check.sh selftest` -- a meglévő 19 kör-sapka eset
+változatlanul zöld + 5 új mutációs eset (P4-számozott, behúzott, blockquote, félkövér, sor-közi
+orphan-token strukturális fail-safe). `store/fleet-nudger.selftest.sh` -- egy új `round4-due`
+fixtúra (cybersec 3 korábbi verdikttel a kártyán, cybersec2 ikertárs nulla verdikttel) két mezőn:
+GATE-WORK kizárja cybersec-et (a mentesített ikertárs cybersec2 helyesen benne marad), és
+GATE-ROUND4-ESCALATE ténylegesen jelez. "Piros a drótozás nélkül" bizonyítva: a wiring ELŐTTI
+`fleet-nudger.sh`-ra (ugyanaz a fájl, a jelen kártya diffje nélkül) futtatva a fixtúra MINDKÉT új
+esete FAIL-t adott (cybersec nudgolva lett volna, nem jelzett eszkaláció).
+
+**Nincs benne:** angol BLOCKING/ADVISORY jelölés felismerése (cybersec2 L2, külön, alacsonyabb
+prioritású lelet, nem kérte ez a kártya); a gate-ügynök promptok (prompty, külön jelzés); az 1
+hónapos körszám-visszamérés (56fdc5ba baseline, külön ütemezett ellenőrzés).
+
+**Ki döntött:** fullstack (kártya tulajdonos), a biztonsági-szelep szöveg pontos megfogalmazása
+MikroB/Peti felülbírálására nyitva (a kártya maga nem írt elő szó szerinti szöveget, csak a
+tartalmi követelményt).
+
+**Hivatkozás:** kártya 24777c8c, szülő d3ed36a4, 98cd429e (F3) utólagos lelet, cybersec INFO +
+cybersec2 M1/M2 komment 44321.
+
+## 2026-12-10 -- Kártya 24777c8c fix kör 1: label-token szemantikus szűkítés + eszkaláció-dedup (cybersec NO-GO 44449, Gate-SHA 7a3d58aa2d1ee15d7f9e53b33aed50bbfcfe49ec)
+
+**Mi törött el:** F-1 -- a `_LABEL_TOKEN_RX` (strukturális fail-safe a `_round_decide`-ban) egy
+sima, kis- és nagybetű-érzéketlen alsztring-illesztés volt (`BLOKKOL|JAVASLAT`), ami BÁRMELY,
+a jelölő szavakat PRÓZÁBAN megemlítő sorra (magyar "blokkolni"/"blokkol"/"javaslat", vagy egy
+angol/magyar bevezető mondat, amely a jelölő szavakat kettőspont nélkül idézi) lefutott, és egy
+helyesen jelölt verdiktet is egyetlen, egész-törzs blokkoló találattá omlasztott, az advisory-kat
+csendben elvesztve. Élő-korpusz mérés (olvasás-csak, teljes board DB, 4472 kártya/ügynök pár): 17
+pár eltér a régi és az új token-regex között, köztük a kártya SAJÁT cybersec NO-GO 44449 kommentje
+(a bevezető mondat "BLOKKOLÓ" és "JAVASLAT" prózai említése omlasztotta blocking=1/advisory=0-ra,
+holott a valódi tartalom blocking=2/advisory=4). F-2 -- a 4. kör eszkaláció a fleet-nudger.sh
+dispatch-ciklusában egyetlen, MINDEN gate-jelölt kártyára közös fingerprint-hez volt kötve: egy
+MÁSIK kártya bármely változása (akár egy skip-komment) újra beindította az egész ágat, és a 4.
+körben ragadt (ügynök, kártya) pár minden ilyen alkalommal újra megkapta MikroB-nál UGYANAZT az
+üzenetet, dedup kulcs nélkül.
+
+**Javítás:**
+1. `_LABEL_TOKEN_RX` szemantikus alakra szűkítve: a pontos nagybetűs jelölő-szó (BLOKKOLO/BLOKKOLÓ
+   vagy JAVASLAT), opcionális félkövér jelölés, majd kettőspont, kis-nagybetű ÉRZÉKENYEN -- ez
+   továbbra is elkapja a valódi, de rosszul behúzott/jelölt labelt (az mindig kettőspontot visel
+   közvetlenül a szó után), de a jelölő szót puszta prózában (kettőspont nélkül, vagy kisbetűvel)
+   említő sor már nem omlasztja a törzset.
+2. `store/fleet-nudger.sh`: a 4. kör eszkaláció dedup kulcsot kapott, `(ügynök, kártya, kártya
+   updated_at)` hármasra, a meglévő `pendingSeat`/`staleWarn` mintával (perzisztens state-kulcs,
+   csak megerősített 2xx után írva élőben; dry-run a megerősített kézbesítést szimulálja, hogy a
+   dedup tesztelhető legyen). Egy MÁSIK kártya változása többé nem küldi újra UGYANAZT az
+   eszkalációt egy még változatlan (ügynök, kártya) párra; a kártya saját `updated_at`-jának
+   változása (új komment/verdikt landolt) viszont újra kiváltja.
+3. J-1 (cybersec pin-rés): a `_LABEL_PREFIX` kiterjesztés `gate-dispatch-check.sh selftest`
+   behúzott és félkövér-jelölt eseteihez egy második, megkülönböztető leletet adtunk (egy
+   JAVASLAT sort), mert egyetlen blokkolóval a felismerés és a visszaesési ág ugyanazt az
+   blocking=1 eredményt adja -- a második lelet advisory-számában válnak el, és most tényleg
+   bizonyítják a felismerőt, nem csak a visszaesést.
+4. J-2 (MikroB döntés, komment 44450): a rule 4h bullet 3 biztonsági-szelep mondata a "biztonsági"
+   szót elhagyta -- a kártya saját szövege szerint "a late CRITICAL/HIGH finding" általánosan, nem
+   csak biztonsági lelet; a mondat ezt a szélesebb kártya-szöveget tükrözi most.
+
+**Hogyan ellenőrizve:** `store/gate-dispatch-check.sh selftest` -- a meglévő 24 eset (19 eredeti +
+5 korábbi kör) változatlanul zöld, plusz 1 új eset (a NO-GO 44449 bevezető-mondat alakja: RED a
+régi token-regexen -- mérve közvetlenül, blocking=0/advisory=0 helyett a helyes
+blocking=2/advisory=1 -- GREEN az új regexen), plusz a 2 pin-rés eset kiegészítve. Élő-korpusz
+differenciál (olvasás-csak SQLite SELECT a board DB-n, 4472 pár): 17 eltérő pár, mind a régi
+omlasztó viselkedés helyreállítása felé mutat (a kártya saját 44449 kommentje blocking=1/advisory=0
+-> blocking=2/advisory=4). `store/fleet-nudger.selftest.sh` -- 3 új eset: első futás eszkalál
+('cybersec:c1'), egy MÁSIK kártya (c2) belépése a fingerprintbe nem küld újra (ugyanaz az
+(ügynök, kártya, updated_at)), a kártya saját updated_at változása újra eszkalál. Mindhárom
+`store/fleet-test.sh`-n is lefut a teljes suite részeként.
+
+**Nincs benne:** J-3 (eszkaláció hatóköre csak a nudger loopra -- `check`/`decide` subcommand és
+explicit MikroB-dispatch nem megy át rajta) külön kártyára nyitva, MikroB döntése szerint; J-4
+(körszám GO és delta verdikteket is számol) szándék szerint hagyva, nincs változás.
+
+**Ki döntött:** fullstack (kártya tulajdonos) a Fix-Direction és J-1/J-3/J-4 tekintetében; MikroB
+(komment 44450) a J-2 szóhasználatban.
+
+**Hivatkozás:** kártya 24777c8c, cybersec NO-GO 44449, MikroB komment 44450, inter-agent üzenet
+30888.
+
+## 2026-12-10 -- Auto-recovery 5-verziós walk + rollback-guard distance-mentesseg (kártya 3fda34bc)
+
+**Döntés:** Peti kérésére (Telegram 15641) az automatikus visszaállás a sikertelen induláskor
+mostantól az utolsó 5 rögzített verziót próbálja végig (`store/.update-history`, legújabb elöl),
+health-checkkel mindegyik után, és az elsőnél, ami egészséges, megáll (`store/update-finalize.sh`,
+a heredocban `update.sh`-ba is szinkronizálva byte-azonosan). A `store/rollback-guard.sh` kapott egy
+`rollback_guard_recent_versions()` függvényt és egy TÁVOLSÁG-MENTESSÉGET: a legutóbbi 5 (distinct,
+nem `rollback-refused`) rögzített verzió a 50-commit távolság-szabály alól mentes, DE az ős- és
+padló-ellenőrzés alól nem -- ezt Peti direkt kérte ("az ős- és padló-ellenőrzés marad, csak a
+távolság enyhül, ha Peti máshogy nem dönt"), ezért a padló nyitva maradt kérdésként (ld. alant).
+
+**Bizalmi gyökér:** a `store/.update-history` -- grep-elve (2026-12-10): csak lokális szkriptek írják
+(`update.sh`, `recovery-prev-version.sh`, `rollback-guard.sh` maga), ugyanazon OS-felhasználóval, mint
+az éles telepítés; nincs API-útvonal vagy hálózati írási lehetőség (`src/web/last-update.ts` csak
+OLVASSA, egy dashboard-jelvényhez). Egy hamisított sor ezért NEM ad új jogosultságot: az ős- és
+padló-ellenőrzés nem mentesíthető, tehát egy hamis bejegyzés legfeljebb egy VALÓS, ősnek minősülő,
+padló-feletti célt tud feloldani -- idegen commitot nem.
+
+**"Legkevésbé káros végállapot" definíciója (a kártya ezt rám bízta):** ha mind az 5 jelölt
+egészségtelen marad, a rendszer NEM az utolsó megpróbált (legrégebbi) jelöltön áll meg, hanem
+visszatér az EREDETI, frissítés utáni állapotra -- mert egy bizonyítottan nem-segítő, találomra
+régebbi állapoton megállni csak további regressziót jelentene haszon nélkül; az eredeti állapoton
+az operátor pontosan azt látja, amit a frissítés eredményezett. Ez egy explicit, dokumentált döntés,
+nem a kód véletlen mellékhatása -- nyitott kérdés, ha Peti mást szeretne.
+
+**Hogyan ellenőrizve:** `store/rollback-guard.sh --selftest` 15/15 zöld eset (7 régi + 8 új, a
+mentesség mind a 4 ágára: recordolt-tavoli-elfogadva, nem-recordolt-megtagadva,
+recordolt-de-padlo-alatti-megtagadva, 6.-recordolt-nem-mentesitve). `src/__tests__/
+rollback-distance-guard.test.ts` 49/49 zöld (35 a kiterjesztett fájlban + 2 kapcsolódó badge/
+checkpoint teszt), beleértve a heredoc-byte-azonossági ellenőrzést `update.sh` és
+`store/update-finalize.sh` között. Nincs éles rollback vagy szolgáltatás-restart futtatva fejlesztés
+közben -- minden teszt dobható git repóban és sandbox hívással.
+
+**Nincs benne:** README futtatási dokumentáció (kártya d11c3a08, backend írja, saját kártyán);
+a gate-ugynok promptok vagy a `recovery-prev-version.sh --list` megjelenítés nem kapott UI-jelölést
+arra, mely verziók esnek a mentesség alá (nem kérte a kártya).
+
+**Ki döntött:** fullstack (kártya tulajdonos), a padló-nyitottság és a "legkevésbé káros végállapot"
+definíció MikroB/Peti felülbírálására nyitva.
+
+**Hivatkozás:** kártya 3fda34bc, Peti Telegram 15641, README-koordináció kártya d11c3a08.
+
+## 2026-12-10 -- Kártya 3fda34bc fix round 1: recorded-candidate szemantika + exempt-distance sapka (CYBERSEC2 NO-GO 44397 / QA FAIL 44408 / QA2 FAIL 44400, ugyanaz a sha 01032b74a)
+
+**Mi törött el:** a `rollback_guard_recent_versions()` régi awk-szűrője (`NF>=5 && $2!="rollback-refused" && $5!=""`) BÁRMELY nem-refused `.update-history` sor TO-értékét jelöltnek fogadta el, beleértve egy sima, egészség-ellenőrzés ELŐTT írt `rollback` sort és a walk saját "exhausted, none healthy" sorát is -- mindkettő egy még nem igazolt vagy épp megbukott állapotot rögzít. Ez pontosan a 2026-08-06-i incidens (kártya 980454f7) osztálya, amit a guard megakadályozni hivatott. CYBERSEC2 P1/P2/P4 lelete, QA 44408 és QA2 44400 függetlenül reprodukálta ugyanazon a sha-n.
+
+**Javítás:** a jelölt-sorok szemantikus engedélyezőlistára szűkültek (checkpoint TO, update TO, vagy egy `rollback` sor, amelynek megjegyzése `"auto-walk landed, healthy"`-val kezdődik), a sorrend fájl-pozíció helyett ősiség szerint (`git rev-list --count <jelolt>..HEAD`, legújabb elöl), a jelenlegi HEAD kiszűrve. Kemény sapka a mentesség távolságára: `ROLLBACK_EXEMPT_MAX_DISTANCE` (alapérték 500, env-felülírható, érvénytelen érték -> alapérték, soha nem korlátlan). JAVASLAT 1/2 (cybersec2): a mentesség-jelölő a history-sor megjegyzésébe kerül és csak a VÉGSŐ döntés után íródik; a kimerült ágon a reset/npm ci/build/restart kimarad, ha egyetlen jelölt sem lett megpróbálva; egy összesítő értesítés megy, nem egy minden elutasításra.
+
+**Hogyan ellenőrizve:** `src/__tests__/rollback-distance-guard.test.ts` új describe-blokk -- a 3 MikroB-specifikált eset (élő-alakú tail nem mentesíti a régi célt; egy egészségtelen jelölt után a következő régebbi még elérhető; egy megbukott ORIG_HEAD nem jön vissza) + a QA/MikroB-kért kombinált eset (komment 44410: rollback-refused sor rögtön egy ugyanarra a célra mutató exhausted-walk rollback sor előtt -- a cél elutasítva marad, és nem jelenik meg a jelölt-listán). `store/rollback-guard.sh --selftest` a korábbi esetekkel változatlanul zöld. `store/fleet-test.sh` 72/72 teszt, 6 fájl, zöld a jelen commit sha-ján. Éles rollback és `update.sh` futtatás NEM történt.
+
+**Ki döntött:** fullstack (kártya tulajdonos), a fix tartalma MikroB fix-round dispatch-ja (üzenet 30828, 30845) szerint.
+
+**Hivatkozás:** kártya 3fda34bc, CYBERSEC2 NO-GO komment 44397, QA FAIL 44408, QA2 FAIL 44400, MikroB inter-agent üzenet 30828 és 30845.
+
+## 2026-12-10 -- Kártya 3fda34bc fix kör 2: update-rebuild-gated.test.sh MIN_CALLS 5 -> 6 (MikroB üzenet 30892)
+
+**Mi törött el:** a kártya SAJÁT első commitja (`01032b74a`) a `native_module_loads`-gated
+`npm rebuild better-sqlite3` hívások számát 5-ről 6-ra emelte (az új auto-walk jelölt-sorhoz
+tartozó egészség-ellenőrzés saját hívási helye). A `scripts/__tests__/update-rebuild-gated.test.sh`
+`MIN_CALLS=5` küszöbe ettől elavult: a `lost-call`/`pkg-boundary` önteszt egy hívást távolít el
+(6 -> 5), de 5 még mindig `>= 5`, tehát a saját manipulációját többé nem fogta el -- a `store/
+fleet-test.sh` ezen a kártyán pirosat adott. Téves első értékelés (REVIEW 44451): "előzőleg
+létező" volt, mert a kártya KORÁBBI commitjához (`01032b74a`) hasonlítottam, nem az `origin/
+develop`-hoz -- MikroB mérése szerint `origin/develop`-on ÉLŐBEN 5 valódi hívás van (a mai
+landolás, 022d9b89, zöld suite-tal), tehát ez a piros a kártya landolásakor számít, nem előzőleg
+létező hiba.
+
+**Javítás:** `MIN_CALLS` 5 -> 6, a kártya saját, legitim 6. hívási helyéhez igazítva. Statikus
+padló marad (nem a fájl jelenlegi tartalmából levezetett szám), hogy a jövőbeli valódi
+regresszió (akár egyetlen hívás elvesztése) továbbra is elkapja -- csak a BASELINE mozdult, a
+védelem szigorúsága nem csökkent.
+
+**Hogyan ellenőrizve:** `bash scripts/__tests__/update-rebuild-gated.test.sh` -- mind a 2 fő
+ellenőrzés (`calls_ok`, `finalize_ok`) és mind a 9 önteszt zöld, a `lost-call`/`pkg-boundary`
+önteszt ismét elkapja a saját egy-hívás-eltávolítását (mutáns bizonyítva: 6->5 < 6, piros a
+`calls_ok`-on, amit az önteszt helyesen PASS-nak jelent).
+
+**Ki döntött:** MikroB (üzenet 30892, mérve origin/develop-on), fullstack a végrehajtásban.
+
+**Hivatkozás:** kártya 3fda34bc, MikroB inter-agent üzenet 30892, REVIEW 44451/44452.
+
+## 2026-12-10 -- Dashboard game-mode toggle 403 az owner bongesojen: nincs sajat hitelesito a megosztott tokenen kivul (kartya d0e35731)
+
+**Mi tortent (MERT, store/claudeclaw.db):** Peti bongesoje a jatek-mod kapcsolot hasznalva mindig
+403-at kapott (isHumanCaller, game-mode.ts), mert az Authorization fejlebe a web/app.js globalis
+fetch-wrapperje mindig a megosztott dashboard-tokent teszi (kind:'token'), fuggetlenul attol, hogy
+van-e bongeso-session -- es Petinek NINCS sem dashboard-user sora (`select count(*) from
+dashboard_users` = 0), sem sajat (nem `agent:<id>` nevu) device_keys sora. Az isHumanCaller
+helyesen mar kezeli a 'session' es a nem-agent 'device' esetet (lasd a mar meglevo, zold teszt:
+game-mode-route.test.ts "'/on succeeds with a human (non agent-named) device key'") -- a hianyzo
+dolog nem egy kodhiba a hitelesites-donteben, hanem hogy Petinek SOHA nem volt modja ilyen
+hitelesitot szerezni: a HTTP API-n a hitelesito-kiadas (`mayIssueCredentials`,
+`CREDENTIAL_MINT_KINDS = ['session']`, routes/auth.ts) szandekosan csak session-nek engedi (a
+68254bd7 F1 WhiteHat lelet miatt: a megosztott bearer onmaganak sose adhasson ki uj hitelesitot),
+es a `scripts/dashboard-user.ts` CLI-ben a `agent-key:mint` mindig `agent:<id>` prefixszel mint,
+amit az isHumanCaller szandekosan NEM human-kent kezel.
+
+**Javitas:** (1) uj CLI parancs, `dashboard-user device-key:mint <nev> [--expires-days=<n>]` /
+`device-key:revoke <nev>` -- ugyanazt a mar letezo `createDeviceKey` fuggvenyt hivja, amit az
+`agent-key:mint` is, de NEM `agent:` prefixszel, es elutasitja, ha a nev `agent:`-tel kezdodik
+(nehogy veletlenul nem-human-kent olvasodjon). Ugyanaz a bizalmi gyoker, mint a fajl tobbi
+parancsa: a helyi CLI-hozzaferes maga a hitelesito, nincs HTTP-kor forgalhato session ellen. (2) a
+game-mode.ts 403 valaszanak szovege most megmondja, mit tegyen a hivo (kerjen sajat
+eszkozkulcsot), nem csak azt, hogy elutasitva. isHumanCaller donteses logikaja NEM valtozott --
+a token-kind elfogadasa to vabbra sincs bevezetve, a lyuk nem nyilt vissza (lasd a meglevo,
+valtozatlanul zold teszteket a megosztott tokenre es az `agent:`-kulcsra).
+
+**Ellenorzes:** uj teszt (`dashboard-user-device-key-cli.test.ts`): happy-path mint/revoke, nev
+`agent:`-prefix elutasitasa, ervenytelen nev/`--expires-days` elutasitasa, ket kulonbozo nev
+fuggetlen kulcsot kap. `game-mode-route.test.ts`-be uj assert: a 403 torzs tartalmazza az
+"eszkozkulcs" szot (nem csak az elutasitas tenyet). `npx tsc --noEmit` tiszta.
+
+**Nem ebben a korben:** a tenyleges kulcs legyartasa Peti szamara es az URL Telegramon valo
+kezbesitese -- ez MikroB csatornaja (Telegram), nem a backend worktree-je; kulon uzenetben
+atadva.
+
+**Ki dontott:** backend (gyoker-ok + javitas), gate (QA + CYBERSEC) hatra van.
+
+**Hivatkozas:** kartya d0e35731, Peti Telegram 15661.
+
+**Utojavitas (kartya d0e35731, ugyanaz a kartya):** fleet-test elkapta: az `agent:peti` nev a
+DEVICE_NAME_RE-n (nincs benne kettospont) is elbukik, igy az altalanos "Invalid name" ag elfogta
+a specifikusabb "agent: prefix tiltott" uzenet elott, amit a teszt vart. A ket ellenorzes
+sorrendjet megcsereltem (prefix elobb); viselkedes minden masik nevre valtozatlan.
+Gate-SHA: bc092f830810cd6676ab20a5ea5d43bbce6c13ab.
+
+**Javitasi kor 2 (kartya d0e35731, ugyanaz a kartya): CYBERSEC NO-GO 44419 (cybersec, F-1/F-2)
+nyomán.** F-1 (MEDIUM, valodi defektus az uj kodban): a `device-key:revoke` nem volt hatarolva --
+visszavonta egy `agent:`-prefixes fleet-identitaskulcsot is (azt az `agent-key-secret-guard` hook
+nem latja ilyen alakban), es egy Bridge-parositott kulcsnal (install_id kitoltve) csak a DB sort
+torolte, az SSH `authorized_keys` felet nem, mikozben "Revoked"-et irt ki. **Javitas:** a revoke
+most elutasitja az `agent:` prefixszel kezdodo nevet (agent-key:revoke-ra iranyitva), es elutasitja
+a Bridge-parositott (install_id-s) talalatot is, a HTTP `DELETE /api/auth/device-keys/<id>`
+vegpontra iranyitva, ami mindket felet torli. F-2 (MEDIUM a gate-nek, nincs eles defektus): a kor-1
+pinek vakmenek voltak -- a revoke teszt csak a kiirt szamlalot nezte (nem a DB-sort), a
+`--expires-days` sosem lett ellenorizve a tarolt `expires_at`-en, es a toast-pin regi szoveg
+mellett is zold maradt ("eszkozkulcs" resz-egyezes). **Javitas:** a tesztfajl most `initDatabase`-t
+hiv ugyanarra az izolalt sqlite-fajlra, amit a CLI aldirektoriumban irt, es a VALODI DB-sort
+olvassa vissza (revoke utan a sor eltunik; `--expires-days` utan az `expires_at` a varmezon
+belul van); a toast-pin most a `device-key:mint` szoveget keresi, amit a regi szoveg nem
+tartalmaz. Uj end-to-end teszt (`dashboard-user-device-key-cli.test.ts`): valodi CLI mint ->
+valodi `resolveAuth` -> valodi `tryHandleGameMode` (execFile mockolva): owner-kulcs 200 /on-on es
+/off-on; agent-kulcs, megosztott token, agent-token 403; revoke + cache-tisztitas utan a kulcs
+semmire nem oldodik fel. Mind a harom F-2 mutacio (revoke torles nelkul szamol, --expires-days
+nem ervenyesul, toast visszaallitva a regi szovegre) es az F-1 ket uj eset (agent-prefix,
+Bridge-parositott kulcs) kezzel lefuttatva: a javitas kikapcsolasaval piros, bekapcsolva zold.
+Gate-SHA: lasd a REVIEW komment Gate-SHA soraban.
+
+## 2026-12-11 -- Kártya 6a7dda6d: 5720608c LOW-1/LOW-2 utókövetés (chat live-poll)
+
+A cybersec CYBERSEC GO 44316 (kártya 5720608c, Gate-SHA `77de47fcaaad95ca53a007cb9a396f8d3719cc9f`)
+két nem-blokkoló LOW-t hagyott hátra `web/app-messages.js`-ben, ezt a kártyát mindkettő zárja.
+
+**LOW-1 (elavult válasz másik szálat ír felül):** `fetchChatPage` az `await fetch(...)` után nem
+nézte újra, hogy `chatThreadState.agent` közben nem változott-e -- ha a tulaj az A szál betöltése
+közben B-re váltott, A kései válasza a MOST B-t mutató `#chatBubbles` konténerbe íródott bele, kb.
+5 másodpercig (a következő pollig), amíg öngyógyult. Javítás: a `res.json()` után egy
+`chatThreadState.agent !== agentName` ellenőrzés -- eltérés esetén a függvény azonnal visszatér
+(a `loading` jelzőt a meglévő `finally` ág mindenképp lenullázza), a betöltés-jelzőt elrejti, és
+NEM nyúl a konténerhez vagy a state-hez.
+
+**LOW-2 (M6/M7 mutánsok rögzítve):** a cybersec komment két élő, de teszt által nem fogott mutánst
+nevezett meg a `src/__tests__/messages-live-poll-order.test.ts`-ben: M6 (`chatWithReplies` csak a
+TULAJ saját lezárt üzenetéhez szintetizál válasz-buborékot -- a régi teszt `chatOwnerName`-et
+mindig `''`-t adó stubként kapta, ami ezt az ágat sosem futtatta le valódi tulaj-névvel), és M7
+(`loadChatThread` elindítja-e a `startChatLivePoll()`-t -- a régi harness csak a
+`chatWithReplies(` és `renderChatBubbles(` közti szeletet futtatta, `loadChatThread` ezen kívül
+esik). Mindkettőt új teszt rögzíti: M6-hoz egy valódi tulaj-névvel futó `chatWithReplies` teszt
+(tulaj lezárt üzenete -> válasz-sor; nem-tulaj agent-agent lezárt üzenete -> nincs válasz-sor), M7-hez
+a `loadChatThread` forrás-szövegének direkt vizsgálata (a függvénytest tartalmazza-e a
+`startChatLivePoll()` hívást).
+
+**Mérve (saját gépen, a kártya worktree-jében):** a LOW-1 teszt a javítás előtt PIROS (a kései A
+válasz felülírta B `liveSig`-jét és a konténer tartalmát is -- stash/pop-pal reprodukálva), utána
+ZÖLD. M6 mutánst (a tulaj-feltétel kivétele a feltételből) élesben befecskendezve a vonatkozó új
+teszt bukik (`expected length 1, got 2`), visszaállítva zöld. M7 mutánst (a `startChatLivePoll()`
+hívás tényleges törlése -- egy puszta komment-re cserélt próbálkozás ÁTMENT, mert a regex a
+komment szövegében is megtalálta a hívást, ez a próba-mutáns hibás volt, nem a teszt; a hívás
+valódi törlésével a teszt helyesen bukik) -- mindkettő visszaállítva zöld.
+`npx vitest run src/__tests__/messages-live-poll-order.test.ts` 8/8 zöld (4 régi + 3 új leíró blokk,
+4 új teszt -- 1 LOW-1, 2 M6, 1 M7); a sibling `app-js-html-sinks.test.ts`-szel együtt 986/986 zöld;
+`npx tsc --noEmit` tiszta.
+
+**Nincs benne:** a kártya LOW-2 listájában szereplő M5/M8/M9 mutánsok (200-as kliens-oldali
+limit-sapka, rejtett-fül/loading guard, scroll-up guard) pinnelése -- a kártya "Kész, ha:" pontja
+csak M6-ot és M7-et nevezi meg explicit, a többi továbbra is nyitott, nem blokkoló.
+
+**Ki döntött:** fron-ted (implementáció + önteszt), gate: QA + CYBERSEC (kártya `Gate: QA +
+CYBERSEC`).
+
+**Hivatkozás:** kártya 6a7dda6d, forrás: cybersec CYBERSEC GO 44316 a kártya 5720608c-n (Gate-SHA
+77de47fcaaad95ca53a007cb9a396f8d3719cc9f).
+
+## 2026-12-10 -- pre-dispatch-check/quota-check ignore a past-reset limit banner (card a8022881)
+
+**Döntés:** a stale limit-banner incidens (2026-12-10, a hard-stop flag ~1 órán át fagyva maradt a
+valódi heti reset után) két külön scriptben két külön hibát jelentett, és mindkettőt javítottam.
+`pre-dispatch-check.sh`-ban a banner-check hurok bármely egyezésnél `exit 0`-t adott a heti-threshold
+recompute (`write_hard_stop`) ELŐTT, tehát egy soha nem tisztuló banner örökre befagyasztotta a
+flaget. A sorrendet megcseréltem: a recompute most mindig lefut, a banner-döntés `WEEKLY_HOLD_MSG`-be
+kerül és csak a végén dönt a kiírásról (a dokumentált prioritás-sorrend változatlan). Mindkét
+scriptben (`pre-dispatch-check.sh`, `quota-check.sh`) a banner/modal `reset ...` szövegét
+Europe/Budapest zónában parse-olom, és ha a parse-olt idő már elmúlt, az NEM élő limit -- `quota-
+check.sh`-ban új `is_live_limit()`/`confirm_or_stale()` helper, mind a 4 hívási pontba bekötve.
+Parse-olhatatlan reset marad fail-closed (élő limitnek számít), a korábbi viselkedéssel megegyezően.
+
+**Hogyan ellenőrizve:** a kártya 4 kötelező esete mindkét scriptre lefedve selftesttel: új `store/
+pre-dispatch-check.selftest.sh` (6 check: past-reset->OK, future-reset->HOLD, unparseable->HOLD
+fail-closed, recompute fut banner-HOLD alatt is, + 1 mutációs teszt ami visszaállítja a hibás
+sorrendet és igazolja, hogy akkor a recompute-assertion pirosra fordul); `store/quota-check.
+selftest.sh` kibővítve 5 új checkkel (ugyanaz a 3 eset a `mikrob-channels` útvonalon + 1 mutáció,
+ami `is_live_limit()`-et mindig-élőre cseréli). A meglévő 13 `quota-check.selftest.sh` check egy
+saját refaktor miatt elromlott mutációs-matcherét (`confirm_or_stale` helyett a régi `ep=$(reset_
+epoch_of` szöveget várta) is javítottam, és újra lefuttatva mind zöld.
+
+**Nincs benne:** a `write_hard_stop()` belső hiszterézis-logikája (NEW_DEV_STOP_HYSTERESIS_SEC) nem
+módosult, csak a hívás feltétele; `quota-check.sh` restart-probe mechanizmusa (`_restart_probe`)
+érintetlen.
+
+**Ki döntött:** backend (self-advance, rule 11, kártya a8022881, Gate: QA + CYBERSEC).
+
+**Hivatkozás:** kártya a8022881.
+
+## 2026-12-10 -- pre-dispatch-check/quota-check round 2: korlátozott stale-ablak + sor-pontos kinyerés (kártya a8022881, CYBERSEC NO-GO 44387, QA FAIL 44395)
+
+**Mi történt (gate-lelet):** az 1. kör fix `rt_epoch <= now()`-ot nézett, de a GNU `date -d` egy
+dátum nélküli (csak óra, vagy csak hét-napja) szöveget MINDIG a mai naphoz old fel, soha nem a
+következő előfordulásra -- mérve: `date -d "2am"` 23:30-kor a MAI 2-ét adja, 21,5 órával korábban,
+noha egy 23:30-kor látott "resets 2am" banner valódi jelentése a HOLNAPI 2 óra (2,5 óra múlva). Ez
+a bare `<= now` szabály egy valóban ÉLŐ, jövőbeli limitet olvasott el már-elmúltnak (CYBERSEC F-1,
+fail-open irány -- pont az, amit a kártya nem szabadna megengedjen). F-2: a reset-szöveg a PANE
+BÁRMELY "resets ..." előfordulásából jött, nem a tényleges limit-sorból, így egy szemét-sor (pl.
+"scheduler resets now", "resets @1") a valódi banner FELETT állva nyerhetett. QA saját, független
+méréssel (éjfél-átlépés, fordított irány) ugyanerre a gyökér-okra jutott, és cybersec2 NO-GO-ját
+tekintette irányadónak.
+
+**Javítás:** új megosztott helper, `store/limit-banner-reset.sh` (mindkét script forrásozza, hogy a
+két scriptben ne tudjon külön-külön visszacsúszni ugyanaz a hiba -- cybersec2 JAVASLAT 5). Három
+rész: (1) a reset-szöveg kinyerése a `$RX`-re illeszkedő UTOLSÓ sorból, nem a teljes pane-ből (F-2);
+(2) szigorú engedélyezőlista a `date -d`-nek átadott alakra (puszta óra am/pm-mel, hét-napja+óra,
+hónap+nap+óra) -- "now", "today", "yesterday", egy "@"-epoch vagy vesszős alak sosem jut el a
+`date -d`-ig; (3) a "stale" döntés egy KORLÁTOZOTT, 6 órás visszafelé-ablakra van kötve
+(`LIMIT_BANNER_STALE_WINDOW_SEC`, env-felülírható): a parse-olt idő csak akkor számít stale-nek, ha
+a MÚLTBAN van ÉS legfeljebb 6 órával korábbi -- minden más eset (jövőbeli, az ablakon kívüli múltbeli,
+parse-olhatatlan, engedélyezőlistán kívüli alak) fail-closed marad (élő limit).
+
+**Nem javított, dokumentált maradék kockázat (QA éjfél-átlépés esete):** egy sosem újraindított
+session pane-je, ami éjfél UTÁN is a régi, rég lejárt bare-idő bannert mutatja, a `date -d` miatt
+a MÁSNAPI dátumra oldódik fel, ami "most"-hoz képest jövőbeli lehet -- ez visszafordítja a döntést
+HOLD-ra (biztonságos irány, nem fail-open), nem marad stale-nek. Ez a biztonságos irányba hibázik
+(ugyanúgy, mint egy parse-olhatatlan szöveg mindig HOLD-ot ad), ezért nem blokkoló, de a `store/
+pre-dispatch-check.selftest.sh` 10. esete PINNELI ezt a viselkedést, hogy egy jövőbeli módosítás
+ne tudja véletlenül fail-open irányba elmozdítani.
+
+**Ellenőrzés:** mindkét selftest kibővítve (F-1/C1, F-1/C2b yearless hónap+nap, F-2/C3b+C3c
+szemét-sor, F-2 engedélyezőlista "now", éjfél-átlépés, + 1 mutációs teszt ami a stale-ablakot
+effektíve korlátlanra tágítja és igazolja, hogy a C1-eset akkor hibásan OK-ra/stale-re fordulna).
+`pre-dispatch-check.selftest.sh`: PASS (saját futtatás, lásd parancs lent). `quota-check.
+selftest.sh`: PASS. A `date -d` parse maga a VALÓDI binárison megy mindig (csak a `date +%s` "most"
+van PATH-shimmel fake-elve a determinizmushoz, ugyanaz a technika, amit cybersec2 a saját
+méréséhez használt).
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya a8022881, CYBERSEC NO-GO 44387 (cybersec2), QA FAIL 44395.
+
+## 2026-12-11 -- pre-dispatch-check/quota-check round 3: land-refusal fix, executable sibling + test-fixture copy (kártya a8022881, LAND REFUSED 359fb1f72)
+
+**Döntés:** a round 2 landolási kísérlet elbukott (marveen-land exit 4, fleet-test a merge
+eredményén, 3 fájl / 20 teszt a 60357-ből). Két mért gyökér-ok, mindkettő javítva. Elsőként:
+`store/limit-banner-reset.sh` 100644 módban lett commitolva (nem futtatható), ami a
+`shebang-files-executable.test.ts`-t buktatta -- javítva `chmod +x`-szel, a git indexben ÉS a
+working tree-n is (egy index-only `git update-index --chmod=+x` a valódi fájlt futtathatatlanul
+hagyta volna a diszken, ezt egy `ls -l` utóellenőrzés fogta meg). Másodikként: a
+`pre-dispatch-check.sh` a round 2-ben bevezetett `limit-banner-reset.sh` sibling-et forrás-hívással
+(`source`) tölti be (41. sor), de a két izolált temp-dir teszt-fixture
+(`pre-dispatch-check-newdevstop-activation.test.ts`, `pre-dispatch-warnings.test.ts`) csak a
+`session-limit-pattern.sh`/`.json` fájlokat másolta át, nem az új siblinget -- a `source`
+`set -euo pipefail` alatt elhal, amikor a temp-másolatból fut (pontosan a mért 14+5=19 bukás, a
+20. a chmod-hiba saját tesztje volt). Javítva mindkét fixture `beforeEach`-ében egy-egy
+`copyFileSync(...)` sorral, a meglévő sibling-másolások mellé. Nem adtam hozzá külön script-szintű
+"hangosan hibázz, ha hiányzik a sibling" védelmet: a meglévő `set -euo pipefail` már ezt teszi
+(nem-nulla exit, stderr-üzenet), ami pontosan az, amit MikroB land-refusal logja mutatott.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref` a javító commitra (9ceda32e5) és a
+re-merge-elt commitra (147e48326) egyaránt: a 3 korábban bukó fájl (`shebang-files-executable`,
+`pre-dispatch-check-newdevstop-activation`, `pre-dispatch-warnings`) mindkét sha-n 3/3 fájl,
+24/24 teszt zöld. `npx tsc --noEmit` a merge után tiszta.
+
+**Nincs benne:** a round 2 banner-staleness logikája (stale-ablak, sor-pontos kinyerés) nem
+módosult, csak a két mért land-refusal hiba.
+
+**Ki döntött:** backend (land-refusal javítás + re-merge origin/develop c80d782b7), gate (QA +
+CYBERSEC2 + QA2) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya a8022881, LAND REFUSED 359fb1f7266b1b1e25bb98e085c0ae18030d60d7.
+
+## 2026-12-11 -- land-run-stale-check.sh legacy-dedup trust rule + CYBERSEC NO-GO fix (kártya 40cfee40)
+
+**Döntés:** egy `started` journal-sor, amiből hiányzik a `pid` KULCS (nem `null` érték, hanem a
+kulcs teljes hiánya), a pid-tracking BEVEZETÉSE ELŐTTI land-run-journal.sh verzió jele -- ilyenkor
+sosem lesz megbízható pid, amivel egy későbbi `finished` sort ellenőrizni lehetne, tehát a futás
+egyszeri LEGACY/LEGACY-SEEN dedup alá eshet (a korábbi viselkedés minden körben újra ALERT:yes-t
+adott, örökre). Ez SZÁNDÉKOSAN KÜLÖNBÖZIK a jelenlegi formátumú, explicit `"pid": null` sortól
+(CYBERSEC NO-GO 40025 F-2c), ami továbbra is minden körben riaszt, mert az még lehet egy be nem
+azonosítható, de élő land.
+
+A bizalmi szabály SZIGORÚ HATÁRA (CYBERSEC NO-GO 44692, B-1, MEDIUM lelet, 1. kör/3): a legacy
+besorolás csak akkor állhat, ha EGY run_id-hez PONTOSAN EGY `started` sor tartozik, és az nem
+tartalmazza a pid kulcsot. Az első verzió ezt soronként (az utolsó `started` sor dönt) számolta,
+ami lehetővé tette, hogy egy VALÓDI pid-del induló futáshoz utólag hozzáfűzött, pid nélküli
+duplikált `started` sor a futást legacy-vé tegye, és a legacy ág ETTŐL FOGVA bármilyen `finished`
+sort megbízhatónak fogadott el -- egy hamisító tehát a valódi pid ismerete NÉLKÜL, egyetlen sor
+hozzáfűzésével kijátszhatta volna az UNTRUSTED-FINISH védelmet (sérti a kártya 2. Kész-ha pontját:
+rossz pid-ű finish mindig UNTRUSTED marad). Javítva: a legacy flag a run_id ÖSSZES `started`
+sorának száma alapján dől el (pontosan 1 ÉS az a sor pid-kulcs nélküli), nem az utolsóként látott
+soron.
+
+**Hogyan ellenőrizve:** új selftest-eset (12. eset): egy pid-viselő `started` sor, egy duplikált,
+pid nélküli `started` sor UGYANARRA a run_id-re, majd egy rossz pid-ű `finished` sor -- az
+elvárás UNTRUSTED-FINISH count=1 + ALERT:yes + NINCS LEGACY-címke. Mutáció-bizonyíték: a javítást
+egy scratch-másolaton visszaállítva a soronkénti (per-record) logikára, az új eset PIROSRA vált
+(ALERT:no, a hamisított finish csendben elfogadva) -- pontosan reprodukálva a CYBERSEC mért B-1
+leletét. `bash store/land-run-stale-check.sh --selftest`: 16/16 PASS a javított szkripten, a
+korábbi 15 eset is zöld marad (nincs regresszió).
+
+**Nincs benne:** a CYBERSEC J-3 advisory (store/restart-recovery-note.sh csak STALE/STALE-SEEN
+sorokat olvas, a LEGACY/LEGACY-SEEN sorokat nem jeleníti meg) -- csak olvasással megerősítve, nem
+javítva ebben a körben (LOW súlyú, nem blokkoló advisory, külön döntés kell, mutassa-e a recovery
+note a legacy riportot).
+
+**Ki döntött:** backend (B-1 javítás + selftest + mutáció-bizonyíték), gate (QA + CYBERSEC, 2.
+kör/3) hátra van.
+
+**Hivatkozás:** kártya 40cfee40, CYBERSEC NO-GO komment 44692, Gate-SHA 22606bd2be4eb84487e2f97cabec386b6dff6e1c.
+
+## 2026-12-11 -- CSP inline event handlers swept out of web/*.js (kártya 807d6afb)
+
+**Döntés:** Peti 15765/Telegram 15763 audit (FIND-01/02, QA 44628) mérte, hogy a CSP
+`script-src` (nincs `unsafe-inline`) blokkolja a renderelt HTML-stringekbe sütött inline
+event-handler attribútumokat (`onerror=`, `onclick=`) -- `web/app-messages.js:42`
+(`onerror=chatImgError`) és `:235` (`onclick=loadChatThread`), emiatt a kép-fallback és a
+chat-thread megnyitás nem futott le, az updates oldal pedig +64 CSP hibát dobott egy betöltésen.
+A kártya kérte a TELJES `web/` fa átfésülését, nem csak a két mért sort. Átfésülve: 9 fájl
+(`src/__tests__/csp.test.ts`, `web/app-agents-team.js`, `web/app-bg-tasks.js`,
+`web/app-connectors.js`, `web/app-device-keys.js`, `web/app-ideas.js`, `web/app-messages.js`,
+`web/app-schedules.js`, `web/app-settings-auth.js`), minden maradék inline handler
+`addEventListener`/delegated listenerre cserélve, a CSP-t NEM lazítottuk.
+
+**Skill-eltérés:** a kártya a `csp-inline-style-sweep`-et jelölte meg, de az a skill
+`style-src-elem` (`<style>`-elem CSSOM/insertRule) sértésekről szól React/TSX SPA-kban -- itt
+`script-src` inline event-handler attribútumokról van szó vanilla `web/*.js`-ben, más
+problémadomain. A skill STOP-szekciója szerint ez nem illik rá, ezért a konverziós mintáit nem
+alkalmaztuk; a megfelelő minta (`addEventListener`) a kártya saját leírásából jött. A `break-ui`
+teljes workflow-ja (worst-case adat + toggle) aránytalan lett volna, mert a változás nem vezetett
+be új renderelő logikát -- helyette egy könnyített id-típus-egyezőség ellenőrzést végeztünk.
+
+**Hogyan ellenőrizve:** `npx tsc --noEmit` tiszta; `node --check` mind a 9 érintett fájlon
+`OK <fájlnév>`; `store/fleet-test.sh --ref card/807d6afb` a 14 érintett teszt-fájlra (két korábbi
+futás 900 mp-es LOCK-TIMEOUT-tal elbukott, pusztán flotta-szintű lock-contention, nem kód-hiba --
+3. próbára zöld): Test Files 1678 passed | 3 skipped (1681), Tests 60295 passed | 163 skipped
+(60458), exit 0. Élő böngészőben (Playwright, izolált teszt-szerver, port 3421): 0
+`securitypolicyviolation` esemény a team/org-chart nézeten, a messages oldalon (beleértve egy
+kényszerített hiba-tesztet, ami megerősítette, hogy az új `addEventListener('error', ...)`
+fallback `display`-t `inline`-ról `none`-ra kapcsolja) és az updates oldalon (pontosan az, amin
+az audit a +64 hibát mérte); a chat-thread frissítő gomb klikk-handlere konverzió után is
+lefut. Új guard teszt a `csp.test.ts`-ben (vörös-zöld: hamis pozitív volt az `app.js:495` saját
+kommentsorán, javítva a `//`-prefixű trimmelt sorok kihagyásával).
+
+**Nincs benne:** az `openIdeaEdit`/`openIdeaDetail` szigorú-egyezőségi típuskockázata (az idea
+`id`-je `INTEGER AUTOINCREMENT`, de a régi `jsArg()` helper már a változás ELŐTT is
+string-kényszerítette) -- ez nem regresszió, előzetes kockázat, gate-figyelemre jelezve.
+
+**Ki döntött:** fron-ted (implementáció + ellenőrzés), gate (QA + CYBERSEC) hátra van.
+
+**Gate-SHA:** 8827de46f42458acebf041468993c1f97cc60456
+
+**Hivatkozás:** kártya 807d6afb, fázis f6e9d3af, Peti 15765 (Telegram 15763, audit fázis 31eb006f).
+
+## 2026-12-11 -- local-LLM call "100%-os" bukása board-reconcile/daily-log-nál: selftest ledger pollution, nem valós kiesés (kártya 14e32b11, Peti 15765 fix-lista)
+
+**Döntés:** a dashboard-audit (Telegram 15763) mért 7563/7563 ill. 546/546 `llm_ledger`
+fail-aránya board-reconcile/daily-log-nál NEM valós local-LLM kiesés. Gyökér-ok
+(sp-systematic-debugging): `local-llm-model-routing.selftest.sh` és
+`local-llm-freellm-first.selftest.sh` szándékosan fake modellnévvel hívja a
+`local-llm.sh`-t ÉPP ezekre a task-típusokra, a hibaágat tesztelve -- de a `log_usage()`
+feltétel nélkül hívja az `llm-ledger-append.py`-t, ami `LLM_LEDGER_DB` hiányában a LIVE
+`store/claudeclaw.db`-be ír. A meglévő `LOCAL_LLM_USAGE_LOG` izoláció (kártya 35ca2aae) csak
+az egyik sinket fedte, ezt a másodikat nem. Mért: 7660/7663 all-time board-reconcile bukás és
+mind az 560 daily-log bukás a selftestek saját fake modellneveivel egyezett. Egy élő, kézi
+hívás (`CALLER=debug-14e32b11`) sikeres volt, megerősítve, hogy a valós call path működik.
+
+**Javítás:** mindkét selftest `LLM_LEDGER_DB`-t egy eldobható sqlite fájlra állítja, előre
+létrehozott `llm_ledger` sémával (az `offload-dispatch.selftest.sh` `GC_LEDGER_DB`-mintája),
+nem-vacuous regresszióval az override tényleges hatására. `local-llm.sh` `log_usage()` kapott
+egy opcionális 6. paramétert (ledger fail_reason override) és egy `fail_reason_for_rc()`
+mappert (dns/conn_refused/http_error/timeout/err_`<code>`), mindkét valós GEN_CMD/GATEWAY_CMD
+hibaágon alkalmazva -- a USAGE_LOG `$1` státuszoszlopa szándékosan változatlan, mert
+`src/web/routes/local-llm.ts` `buildUsage()`-je bármilyen nem-literális-"err" státuszt ok-nak
+számol, egy szélesebb `$1` hamisan felpumpálta volna a dashboard-statot.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref 147d0c2322a6a8a7c8fb5e30629f7b1ca8ff70fa`
+a 5 célzott fájlon (`local-llm-busy-status-log`, `local-llm-model-usage-swimlane`,
+`local-llm-gateway-mode`, `local-llm-sh-task-allowlist`, `store-selftests-all-run`):
+`Test Files 5 passed (5)`, `Tests 268 passed (268)`, exit 0. A két selftest külön futtatva
+(korábbi menet): routing 8/8, freellm-first 19/20 (1 bukás pre-existing, nem kapcsolódik).
+
+**Nincs benne:** `morning-brief` (571/576 bukás) és `summarize` (297/299 bukás) a dashboard
+auditban hasonló tünetalakot mutatott, de ebben a kártyában nem mértük meg, hogy ugyanez a
+selftest-pollution okozza-e -- külön kártya kell hozzá, ha indokolt. A friss 1 órás valós
+forgalom `ok>0` száma még nincs mérve, azt a kártya `Kész, ha:` sora is kéri, és a REVIEW-ban
+jelezve lesz, ha nem fér bele a gate előtti időbe.
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) hátravan.
+
+**Hivatkozás:** kártya 14e32b11, Peti 15765 (dashboard-audit fix-lista jóváhagyás), audit
+evidencia `/home/neon/marveen/store/research/dashboard-audit/02-data-validity.md` 2. szakasz.
+
+## 2026-12-11 -- land REFUSED fix: a hermetikus working-copy teszt-helper nem másolta az új ledger-sink scriptet (kártya 14e32b11, land-refuse mikrob üzenet)
+
+**Döntés:** MikroB `marveen-land.sh`-futása a 041ab26ca0cbe14f377000a78841a7ff5b77a646
+merge-eredményen 1 bukó tesztet jelzett: `src/__tests__/local-llm-guard-sanctioned-skip.test.ts:145`
+(`withFlags.code` 1, elvárt 0), a "stale .gpu-crashloop-guard-masked.json flag changes nothing"
+esetben. Gyökér-ok (sp-systematic-debugging, reprodukálva kézzel egy saját working-copy-n):
+a fenti commit (147d0c232) két új, `llm_ledger` sqlite3-ra épülő esetet adott a selftesthez
+(1b fail_reason-mapping, 6. ledger-izoláció), ezek `local-llm.sh` `log_usage()`-jén át futnak,
+ami az `llm-ledger-append.py`-t `$HERE/llm-ledger-append.py` úton oldja fel (saját könyvtára).
+A teszt-fájl `makeWorkingCopy()` segítője (kártya afdd60f9-ből, ÉRINTETLEN ebben a kártyában)
+a selftest + `local-llm.sh` + `local-llm-state-dir.sh` + `local-llm-model` +
+`local-llm-skills/*.txt` fájlokat másolja egy scratch tmpdir-be, de az `llm-ledger-append.py`-t
+NEM -- a másolatban `$HERE` a scratch dir, tehát a ledger-írás csendben elhasal, az új
+ellenőrzések `<query failed>`-et / 0 sort látnak, és a selftest `[FAIL]`-re megy, PONT akkor,
+amikor a `makeWorkingCopy()`-n át futtatott másolatot a `SELFTEST_SRC`-n direktben futó
+baseline-hoz hasonlítja a teszt (ez a 145. sor pontos split-je). Kézzel épített másolaton
+reprodukálva: a script hiányzó fájllal 6 passed/2 failed, a fájl bemásolásával 8 passed/0
+failed, és bájtra egyező kimenet a `SELFTEST_SRC` baseline-nal (inert `GPU_GUARD_STATE_DIR`
+env mellett) -- pontosan amit a teszt állít.
+
+**Javítás:** `makeWorkingCopy()` a `store/llm-ledger-append.py`-t is bemásolja a workDir-be.
+A `local-llm-model-routing.selftest.sh` és `local-llm.sh` tartalma NEM változott -- csak a
+hermetikus teszt-infrastruktúra hiányzó függősége.
+
+**Hogyan ellenőrizve:** kézi reprodukció (fenti), majd `store/fleet-test.sh --ref
+f0e3bda0dd834785697148cb566bc6292d6e7711` a célzott fájlon
+(`local-llm-guard-sanctioned-skip`, `store-selftests-all-run`) -- az eredmény a REVIEW-ban.
+
+**Nincs benne:** a `local-llm-model-routing.selftest.sh` és `local-llm.sh` tartalma nem
+változott ebben a körben; a fenti bejegyzés (147d0c232) döntései érvényben maradnak.
+
+**Ki döntött:** backend (gyökér-ok + javítás), gate (QA + CYBERSEC) hátravan ezen az új Gate-SHA-n.
+
+**Hivatkozás:** kártya 14e32b11, mikrob land-refuse üzenete (msg_id:31444, `marveen-land.sh`
+exit 4 a 14e32b11 merge-eredményen), Gate-SHA f0e3bda0dd834785697148cb566bc6292d6e7711.
+
+## 2026-12-11 -- clitools port, MikroB scope narrowed to clitools-only (kártya de3d661b, MikroB 31229)
+
+**Döntés:** a de3d661b kártya eredeti köre (agentCatalog + clitools + web/colleague restore, Peti
+15765 pont 3) MikroB döntésével leszűkült CSAK clitools-ra (31229): agentCatalog -> 1a1bb34f,
+colleague -> 77586128, mindkettő BLOKKOLT-Peti amíg a kártyán idézett Peti-jóváhagyás nincs. A
+clitools funkciót (`loadCliTools`, `clitoolsPage`) portoltuk az upstreamből, alapból KIKAPCSOLVA és
+owner-gated, ugyanúgy ahogy upstream tartja -- a `settings.ts` meglévő `rejectIfNotHumanAuth(ctx)`
+útja minden `/api/settings` írást a `def.loosens`/`def.ownerGated` ág ELŐTT elutasít a shared
+tokennel, ami pre-existing, nem ez a kártya vezette be (git log -S, commit b84b2eaff). Ez a
+viselkedés a `net-target-owner-gated.test.ts` mintáját követi, ezért a
+`cli-inventory-setting-gate.test.ts` két `it()` blokkja a shared `token` Bridge-kulcs helyett egy
+bare `{kind:'device', scope:'full'}` kulcsot használ, hogy valóban az owner-gate logikát
+gyakorolja, ne a korábbi, mindig-elutasító shared-token útvonalat.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref edf6b28e4b44126ff3fe94b823391ad44f786db0` a 3
+célzott fájlon (`cli-inventory-route.test.ts`, `cli-inventory-setting-gate.test.ts`,
+`cli-inventory-ui-contract.test.ts` + a Python-oldali `cli-inventory.test.py`): 3 Test Files
+passed, 36 Tests passed, 0 bukás. Több korábbi futás (8-13. kör) infra LOCK-TIMEOUT-on bukott
+(megosztott fleet-test szemafor-torlódás, nem ez a commit) -- minden esetben diagnosztizálva
+(holder pid élő, haladó gyermek-folyamatok `ps`/`pstree`/`sleep`-recheck-kel), nem valódi hiba.
+
+**Nincs benne:** agentCatalog és web/colleague restore -- külön kártyák (1a1bb34f, 77586128),
+Peti-jóváhagyásig nem nyúlok hozzájuk (MikroB 31229, kifejezett tiltás).
+
+**Ki döntött:** backend2 (port + owner-gate teszt-javítás), MikroB (kör szűkítése 31229), gate
+(QA + CYBERSEC) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya de3d661b, MikroB msg_id 31229, Peti Telegram 15765 pont 3.
+
+## 2026-12-11 -- clitools fix round 2: i18n snapshot drift + sidebar guard, full fleet-test green (kártya de3d661b, CYBERSEC NO-GO 44733 / QA FAIL 44737)
+
+**Döntés:** a de3d661b kártya CYBERSEC NO-GO (44733) és QA FAIL (44737) verdiktje ugyanazt a
+B-1 leletet jelölte: `lang-overlay-pilot-zero-drift.test.ts` piros volt, mert a clitools-port 4 új
+i18n kulcsa hiányzott a pinnelt snapshot-fixture-ökből. Mindkét fixture-t regeneráltam a teszt saját
+merge-mechanizmusával (vm-be töltött hu.js+fork-hu.js / en.js+fork-en.js), nem kézzel.
+
+A kártya saját "Kesz, ha: fleet-test green" sorát teljesítő ELSŐ teljes `store/fleet-test.sh` futás
+(nem csak a célzott fájlok -- ezt QA 44737 pont 3 explicit hiányként jelezte) KÉT ÚJ, a sha-n belül
+még nem jelentett regressziót talált, amit a korábbi célzott ellenőrzések nem értek el:
+
+1. `src/__tests__/settings-row-desc-fallback.test.ts` (hu+en): a port új `CLI_INVENTORY_DIRS`
+   settings-registry kulcsához nem volt `settings.desc.CLI_INVENTORY_DIRS` bejegyzés a `web/lang/
+   hu.js`-ben és `en.js`-ben. Pótoltam (hu szöveg szó szerint a registry saját magyar leírásából, en
+   a szomszédos bejegyzés stílusát követve).
+2. `src/__tests__/federation-ui-contract.test.ts`: a `connections` sidebar-group pontos tömb- és
+   HTML-sorrendet pinnelő őr még a régi 3-elemű alakot várta; a port helyesen tette be a
+   `clitools`-t a `web/app-sidebar-groups.js`-be és a `web/index.html`-be (grep-pel ellenőrizve a
+   tényleges markup-sorrend: connectors -> clitools -> federation -> migrate), de az őrt soha nem
+   frissítette. Az őrt a helyes új alakra frissítettem (guards-that-pin-behaviour: a valós, helyes
+   állapotot kell rögzíteni, nem a funkciót visszavonni).
+
+Mindkettő valódi regresszió, nem öröklött piros: `store/fleet-test.sh --ref c4dc67455`
+(origin/develop csúcs) ugyanezen két fájlon 2/2 Test Files, 17/17 Teszt zöld volt, mielőtt
+hozzányúltam.
+
+Az (1) javítás egy ÚJABB, önmaga okozta 1-kulcsos driftet nyitott a zero-drift snapshot-ban
+(3193 vs 3192 kulcs) -- a fixture-öket másodszor is regeneráltam, diff-fel megerősítve pontosan
+1 hozzáadott kulcsot nyelvenként (`settings.desc.CLI_INVENTORY_DIRS`), 0 törölve.
+
+Teljes `store/fleet-test.sh --ref c89dfd3e2cfefc9a7d8ad5475c2f9b70cf72ddeb` eredmény
+(`/home/neon/marveen-fleet-test-logs/20261211T195253Z-2498567.log`): Test Files 1681 passed |
+3 skipped (1684), Tests 60351 passed | 163 skipped (60514), 0 bukás.
+
+**Nincs benne:** J-1, J-3, J-4 (CYBERSEC advisory-only leletek) -- ezt a kört nem érintik, CYBERSEC
+explicit nem-blokkolóként jelölte őket.
+
+**Ki döntött:** backend2 (i18n fixture regen + sidebar-guard frissítés), gate (QA + CYBERSEC) az ÚJ
+sha-ra hátra van.
+
+**Hivatkozás:** kártya de3d661b, CYBERSEC NO-GO komment 44733, QA FAIL komment 44737.
+
+## 2026-12-11 -- i18n: hianyzo ideas.* kulcsok, unaccented HU sweep a #vault-on (kartya b2794428)
+
+**Döntés:** a dashboard-audit FIND-03/04 (QA 44628) ket lelete: `ideas.scope.munka/szemelyes/all`
+es `ideas.upload.button` hianyzott `hu.js`/`en.js`-bol, bar `index.html` data-i18n attributumai
+hivatkoztak rajuk -- felvettem mind a ket szotarba, teljes ekezettel (Munka/Szemelyes/Mind,
+Feltoltes). Ellenoriztem `fork-hu.js`/`fork-en.js`-t is: 0 `ideas.*` es 0 `vault.*` kulcs
+mindketton -- a fork build nem rendereli sem a #ideas, sem a #vault lapot, tehat ott nincs mit
+felvenni. A #vaultPage teljes blokkjat (index.html:2688-3112) megsepertem ekezet nelkuli magyar
+szovegert: 34 talalat (page subtitle, mind a 4 stat-label, panel-cim, mezo-cimkek, ures-allapot
+uzenet+hint, kereses-placeholder, env-var mezo-cimke, az SSH-kulcs tablazat be-nem-kotott
+"Cimke" cimkeje ket helyen) -- mindet javitottam. Ahol mar volt data-i18n/-title/-placeholder
+kotes a helyes szotar-ertekkel, csak a statikus HTML fallback-szoveget igazitottam hozza. Ahol
+nem volt semmilyen i18n kotes (az SSH-kulcs tablazat "Cimke" oszlopfejlece es a kulcsgeneralo
+urlap mezo-cimkeje), uj kulcsot vettem fel (`vault.ssh.label_col`, HU: Cimke -> helyesen Címke,
+EN: Label) es mindket helyet ratettem.
+
+**Hogyan ellenőrizve:** `store/fleet-test.sh --ref card/b2794428` a `lang-parity.test.ts`,
+`i18n-nav-module.test.ts`, `bridge-pairing-i18n.test.ts` fajlokra (plusz a fleet-test.sh
+teljes-suite viselkedese): 1678 passed | 3 skipped (1681) test file, 60290 passed | 163 skipped
+(60453) teszt, exit code 0. `node --check` tiszta mindket szotarfajlon. Böngészoben, statikusan
+kiszolgalt web/ gyokerrel, hash-routing-gal (#ideas, #vault) es `window.setLang('hu'/'en')`
+valtassal elleno rizve mindket lapon mindket nyelven -- screenshotok a REVIEW-ban.
+
+**Nincs benne:** a #vault EN "Szinkron" gomb, a "Helyi" stat-ertek es a teljes SSH Key Store
+szekcio (cim, alcim, ures-allapot) meg nincs EN-re forditva -- ez korabban is hianyzo,
+FIND-03/04-tol fuggetlen teljes-parity res, nem ekezet-hiba, kulon kartyara jelezve. A #ideas
+status-szuro legordulo "Kanbanban"/"Mind" opcioi nem renderelodnek ujra nyelvvaltaskor -- ez is
+korabban is meglevo, kulonallo rendereles-ut hiany, nem a kert 4 kulcs.
+
+**Ki döntött:** fron-ted (i18n javitas + sweep), gate (QA) az UJ sha-ra var.
+
+**Hivatkozás:** kártya b2794428, Gate-SHA c0e5604d5126c16a2f2f15b6a1cbf7c2eff012e0.
+
+## 2026-12-11 -- i18n: lang-overlay-pilot-zero-drift snapshot fixtures regeneralasa (kartya b2794428, land-refusal fix)
+
+**Döntés:** MikroB land-refusal (komment 44741, Gate-SHA 52ccbf37) szerint a C kartya 4 uj
+`ideas.*` kulcsa es a D kartya (9be531e3) uj `vault.ssh.label_col` kulcsa megsertette a
+`src/__tests__/lang-overlay-pilot-zero-drift.test.ts` pre-split snapshot pinjet
+(`lang-overlay-pilot-snapshot-{hu,en}.json`): a merged dict 3169 kulcs lett a fixturekben rogzitett
+3153 helyett. A fixture NEM egy permanens freeze -- a korabbi DECISIONS.md bejegyzesek (ee132dfc,
+133a9ec2, 9aeac76f) szerint minden legitim uj kulcs eseten a fixturet a teszt SAJAT
+`mergedDict()`-jevel kell regeneralni, nem kezzel szerkeszteni. Egy egyszeri Node szkripttel
+(`vm.runInContext` a `web/lang/{hu,en}.js` + `fork-{hu,en}.js` fajlokon, pontosan a teszt
+logikaja) ujra irtam mindket fixturet (hu es en), MEASURED elotte=3153, utana=3169 kulcs --
+egyezik a land-refusal altal jelzett szammal.
+
+**Hogyan ellenőrizve:** `lang-overlay-pilot-zero-drift.test.ts` izolaltan: 6/6 passed a fix utan
+(elotte 2 failed/4 passed). Ellenorizve, hogy a regeneralt fixture NEM csak kulcsszam-egyezes,
+hanem a korabbi `52ccbf37` sha-n (kulon, eldobhato worktree-ben checkoutolva) a teszt MAR ott is
+elbukott -- tehat a hiba a kartya-agon all fenn, nem a develop-mergetol fuggo artefakt. Teljes
+`store/fleet-test.sh --ref card/b2794428` az uj sha-n: 1678 passed | 3 skipped (1681) test file,
+60290 passed | 163 skipped (60453) teszt, 0 failure.
+
+**Nincs benne:** a korabbi REVIEW-ban (44715) allitott "1678 passed | 0 failures 52ccbf37-n" szam
+nem rekonstrualhato -- nem talalhato log sehol a vart helyeken, es a direkt reprodukcio szerint a
+teszt mar akkor is piros volt azon a sha-n. Ezt a szamot innentol ervenytelennek kell tekinteni,
+uj meresre kell hivatkozni.
+
+**Ki döntött:** fron-ted (fixture-regeneralas), MikroB (land-refusal + fix-direction, komment
+44741), gate (QA/CYBERSEC/QA2 delta re-gate) az UJ sha-ra var.
+
+**Hivatkozás:** kártya b2794428, Gate-SHA ee0d9e384cab687b97271a626c01080a7f290324.
+
+## 2026-12-11 -- providers routing panel + kg page: retired-state banners (kártya 9be531e3)
+
+**Döntés:** a dashboard audit (03-retired-unused-features.md szakasz 1, 3; Peti 15765) szerint a
+providers "Feladat-routing" panel a top-50 döntés "last N hrs" spreadjét mutatta, ami a router
+2026-12-01-i leállítása (Peti 15014, kártya e41f45ee) óta egyre inkább csak egy állott klaszter
+szélességét jelenti, nem frissességet. A kg oldalon a kg-backfill-heartbeat ütemezés
+ugyanazóta (kártya 0c9727f0) ki van kapcsolva, 161 elem várakozik, és semmi nem jelezte ezt az
+oldalon. Javítás: a providers panelen a legújabb döntés abszolút kora + "A router leállítva:
+<dátum> (Peti 15014)" megjegyzés váltja a gap-metrikát, amint a retirement aktív; a kg oldalon egy
+állandó banner (a kgOllamaBanner mintájára) jelenik meg, amíg `/api/kg/stats`
+`backfill.workerActive === false`-t jelez. MINDKÉT dátum `fetch('/api/kanban/<id>')`-ből jön
+(e41f45ee / 0c9727f0, `created_at` mező), nem beégetett string -- ha a retirement visszafordul,
+mindkét UI automatikusan visszaesik az eredeti (pre-card) viselkedésre.
+
+**Hogyan ellenőrizve:** `fleet-test.sh --ref card/9be531e3` az új unit-teszt fájlra
+(`local-llm-decision-age.test.ts`) + két érintett meglévő suite-ra: 1678 fájl / 60290 teszt zöld,
+exit 0. Éles böngészős ellenőrzés (Playwright, saját worktree-s statikus szerver proxyval a valós
+`localhost:3420` backendre): a providers panel valós adatokkal "10.1 napja · A router leállítva:
+2026. 12. 01. (Peti 15014)"-t mutatott (HU) / "10.1 days ago · Router retired: 12/1/2026 (Peti
+15014)" (EN); a kg banner "161 elem vár... 2026. 12. 01. óta" (HU) / "161 item(s) waiting...
+since 12/1/2026" (EN) -- mindkét szám és dátum a VALÓDI `/api/kanban/e41f45ee`,
+`/api/kanban/0c9727f0` és `/api/kg/stats` válaszból, nem kitalálva.
+
+**Nincs benne:** a router/backfill adat és a meglévő oldalak nem változtak, csak a két banner
+került fel; nincs backend-változás (mindkét fetch egy már létező, generikus
+`/api/kanban/<id>` végpontot hív).
+
+**Ki döntött:** fron-ted (implementáció), gate (QA) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 9be531e3, dashboard-audit 03-retired-unused-features.md szakasz 1 és 3,
+Peti 15765/15014, önaudit 1e1ba781 (self-audit-2026-12-01-peti-decisions.md), kanban kártya
+e41f45ee + 0c9727f0 (created_at 1796116005).
+
+
+## 2026-12-11 -- fix round 2: kg HTML slice-window widened to 6000 chars (kártya 9be531e3)
+
+**Döntés:** a `kg-dashboard-widget.test.ts` "HTML wiring" tesztje egy fix 5000-karakteres
+`HTML.slice(pageIdx, pageIdx + 5000)` ablakot vizsgált a kg-oldal szekciójában; a fenti
+`kgBackfillPausedBanner` blokk (a magyarázó komment is) a `kgGraphCanvas` elemet +5165 offsetre
+tolta, túl az ablakon. Javítás: az ablak 6000 karakterre nőtt, commit `2c15ac2a7`.
+
+**Hogyan ellenőrizve:** teljes `fleet-test.sh --ref card/9be531e3` futás, sha `2c15ac2a773383df99423e61c674515025352e4b`
+(6. próbálkozásra futott le, az 1-5. próbálkozás a megosztott fleet-lock 900s időtúllépésébe
+futott, nem a kártya kódja miatt): Test Files 1679 passed | 3 skipped (1682), Tests 60298 passed
+| 163 skipped (60461), Duration 975.51s. lint-ratchet.sh: egy szabály javult
+(`@typescript-eslint/no-unsafe-argument` 254 -> 253), semelyik nem romlott (380 lelet, a
+baseline tartja).
+
+**Nincs benne:** a banner-logika és a providers-panel nem módosult ebben a körben, csak a teszt
+slice-ablaka; a fenti 2026-12-11-i fő döntés tartalma érvényben marad.
+
+**Ki döntött:** fron-ted (javítás), gate (QA) az ÚJ sha-ra hátra van.
+
+**Hivatkozás:** kártya 9be531e3, commit 2c15ac2a773383df99423e61c674515025352e4b.
+
+## 2026-12-12 -- sidebar navigáció a recall/archived oldalaknak, elhalt activity-route törlése (kártya 2491fb58)
+
+**Döntés:** a `#recallPage` és `#archivedPage` már létező, de sehonnan el nem érhető oldalak
+kaptak sidebar-linket (`Napló` a Tudás csoportban, `Archivált` a Csapat csoportban), és törölve
+lett az `app-page-switch.js`-ben megmaradt, élő link és DOM-cél nélküli `activity` route
+speciális ága (aktivitás-poll start/stop). `app-activity.js` maga NEM került törlésre: a kanban
+widget frissítő funkciói élők és máshonnan hívottak.
+
+**Hogyan ellenőrizve:** böngészőben (Playwright, saját lokális static+proxy szerveren, a
+megosztott 3420-as élő dashboardot SOHA nem érintve) asztali és 390px nézetben is: mindkét oldal
+sidebar-kattintással elérhető, valós API-adatot tölt (archivált: 500 valós kanban kártya,
+visszaállítás gombbal; napló: valós audit-idővonal "10 naplóbejegyzés, 3 emlék, ágensek:
+mikrob/qa2"). 6 képernyőkép (asztali archivált/napló, 390px összecsukott-nav/nyitott-sidebar/
+archivált/napló). `command grep` négy célzott kereséssel megerősítve: zéró `activity`
+route-maradvány (`data-page="activity"`, `id="activityPage"`, `'activity'` a
+sidebar-groups.js-ben, `pageId.*activity` a page-switch.js-ben). Teljes `fleet-test.sh --ref
+card/2491fb58` a végső tip-en (5703d6523...): Test Files 1681 passed | 3 skipped (1684), Tests
+60353 passed | 163 skipped (60516), 0 failed.
+
+Fix-kör: a `recall` link beszúrása közvetlenül a `memories` link után elmozdította a
+`kg-dashboard-widget.test.ts` egy FIX 1200-karakteres offset-ablakban végzett
+`data-i18n="nav.kg"` assert-jét (merve: 1209-es offszet, 9 karakterrel a határon túl). Javítás:
+a `recall` linket a `kg` és a pre-existing `naplo` link UTÁN helyeztem át -- ez funkcionálisan
+semleges, mert `app-sidebar-groups.js` a statikus linkeket boot-kor a `SIDEBAR_GROUPS` map
+szerint parentálja át, nem a HTML-sorrend szerint.
+
+**Nincs benne:** a `nav.recall` (HU: "Napló") és a pre-existing, külön `naplo` page (ugyanúgy
+"Napló" címke, de a `system` csoportba tartozik) közti elnevezés-ütközés nem lett feloldva --
+ez most látszik először, mert a `recall` linknek korábban nem volt sidebar-helye. Kártya-körön
+kívülinek ítélve, a REVIEW-ban jelzve.
+
+**Ki döntött:** fron-ted (kódolás + böngésző-verifikáció), gate (QA + CYBERSEC) hátra van.
+
+**Hivatkozás:** kártya 2491fb58, Peti 15765 pont 2 (dashboard audit fixek, fázis 31eb006f).
+
+## 2026-12-12 -- vault EN missing strings + ideas filter dropdown i18n re-render fix (kártya fed2dcb6)
+
+**Döntés:** a C kártyán (b2794428) flagelt két, kártyán kívüli hiányosságot javítottam. (1) A
+`#vaultPage`-en a Sync gomb, a storage stat-érték ("Helyi"), és a teljes SSH Key Store szekció
+(cím/alcím/üres-állapot) nem volt `data-i18n`-nel kötve, ezért EN nézetben is magyar szöveg
+jelent meg. 6 új `vault.*` kulcs (btn.sync, stat.storage_value, ssh.title/subtitle/empty_msg/
+empty_hint) hozzáadva mindkét szótárhoz, a markup bekötve. (2) A `#ideaStatusFilter` dropdown
+"kanban" és "" (Mind) opcióihoz hiányzott a `data-i18n` attribútum -- a `ideas.filter.
+status_kanban`/`status_all` kulcsok már léteztek mindkét szótárban, csak be nem kötve, ezért
+sosem renderelődtek újra nyelvváltáskor.
+
+**Hogyan ellenőrizve:** piros-zöld TDD (a markup-fixet visszavontam, 10/12 teszt elbukott a
+várt módon, visszaállítva, mind zöld). Új teszt (`vault-en-ideas-dropdown-i18n.test.ts`): a
+HTML-kötést ellenőrzi string-contract mintával, és a `app-i18n-nav.js` VALÓS generikus
+data-i18n-sweepjét futtatja (kivonat, nem újraírt másolat) egy kézzel épített `<option>`
+stand-in ellen, bizonyítva, hogy nyelvváltáskor a szöveg valóban frissül. Böngészőben
+(Playwright, saját lokális static+proxy szerveren, a megosztott 3420-as élő dashboardot sosem
+érintve) mindkét oldal HU és EN nézetben, a dropdown HU->EN->HU->EN kör újrarenderelve reload
+nélkül, `window.setLang` hívással. 4 képernyőkép (vault-hu/en, ideas-hu/en). Teljes
+`fleet-test.sh` a végső tip-en (lásd a Gate-SHA-t a REVIEW-ban).
+
+Merge: `origin/develop` (120674bf7, C kártya landolása utáni tip) belemergelve. Ütközés a
+várt 3 fájlban (`web/index.html`, `web/lang/{en,hu}.js`): a C kártya a vault szekció
+ékezet-hibáit és a sync/bind/scan tooltipeket javította, az én diffem a vizuális EN
+szöveg-hiányokat -- a két oldal additív volt, mindkettő megmaradt a feloldásban. A
+`lang-overlay-pilot-zero-drift.test.ts` snapshot fixture-öket a teszt saját `mergedDict()`
+generátorával regeneráltam (nem kézzel), nem a fixtúra-hézagból adódó land-refusal
+ismétlődött meg.
+
+**Nincs benne:** a `kg-dashboard-widget.test.ts` offset-ütközés osztálya (fix offset-ablakos
+string-slice tesztek) ezen a kártyán nem jelent meg újra -- a módosítás a vault/ideas szekciók
+MEGLÉVŐ sorain belül volt (attribútum hozzáadás, nem új sor beszúrás a HTML-be a kg-horgony
+elé), ezért nem kellett semmit áthelyezni. Teljes SSH Servers szekció (külön, "SSH Szerverek"
+címsor) NEM lett EN-re fordítva -- az eredeti flag csak az "SSH Key Store" szekciót nevezte
+meg, ez kívül esik ezen a kártyán, külön kártyának hagyva.
+
+**Ki döntött:** fron-ted (kódolás + böngésző-verifikáció), gate (QA + CYBERSEC) hátra van.
+
+**Hivatkozás:** kártya fed2dcb6, fron-ted REVIEW 44715 a b2794428 kártyán (eredeti flag).
+
+## 2026-12-12 -- csp.test.ts inline-handler guard widened to cover uppercase/mixed-case, escaped-quote and unquoted shapes
+
+**Mi tortent:** CYBERSEC GO round 2 (Gate-SHA 334ebf3f1f3854bab041f7b653135b190378a0f5) jelezte,
+hogy a round-1 narrowed csp.test.ts regex (az app-onboarding.js camelCase JS identifier false
+positive miatt szukitve) elveszitette a kepesseget az ONCLICK/onClick (uppercase/mixed-case),
+escaped-quote (`\"onclick=...\"`) es unquoted (`onclick=foo()`) handler-alakok elkapasara --
+ezeket a round-1 regex meg elkapta. A web/ fa 0 ilyen alakot tartalmaz ma (cybersec meres),
+tehat ez hardening, nem elo rest.
+
+**Mit csinaltam:** 9 uj RED fixture (egy-egy alak-variansra), megnezve hogy a pre-fix regex ellen
+elbuknak, majd a `hasInlineHandlerAttr` guard kiszelesitese ugy, hogy mind a 9 uj fixture GREEN
+legyen, es a camelCase-identifier fixture (amely az eredeti szukitest kikenyszeritette) tovabbra
+is GREEN maradjon. Lokalis teszt: 17/17 passing (8 regi + 9 uj). `tsc --noEmit` tiszta. web/*.js
+fa: tovabbra is 0 valos talalat mind a negy alakra (merve, valtozatlan a CYBERSEC GO round-2
+lelethez kepest).
+
+**Ki döntött:** fron-ted (guard-szelesites + TDD), gate (QA + CYBERSEC) az uj sha-ra var.
+
+**Hivatkozás:** kártya 71ecafd4, Gate-SHA 2e5cbe7f184a994e05d787a1c6530f7184b2448b.
+
+## 2026-12-12: 2c38b64e fix round -- QA2 FAIL 44796 + CYBERSEC NO-GO 44801 (F-1, F-2)
+
+**Döntés:** a korábbi (308df818e) kör két gate-leletét zártuk le, nem a kártya fő diagnózisát
+bővítettük.
+
+**F-1 (QA2 FAIL 44796 == CYBERSEC F-1):** `fail_reason_for_rc()` (store/local-llm.sh) nulla
+táblateszttel futott; M6 (timeout) és M7 (conn_refused) mutáns zölden maradt. Új fájl:
+src/__tests__/local-llm-fail-reason-for-rc.test.ts -- a függvény szövegét regexpel kinyeri a
+valós local-llm.sh-ból, izolált bash -c alshellben sourceolja, lefedi: rc 6=dns, 7=conn_refused,
+22=http_error, 28/124/137=timeout (it.each), ismeretlen=err_<code>, plusz egy mutáció-kontroll
+(a valós szöveg tartalmazza a dns/conn_refused ágat; kivéve belőle piros lesz). Commit 7883e2126.
+
+**F-2 (CYBERSEC NO-GO 44801):** a korábbi izolációs teszt csak AGGREGÁT jelenlétet ellenőrzött
+(nem-üres fájl, változatlan sorszám), nem azt, hogy KONKRÉTAN morning-brief/summarize sora landol
+az izolált ledgerben és NEM landol az élőben -- a `guards-that-pin-behaviour` skill szerinti
+"pins presence, not the operation" hiba. Újraírtam a tesztet
+(src/__tests__/local-llm-morning-brief-summarize-isolation.test.ts): `task_type` szerint számolja
+a sorokat egy, a teszt által megadott, nevesített ledger-DB-ben (a selftest-script két apró,
+additív módosítása -- store/local-llm-freellm-first.selftest.sh -- most már tiszteletben tartja
+az előre beállított LOCAL_LLM_USAGE_LOG/LLM_LEDGER_DB-t, visszafelé kompatibilisen: aki nem
+állítja be, az eredeti mktemp-útvonalat kapja). A MUTÁNS (M4) a valós selftest-script szövegét
+két ponton patcheli (run_llm() ÉS a case-11 direkt `bash "$SCRIPT"` hívás, mindkettő anchor-
+ellenőrzött, nem kézzel másolt szöveg): morning-brief/summarize env-jét egy üres táblás DB-re
+szűkíti. A mutáns MINDKÉT hívási útvonal nélkül (1. iteráció) hamis zöldet adott, mert a mutáns
+rossz helyre (TMPDIR, nem store/) íródott, és a $HERE/$SCRIPT feloldás elromlott (rc=127) --
+`sp-systematic-debugging`-gal önállóan reprodukálva (bash -n, majd közvetlen futtatás), javítva:
+a mutáns a store/ mappába íródik, afterAll törli. 2. iteráció: a board-reconcile kontroll zöld
+lett, de morning-brief 1 sort szivárgott -- ismét önállóan reprodukálva (sqlite3 GROUP BY
+task_type), kiderült: a case-11 ciklus (LOCAL_LLM_FREELLM_FIRST_TASKS env-override teszt) egy
+MÁSODIK, run_llm()-et megkerülő direkt bash-hívás, amit az első mutáns-verzió nem patchelt.
+3. iterációban a case-11 hívást is patchelve mind morning-brief, mind summarize 0 sorra esett,
+board-reconcile és daily-log (szándékosan nem szűkítve) továbbra is landolt. Commitok: 3490b12b6,
+593b3f7ba, 87f307163.
+
+**Hogyan ellenőrizve:** targeted fleet-test (87f307163, a két fájl): Test Files 2 passed (2),
+Tests 11 passed (11), 16.44s. Teljes suite (FLEET_TEST_NO_CACHE=1, 87f307163): Test Files 1683
+passed | 3 skipped (1686), Tests 60366 passed | 163 skipped (60529), 0 failed, Duration 989.36s,
+lint-ratchet.sh: no rule got worse.
+
+**Nincs benne:** a J-1/J-2 nem-blokkoló észrevételek (mikrob msg_id:31939) mellékhatásként
+megoldódtak az F-2 átíráskor (a REAL teszt a teszt-adta izolált útra olvas, nem egy
+hardcode-olt élő logra; a CONTROL maga a nem-tautologikus M4 mutáns), de ezen a körön nem volt
+hozzájuk külön commit.
+
+**Ki döntött:** backend (diagnózis + fix + mutáció-igazolás; nincs mögötte termékdöntés).
+
+**Hivatkozás:** kártya 2c38b64e, QA2 FAIL 44796, CYBERSEC NO-GO 44801 (komment 44801), mikrob
+dispatch msg_id:31936, 31939.
+
+---
+
+## 2026-12-12: 2c38b64e land-refusal merge fix (DECISIONS.md tail conflict with develop)
+
+**Döntés:** merge origin/develop into card/2c38b64e. The land refusal (marveen-land exit 4) was
+caused by b2794428 landing (24ecfba45) after this card's tip (b63d6b4d9); the only true conflict
+was DECISIONS.md (tail-append collision). Resolved per mikrob's Fix-Direction (msg_id:32228):
+kept develop's DECISIONS.md byte-for-byte, appended this card's own entries at the very end, no
+hand-merge of content. package.json, lang-overlay fixtures and web/{index.html,lang/*.js} merged
+cleanly from develop without conflict.
+
+**Hogyan ellenőrizve:** targeted fleet-test (6df010009, the card's own two test files):
+Test Files 2 passed (2), Tests 11 passed (11), Duration 16.40s.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob land refusal msg_id:32228.
+
+---
+
+## 2026-12-12: 2c38b64e land-refusal merge fix, round 2 (develop moved again)
+
+**Döntés:** merge origin/develop (182541fa1) into card/2c38b64e. Develop moved past the previous
+merge tip (120674bf7) by two more landed cards (9be531e3, 2491fb58); land refused again (mikrob
+land refusal, 2026-12-12 ~15:3x). Only true conflict was DECISIONS.md tail-append, same pattern
+as the previous round: kept develop's content byte-for-byte (including the two newly-landed
+entries), appended this card's own entries at the tail, no hand-merge. package.json, the two
+lang-overlay-pilot-snapshot fixtures, and the web/* files (kg-dashboard-widget.test.ts, app-kg.js,
+app-local-llm.js, app-page-switch.js, app-sidebar-groups.js, index.html, lang/{fork-en,fork-hu}.js)
+all merged cleanly from develop, not touched by hand.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob land refusal round 2 (comment 1797085015).
+
+---
+
+## 2026-12-12: 2c38b64e land-refusal merge fix, round 3 (develop moved again, fed2dcb6 landed)
+
+**Döntés:** merge origin/develop (d92223ab67cdc9339e0d90b0d8693851f1eb51fe) into card/2c38b64e.
+Develop moved past the previous merge tip (182541fa1) by one more landed card (fed2dcb6, merge
+7a373cd33). Only conflict was DECISIONS.md tail-append, same pattern as both previous rounds:
+kept develop's content byte-for-byte, appended this card's own entries at the tail, no
+hand-merge. No other files conflicted this round.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob dispatch msg_id:32739.
+
+## 2026-12-12: 2c38b64e land-refusal merge fix, round 4 (71ecafd4 landed, byte-prefix check added)
+
+**Döntés:** merge origin/develop (29a807e76, merge 5259c0949 / 71ecafd4 landing) into
+card/2c38b64e. Develop moved past the previous merge tip (d92223ab6) by one more landed card
+(71ecafd4). Only conflict was DECISIONS.md tail-append, same pattern as the previous rounds:
+kept develop's content byte-for-byte, appended this card's own entries at the tail. No other
+files conflicted this round (package.json and src/__tests__/csp.test.ts merged cleanly from
+develop).
+
+**Byte-prefix check (mikrob msg_id:33067, stricter verification requirement after 71ecafd4's
+land was refused for positional drift):** `python3 -c "import subprocess;d=subprocess.run(['git','show','origin/develop:DECISIONS.md'],capture_output=True).stdout;print(open('DECISIONS.md','rb').read().startswith(d))"` printed `True` after this resolution.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 2c38b64e, mikrob dispatch msg_id:33067.
+## 2026-12-12: d7de42b0 fix round 2 -- lang-overlay-pilot fixture drift (QA2 FAIL 44793)
+
+**Mi tortent:** a `web/lang/fork-{en,hu}.js`-be tett `llmLedger.budget.advisory_note` kulcs
+(a budget advisory-label scope resze, lasd a fenti dontesnaplo-bejegyzest) nem lett
+beledolgozva a `src/__tests__/fixtures/lang-overlay-pilot-snapshot-{en,hu}.json` pillanatkepbe,
+ezert a `lang-overlay-pilot-zero-drift` teszt pirosra valt QA2-nel (44793).
+
+**Valtoztatas:** a ket pillanatkep-fajl ujragenerálva a teszt sajat `mergedDict()`
+logikajaval (`vm.createContext` + `vm.runInContext` a `{lang}.js`-en majd a `fork-{lang}.js`-en,
+`ctx.window._i18n[lang]` kiolvasva) -- nem kezzel irva. Az elso probalkozas alfabetikusan
+rendezte a kulcsokat irás elott; ez visszavonva (nem illett a precedenshez, lasd `e8643adaa`
+kartya 9be531e3: egy 4-kulcsos bovites is teljes atrendezest ad, mert a generator a termeszetes
+`vm`-merge sorrendet tartja meg, nem az abc-t). A javitott verzio ezt a termeszetes sorrendet
+tartja, igy illik a precedenshez.
+
+**Hogyan ellenorizve:** celzott (`lang-overlay-pilot-zero-drift.test.ts` + `lang-parity.test.ts`)
+-> 2 Test Files passed (2), 10 Tests passed (10), 349ms. Teljes suite
+(`FLEET_TEST_NO_CACHE=1 FLEET_TEST_CALLER_AGENT=backend store/fleet-test.sh --ref 952468b8f...`)
+-> 1682 Test Files passed | 3 skipped (1685); 60357 Tests passed | 163 skipped (60520); 0 bukas.
+Testver kartya b2794428 (ugyanezeket a fixture-oket erinti) ellenorizve: `waiting`, nem landolt --
+nincs szukseg ujra-merge-re.
+
+**Korrekcio a sajat 44792 kommentemhez:** a leak-timing kovetkeztetesem ("a 07:49-07:51-es
+ablakban nincs fleet-test-logs bejegyzes, tehat a szivarogtatas nem fleet-test.sh-n ment at")
+HIBAS volt ket okbol: (1) mikrob sqlite3-kimenete LOKALIS (CET) ido volt, nem UTC; (2) a
+`src/__tests__/local-llm-guard-sanctioned-skip.test.ts` (kartya afdd60f9) `run()` segitoje
+sikeres futasnal SOHA nem ir ki semmit a selftest sajat stdout-jabol, fuggetlenul attol, hogy
+atment-e fleet-test.sh-n -- a log-hiany tehat nem bizonyitja, hogy nem fleet-test.sh-n ment at.
+A pontos folyamat/worktree/idopont azonositasa ISMERETLEN marad; a reszletes mechanizmus a
+kartya uj REVIEW-jaban.
+
+**Ki dontott:** backend (fixture-javitas + verifikacio + korrekcio dokumentalasa), gate (QA) hatra van.
+
+**Hivatkozas:** kartya d7de42b0, mikrob komment 31873/44784, Gate-SHA 952468b8fad847017f8f4288cb3257283f6b5721.
+
+---
+
+## 2026-12-12: d7de42b0 land-refusal merge fix (DECISIONS.md + lang-overlay fixtures conflict with develop)
+
+**Döntés:** merge origin/develop into card/d7de42b0. The land refusal (marveen-land exit 4) was
+caused by b2794428 landing (24ecfba45) after this card's tip (91e97638c); conflicts were in
+DECISIONS.md (tail-append collision) and both lang-overlay-pilot snapshot fixtures. Resolved per
+mikrob's Fix-Direction (msg_id:32228): DECISIONS.md kept develop's file byte-for-byte with this
+card's own entries appended at the very end; the two fixtures were regenerated with the test's
+own mergedDict() logic (not hand-merged), both coming out to 3211 keys. web/index.html and
+web/lang/{hu,en}.js merged cleanly from develop without conflict.
+
+**Hogyan ellenőrizve:** full fleet-test (FLEET_TEST_NO_CACHE=1, e4cf06eb2): Test Files 1 failed |
+1681 passed | 3 skipped (1685), Tests 1 failed | 60356 passed | 163 skipped (60520), Duration
+1034.83s. The 1 failure (`fleet-test-land-priority-verified.test.ts`, 5000ms timeout) was
+confirmed shared-tree congestion flake, not a merge regression: a targeted re-run of just that
+file on the same tip gave Test Files 1 passed (1), Tests 17 passed (17), Duration 1.86s.
+
+**Ki döntött:** backend (merge-conflict resolution + fixture regeneration per mikrob's explicit
+instruction, no new product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob land refusal msg_id:32228.
+
+---
+
+## 2026-12-12: d7de42b0 land-refusal merge fix, round 2 (develop moved again)
+
+**Döntés:** merge origin/develop (182541fa1) into card/d7de42b0. Develop moved past the previous
+merge tip by two more landed cards (9be531e3, 2491fb58); land refused again (mikrob land refusal,
+2026-12-12 ~15:3x). Conflicts in DECISIONS.md (tail-append, same pattern as before: kept
+develop's content byte-for-byte, appended this card's tail) and both lang-overlay-pilot-snapshot
+fixtures. The fixtures were regenerated with the test's own `mergedDict()` logic (vm-merge of
+web/lang/{hu,en}.js + fork-{hu,en}.js), not hand-merged -- both now 3215 keys (+4 vs the previous
+3211, matching the small i18n additions that landed with 9be531e3/2491fb58). package.json and
+web/{index.html, lang/fork-{en,hu}.js, app-kg.js, app-local-llm.js, app-page-switch.js,
+app-sidebar-groups.js}, src/__tests__/kg-dashboard-widget.test.ts and the new
+local-llm-decision-age.test.ts merged cleanly from develop, not touched by hand.
+
+**Ki döntött:** backend (merge-conflict resolution + fixture regeneration per mikrob's explicit
+instruction, no new product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob land refusal round 2 (comment 1797085015).
+
+---
+
+## 2026-12-12: d7de42b0 land-refusal merge fix, round 3 (develop moved again, fed2dcb6 landed)
+
+**Döntés:** merge origin/develop (d92223ab67cdc9339e0d90b0d8693851f1eb51fe) into card/d7de42b0.
+Develop moved past the previous merge tip (182541fa1) by one more landed card (fed2dcb6, merge
+7a373cd33). Conflicts in DECISIONS.md (tail-append, same pattern as before) and both
+lang-overlay-pilot-snapshot fixtures (fed2dcb6 added vault/ideas i18n keys). DECISIONS.md: kept
+develop's content byte-for-byte, appended this card's own entries at the tail. The two fixtures
+were regenerated with the test's own mergedDict() logic, not hand-merged.
+
+**Ki döntött:** backend (merge-conflict resolution + fixture regeneration per mikrob's explicit
+instruction, no new product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob dispatch msg_id:32739.
+
+## 2026-12-12: d7de42b0 land-refusal merge fix, round 4 (2c38b64e landed, byte-prefix check)
+
+**Döntés:** merge origin/develop (23678a153, 2c38b64e land) into card/d7de42b0. Develop moved
+past the previous merge base (d92223ab6) by one more landed card (2c38b64e). Only conflict was
+DECISIONS.md tail-append, same pattern as rounds 1-3: kept develop's content byte-for-byte,
+appended this card's own entries at the tail. No other files conflicted this round (package.json,
+src/__tests__/csp.test.ts, the two 2c38b64e test files, and
+store/local-llm-freellm-first.selftest.sh merged cleanly from develop).
+
+**Byte-prefix check (mikrob's required verification, same procedure used for 2c38b64e round 4
+after 71ecafd4's land was refused for positional drift):**
+`python3 -c "import subprocess;d=subprocess.run(['git','show','origin/develop:DECISIONS.md'],capture_output=True).stdout;print(open('DECISIONS.md','rb').read().startswith(d))"` printed `True` after this resolution.
+
+**Ki döntött:** backend (merge-conflict resolution per mikrob's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya d7de42b0, mikrob dispatch msg_id:33183.
+
+## 2026-12-12: addendum -- 2c38b64e root-cause block re-added (lost in 2c38b64e's own DECISIONS merge resolution, CYBERSEC J-5, comment 44957)
+
+**Döntés:** cybersec flagged (CYBERSEC GO 44957, follow-up J-5, non-blocking/LOW) that the
+original 2c38b64e root-cause block -- the one quoted below, naming the measured root cause of the
+audit's morning-brief 571/576 and summarize 297/299 failures -- dropped out of DECISIONS.md during
+2c38b64e's own land-refusal merge-fix rounds (0 hits for "571/576" at 2c38b64e's landed Gate-SHA,
+1 hit at the earlier 718ac4c8e, 0 hits in develop). Re-adding it here verbatim, as cybersec
+suggested, since it is pure text with no code change and the reference would otherwise dangle.
+
+**Eredeti bejegyzés (verbatim, 718ac4c8e23b379cc353dac47906d7ff2b9159d2:DECISIONS.md-ből):**
+
+**Döntés:** kártya 2c38b64e (14e32b11 utómunkája, Peti 15765 / dashboard-audit fázis f6e9d3af) --
+az audit llm_ledger morning-brief 571/576 és summarize 297/299 bukását MÉRT, nem GYANÍTOTT okra
+vezettük vissza: a store/local-llm-usage.log caller/model szerinti felbontása szerint minden
+morning-brief/summarize bukás caller="direct" (1 sor caller="test-probe") és
+model="nonexistent-freellm-first-selftest-model:latest" (vagy "nonexistent-model-xyz:latest") --
+pontosan a store/local-llm-freellm-first.selftest.sh által szándékosan hajtott hamis modellnév.
+Minden VALÓS hívó (mikrob, backend2, gate-pretriage, backend, backend-diag) sora ok=1.
+
+Ez UGYANAZ a hibaosztály, mint 14e32b11 (selftest ledger-szennyezés), és 14e32b11 már
+GENERIKUSAN lefedi: a LOCAL_LLM_USAGE_LOG + LLM_LEDGER_DB felülírás a selftest-fájl ELEJÉN,
+minden run_llm()/bare "$SCRIPT" hívás ELŐTT exportálódik -- tehát a scriptben vezérelt MINDEN
+--task-ra vonatkozik (morning-brief, summarize is), nem csak a board-reconcile/daily-log-ra,
+amire a 14e32b11 saját commit-üzenete fókuszált. Nincs új forráskód-javítás ezen a kártyán --
+csak egy regressziós teszt, ami ezt a lefedettséget PONTOSAN morning-brief/summarize-re rögzíti.
+
+**Hogyan ellenőrizve:** mindkét selftest-script (local-llm-freellm-first.selftest.sh,
+local-llm-model-routing.selftest.sh) élőben lefuttatva a valós /home/neon/marveen/store/ fa
+ellen: a store/local-llm-usage.log sorszáma VÁLTOZATLAN (12801) futás előtt és után mindkét
+esetben, plusz mindkét selftest saját izolációs önellenőrzése [ok]-kal zárt. Egy, a kártya
+hatókörén KÍVÜLI, előzetesen létező hiba (local-llm-freellm-first.selftest.sh:
+"[FAIL] log-summary: enabled success short-circuit (rc=9)") jelen van a sha-n -- NEM ehhez a
+kártyához kapcsolódik, nem javítottam, külön kártyára jelölve (lásd a kártya kommentjei).
+A valós hívásláncot post-land is leteszteltem: egy kézi --task morning-brief és egy --task
+summarize hívás a live local-llm.sh-n (szintetikus szöveggel) mindkettő ok=1-et írt
+(epoch 1797060291, 1797060326), jóval a 14e32b11 land (1797019682) után.
+
+Új regressziós teszt: src/__tests__/local-llm-morning-brief-summarize-isolation.test.ts.
+Fix-kör: az első fleet-test futás (865433523) vitest alapértelmezett 5000ms teszt-timeoutban
+elszállt, mert a selftest-script valós futásideje ~5-6s -- NEM logikai hiba, a tesztek saját
+timeoutját 30s-ra emeltem (839c2a86a). Store/fleet-test.sh --ref 839c2a86a: Test Files 1 passed
+(1), Tests 3 passed (3), 11.01s.
+
+**Nincs benne:** a board-reconcile root-cause+fix (az maga 14e32b11-ben van, nem itt); a
+log-summary short-circuit hiba (előzetesen létező, külön kártyára jelölve).
+
+**Ki döntött (eredeti bejegyzés):** backend (diagnózis + regressziós teszt, nincs mögötte
+termékdöntés -- a mechanizmus már létezett, csak a lefedettséget rögzítettük).
+
+**Hivatkozás (eredeti bejegyzés):** kártya 2c38b64e, 14e32b11 (merge f72de874e), mikrob dispatch
+msg_id:31702.
+
+**Ki döntött (ez az addendum):** backend, cybersec J-5 jelzésére (CYBERSEC GO 44957, komment
+d7de42b0 merge round 4).
+
+**Hivatkozás (ez az addendum):** kártya d7de42b0, mikrob dispatch msg_id:33183 (2. pont).
+
+## 2026-12-13: landed-guard NO_REPO_PROJECTS gets the research-only Autopiac project
+
+**Döntés:** added `'autopiac'` to `src/web/kanban-landed-guard.ts`'s `NO_REPO_PROJECTS` set.
+Autopiac is a research-only project with no git repo (artifacts under
+`store/research/autopiac/`); without this entry every Autopiac card close needed `force:true`
+(measured on cards 4a1d3d91, 6e37a351 — MEGFIGYELES, MikroB 2026-12-13 07:3x). The guard's own
+call sites already normalise the stored `project` value via `.toLowerCase()` before checking
+this set, so the added key is lowercase, matching the existing `'ingatlan'` entry — no new
+normalisation logic needed. Test coverage: a card with `project = 'Autopiac'` (the actual stored
+casing) now closes without `force`; the existing unknown-project test (`'some-other-product'`)
+still blocks; `''` and `'ingatlan'` still pass; a new mutation-sensitive case proves dropping
+`'autopiac'` from the set reddens the allow.
+
+**Ki döntött:** backend, per MikroB's explicit dispatch (msg_id:33464).
+
+**Hivatkozás:** kártya e49b30e4.

@@ -139,7 +139,7 @@ bin_path, mutant_path = sys.argv[1], sys.argv[2]
 lines = open(bin_path).read().splitlines(keepends=True)
 start = next(
     i for i, l in enumerate(lines)
-    if l.strip() == 'if [ "$PAUSE_ACTIVE" = "1" ]; then' and 'ep=$(reset_epoch_of' in lines[i + 1]
+    if l.strip() == 'if [ "$PAUSE_ACTIVE" = "1" ]; then' and 'confirm_or_stale' in lines[i + 1]
 )
 end = next(i for i in range(start, len(lines)) if lines[i].strip() == "fi")
 assert lines[end + 1].strip().startswith('T=$(tok)'), "unexpected line after the block -- script drifted"
@@ -156,6 +156,143 @@ else
   echo "  FAIL mutation: expected the mutant to wrongly call the restart-probe, it didn't -> $MUT_OUT"
   fail=1
 fi
+
+# --- 6. card a8022881: a modal whose stated reset time has already passed is NOT a live limit,
+# on the mikrob-channels path (no restart-probe, so is_live_limit's own verdict is the only thing
+# deciding confirmed vs recovered here) --------------------------------------------------------
+cat > "$TMP/fakepath/tmux-mikrob" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  ls) echo "mikrob-channels" ;;
+  capture-pane) cat "\$RESET_PANE_FILE" ;;
+  *) exit 0 ;;
+esac
+EOF
+chmod +x "$TMP/fakepath/tmux-mikrob"
+# common_env hardcodes `tmux` on PATH to the agent-backend fake above -- swap it out per case below
+# by pointing PATH at a dir that has ONLY the mikrob variant, so `tmux` resolves to it instead.
+mkdir -p "$TMP/fakepath-mikrob"
+cp "$TMP/fakepath/tmux-mikrob" "$TMP/fakepath-mikrob/tmux"
+
+# Round 2: a fake `date` (bare `+%s` only -- every other call, including `date -d` parsing,
+# still hits the real binary) pins "now" so the bounded-window checks below do not depend on the
+# real wall-clock time the suite happens to run at.
+set_fake_now() { # $1 = "HH:MM" today
+  local epoch
+  epoch="$(date -d "$(date +%Y-%m-%d) $1" +%s)"
+  cat > "$TMP/fakepath-mikrob/date" <<EOF
+#!/usr/bin/env bash
+if [ "\$#" -eq 1 ] && [ "\$1" = "+%s" ]; then echo "$epoch"; exit 0; fi
+exec /usr/bin/date "\$@"
+EOF
+  chmod +x "$TMP/fakepath-mikrob/date"
+}
+clear_fake_now() { rm -f "$TMP/fakepath-mikrob/date"; }
+
+common_env a8022881past
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-past.txt"
+echo "You have reached your weekly limit · resets 3pm" > "$RESET_PANE_FILE"
+set_fake_now "17:30"
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check_absent "a8022881 past-reset: not confirmed as a live limit" "CURRENT:mikrob-channels" "$OUT"
+check "a8022881 past-reset: reported recovered-stale instead" "RECOVERED-STALE:mikrob-channels" "$OUT"
+
+# --- 7. future-reset modal -> still a live limit (HOLD) ----------------------------------------
+common_env a8022881future
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-future.txt"
+echo "You have reached your weekly limit · resets 11:59pm" > "$RESET_PANE_FILE"
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check "a8022881 future-reset: still confirmed as a live limit" "CURRENT:mikrob-channels" "$OUT"
+
+# --- 8. unparseable reset text -> fail-closed, still a live limit ------------------------------
+common_env a8022881unparseable
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-unparseable.txt"
+echo "You have reached your weekly limit · resets soonish" > "$RESET_PANE_FILE"
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check "a8022881 unparseable-reset: fail-closed, still confirmed" "CURRENT:mikrob-channels" "$OUT"
+clear_fake_now
+
+# --- 9. mutation: revert is_live_limit to always-live -> the past-reset case wrongly confirms --
+MUTANT_RESET="$TMP/quota-check.mutant-reset.sh"
+python3 - "$BIN" "$MUTANT_RESET" <<'PY'
+import sys
+bin_path, mutant_path = sys.argv[1], sys.argv[2]
+src = open(bin_path).read()
+start = src.index('is_live_limit() {')
+end = src.index('\n}\n', start) + len('\n}\n')
+assert src[start:end], "is_live_limit() not found -- script drifted"
+# Always-live stub: the pre-fix behaviour this card changed.
+stub = 'is_live_limit() {\n  echo 1\n}\n'
+open(mutant_path, 'w').write(src[:start] + stub + src[end:])
+PY
+chmod +x "$MUTANT_RESET"
+common_env a8022881mutation
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-past.txt"
+MUT_OUT="$(TZ=Europe/Budapest bash "$MUTANT_RESET" 2>&1)"
+case "$MUT_OUT" in
+  *CURRENT:mikrob-channels*) echo "  ok   mutation: reverting is_live_limit wrongly confirms the past-reset modal as live" ;;
+  *) echo "  FAIL mutation: expected the always-live stub to wrongly confirm, it didn't -> $MUT_OUT"; fail=1 ;;
+esac
+export PATH="$TMP/fakepath:$PATH"
+
+# --- 10. round 2 (CYBERSEC NO-GO 44387 F-1 / C1, Q2): a bare time-of-day modal read late at
+# night, whose real reset is actually tomorrow, must stay CONFIRMED (live), not RECOVERED-STALE --
+common_env a8022881c1
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-c1.txt"
+echo "You have reached your weekly limit · resets 2am" > "$RESET_PANE_FILE"
+set_fake_now "23:30"
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check "F-1/C1/Q2: 'resets 2am' at 23:30 stays confirmed (live), not recovered-stale" "CURRENT:mikrob-channels" "$OUT"
+clear_fake_now
+
+# --- 11. round 2 (F-2 / Q4, Q5): a junk "resets @1"/"resets today" line never parses, modal
+# stays confirmed (live) -- fail closed, same direction as the pre-existing unparseable case -----
+common_env a8022881q4
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-q4.txt"
+cat > "$RESET_PANE_FILE" <<'EOF'
+resets @1
+You have reached your weekly limit · resets 11:59pm
+EOF
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check "F-2/Q4: junk 'resets @1' above a live modal stays confirmed (own line wins)" "CURRENT:mikrob-channels" "$OUT"
+
+common_env a8022881q5
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-q5.txt"
+echo "You have reached your weekly limit · resets today" > "$RESET_PANE_FILE"
+OUT="$(TZ=Europe/Budapest bash "$BIN" 2>&1)"
+check "F-2/Q5: 'resets today' never parses, stays confirmed (fail closed)" "CURRENT:mikrob-channels" "$OUT"
+export PATH="$TMP/fakepath:$PATH"
+
+# --- 12. mutation: widen the stale window to effectively unbounded (the pre-round-2 bare
+# "epoch <= now" rule) -> the F-1/C1 case (test 10) must then WRONGLY recover as stale ------------
+# A COPY of quota-check.sh + a mutated limit-banner-reset.sh, in their own dir -- quota-check.sh
+# sources the helper relative to its OWN location (BASH_SOURCE), so running the copy picks up
+# the mutated helper without ever touching the real worktree file at $HERE.
+MUTDIR="$TMP/mutant-window"
+mkdir -p "$MUTDIR"
+cp "$BIN" "$MUTDIR/quota-check.sh"
+sed -E 's/LIMIT_BANNER_STALE_WINDOW_SEC="\$\{LIMIT_BANNER_STALE_WINDOW_SEC:-21600\}"/LIMIT_BANNER_STALE_WINDOW_SEC=999999999/' \
+  "$HERE/limit-banner-reset.sh" > "$MUTDIR/limit-banner-reset.sh"
+grep -q 'LIMIT_BANNER_STALE_WINDOW_SEC=999999999' "$MUTDIR/limit-banner-reset.sh" || { echo "  FAIL mutation setup: window substitution did not apply -- script drifted"; fail=1; }
+chmod +x "$MUTDIR/quota-check.sh"
+common_env a8022881mutationwindow
+export PATH="$TMP/fakepath-mikrob:$PATH"
+export RESET_PANE_FILE="$TMP/pane-c1.txt"
+set_fake_now "23:30"
+MUT_OUT="$(TZ=Europe/Budapest bash "$MUTDIR/quota-check.sh" 2>&1)"
+clear_fake_now
+export PATH="$TMP/fakepath:$PATH"
+case "$MUT_OUT" in
+  *RECOVERED-STALE:mikrob-channels*) echo "  ok   mutation: an unbounded stale window wrongly recovers the F-1/C1 modal as stale -- proves the bounded window is load-bearing" ;;
+  *) echo "  FAIL mutation: expected the unbounded-window mutant to wrongly recover C1, it didn't -> $MUT_OUT"; fail=1 ;;
+esac
 
 if [ "$fail" -eq 0 ]; then
   echo "selftest: PASS"

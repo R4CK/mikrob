@@ -46,7 +46,7 @@ export async function tryHandleGameMode(ctx: RouteContext): Promise<boolean> {
     if (!isHumanCaller(ctx)) {
       logger.warn({ authKind: ctx.auth?.kind ?? 'none' }, 'game-mode: write rejected for non-human credential')
       json(res, {
-        error: 'A jatek mod csak a tulajdonos munkamenetebol vagy sajat eszkozkulcsaval kapcsolhato, a megosztott flotta-tokennel nem.',
+        error: 'A jatek mod csak a tulajdonos bejelentkezett munkamenetebol vagy sajat eszkozkulcsaval kapcsolhato, a megosztott flotta-tokennel nem. Ha ez a bongesz csak a megosztott tokent ismeri, kerj egy sajat eszkozkulcsot (dashboard-user device-key:mint) a backendtol.',
       }, 403)
       return true
     }

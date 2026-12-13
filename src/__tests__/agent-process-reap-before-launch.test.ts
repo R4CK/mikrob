@@ -45,7 +45,7 @@ describe('reapOrphanedLocalTmuxServerBeforeLaunch (card d4902522 KC4)', () => {
     if (tmpd) { try { rmSync(tmpd, { recursive: true, force: true }) } catch { /* best-effort */ } tmpd = null }
   })
 
-  it('reaps an orphaned server on the exact default socket this process is about to launch into, before new-session runs', () => {
+  it('reaps an orphaned server on the exact default socket this process is about to launch into, before new-session runs', async () => {
     tmpd = mkdtempSync(join(tmpdir(), 'reap-before-launch-'))
     const defaultSock = join(tmpd, `tmux-${process.getuid?.() ?? 0}`, 'default')
 
@@ -71,7 +71,7 @@ describe('reapOrphanedLocalTmuxServerBeforeLaunch (card d4902522 KC4)', () => {
     process.env.TMUX_TMPDIR = tmpd
     delete process.env.TMUX
     try {
-      reapOrphanedLocalTmuxServerBeforeLaunch({ host: null, runAsUser: null })
+      await reapOrphanedLocalTmuxServerBeforeLaunch({ host: null, runAsUser: null })
     } finally {
       if (prevTmpdir === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = prevTmpdir
       if (prevTmux !== undefined) process.env.TMUX = prevTmux
@@ -85,10 +85,39 @@ describe('reapOrphanedLocalTmuxServerBeforeLaunch (card d4902522 KC4)', () => {
   // is small. A generous per-test timeout for this real subprocess chain, not a blanket raise.
   }, 30_000)
 
-  it('is a no-op for a remote or runAsUser target (reap only ever applies to this process\'s own uid/socket)', () => {
+  it('is a no-op for a remote or runAsUser target (reap only ever applies to this process\'s own uid/socket)', async () => {
     // No TMUX_TMPDIR override, no real orphan set up -- if this did anything other than return
     // early, it would run channels.sh against the real environment during a test run.
-    expect(() => reapOrphanedLocalTmuxServerBeforeLaunch({ host: 'some-remote-host', runAsUser: null })).not.toThrow()
-    expect(() => reapOrphanedLocalTmuxServerBeforeLaunch({ host: null, runAsUser: 'some-other-user' })).not.toThrow()
+    await expect(reapOrphanedLocalTmuxServerBeforeLaunch({ host: 'some-remote-host', runAsUser: null })).resolves.toBeUndefined()
+    await expect(reapOrphanedLocalTmuxServerBeforeLaunch({ host: null, runAsUser: 'some-other-user' })).resolves.toBeUndefined()
   })
+
+  // Card 2b9a116e (CYBERED GO 27460 follow-up 2): the shell-out used to be execFileSync, which
+  // blocks the WHOLE Node event loop for the call's duration (measured ~2.2s in the field) -- not
+  // just this launch, every other request/timer/agent on the same process stalls too. This proves
+  // the event loop stays free DURING the real subprocess call, not just that the call eventually
+  // resolves (which the test above already proved, and would keep passing even if this regressed
+  // back to execFileSync wrapped in `await Promise.resolve(execFileSync(...))` -- a sync call inside
+  // an async function still blocks the loop; only a genuinely async subprocess call does not).
+  it('does not block the event loop while the reap subprocess runs (card 2b9a116e)', async () => {
+    tmpd = mkdtempSync(join(tmpdir(), 'reap-before-launch-nonblock-'))
+    const prevTmpdir = process.env.TMUX_TMPDIR
+    const prevTmux = process.env.TMUX
+    process.env.TMUX_TMPDIR = tmpd
+    delete process.env.TMUX
+
+    let ticks = 0
+    const timer = setInterval(() => { ticks++ }, 5)
+    try {
+      await reapOrphanedLocalTmuxServerBeforeLaunch({ host: null, runAsUser: null })
+    } finally {
+      clearInterval(timer)
+      if (prevTmpdir === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = prevTmpdir
+      if (prevTmux !== undefined) process.env.TMUX = prevTmux
+    }
+    // A blocking execFileSync call freezes the whole process, including its own timers, for the
+    // entire subprocess duration -- this 5ms interval would tick 0 times during that window. An
+    // awaited async call lets the loop keep running other timers while the subprocess is pending.
+    expect(ticks, 'the event loop must keep ticking while the reap subprocess is in flight').toBeGreaterThan(0)
+  }, 30_000)
 })

@@ -166,9 +166,10 @@ async function bridgeEnrollFromUi() {
     out.innerHTML =
       `<p class="auth-muted">${t('auth.bridge.bundle_hint', { host: escapeHtml(data.host || '') })}</p>` +
       `<div class="auth-form auth-device-minted-row">` +
-        `<input id="authBridgeBundleVal" type="text" readonly value="${escapeHtml(data.bundle)}" onclick="this.select()">` +
+        `<input id="authBridgeBundleVal" type="text" readonly value="${escapeHtml(data.bundle)}">` +
         `<button class="btn-secondary btn-compact" id="authBridgeCopyBtn">${t('auth.devices.copy')}</button>` +
       `</div>`
+    document.getElementById('authBridgeBundleVal').addEventListener('click', e => e.target.select())
     document.getElementById('authBridgeCopyBtn').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(data.bundle)
@@ -277,9 +278,10 @@ async function mintOperatorKey() {
     minted.innerHTML =
       `<p class="auth-muted">${t('auth.operator.minted_hint', { date: new Date(data.expires_at * 1000).toLocaleDateString(), url: escapeHtml(url) })}</p>` +
       `<div class="auth-form auth-device-minted-row">` +
-        `<input id="opKeyMintedVal" type="text" readonly value="${escapeHtml(data.key)}" onclick="this.select()">` +
+        `<input id="opKeyMintedVal" type="text" readonly value="${escapeHtml(data.key)}">` +
         `<button class="btn-secondary btn-compact" id="opKeyCopyBtn">${t('auth.devices.copy')}</button>` +
       `</div>`
+    document.getElementById('opKeyMintedVal').addEventListener('click', e => e.target.select())
     document.getElementById('opKeyCopyBtn').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(data.key)

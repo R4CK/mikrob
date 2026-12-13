@@ -79,6 +79,10 @@ show_history() {
 
 # ---- checkpoint: record current HEAD as known-good (non-destructive) ---------
 if [ "$ACTION" = "checkpoint" ]; then
+  # Fix round 1 (card 3fda34bc, CYBERSEC NO-GO 44397 JAVASLAT): a tab or newline
+  # in the free-text message would shift or split store/.update-history's
+  # tab-separated columns -- strip both before it ever reaches the file.
+  CKPT_MSG="$(printf '%s' "$CKPT_MSG" | tr '\n\t' '  ')"
   printf '%s\tcheckpoint\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$BRANCH" "$CUR_FULL" "$CUR_FULL" "$CKPT_MSG" >>"$HIST"
   echo -e "${GREEN}✓ Checkpoint rögzítve:${NC} $CUR_SHORT (${BRANCH}) -- \"$CKPT_MSG\""
   log "checkpoint $CUR_FULL ($BRANCH) \"$CKPT_MSG\""

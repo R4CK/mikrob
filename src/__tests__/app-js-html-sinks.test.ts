@@ -411,7 +411,14 @@ describe('background task list', () => {
     const html = await renderTasks([{ id: PAYLOAD, status: 'running', agent_id: PAYLOAD, prompt: PAYLOAD, started_label: PAYLOAD, finished_label: PAYLOAD }])
     expect(html).toContain('T(bgTasks.output_btn)')
     expect(html).toContain('T(bgTasks.stop_btn)')
-    expect(html).toContain(`viewBgTask(${helpers.jsArg(PAYLOAD)})`)
+    // CSP sweep (card 807d6afb) replaced the inline onclick="viewBgTask(...)" with a
+    // delegated data-action/data-task-id pair -- the escaped task id must still be the
+    // one thing we pin here, or a future change could drop esc() and reopen the
+    // attribute-breakout this test exists to catch.
+    const escapedId = helpers.esc(PAYLOAD)
+    expect(html).toContain(`data-action="view" data-task-id="${escapedId}"`)
+    expect(html).toContain(`data-action="cancel" data-task-id="${escapedId}"`)
+    expect(html).not.toContain('onclick')
     expect(html).not.toContain('<img')
   })
 })

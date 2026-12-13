@@ -574,6 +574,24 @@ s.close()
     -e "s|/mnt/c/Windows/System32/shutdown.exe|$FAKE_SHUTDOWN_B1|g" \
     "$0" > "$B1_NEUTRAL_SRC"
   chmod +x "$B1_NEUTRAL_SRC"
+  # WhiteHat F1 + RedHat F1 (ccbfece8, komment 20095/20097): a B1 pin erzekenysege azon all,
+  # hogy mindharom eles literal (STORE, az API URL, a SHUTDOWN_EXE) tenyleg lecserelodott -- ha
+  # egy jovobeli atnevezes miatt valamelyik minta nem illeszkedik, a masolat csendben eles
+  # utvonalakat tartalmazna, es a pin eppen a leggondosabb mutansnal (a kapu-kivetel agban)
+  # vesztene erzekenyseget. Explicit FAIL, ne csendes vakuum-zold.
+  # A STORE-mintat KULON, SORHOZ-KOTOTTEN kell nezni (nem egy sima substring-kereses): a fenti
+  # sed csak a tenyleges "^STORE=..." sort cereli (nem /g), tehat a "/home/neon/marveen/store"
+  # szoveg a masolat tobbi, erintetlenul maradt reszen (keso-casek sajat sed/grep mintaszovege,
+  # kommentek) is szerepel ARTALMATLANUL -- ezekre egy sima grep hamis pozitivot adna. Az
+  # idezojel-stilustol fuggetlenul kell detektalni (egy jovobeli STORE='...' atiras is leak
+  # lenne), ezert a `^STORE=` sor TARTALMAT nezzuk, nem a pontos idezett alakot. A masik ket
+  # literal /g-vel cserelodik, azokra a sima substring-kereses helyes (nulla maradvany az egesz
+  # fajlban, ha a cserek lefutottak).
+  if grep -qE '^STORE=.*/home/neon/marveen/store' "$B1_NEUTRAL_SRC" \
+    || grep -q 'http://localhost:3420\|/mnt/c/Windows/System32/shutdown.exe' "$B1_NEUTRAL_SRC"; then
+    echo "quota-shutdown-guard selftest: B1 neutral-copy sed substitution left a LIVE path in place -- refusing to run it (would hit production)" >&2
+    exit 1
+  fi
   rm -f "$FAKE_MARKER_B1"
   timeout 3 env _QSG_AGENTS_JSON_OVERRIDE='[{"name":"mikrob","running":true},{"name":"backend","running":false}]' \
     "$B1_NEUTRAL_SRC" >/dev/null 2>&1
