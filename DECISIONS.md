@@ -49920,3 +49920,21 @@ fixtures (card ee132dfc guard), which flagged the new key as unexpected drift.
 commit ff5fea6ca67fad1c957ff00afb4d290a43478f03.
 
 **Hivatkozás:** kártya 1a1bb34f.
+
+## 2026-12-13: 1a1bb34f merge round -- origin/develop (5c767d6a) merged into card/1a1bb34f
+
+**Döntés:** merged origin/develop into card/1a1bb34f per MikroB's instruction (msg_id:33835/33837)
+so the gates run once, on the sha that actually lands. Develop moved past this card's base
+(23678a153) by one more landed card (5c767d6a, merge 0efd720ce). Conflicts were DECISIONS.md
+(tail-append, same pattern as other cards this cycle: kept develop's content byte-for-byte,
+appended this card's own entries at the tail -- verified with the byte-prefix check) and both
+lang-overlay-pilot-snapshot-{hu,en}.json fixtures (regenerated with the test's own mergedDict()
+vm-merge logic, not hand-merged; both came out to 3222 keys). web/lang/fork-{hu,en}.js,
+src/config-registry.ts, and the other develop-side files (secret-gate-hook tsx fix,
+kanban-landed-guard autopiac entry, llm-ledger budget-advisory test) merged cleanly, untouched by
+hand. No code change to this card's own scope.
+
+**Ki döntött:** backend2 (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33835/33837.
