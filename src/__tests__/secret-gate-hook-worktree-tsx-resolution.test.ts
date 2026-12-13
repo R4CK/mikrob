@@ -33,7 +33,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const INSTALLER = join(REPO, 'scripts', 'install-secret-gate-hook.sh')
 
 /** Assembled at runtime so this file itself does not carry a literal the gate would flag. */
 const SECRET_LINE = `const k = '${'AKIA'}${'ABCDEFGHIJKLMNOP'}'`
