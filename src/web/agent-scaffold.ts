@@ -35,6 +35,8 @@ import { SYSTEM_DIRECTIVE_SENDER } from './system-directive-id.js'
 import { SKILL_USAGE_DATA } from './skill-usage-data.js'
 import { shellWord } from './sanitize.js'
 import { agentTokensEnabled, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
+import { agentTextLang, type AgentTextLang } from './agent-text-lang.js'
+import { seedSourceFor } from './seed-lang.js'
 import { EXTRA_HOOKS_FILE, applyExtraHookEntries, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps } from './extra-hook-entries.js'
 import { readTrustedAllowlistFile, getDefaultEgressLockSwitchPath } from './egress-allowlist-trust.js'
 
@@ -292,7 +294,10 @@ export function hookCommand(scriptPath: string, args: readonly string[] = [], ho
 // The fork applied its own stated lesson to one interpreter and not the other.
 export function pythonHookCommand(scriptPath: string, args: readonly string[] = [], hookTimeoutSec = 10): string {
   const miss = 'governance-kapu: a hook interpretere nem talalhato (python3 nincs a PATH-on). A kapu ezert BLOKKOL. Javitas: telepitsd a python3-at, vagy inditsd ujra a dashboardot.'
-  const invocation = gateInvocation('python3', scriptPath, args)
+  // SITEPKGPLANT1104 (1): -I -S, so no start-up code the gate did not ship runs inside it (a .pth line or
+  // sitecustomize in a writable site-packages, a user site, PYTHON* settings). The hooks import only the standard
+  // library and their own directory, which they put on sys.path themselves (measured on every hook).
+  const invocation = gateInvocation('python3 -I -S', scriptPath, args)
   return `command -v python3 >/dev/null 2>&1 || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec)}`
 }
 
@@ -380,6 +385,7 @@ export function substituteTemplatePlaceholders(content: string, id: TemplateIden
     // ISSUE1895 (#1895): the install zone, not a hardcoded Europe/Budapest.
     .replaceAll('{{TIMEZONE}}', id.timeZone ?? APP_TZ)
 }
+
 
 export function resolveTemplatePlaceholders(content: string): string {
   return substituteTemplatePlaceholders(content, {
@@ -490,6 +496,43 @@ export function upgradeLegacyHookCommands(
         }
       }
     }
+  }
+  return changed
+}
+
+/**
+ * HOOKISOAGENTS1105: hook commands a template shipped and a later one dropped, removed from an agent's settings.
+ * The add and upgrade passes only ever add or rewrite what the CURRENT template carries, so an entry the template
+ * stopped shipping stays forever. Exact shipped forms only (any install root), so an operator's own hook that
+ * merely shares a name is left alone. An emptied group goes too.
+ *
+ * - claude-usage.py: absorbed into marveen-commands.py (#1529, b1d619225) and deleted. Its sub-agent entry ran
+ *   `python3` without -I -S on a path that no longer exists: a no-op today, an unisolated run in every agent the
+ *   moment a file appears there again.
+ *
+ * Exported for unit testing.
+ */
+export const RETIRED_HOOK_COMMANDS: readonly RegExp[] = [
+  /^bash -c '\[ -f (\/[^\s']+)\/scripts\/hooks\/claude-usage\.py \] && exec python3 \1\/scripts\/hooks\/claude-usage\.py; exit 0'$/,
+  /^python3 "\$CLAUDE_PROJECT_DIR\/scripts\/hooks\/claude-usage\.py"$/,
+]
+export function removeRetiredHookCommands(
+  existingHooks: Record<string, unknown>,
+  retired: readonly RegExp[] = RETIRED_HOOK_COMMANDS,
+): boolean {
+  let changed = false
+  for (const [event, entries] of Object.entries(existingHooks)) {
+    if (!Array.isArray(entries)) continue
+    const kept: HookEntry[] = []
+    let eventChanged = false
+    for (const entry of entries as HookEntry[]) {
+      if (!entry || !Array.isArray(entry.hooks)) { kept.push(entry); continue }
+      const hooks = entry.hooks.filter((h) => !(typeof h?.command === 'string' && retired.some((r) => r.test(h.command as string))))
+      if (hooks.length === entry.hooks.length) { kept.push(entry); continue }
+      eventChanged = true
+      if (hooks.length > 0) kept.push({ ...entry, hooks })
+    }
+    if (eventChanged) { existingHooks[event] = kept; changed = true }
   }
   return changed
 }
@@ -895,6 +938,18 @@ export function upgradeRetiredHookPrompts(
 // The retired stock prompts, resolved like the template. A missing file means no
 // migration; an unreadable one is logged and also means no migration. The path is
 // a test seam only.
+// PERSONAESC1107 (EGM review): the retired stock prompts of the install's language. The file's plain event keys
+// ("PreCompact") are the Hungarian prompts; an "en:"-prefixed key ("en:PreCompact") holds the English ones. Never
+// cross-language: an English install upgrades only a retired English prompt, a Hungarian install only a Hungarian one.
+export function retiredHookPromptsFor(all: Record<string, string[]>, lang: 'hu' | 'en'): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  for (const [key, list] of Object.entries(all)) {
+    if (lang === 'en' && key.startsWith('en:')) out[key.slice(3)] = list
+    else if (lang === 'hu' && !key.includes(':')) out[key] = list
+  }
+  return out
+}
+
 export function readRetiredHookPrompts(
   p: string = join(PROJECT_ROOT, 'templates', 'retired-hook-prompts.json'),
 ): Record<string, string[]> {
@@ -970,13 +1025,15 @@ export function ensureAgentHooks(
     //   3. Sync the timeout of any command hook whose command matches but timeout differs.
     const existingHooks = existing.hooks as Record<string, unknown>
     let changed = upgradeLegacyHookCommands(existingHooks, tplHooks)
+    // HOOKISOAGENTS1105: entries the template no longer ships (claude-usage.py) go.
+    if (removeRetiredHookCommands(existingHooks)) changed = true
     // HOSTMOVE923: an existing PreCompact prompt inherited from another
     // install/host names a dead root; the add pass below would never see it.
     if (upgradeForeignRootInHookPrompts(existingHooks, PROJECT_ROOT)) changed = true
     // #2200: an agent still on a stock prompt from an earlier template gets the
     // current one; an edited prompt stays. Before the header pass, so a stock
     // prompt is compared as it shipped.
-    const retiredPrompts = readRetiredHookPrompts()
+    const retiredPrompts = retiredHookPromptsFor(readRetiredHookPrompts(), agentTextLang())
     if (upgradeRetiredHookPrompts(existingHooks, tplHooks, retiredPrompts)) changed = true
     // The add pass's blind spot also hides the task-state curl's X-Agent-Id header.
     if (upgradeTaskStateHeaderInHookPrompts(existingHooks)) changed = true
@@ -1395,6 +1452,8 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   // The dashboard DB's security surface and this install's gate wiring: every sub-agent; the
   // main agent's entry is repo-shipped in the tracked .claude/settings.json.
   if (agentGetsGovernanceGates(name)) injectDbWriteGate(existing)
+  // (f) mxd's run dir, the MXD env names, the gromzo-channel entry points (MXDAGENTSOCKID1106): every sub-agent
+  if (agentGetsGovernanceGates(name)) injectMxdPathGate(existing)
   if (agentGetsKanbanWriteGate(name)) {
     injectKanbanWriteGate(existing)
     injectDigestProvenanceGate(existing)
@@ -2212,6 +2271,54 @@ export function ensureDbWriteGate(name: string): boolean {
   return true
 }
 
+// Idempotently wire the mxd-path-gate PreToolUse hook (MXDAGENTSOCKID1106): a sub-agent's tool call may not name
+// mxd's run dir (the agent token files, agent.sock, dash.sock), set MXD_AGENT / MXD_AGENT_TOKEN_FILE, or start a
+// gromzo-channel entry point. Every sub-agent; the main agent stays out (its plugin connects in-process, Samu 71433).
+// The native file tools (Read and Grep included: the OS lets every agent READ a token file) and every MCP tool are in
+// the matcher, anchored (see SELF_PACE_GATE_MATCHER).
+export const MXD_PATH_GATE_MATCHER = '^(?:Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|mcp__.*)$'
+export function injectMxdPathGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'mxd-path-gate.mjs'))
+  if (isUnsafeHookCommand(command)) return
+  const entry = { matcher: MXD_PATH_GATE_MATCHER, hooks: [{ type: 'command', command, timeout: 10 }] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('mxd-path-gate.mjs')),
+    entry,
+  ]
+}
+
+// Boot-time backfill for the mxd-path-gate, same pattern as ensureDbWriteGate just above --
+// required by hook-guards-are-code-wired.test.ts's derived inject/ensure convention.
+export function ensureMxdPathGate(name: string): boolean {
+  if (!agentGetsGovernanceGates(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  let settings: Record<string, unknown> = {}
+  if (existsSync(settingsPath)) {
+    try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  }
+  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'mxd-path-gate.mjs'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse as unknown[] : []
+  const ptuJson = JSON.stringify(ptu)
+  const matcherCurrent = ptu.some(
+    (e) => JSON.stringify(e).includes('mxd-path-gate.mjs') &&
+      (e as { matcher?: unknown })?.matcher === MXD_PATH_GATE_MATCHER,
+  )
+  if (ptuJson.includes('mxd-path-gate.mjs') && hookCommandWired(ptuJson, command) && matcherCurrent)
+    return false
+  if (isUnsafeHookCommand(command)) return false
+  injectMxdPathGate(settings)
+  if (name !== MAIN_AGENT_ID) mkdirSync(join(agentDir(name), '.claude'), { recursive: true })
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
 // Which agents are subject to the kanban-write gate: ONLY the hidden heartbeat
 // worker (HBFUTTATOIR824). Its skill has forbidden board writes in prompt text
 // since 2026-08-22 ("A FUTTATO A TABLARA NEM IR. SEMMIT.") with zero
@@ -2742,10 +2849,17 @@ export const WEBSEARCH_ENVELOPE_MATCHER = 'WebSearch|WebFetch'
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
 // and writes it again from the new PROJECT_ROOT, so it needs no entry in
 // INSTALL_ANCHORED_SUFFIXES.
-function webSearchEnvelopeCommand(): string {
+// HOOKISOAGENTS1105: python3 -I -S like every other python hook (SITEPKGPLANT1104), so no start-up code the hook
+// did not ship (a .pth line, a sitecustomize, PYTHON* settings) runs before the label it writes. A plain command,
+// NOT pythonHookCommand(): that builder makes a hook fail-closed, and this one must never block a tool call.
+export function webSearchEnvelopeCommand(): string {
   const scriptPath = join(PROJECT_ROOT, 'scripts', 'hooks', WEBSEARCH_ENVELOPE_SCRIPT)
-  return `python3 "${scriptPath}"`
+  return `python3 -I -S "${scriptPath}"`
 }
+// The forms earlier versions wrote or documented, and nothing else: `python3 "<any root>/scripts/hooks/browser-content-
+// notice.py"` (the injector) and `python3 "$CLAUDE_PROJECT_DIR/..."` (docs/security-hardening.md, operator-wired).
+// The upgrade only inserts -I -S; the path stays exactly as written.
+export const LEGACY_ENVELOPE_COMMAND = /^python3 ("(?:\/[^"]*|\$CLAUDE_PROJECT_DIR)\/scripts\/hooks\/browser-content-notice\.py")$/
 
 // Removes OUR envelope hook only (a hook in a group, not the group: an
 // operator's own hook sharing a WebSearch group stays), then adds the managed
@@ -2787,7 +2901,17 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
       g.matcher === WEBSEARCH_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
-    if (!managed || !Array.isArray(g.hooks)) { kept.push(g); continue }
+    if (!managed || !Array.isArray(g.hooks)) {
+      // HOOKISOAGENTS1105: an operator-wired group keeps its matcher, its place and its path; an envelope command in
+      // a shipped or documented earlier form only gains -I -S, in place.
+      if (Array.isArray(g?.hooks)) {
+        for (const h of g.hooks) {
+          if (typeof h?.command === 'string') h.command = h.command.replace(LEGACY_ENVELOPE_COMMAND, 'python3 -I -S $1')
+        }
+      }
+      kept.push(g)
+      continue
+    }
     const rest = g.hooks.filter((h) => !isEnvelope(h))
     if (rest.length) kept.push({ ...g, hooks: rest })
   }
@@ -3840,6 +3964,18 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const wantCopy = agentGetsOutgoingCopyGate(name)
   const needCopyAdd = wantCopy && !copyWired
   const needCopyRemove = !wantCopy && copyWired
+  // Stale-matcher repair for the already-adopted db-write-gate.mjs hook (injectDbWriteGate
+  // above), same pattern as destructiveStale just above -- an install can carry a
+  // correct-looking entry with the wrong matcher, and the injector needs to see
+  // that as not-wired to replace it in place.
+  const dbGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  const dbGateStale = ptu.some((e) => JSON.stringify(e).includes('db-write-gate.mjs')
+    && (e as { matcher?: unknown })?.matcher !== DB_WRITE_GATE_MATCHER)
+  const needDbGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, dbGateCmd) || dbGateStale)
+  const mxdGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'mxd-path-gate.mjs'))
+  const mxdGateStale = ptu.some((e) => JSON.stringify(e).includes('mxd-path-gate.mjs')
+    && (e as { matcher?: unknown })?.matcher !== MXD_PATH_GATE_MATCHER)
+  const needMxdGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, mxdGateCmd) || mxdGateStale)
   // The destructive gate has the same two failure modes, plus a third that is
   // specific to it: it was hand-wired on 2026-09-08, so an install can carry a
   // correct-looking entry this code never wrote. Treat a stale matcher as
@@ -3851,15 +3987,12 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   })
   const needDestructive = agentGetsDestructiveGate(name, profile)
     && (!hookCommandWired(ptuJson, destructiveCmd) || destructiveStale)
-  // Stale-matcher repair for the already-adopted db-write-gate.mjs hook (injectDbWriteGate
-  // above), same pattern as destructiveStale just above -- an install can carry a
-  // correct-looking entry with the wrong matcher, and the injector needs to see
-  // that as not-wired to replace it in place.
-  const dbGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
-  const dbGateStale = ptu.some((e) => JSON.stringify(e).includes('db-write-gate.mjs')
-    && (e as { matcher?: unknown })?.matcher !== DB_WRITE_GATE_MATCHER)
-  const needDbGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, dbGateCmd) || dbGateStale)
-  if (!needEmail && !needPace && !needCopyAdd && !needCopyRemove && !needDbGate && !needDestructive) return false
+  // credential-gate.py (upstream Koteg 25, agentGetsCredentialGate) and second-reviewer-gate.py
+  // (upstream Koteg 27, agentGetsSecondReviewer) NOT adopted -- standing refusal, see the header
+  // comment of this file and src/fork-upstream/acknowledged-conflicts.ts (re-measured 2026-10-17).
+  // The fork's OWN credential-gate.py (a separate, already-wired hook, see .claude/settings.json)
+  // is unrelated to this upstream profile-opt-in gate.
+  if (!needEmail && !needPace && !needCopyAdd && !needCopyRemove && !needDbGate && !needMxdGate && !needDestructive) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needEmail) injectEmailSendGate(settings, threadReply)
@@ -3867,6 +4000,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   if (needCopyAdd) injectOutgoingCopyGate(settings)
   if (needCopyRemove) removeOutgoingCopyGate(settings)
   if (needDbGate) injectDbWriteGate(settings)
+  if (needMxdGate) injectMxdPathGate(settings)
   if (needDestructive) injectDestructiveGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
@@ -3999,7 +4133,12 @@ function copyTaskConfigWithAgentRewrite(srcPath: string, destPath: string): void
   }
 }
 
-export function ensureDefaultScheduledTasks(): void {
+/**
+ * Seeds the repo's top-level scheduled tasks into ~/.claude. `lang` (PERSONAESC1107 seed A): the install's agent-text
+ * language, read only; on en a Markdown file comes from i18n/en/<its repo path> when that exists (src/web/seed-lang.ts,
+ * the same rule as the shell seeders). A parameter so a test does not depend on the checkout's .env and CLAUDE.md.
+ */
+export function ensureDefaultScheduledTasks(lang: AgentTextLang = agentTextLang()): void {
   const repoTasks = join(PROJECT_ROOT, 'scheduled-tasks')
   if (!existsSync(repoTasks)) return
   const destRoot = join(homedir(), '.claude', 'scheduled-tasks')
@@ -4030,10 +4169,11 @@ export function ensureDefaultScheduledTasks(): void {
         // Substitute the identity placeholders (same set the install scripts
         // sed) so a template's SKILL.md never seeds a foreign absolute path or
         // name into the user's task. Binary/unreadable -> fall back to a copy.
+        const readFrom = seedSourceFor(PROJECT_ROOT, join('scheduled-tasks', taskName, file), lang)
         try {
-          writeFileSync(destFile, resolveTemplatePlaceholders(readFileSync(srcFile, 'utf-8')))
+          writeFileSync(destFile, resolveTemplatePlaceholders(readFileSync(readFrom, 'utf-8')))
         } catch {
-          copyFileSync(srcFile, destFile)
+          copyFileSync(readFrom, destFile)
         }
       }
     }
@@ -4243,7 +4383,24 @@ const SKILL_USAGE_BLOCK_RE = new RegExp(
 // - listAgentNames() reads the agents/ directory; the main agent has no
 //   subdirectory there (it lives in the project root). Without explicit
 //   prepending, the main agent would be absent from every peer's roster.
-function buildFleetRosterBody(selfName: string): string {
+const ROSTER_TEXT_HU = {
+  heading: '## A flotta többi agense',
+  intro: [
+    'Ez a lista automatikusan generálódik az ágens indulásakor, ez a mérvadó és naprakész forrás.',
+    'Ha a fenti szövegben régebbi, kézzel írt felsorolás szerepel, ezt a szekciót vedd figyelembe.',
+  ],
+  subordinateTag: ' (beosztottad)',
+  leadTag: ' (vezetőd)',
+  delegateTag: ' (delegálhatsz neki)',
+  none: '(nincs regisztrált ágens)',
+  lead: (n: string) => `Vezetőd: **${n}**.`,
+  subordinates: (list: string) => `Beosztottjaid: ${list}.`,
+  delegates: (list: string) => `Kiknek delegálhatsz: ${list}.`,
+  outro: 'Ha egy kérés egyértelműen más szakterületére esik, jelezd vagy delegáld inter-agent üzenettel a megfelelő ágensnek.',
+}
+
+export function buildFleetRosterBody(selfName: string): string {
+  const T = ROSTER_TEXT_HU
   let agentNames: string[]
   try {
     agentNames = listAgentNames()
@@ -4323,18 +4480,18 @@ function buildFleetRosterBody(selfName: string): string {
     // ALSO this agent's own (validated) manager.
     if (peerReportsTo === selfName && agentName !== selfReportsTo) {
       subordinates.push(agentName)
-      roleTag = ' (beosztottad)'
+      roleTag = T.subordinateTag
     } else if (agentName === selfReportsTo) {
-      roleTag = ' (vezetőd)'
+      roleTag = T.leadTag
     } else if (selfDelegates.has(agentName)) {
-      roleTag = ' (delegálhatsz neki)'
+      roleTag = T.delegateTag
     }
     if (selfDelegates.has(agentName)) delegates.push(agentName)
 
     lines.push(`- **${agentName}** (agent_id: ${agentName})${roleTag}: ${capsStr}`)
   }
 
-  const roster = lines.length > 0 ? lines.join('\n') : '(nincs regisztrált ágens)'
+  const roster = lines.length > 0 ? lines.join('\n') : T.none
 
   // Factual only (2026-10-23, reviewer-measured): the line used to also
   // prescribe ROUTING ("a kész munkát neki adod át, nem közvetlenül a
@@ -4344,25 +4501,24 @@ function buildFleetRosterBody(selfName: string): string {
   // agent's own text, not in this generated, one-size-fits-all block.
   const hierarchyLines: string[] = []
   if (selfReportsTo) {
-    hierarchyLines.push(`Vezetőd: **${selfReportsTo}**.`)
+    hierarchyLines.push(T.lead(selfReportsTo))
   }
   if (subordinates.length > 0) {
-    hierarchyLines.push(`Beosztottjaid: ${subordinates.map((n) => `**${n}**`).join(', ')}.`)
+    hierarchyLines.push(T.subordinates(subordinates.map((n) => `**${n}**`).join(', ')))
   }
   if (delegates.length > 0) {
-    hierarchyLines.push(`Kiknek delegálhatsz: ${delegates.map((n) => `**${n}**`).join(', ')}.`)
+    hierarchyLines.push(T.delegates(delegates.map((n) => `**${n}**`).join(', ')))
   }
 
   return [
-    '## A flotta többi agense',
+    T.heading,
     '',
-    'Ez a lista automatikusan generálódik az ágens indulásakor, ez a mérvadó és naprakész forrás.',
-    'Ha a fenti szövegben régebbi, kézzel írt felsorolás szerepel, ezt a szekciót vedd figyelembe.',
+    ...T.intro,
     '',
     roster,
     '',
     ...(hierarchyLines.length > 0 ? [...hierarchyLines, ''] : []),
-    'Ha egy kérés egyértelműen más szakterületére esik, jelezd vagy delegáld inter-agent üzenettel a megfelelő ágensnek.',
+    T.outro,
   ].join('\n')
 }
 
@@ -4591,7 +4747,7 @@ export function ensureEvidenceSection(name: string): void {
 
   let updated: string
   if (EVIDENCE_BLOCK_RE.test(existing)) {
-    updated = existing.replace(EVIDENCE_BLOCK_RE, block)
+    updated = existing.replace(EVIDENCE_BLOCK_RE, () => block)
   } else {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
@@ -5035,7 +5191,7 @@ export function ensureBackgroundCheckpointSection(name: string): void {
   }
 
   const updated = BGCHECKPOINT_BLOCK_RE.test(existing)
-    ? existing.replace(BGCHECKPOINT_BLOCK_RE, block)
+    ? existing.replace(BGCHECKPOINT_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
   if (updated === existing) return
@@ -5068,7 +5224,7 @@ export function ensureAutonomySection(name: string): void {
 
   let updated: string
   if (AUTONOMY_BLOCK_RE.test(existing)) {
-    updated = existing.replace(AUTONOMY_BLOCK_RE, block)
+    updated = existing.replace(AUTONOMY_BLOCK_RE, () => block)
   } else {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
@@ -5114,7 +5270,7 @@ export function ensureFleetRosterSection(name: string): void {
 
   let updated: string
   if (FLEET_ROSTER_BLOCK_RE.test(existing)) {
-    updated = existing.replace(FLEET_ROSTER_BLOCK_RE, block)
+    updated = existing.replace(FLEET_ROSTER_BLOCK_RE, () => block)
   } else {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
@@ -5268,7 +5424,7 @@ const SKILLS_TRAP_BLOCK_RE = new RegExp(
   `${SKILLS_TRAP_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${SKILLS_TRAP_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
 )
 
-function buildSkillsPathTrapBody(name: string): string {
+export function buildSkillsPathTrapBody(name: string): string {
   const isMain = name === MAIN_AGENT_ID
   const shared = [
     '## Skill-útvonal csapda (KÖTELEZŐ elolvasni skill-írás előtt)',
@@ -5392,7 +5548,7 @@ export function ensureSkillsPathTrapSection(name: string): void {
 
   let updated: string
   if (SKILLS_TRAP_BLOCK_RE.test(existing)) {
-    updated = existing.replace(SKILLS_TRAP_BLOCK_RE, block)
+    updated = existing.replace(SKILLS_TRAP_BLOCK_RE, () => block)
   } else {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
@@ -5633,8 +5789,8 @@ export function findSection(text: string, heading: string): { start: number; end
 }
 
 /** The CLAUDE.md with an unedited retired skill section replaced by `current`, or null when nothing changes. */
-export function upgradeRetiredSkillSection(text: string, retired: string[], current: string): string | null {
-  const at = findSection(text, SKILL_SECTION_HEADING)
+export function upgradeRetiredSkillSection(text: string, retired: string[], current: string, heading: string = SKILL_SECTION_HEADING): string | null {
+  const at = findSection(text, heading)
   if (!at) return null
   const norm = normalizeSectionWhitespace(text.slice(at.start, at.end))
   if (norm === normalizeSectionWhitespace(current)) return null
@@ -5648,11 +5804,13 @@ export function upgradeRetiredSkillSection(text: string, retired: string[], curr
 // migration. The path is a test seam only.
 export function readRetiredSkillSections(
   p: string = join(PROJECT_ROOT, 'templates', 'retired-claude-md-sections.json'),
+  // PERSONAESC1107: the list under this heading; the English section's old texts go under its English heading.
+  heading: string = SKILL_SECTION_HEADING,
 ): string[] {
   if (!existsSync(p)) return []
   try {
     const parsed = JSON.parse(readFileSync(p, 'utf-8')) as Record<string, unknown>
-    const list = parsed[SKILL_SECTION_HEADING]
+    const list = parsed[heading]
     return Array.isArray(list) ? list.filter((s): s is string => typeof s === 'string') : []
   } catch (err) {
     logger.warn({ err, path: p }, 'ensureSkillSectionCurrent: retired-claude-md-sections.json unreadable, the skill section is not migrated')
@@ -5697,7 +5855,7 @@ export function ensureSkillSectionCurrent(name: string, retiredPath?: string): b
   // SKILLAPPROVALOFF1101: the section as both forms read before the quarantine became a switch. It carries the agent's
   // own token path and name, so it cannot be a fixed entry of the retired file: it is rebuilt from today's form.
   const retired = [...readRetiredSkillSections(retiredPath), otherForm, preQuarantineSwitchSection(otherForm), preQuarantineSwitchSection(thisForm)]
-  const updated = upgradeRetiredSkillSection(existing, retired, thisForm)
+  const updated = upgradeRetiredSkillSection(existing, retired, thisForm, SKILL_SECTION_HEADING)
   if (updated === null || updated === existing) return false
   atomicWriteFileSync(claudeMdPath, updated)
   return true
@@ -5786,7 +5944,7 @@ export function ensureSystemDirectiveAuthSection(name: string): void {
 
   let updated: string
   if (SYSTEM_DIRECTIVE_AUTH_BLOCK_RE.test(existing)) {
-    updated = existing.replace(SYSTEM_DIRECTIVE_AUTH_BLOCK_RE, block)
+    updated = existing.replace(SYSTEM_DIRECTIVE_AUTH_BLOCK_RE, () => block)
   } else {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
@@ -5915,7 +6073,7 @@ export function ensureAgentIdHeaderSection(name: string): void {
   }
 
   const updated = AGENT_ID_HEADER_BLOCK_RE.test(existing)
-    ? existing.replace(AGENT_ID_HEADER_BLOCK_RE, block)
+    ? existing.replace(AGENT_ID_HEADER_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
   if (updated === existing) return
@@ -6189,7 +6347,7 @@ export function ensureThinChiefHandoffSection(name: string): void {
 
   let updated: string
   if (THIN_CHIEF_BLOCK_RE.test(existing)) {
-    updated = existing.replace(THIN_CHIEF_BLOCK_RE, block)
+    updated = existing.replace(THIN_CHIEF_BLOCK_RE, () => block)
   } else {
     updated = existing.trimEnd() + '\n\n' + block + '\n'
   }
@@ -6331,7 +6489,7 @@ export function ensureMemorySearchLabelSection(name: string): void {
 
   const block = `${MEMORY_SEARCH_LABEL_BEGIN}\n${buildMemorySearchLabelBody(name, agentUsesApiHelper(name))}\n${MEMORY_SEARCH_LABEL_END}`
   const updated = hasBlock
-    ? existing.replace(MEMORY_SEARCH_LABEL_BLOCK_RE, block)
+    ? existing.replace(MEMORY_SEARCH_LABEL_BLOCK_RE, () => block)
     : existing.trimEnd() + '\n\n' + block + '\n'
 
   if (updated === existing) return
@@ -6581,7 +6739,7 @@ export function ensureApiHelperSection(name: string): void {
   if (!agentRunsStrict(name) && agentUsesApiHelper(name)) {
     const block = `${API_HELPER_BEGIN}\n${buildApiHelperBody(name)}\n${API_HELPER_END}`
     updated = hasBlock
-      ? existing.replace(API_HELPER_BLOCK_RE, block)
+      ? existing.replace(API_HELPER_BLOCK_RE, () => block)
       : existing.trimEnd() + '\n\n' + block + '\n'
   } else {
     if (!hasBlock) return
@@ -6611,7 +6769,7 @@ export function ensureStrictApiSection(name: string): void {
   if (agentRunsStrict(name)) {
     const block = `${STRICT_API_BEGIN}\n${buildStrictApiBody(name)}\n${STRICT_API_END}`
     updated = hasBlock
-      ? existing.replace(STRICT_API_BLOCK_RE, block)
+      ? existing.replace(STRICT_API_BLOCK_RE, () => block)
       : existing.trimEnd() + '\n\n' + block + '\n'
   } else {
     if (!hasBlock) return

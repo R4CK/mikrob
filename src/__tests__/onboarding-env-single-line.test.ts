@@ -161,7 +161,7 @@ describe('every onboarding .env write goes through the single-line check (ENVINJ
 // cut off mid-way is refused as such (400 incomplete-body), before the live
 // probe and before any write, instead of being read as an empty request.
 describe('onboarding routes refuse a body that did not arrive in full', () => {
-  async function postCutOff(path: string, partial: string) {
+  async function postCutOff(path: string, partial: string, auth: Parameters<typeof tryHandleOnboarding>[0]['auth'] = { kind: 'session' }) {
     let status = 0
     let out = ''
     const req = Object.assign(new Readable({ read() {} }), { headers: {} })
@@ -169,7 +169,11 @@ describe('onboarding routes refuse a body that did not arrive in full', () => {
     setImmediate(() => req.destroy())
     const res = { setHeader() {}, writeHead(s: number) { status = s }, end(b?: string) { out = b ?? '' } }
     const url = new URL(`http://localhost${path}`)
-    await tryHandleOnboarding({ req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as unknown as Parameters<typeof tryHandleOnboarding>[0])
+    // Default is the owner's session, which passes every route's gate so the cut-off-body check is
+    // exercised past it (identity's first-run and claude-auth's mayIssueCredentials both allow a
+    // session, card a9417631). claude-auth's own test below passes a bare token explicitly, to
+    // prove the owner gate -- not the body parse -- is what runs first.
+    await tryHandleOnboarding({ req, res, path: url.pathname, method: 'POST', url, auth } as unknown as Parameters<typeof tryHandleOnboarding>[0])
     return { status, json: out ? JSON.parse(out) : null }
   }
 
@@ -184,7 +188,7 @@ describe('onboarding routes refuse a body that did not arrive in full', () => {
   // Same intended ordering as the "first-run wizard" test above: the owner gate runs before the
   // body is even read, so a cut-off body with a bare token gets 403, not 400 incomplete-body.
   it('claude-auth: 403 (the owner gate, before the body is read)', async () => {
-    const r = await postCutOff('/api/onboarding/claude-auth', '{"token":"sk-ant-oat01-ab')
+    const r = await postCutOff('/api/onboarding/claude-auth', '{"token":"sk-ant-oat01-ab', { kind: 'token' })
     expect(r.status).toBe(403)
     expect(r.json.code).toBe('first_run_cli_required')
     expect(readFileSync(envFile, 'utf-8')).toBe('MAIN_AGENT_ID=marveen\n')

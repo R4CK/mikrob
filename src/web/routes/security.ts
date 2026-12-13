@@ -53,7 +53,10 @@ export async function tryHandleSecurity(ctx: RouteContext): Promise<boolean> {
   // ENROLL_KINDS = ['session'] above already fully gates this to session-only, so the extra
   // check would always be a no-op once reached (session always passes mayIssueCredentials);
   // see routes/auth.ts's own CREDENTIAL_MINT_KINDS entry for why the underlying mechanism itself
-  // is rejected (reopens the retired token-bootstrap exception).
+  // is rejected (reopens the retired token-bootstrap exception). Upstream's own OWNERGATE4-1104
+  // 'first-device' first-run exception is unreachable here too, for the same reason: ENROLL_KINDS
+  // already rejects a bare token before this point, so mayActAsOwnerOrFirstRun's extra branch
+  // would never fire in this handler.
 
   let body: Record<string, unknown>
   try {

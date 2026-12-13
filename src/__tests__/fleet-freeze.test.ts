@@ -1,6 +1,6 @@
 // KILLSWITCH1022: the fleet freeze ("piros gomb"). Switching it on is open to any
 // dashboard credential (an agent may pull the brake); lifting it takes the owner,
-// through the SAME predicate as issuing credentials (mayIssueCredentials, #2163).
+// through the owner gate (mayActAsOwner, #2163; OWNERGATE4-1104: also before the first login).
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
@@ -136,27 +136,27 @@ describe('lifting it: the owner only, the #2163 predicate', () => {
     expect(notifySpy).toHaveBeenCalledTimes(1)
   })
 
-  // Card 49960046: the fork's mayIssueCredentials does NOT resolve a session from a cookie on a
-  // token-kind caller either (upstream's own version does) -- it checks only `auth.kind`, so a
-  // token request stays refused here no matter what cookie it carries. Only a real `kind: 'session'`
-  // auth result (resolved upstream of this handler, by the cookie-aware gate) counts as the owner.
-  it('a token caller with the owner\'s live session cookie is STILL refused -- the fork checks auth.kind only, not the cookie', async () => {
+  // CYBERED NO-GO R-2 (card e3639e67, comment 44881): the upstream-sync batch widened mayActAsOwner so
+  // a token caller with the owner's live cookie beside it ALSO counted as the owner here -- reverted
+  // (the justification, "BRIDGEPWLOGIN1101 PR-2, pre-existing on develop", did not hold for this fork).
+  it('a token caller with the owner\'s live session cookie still does NOT count as the owner (reverted, card 49960046)', async () => {
     await addOwner()
     await freeze(TOKEN)
     const owner = getDb().prepare("SELECT id FROM dashboard_users WHERE username = 'owner'").get() as { id: number }
     const cookieValue = createSession({ userId: owner.id, username: 'owner' })
     const r = await unfreeze(TOKEN, { cookie: `${SESSION_COOKIE_NAME}=${cookieValue}` })
     expect(r.status).toBe(403)
+    expect(r.json.code).toBe('owner_session_required')
     expect(isFleetFrozen()).toBe(true)
   })
 
-  // Card 49960046: no first-run exception in this fork -- the token can NEVER unfreeze, even
-  // before any dashboard user exists (unlike upstream's own mayIssueCredentials, which is NOT
-  // adopted; see src/web/routes/auth.ts's file-top comment).
-  it('before the first login exists the token is STILL refused -- no bootstrap exception in this fork', async () => {
+  // OWNERGATE4-1104: unfreeze is no first-run path; an agent could otherwise lift the brake on an install without a login.
+  it('before the first login exists the token cannot lift it either: 403 setup_required, still frozen', async () => {
     await freeze(TOKEN)
     const r = await unfreeze(TOKEN)
     expect(r.status).toBe(403)
+    expect(r.json.code).toBe('owner_session_required')
+    expect(r.json.setup_required).toBe(true)
     expect(isFleetFrozen()).toBe(true)
   })
 })

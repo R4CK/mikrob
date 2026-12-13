@@ -25,6 +25,7 @@ import { parseQualifiedId, isValidIdSegment, formatQualifiedId } from '../federa
 import { catalogAgentNames, listAgentLocalSkills } from '../federation/local-catalog.js'
 import { containsPrivateData, getCapabilitySummary, mainAgentCapabilitySummary, purgeCapabilityCache } from '../federation/capabilities.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
+import { agentFacingLang } from '../agent-text-lang.js'
 import {
   getFederationConfig,
   federationFileHealth,
@@ -51,7 +52,7 @@ import { hardRestartMarveenChannels } from '../channel-monitor.js'
 import { startTailscaleLogin, getTailscaleLoginStatus } from '../federation/tailscale-login.js'
 import { gateManualRestart, MANUAL_RESTART_FORCE_HINT, wantsForceRestart } from '../manual-restart-gate.js'
 import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
-import { mayActAsOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
 import type { RouteContext } from './types.js'
 
 export const FEDERATION_VERSION = 1
@@ -189,12 +190,9 @@ export function validateInboxPayload(
 // (Skill/agent enumeration lives in federation/local-catalog.ts, shared with
 // the capability-summary runner and the routing directory.)
 
+// PERSONAESC1107: AGENT_TEXT_LANG when set, else DASHBOARD_LANG as before (agent-text-lang.ts agentFacingLang).
 function resolveLang(): 'hu' | 'en' {
-  try {
-    return getEffectiveSettingValue('DASHBOARD_LANG') === 'en' ? 'en' : 'hu'
-  } catch {
-    return 'hu'
-  }
+  return agentFacingLang(() => getEffectiveSettingValue('DASHBOARD_LANG'))
 }
 
 /** Outbound free-text chokepoint: drop the FIELD (never the agent) when a
@@ -296,17 +294,18 @@ function refuseIfConfigUnhealthy(res: RouteContext['res']): boolean {
 // so adding a peer, writing the full document (it carries the inbound tokens),
 // rotating and revealing a token, editing a peer (it re-points its outbound
 // token) and switching federation on are credential issuance, the same as a device
-// key (routes/auth.ts, DEVKEYMINT1022): once a dashboard login exists they take
-// the owner's session. On the machine itself store/federation.json stays editable.
+// key (routes/auth.ts, DEVKEYMINT1022): they take the owner's session, also before
+// the first dashboard login exists (OWNERGATE4-1104: refuseOwner then answers
+// setup_required). On the machine itself store/federation.json stays editable.
 const FED_OWNER_SESSION_REQUIRED = {
   ...OWNER_SESSION_REQUIRED,
-  error: 'Adding a peer or issuing, rotating or revealing its inbound token needs the dashboard login (an owner session). The access token can do it only before the first login exists; on the machine itself, store/federation.json stays editable.',
+  error: 'Adding a peer or issuing, rotating or revealing its inbound token needs the dashboard login (an owner session). On the machine itself, store/federation.json stays editable.',
 }
 
 function refuseUnlessOwner(ctx: RouteContext): boolean {
   if (mayActAsOwner(ctx.auth, ctx.req)) return false
   logger.warn({ fed: true, path: ctx.path, method: ctx.method, kind: ctx.auth?.kind }, 'federation: credential issuance refused (owner session required)')
-  json(ctx.res, FED_OWNER_SESSION_REQUIRED, 403)
+  refuseOwner(ctx.res, FED_OWNER_SESSION_REQUIRED.error)
   return true
 }
 

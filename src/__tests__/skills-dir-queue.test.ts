@@ -266,6 +266,10 @@ describe('skill directory operations run one at a time', () => {
     process.env.FAKE_SLEEP = '1'
     const exp = call(tryHandleSkills, 'GET', '/api/skills/export')
     await waitForLog('zip start')
+    // DELETE on the main agent's own skill needs a human auth kind (agents-skills.ts's
+    // rejectIfNotHumanAuth, MAIN_AGENT_ID === 'host-main' here) -- SESSION passes that. Assign is
+    // SKILLS_ASSIGN_FAIL_CLOSED = true (unconditional 403, skills.ts), so its own auth kind is moot;
+    // the assertion below is about the hard fail-closed gate, not about who is calling.
     const del = call(tryHandleAgentsSkills, 'DELETE', '/api/agents/host-main/skills/s6', undefined, SESSION)
     const asg = call(tryHandleSkills, 'POST', '/api/skills/s6/assign', { agents: ['a1'] })
     const [e, d, a] = await Promise.all([exp, del, asg])

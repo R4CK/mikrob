@@ -6,8 +6,13 @@
 // Both installers are monolithic, sequential, thousands-of-lines scripts that do real system
 // mutations -- running either one wholesale in a test is neither safe nor fast. Instead this
 // extracts ONLY the new step (bounded by TAILSCALE-STEP-BEGIN/END sentinels) and runs THAT
-// exact source, unmodified, in a sandbox with the real install-lang.sh sourced for _t() and
+// exact source, in a sandbox with the real install-lang.sh sourced for _t() and
 // a stubbed PATH (fake tailscale/curl/brew/sudo), so the assertions exercise the shipped logic.
+// MACROOTFROMCLONE1106 (card e3639e67) made every sudo call in command position absolute
+// (`/usr/bin/sudo`, PATH-independent -- installer-macos-root-steps.test.ts pins this), which an
+// absolute-path sandbox fake cannot intercept via PATH alone; the ONE substitution below
+// (`/usr/bin/sudo` -> the fake sudo's own path) is execution plumbing, not a content change --
+// the static test already pins the literal `/usr/bin/sudo` text.
 import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, symlinkSync } from 'node:fs'
@@ -70,7 +75,8 @@ function sandbox(
   }
 
   const script = join(dir, 'run.sh')
-  writeFileSync(script, SCAFFOLD + '\n' + stepSource + '\n')
+  const execSource = stepSource.replaceAll('/usr/bin/sudo', join(bin, 'sudo'))
+  writeFileSync(script, SCAFFOLD + '\n' + execSource + '\n')
   chmodSync(script, 0o755)
   return { dir, bin, script, invocationLog }
 }

@@ -32,6 +32,7 @@ import { tryHandleAgents } from '../web/routes/agents.js'
 import type { RouteContext } from '../web/routes/types.js'
 import { runInviteMonitorTick } from '../web/channel-invites.js'
 import { MAIN_AGENT_ID } from '../config.js'
+import { initDatabase } from '../db.js'
 
 vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -69,7 +70,7 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..')
 // Site 1: POST /api/agents/:name/channels/telegram/approve (routes/agents.ts)
 // ---------------------------------------------------------------------------
 
-function fakeCtx(body: unknown): { ctx: RouteContext; out: { status: number; body: any } } {
+function fakeCtx(body: unknown, auth: RouteContext['auth'] = { kind: 'token' }): { ctx: RouteContext; out: { status: number; body: any } } {
   const out: { status: number; body: any } = { status: 0, body: null }
   const res: any = {
     writeHead(status: number) { out.status = status; return res },
@@ -79,7 +80,7 @@ function fakeCtx(body: unknown): { ctx: RouteContext; out: { status: number; bod
   req.headers = {}
   const url = new URL(`http://localhost:3420/api/agents/${MAIN_AGENT_ID}/channels/telegram/approve`)
   req.url = url.pathname
-  const ctx = { req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext
+  const ctx = { req, res, path: url.pathname, method: 'POST', url, auth } as RouteContext
   const payload = JSON.stringify(body)
   process.nextTick(() => {
     req.emit('data', Buffer.from(payload))
@@ -94,6 +95,7 @@ describe('POST /api/agents/:name/channels/telegram/approve -- senderId traversal
   let prevStateDirEnv: string | undefined
 
   beforeEach(() => {
+    initDatabase(':memory:')
     stateDir = mkdtempSync(join(tmpdir(), 'pairing-traversal-state-'))
     webDir = mkdtempSync(join(tmpdir(), 'pairing-traversal-web-'))
     prevStateDirEnv = process.env.TELEGRAM_STATE_DIR
@@ -182,7 +184,10 @@ describe('POST /api/agents/:name/channels/telegram/approve -- senderId traversal
     writeFileSync(externalFile, 'ORIG')
     symlinkSync(externalFile, join(approvedDir, 'lnk'))
     writeAccessWithPending('lnk', 'CHAT9')
-    const { ctx, out } = fakeCtx({ code: 'abc123' })
+    // approved/ already has an entry, so this is not the first-pairing path: OWNERGATE2-1104's
+    // generic owner-gate now runs ahead of the symlink-write logic this test targets, and a bare
+    // token no longer passes it here -- a session does (mayActAsOwner).
+    const { ctx, out } = fakeCtx({ code: 'abc123' }, { kind: 'session', user: 'peti' })
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     // The write fails (ELOOP via O_NOFOLLOW), caught by the route's outer try/catch -> 500. The
     // point of this test is the file content, not the status code.
@@ -231,7 +236,8 @@ describe('POST /api/agents/:name/channels/telegram/approve -- senderId traversal
     const externalDir = mkdtempSync(join(tmpdir(), 'approved-sub-escape-'))
     symlinkSync(externalDir, join(approvedDir, 'sub'))
     writeAccessWithPending('sub/id', 'CHAT-X')
-    const { ctx, out } = fakeCtx({ code: 'abc123' })
+    // approved/ already has an entry, so this is not the first-pairing path -- see the F1 comment above.
+    const { ctx, out } = fakeCtx({ code: 'abc123' }, { kind: 'session', user: 'peti' })
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     expect(out.status).toBe(400)
     expect(existsSync(join(externalDir, 'id'))).toBe(false)
@@ -306,7 +312,8 @@ describe('POST /api/agents/:name/channels/telegram/approve -- senderId traversal
     symlinkSync(externalFile, join(approvedDir, 'lnk'))
     writeAccessWithPending('lnk', 'CHAT9')
     const before = readFileSync(join(stateDir, 'access.json'), 'utf-8')
-    const { ctx, out } = fakeCtx({ code: 'abc123' })
+    // approved/ already has an entry, so this is not the first-pairing path -- see the F1 comment above.
+    const { ctx, out } = fakeCtx({ code: 'abc123' }, { kind: 'session', user: 'peti' })
     expect(await tryHandleAgents(ctx, webDir)).toBe(true)
     expect(out.status).toBe(500)
     expect(readFileSync(join(stateDir, 'access.json'), 'utf-8')).toBe(before)

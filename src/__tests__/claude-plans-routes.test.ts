@@ -18,7 +18,9 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-claude-plans-routes-test-'))
 // STORE_DIR: added when claude-plans.ts started importing rejectIfNotHumanAuth from ./auth.js
 // (card 6eca461e) -- auth.ts transitively pulls in auth-gate.ts, which reads STORE_DIR at
 // module scope for the session-cookie config path. APP_TZ (Koteg 25): also required by this
-// round's upstream additions.
+// round's upstream additions. web/routes/auth.js is NOT mocked (unlike upstream's OWNERGATE2-1104
+// fake mayActAsOwner): acknowledged-conflicts.ts (card 4aa87fdf) keeps rejectIfNotHumanAuth as this
+// file's own principal gate on POST/PUT/DELETE, not mayActAsOwner, so the real module runs.
 // db.js (imported transitively) now also destructures DB_FILENAME/ALLOWED_CHAT_ID/EMBED_* from
 // config.js (upstream #2168/#2124, embedding_model + retract/supersede columns) -- a strict vitest
 // mock throws on an access it cannot satisfy, so those go here too, even though this route never
@@ -966,7 +968,14 @@ describe('End-to-end: the X1/X3 chain cannot reach /rotate (card ed1f3e9c)', () 
     await tryHandleClaudePlans(fakeCtx('POST', '/api/claude-plans', plan({ id: 'team', label: 'Team Seat' })).ctx)
   }
 
-  it('X1: the token cannot bootstrap the first user into existence, so it never obtains a session -- /rotate stays 403', async () => {
+  // KEEP FORK (card e3639e67 / CYBERSEC NO-GO 44879 F-1, see mayActAsOwnerOrFirstRun's comment in auth.ts):
+  // upstream's OWNERGATE4-1104 'first-login' would let the bare MAIN token bootstrap the first dashboard
+  // user over HTTP; this fork excludes 'first-login' from the shared token's first-run exception
+  // entirely (card 49960046 / RedHat 17005 X1 self-escalation chain) -- no credential but the owner's
+  // own proof may create the first dashboard login. So the token cannot even reach step one of the X1
+  // chain: /api/auth/users is refused, no user is created, and /rotate stays 403 as before (now trivially,
+  // since there is still no session to ride on either way).
+  it('X1: the token cannot bootstrap the first user either (first-login excluded) -- /rotate stays 403', async () => {
     expect(getDb().prepare('SELECT COUNT(*) AS c FROM dashboard_users').get()).toEqual({ c: 0 })
     const create = await callAuth('POST', '/api/auth/users', { auth: { kind: 'token' }, body: { username: 'alice', password: GOOD_PW } })
     expect(create.statusCode).toBe(403)

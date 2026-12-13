@@ -14,6 +14,7 @@ import { PROJECT_ROOT } from '../config.js'
 import { agentDir, readAgentModel } from '../web/agent-config.js'
 import { scaffoldAgentDir } from '../web/agent-scaffold.js'
 import { CLI_VERSION_OVERRIDE_ENV, resetClaudeCliVersionCache } from '../web/claude-cli-version.js'
+import { initDatabase } from '../db.js'
 import type { RouteContext } from '../web/routes/types.js'
 
 // Card af6466a5 (WhiteHat L1, 6b10a6b8): POST /api/agents (agent-create) was gated by this card
@@ -38,6 +39,7 @@ const { tryHandleAgents, refuseIfCliCannotLaunch } = await import('../web/routes
 const AGENT = 'clitest-6b10a6b8'
 
 beforeEach(() => {
+  initDatabase(':memory:')
   resetClaudeCliVersionCache()
   delete process.env[CLI_VERSION_OVERRIDE_ENV]
   if (!existsSync(agentDir(AGENT))) { mkdirSync(agentDir(AGENT), { recursive: true }); scaffoldAgentDir(AGENT) }
@@ -167,7 +169,7 @@ async function postAgent(name: string, model: string): Promise<{ status: number;
     ;(req as unknown as EventEmitter).emit('end')
   })
   const handled = await tryHandleAgents(
-    { req, res, path: url.pathname, method: 'POST', url } as unknown as RouteContext,
+    { req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'session' } } as unknown as RouteContext,
     join(PROJECT_ROOT, 'web'),
   )
   expect(handled).toBe(true)

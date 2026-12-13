@@ -96,9 +96,40 @@ async function addClaudePlan() {
   }
 }
 
-async function deleteClaudePlan(id) {
-  if (!confirm(t('settings.claude_plans.confirm_delete', { id }))) return
-  await fetch(`/api/claude-plans/${encodeURIComponent(id)}`, { method: 'DELETE' })
+// The agents currently set to this plan: the rotation-record callers already know (rotationUsers,
+// from activePlanByAgent) plus whatever the agent editor's own claudePlan field says, so an agent
+// set in the editor but not yet rotated onto the plan is still named before its plan disappears.
+// Fails open to just the rotation record on an unreadable agent list (CARD e3639e67): the delete
+// warning must still name what it already knows, not blank out entirely on a transient /api/agents
+// error.
+async function claudePlanUsers(id, rotationUsers) {
+  const names = new Set(rotationUsers || [])
+  try {
+    const agents = await (await fetch('/api/agents')).json()
+    for (const a of agents) if (a && a.claudePlan === id) names.add(a.name)
+  } catch {
+    // keep whatever the rotation record already gave us
+  }
+  return [...names].sort().map((n) => `"${n}"`).join(', ')
+}
+
+async function deleteClaudePlan(plan, rotationUsers) {
+  const id = plan.id
+  const users = await claudePlanUsers(id, rotationUsers)
+  let message = t('settings.claude_plans.confirm_delete', { label: plan.label || id })
+  if (plan.tokenSecretId) message += ' ' + t('settings.claude_plans.confirm_delete_token')
+  if (users.length) message += '\n\n' + t('settings.claude_plans.confirm_delete_used_by', { agents: users })
+  const confirmed = await confirmDialog({
+    title: t('settings.claude_plans.confirm_delete_title'),
+    message,
+    okLabel: t('settings.claude_plans.confirm_delete_ok'),
+    danger: true,
+  })
+  if (!confirmed) return
+  // OWNERGATE2-1104: the server may refuse (403); show why instead of a silent no-op.
+  const res = await fetch(`/api/claude-plans/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const reply = await readActionReply(res)
+  if (!reply.ok) showToast(refusalReason(res, reply.body))
   await loadClaudePlansList()
 }
 
@@ -124,6 +155,7 @@ async function loadClaudePlansList() {
       const observed = state.plans?.[plan.id]
       const fiveHour = observed?.windows?.five_hour
       const isActive = state.activePlanByAgent?.[mainAgentId()] === plan.id
+      const planUsers = Object.entries(state.activePlanByAgent || {}).filter(([, id]) => id === plan.id).map(([agent]) => agent)
 
       const row = document.createElement('div')
       row.className = 'claude-plan-row'
@@ -152,7 +184,7 @@ async function loadClaudePlansList() {
       delBtn.className = 'claude-plan-delete'
       delBtn.title = t('common.btn.delete')
       delBtn.textContent = '×'
-      delBtn.addEventListener('click', () => deleteClaudePlan(plan.id))
+      delBtn.addEventListener('click', () => deleteClaudePlan(plan, planUsers))
       row.appendChild(delBtn)
 
       list.appendChild(row)

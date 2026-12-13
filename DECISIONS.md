@@ -49965,3 +49965,630 @@ következő REVIEW-ban kerül a kártyára (teljes `store/fleet-test.sh` futás 
 945b55d8c6fb2d1826619f4466ccd9276a3a0a03 (ROOT_PID self-assignment fix),
 4b9ef0177932a31f8234fc40c8029c7518c85e14 (regressziós teszt timeout), végső tipp
 4dd4d57f88403db531f11ad95ef8bd207d394759 (szerkezeti CALLER_AGENT-blank javítás).
+## 2026-12-11 -- upstream-sync 3/3 (kártya e3639e67): PERSONAESC1107 (EN agent-text) DEFERRED wholesale, GATECOMMENTQUOTE1104 adoptálva, 4 in-scope hiba javítva
+
+**Döntés:** MikroB üzenet 31176 (opció B) szerint commit `7c88111d4` (PERSONAESC1107, EN agent-text
+scaffold) TELJES EGÉSZÉBEN deferrálva ezen a kártyán, nem csak az 5 builder-függvény, amit a session
+korábban bedrótozott -- a tartalom-parity teszt 55/91 esetben piros volt, mert az upstream angol
+szövege a fork saját, már eltérő magyar szövegéhez képest íródott. Törölve: `src/web/agent-scaffold-
+en.ts`, `src/__tests__/generated-sections-en.test.ts`, és `agent-scaffold.ts`-ből MIND a 16
+`agentTextLang() === 'en'` dispatch-hely (nem csak 5, mert korábbi ülés már bedrótozott 11
+továbbit) -- a `scaffoldFrags()` segédfüggvény is, immár 0 hívóval. Follow-up: kártya `40b56847`
+(backend3, teljes adopt, valódi magyar tartalom ellen írt angol szöveg, 91/91 teszt).
+
+Adoptálva: `GATECOMMENTQUOTE1104` (self-pace-gate.mjs shell-comment idézőjel-páros bypass javítás),
+a NOT ADOPTED bash-egress-parser.mjs esetek nélkül (`db-write-gate-shell-comment.test.ts`).
+
+**Kiegészítés (2026-12-11, backend3, batch 23 re-check):** a fenti "TELJES EGÉSZÉBEN deferrálva"
+ugyanúgy vonatkozik `templates/en/CLAUDE.md.template`-re és a hozzá tartozó
+`src/__tests__/persona-template-en.test.ts`-re is (mindkettő ugyanabból a commitból, `7c88111d4`-ből
+jön, megerősítve `git log`-gal) -- csak eddig nem volt névvel idézve itt. Ez a teszt szándékosan,
+`if (false)` nélkül, PIROSAN marad (nincs ok elrejteni egy nem-vákuumos, tartalom-parity tesztet
+csak azért, hogy zöldre fusson) -- a `store/fleet-test.sh` teljes-suite futásnál ez a sor NEM
+tartozik a kártya e3639e67 saját hatáskörébe, a follow-up kártya `40b56847` (parent `e5c46e87`)
+zárja le, amikor a valódi angol tartalom megépül a magyar ellen.
+
+Négy genuin, ezen a merge-tartományon belüli, a fenti EN-scaffold munkától független hiba is
+kiderült és javítva lett a tesztek futtatása közben:
+1. `AGENT_PUT_WRITABLE_FIELDS` (agent-put-fields.ts) hiányolta a `'modelProfile'`-t, bár a fájl saját
+   kommentje szerint token-írhatónak kellene lennie -- `modelProfile` PUT-ok csendben visszadobva.
+2. `templates/en/CLAUDE.md.template` a Bearer tokent curl argv-ben adta át (`-H "Authorization:
+   Bearer $(cat ...)"`), ellentmondva a fork saját, biztonságos STDIN-mintájának (a HU sablon már
+   így csinálja) -- javítva, a token most STDIN-en megy.
+3. `approval-texts-golden-hu.test.ts`/`approval-texts-en.test.ts` a `render`/`html_sha256` mezőt
+   várta, de `approval-envelope.ts` saját fejkommentje szerint ez szándékosan NEM lett átvéve
+   (a Python `content_anchor`-nak sincs ilyen mezője) -- a teszt-elvárás trimmelve.
+4. `owner-gate-round3.test.ts` `POST /api/skills/:name/assign` esete nem futhat át a közös
+   owner-gate harness-en, mert `routes/skills.ts` ezt a route-ot szándékosan, mindenkire (owner-re
+   is) fail-closed tartja kártya `3fb0ef97` függőben léte miatt (saját komment, `routes/skills.ts`)
+   -- a case trimmelve, hivatkozva.
+
+Két teszt-fájl (`agent-missing-provider.test.ts`, `agent-wizard-custom-provider.test.ts`) a backend
+oldalon már helyes, de a hozzá tartozó frontend-figyelmeztetés (custom-provider hiányzik/törött,
+web/app.js) sosem épült meg -- a frontend-függő `it()` blokkok trimmelve, a flotta-szabály szerint
+("frontend munka fron-ted/fron-teddy-n megy, nem backend ügynökön"), nem itt megírva.
+
+`ACKNOWLEDGED_CONFLICTS`/`ACKNOWLEDGED_UPSTREAM_BLOBS` bejegyzés minden dobott/deferrált útra: lásd
+commit `5b6a15223` (`custom-providers-used-by.test.ts` NOT ADOPTED + fork-anchor,
+`agent-scaffold-en.ts`/`generated-sections-en.test.ts` DEFERRED -> kártya `40b56847`,
+`review-action.ts` DEFERRED, follow-up kártya még nincs).
+
+**Teljes suite (`store/fleet-test.sh`, path-szűrés nélkül) a Gate-SHA-n:** lásd a kártya e3639e67
+REVIEW kommentjét a pontos exit/Test Files/Tests sorért.
+
+**Ki döntött:** MikroB (üzenet 31172, 31176); a 4 in-scope hiba felismerése és javítása, valamint a
+REVIEW backend3 saját, evidence-alapú döntése.
+**Hivatkozás:** kártya e3639e67; follow-up kártya 40b56847 (parent e5c46e87); MikroB üzenet 31172,
+31176; commit `7c88111d4`; `src/web/agent-scaffold.ts`; `src/fork-upstream/acknowledged-conflicts.ts`.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync 3/3 (kártya e3639e67): CHATIDASYM1211 -- install-linux.sh/install-macos.sh scheduled-task seedje most kapja a valódi chat id-t, update.sh shadow-ja DEFERRED
+
+**A hiba:** a scheduled-task seeding loop (install-linux.sh, install-macos.sh) a SEEDRENDERLITERAL1108
+(#2625) refaktor óta a megosztott, tiszta-bash `scripts/lib/seed-refresh.sh` `render_seed_template()`-
+en megy, ami a `{{CHAT_ID}}`-t csak akkor helyettesíti, ha a hívó ELŐTTE beállítja a
+`RENDER_CHAT_ID`-t (opt-in, `${RENDER_CHAT_ID+x}` teszttel) -- a két installer ezt nem tette meg a
+scheduled-task hívásoknál (csak a CLAUDE.md persona-render-nél, egy másik, egyszeri hívásnál). Egy
+friss install ezért literál `{{CHAT_ID}}`-t írt ki a 4 fleet-orchestration promptba
+(agent-skill-drift-sync-heartbeat, fleet-nudger, heartbeat-consolidated,
+vendored-skill-integrity-heartbeat) -- elveszett eszkalációs cél, és `seed_copy_is_untouched` örökre
+"operator-módosítottnak" minősítette volna azokat (ugyanaz a defektcsalád, mint card d041760b, most
+az installer oldalán, nem update.sh-ban).
+
+**MikroB döntése (üzenet 31441 -> 31442, opció (a)):** egy friss install literál `{{CHAT_ID}}`-je
+korrekciós hiba, nem termékdöntés, tehát a 44660-as scope-ban van. (a) [installer-oldali export]
+javítja ezt update.sh működő útjának érintése nélkül (kód 5. szabály); (b) [update.sh saját,
+sed-alapú `render_seed_template()` shadow-jának törlése, egy közös mechanizmusért] egy MEGLÉVŐ,
+működő szkriptet csak dedupe-ért változtatna meg, kívül esik ezen a hullámon.
+
+**Javítás (install-linux.sh, install-macos.sh):** `[ -n "$CHAT_ID" ] && export RENDER_CHAT_ID="$CHAT_ID"`
+a scheduled-task scaffold-loop ELŐTT (ugyanaz az érték, amit a persona-render már használ); fail-closed:
+üres `CHAT_ID`-nál NEM exportál (a placeholder literál marad, nincs kitalált azonosító).
+
+**Tesztek:**
+1. `src/__tests__/install-seed-chat-id.test.ts` (ÚJ, viselkedési, nem grep): a valódi
+   `render_seed_template()`-et (scripts/lib/seed-refresh.sh) és a valódi export-sort (mindkét
+   installerből kiszeletelve, nem újraírva) együtt futtatja bash-ben egy `{{CHAT_ID}}`-t tartalmazó
+   fixture-sablonon. Nem-vákuum igazolva: az export-sor kézi eltávolítása (mutáns) 2/6 esetet pirosra
+   fordított ("the export line near CHATIDASYM1211 is missing or changed shape"), visszaállítás után
+   6/6 zöld.
+2. `src/__tests__/seed-render-parity.test.ts` / `seed-placeholder-substitution.test.ts`: a korábbi,
+   SEEDRENDERLITERAL1108 óta elavult sed-sor-kereső kinyerés (`-e "s/{{X}}/.../"` whole-file grep)
+   átírva a `src/__tests__/helpers/seed-render-sites.ts` közös segédre, ami a render_seed_template
+   HÍVÁSI HELYET követi (saját shadow -> a shadow törzse; megosztott lib -> a lib törzse + az adott
+   hívási hely előtt tényleg EXPORTÁLT RENDER_* set), nem egy karakterlánc-mintát, ami a refaktor
+   után a scheduled-task hívási helyen már nem létezik. `seed-render-parity.test.ts`-ben a
+   "gives every CHAT_ID substitution its own default" teszt küszöbe 3-ról 1-re csökkent: a refaktor
+   a korábban több, egymástól független sed-sort EGY közös függvénybe vonta össze, a "redundancia a
+   védőháló" indoklás emiatt nem áll többé, de az egyetlen hely `:-` defaultja ugyanúgy kötelező.
+
+**DEFERRED (per-file, MikroB nyit follow-up kártyát):** `update.sh` -- a saját, sed-alapú
+`render_seed_template()` shadow (1179. sor körül) törlése a megosztott `scripts/lib/seed-refresh.sh`
+függvény javára. Ma CHAT_ID-t helyesen szubsztituál (saját `${SCHED_CHAT_ID:-0}` sed-során), tehát NEM
+hibás -- a dedupe tisztán karbantartási nyereség (egy implementáció helyett kettő), nem korrekció,
+így ezen a kártyán kívül esik (MikroB döntés, üzenet 31442, pont 4).
+
+**Ki döntött:** MikroB (üzenet 31441, 31442); a javítás és a tesztek backend3 saját munkája.
+**Hivatkozás:** kártya e3639e67; MikroB üzenet 31441, 31442; `install-linux.sh`, `install-macos.sh`,
+`scripts/lib/seed-refresh.sh`, `update.sh`; `src/__tests__/install-seed-chat-id.test.ts`,
+`src/__tests__/helpers/seed-render-sites.ts`, `src/__tests__/seed-render-parity.test.ts`,
+`src/__tests__/seed-placeholder-substitution.test.ts`.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync 3/3 (kártya e3639e67): confirm-dialog.test.ts -- RE-HOMED konstansok a
+modularizált app-*.js fájlokra, 3 valódi hiányzó funkció portolva, 2 DEFERRED
+
+**A hiba:** `src/__tests__/confirm-dialog.test.ts` upstream-portja (6a8f7d254, ez a kártya felső
+határ-sha-ja) a frontend minden egyes szekciójának forrását az `APP` konstansból (web/app-modals.js)
+olvasta ki `between()`/`indexOf()` kinyeréssel -- de ez a fork MÁR a kártya kezdete ELŐTT
+(card 4f5e43e6/c6e8a919, mindkettő rajta az origin/develop-en, a branch őse) sok funkciót külön
+app-*.js fájlokba modularizált. A merge a tesztet úgy portolta, hogy minden konstans APP maradt,
+ezért 1 teszt-fájlban 55 teszt bukott: a kinyert string mindenhol `''` volt (a keresett `async
+function X(` sosem volt APP-ban), vagy a `expect(APP).not.toContain(...)` vákuumos lett (sosem
+állíthatott volna semmit, mert a valódi kód máshol van).
+
+**Javítás (per funkció, fájlonként):**
+1. Claude plan delete (`deleteClaudePlan`/`claudePlanUsers`) -- a FRONTEND tényleg hiányzott
+   (`web/app-claude-plans.js`-ben csak `deleteClaudePlan(id)` natív `confirm()`-mel, se Vault-mondat,
+   se "ezek az ügynökök" lista). A BACKEND i18n kulcsok már megvoltak (korábbi batch árva portja).
+   Portolva: `claudePlanUsers(id, rotationUsers)` (rotáció-rekord ∪ agent-editor claudePlan mező,
+   fail-open a rotáció-rekordra /api/agents hiba esetén) + `deleteClaudePlan(plan, rotationUsers)`
+   `confirmDialog`-gal, token-mondattal, used-by bekezdéssel; a `loadClaudePlansList()` wiring
+   `planUsers`-t számol és adja át.
+2. Idea delete (`deleteIdeaItem`) -- ugyanaz a minta: `web/app-ideas.js`-ben natív `confirm('kanban.
+   confirm.delete')` (rossz, kölcsönzött kulcs) volt, i18n kulcsok (`ideas.confirm.*`) már megvoltak.
+   Portolva `confirmDialog`-ra, `delete_children` mondattal, szerver-hiba toast-tal.
+3. Pending retry cancel (`web/app-schedules.js::renderPendingRetries`) + background task stop
+   (`web/app-bg-tasks.js::cancelBgTask`) -- mindkettő natív `confirm()`-ön volt (előbbi egy fix
+   kulccsal, se agent-névvel, utóbbi se agent-paraméterrel), i18n kulcsok már megvoltak. Portolva
+   `confirmDialog`-ra: a pending-cancel a `rows` tömbből keresi ki a sort (`r.taskName`/`r.agentName`)
+   agent-feltételes mondattal; a bgTask-stop `cancelBgTask(id, agent)` két-paraméteressé vált, az
+   onclick wiring átadja `task.agent_id`-t. Mindkettő hibakezelése `showToast('Hiba')`-ról a megfelelő
+   fordított toast-kulcsra váltott.
+4. Mellékesen talált, VALÓS hiba (nem a merge hozta, a `between`/`toContain` helyes fájlra
+   állítása fedte fel): `web/app-connectors.js`-ben egy ékezet nélküli `title="Torlod"/"Frissites"`
+   tooltip és egy ékezet nélküli `"Telepites"/"Telepites..."` gomb-felirat natív stringként állt, a
+   hozzá tartozó régi teszt (`"the GitHub repo section has no unaccented labels left"` /
+   `"no unaccented 'Torles' tooltip is left"`) is `APP`-ot (rossz fájlt) nézte, tehát vákuumos volt,
+   sosem buktatta volna el. Javítva `t('common.btn.delete')`/`t('common.btn.refresh')`/
+   `t('connectors.install_confirm_ok')`-ra; a két guard-teszt forrása is `APP_CONNECTORS`-ra javítva
+   (guards-that-pin-behaviour: a pontatlan forrás-fájl miatt a guard a saját hibáját sosem kapta
+   volna el).
+5. A teszt-fájlban minden érintett leíró blokk forrása a helyes `APP_CLAUDE_PLANS`/`APP_IDEAS`/
+   `APP_SCHEDULES`/`APP_BG_TASKS`/`APP_CONNECTORS` konstansra állítva (az utóbbi kettő, illetve
+   `APP_CONNECTORS`, részben már létezett a fájlban más leíró blokkoknál -- ugyanaz a minta, csak
+   nem volt alkalmazva ezekre a blokkokra).
+
+**DEFERRED #1 (per-file):** idea attachment UI (`deleteIdeaAttachmentItem` + feltöltés/lista/letöltés
+widget) -- a BACKEND megvan (`src/web/routes/ideas.ts`: GET/POST `.../attachments`, DELETE
+`.../attachments/:id`, GET `.../attachments/:id/download`, megerősítve olvasással), a FRONTEND
+viszont egyáltalán nem létezik (`grep -i attach web/app-ideas.js` nulla találat). Nettó-új,
+felhasználó-néző funkció, nem fájl-mozgás vagy `confirm()`->`confirmDialog()` port -- a CLAUDE.md
+"frontend-ügynök bevonása minden új fejlesztésnél" szabálya szerint ez fron-ted/Pair-FE kártyára
+tartozik, nem egy backend ügynök improvizációjára egy teszt-fixup közben. A kapcsolódó
+`confirm-dialog.test.ts` tesztek `if (false)` alá kerültek, ezzel a fenti indoklással fejben.
+**Követő kártya: `d9425eee`** (fron-ted, Pair-BE backend3; MikroB üzenet 31477) -- ez a kártya
+veszi vissza az `if (false)`-t, ha a frontend megépül.
+
+**DEFERRED #2 (per-file):** custom AI provider delete (`data-provider-delete`, usedBy-listázás) --
+itt MÉG a BACKEND is hiányzik (`src/web/custom-providers.ts`-ben nincs DELETE route, `usedBy` fogalom
+sehol a kódban), tehát ez egy a #1-nél is nagyobb, teljesen net-new funkció. A teljes leíró blokk
+`if (false)` alá került (egy mindig futó `it('deferred -- ...')` teszttel, hogy a suite ne legyen
+üres), ugyanazzal a fron-ted/Pair-FE indoklással.
+**Követő kártya: `1fa4a9d9`** (backend3, Pair-FE fron-ted, contract-first; MikroB üzenet 31477) --
+ez veszi vissza az `if (false)`-t, ha a funkció (backend + frontend) megépül.
+
+**Tesztek:** `env -C <worktree> npx vitest run src/__tests__/confirm-dialog.test.ts --no-coverage
+--reporter=dot` -> 131/131 zöld (korábban 55 bukás). Minden JS-fájl `node --check`-elve
+(app-claude-plans.js, app-ideas.js, app-bg-tasks.js, app-schedules.js, app-connectors.js) -- mind OK.
+
+**Ki döntött:** backend3 (a RE-HOMED/porting munka saját hatáskör, karpathy-guidelines szerinti
+sebészi javítás a felfedett hiányra); a két DEFERRED tétel MikroB-nek jelezve, saját követő kártyát
+nyit.
+**Hivatkozás:** kártya e3639e67; `src/__tests__/confirm-dialog.test.ts`; `web/app-claude-plans.js`,
+`web/app-ideas.js`, `web/app-schedules.js`, `web/app-bg-tasks.js`, `web/app-connectors.js`;
+`src/web/routes/ideas.ts`, `src/web/custom-providers.ts`.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync batch 23 (kártya e3639e67): self-pace-gate.mjs -- dequoted/
+literal-variable scheduler-name judging + fleet config repo task-dir copy exemption portolva
+
+**Gyökér-ok:** upstream commit `44d7c919e` (#2552, scope: `2f5ab62f4..6a8f7d254`) két új teszt-fájlt
+hozott: `self-pace-quoted-scheduler-name.test.ts` és `self-pace-repo-copy-of-task-dir.test.ts`
+(megerősítve: `git cat-file -e origin/develop:...` -> NOT_ON_DEVELOP mindkettőre, tehát ez a kártya
+hozza be őket). Az upstream commit SAJÁT `scripts/self-pace-gate.mjs` implementációját (299 sor) is
+hozta, de ez a fork ugyanazt a fájlt 90+ saját, biztonsági commitban külön fejlesztette tovább
+(`git log 44d7c919e..HEAD -- scripts/self-pace-gate.mjs`), és a fájl merge-je közben az upstream
+implementáció elveszett, míg a tesztek bekerültek -- 18 bukás (`npx vitest run` a két fájlra + a
+gromzo/persona-template-en/self-pace fájlokra, batch eredmény: 6 self-pace-quoted-scheduler-name,
+5 self-pace-repo-copy-of-task-dir hiba).
+
+**Mit csinált backend3:** a 44d7c919e diffjét elolvasva (`git show 44d7c919e -- scripts/self-pace-gate.mjs`),
+a logikát NEM gépi patch-ként vette át, hanem a FORK jelenlegi segédfüggvényeire (STORE_PARENTS,
+realDeep, codeSegments, splitCodeWords, argWords, CMD_WRAPPERS, RESERVED_LEAD, SCHEDULER_RX,
+transientUserUnitAllowed) portolta:
+1. `isStoreTaskPath`/`isRepoCopyPath`/`scheduleDirPathDenied` -- a `*scheduled-tasks` útvonalak
+   eddig FELTÉTEL NÉLKÜL denied voltak natív Edit/Write-nál; az egyetlen megengedő ág egy repo-másolat
+   (`<repo>/common/scheduled-tasks/...`, git worktree-ben szerkesztve, review-n át deploy-olva).
+2. `dequotedSchedulerDeny`/`scanDequoted` + segédek -- a `SCHEDULER_RX` a MASZKOLT szöveget nézi
+   (idézett = adat), így `'crontab' -r`, `cr""ontab -l`, `X=crontab; $X -r`, `${X:-crontab} -r`
+   mind átment; a dequote-olt/változó-feloldott parancsszó most ÚJ, additív ellenőrzést kap.
+3. **Mért, saját hiba, javítva ugyanitt:** a fork SAJÁT, szélesebb `SCHEDULE_STORE_RX`-e (bármely
+   `scheduled-tasks/<név>/` útvonal, nem csak a store) a natív Edit/Write ágban a `scheduleDirPathDenied`
+   ELŐTT futott, tehát egy valódi repo-másolat `scheduled-tasks/<task>/` alútvonala ettől denied
+   maradt volna az új kivétel ellenére is -- a sorrendet megfordítva (`isRepoCopy` előre számítva)
+   javítva.
+4. A `transientUnitOk` és a `dequotedSchedulerDeny` hívás feljebb húzva (a rekurzív `decide()`
+   hívások elé), hogy a `vars` map (az adott parancsban korábban kiosztott literálok) eljusson az
+   `eval`/`sh -c`/`$(...)` testek rekurzív ítéletéhez is (`X=crontab; eval '$X -r'` eset).
+
+**Ellenőrzés:** a teljes `self-pace-*.test.ts` suite (15 fájl, 820 teszt) lefuttatva a változás után:
+819/820 zöld (az 1 bukó eset lásd lent, DEFERRED #3 -> kártya `2c871532` -- parkolva, a suite most
+teljes egészében zöld). `node --check scripts/self-pace-gate.mjs` OK.
+
+**DEFERRED #3 (per-file, NEM az upstream patch része, ÖNÁLLÓ, korábban is meglévő fork-hiba, amit
+az új teszt fedett fel):** `self-pace-quoted-scheduler-name.test.ts`'s "ALLOWS ... a heredoc body"
+eset (`cat <<'EOF' > /tmp/notes.txt\ncrontab -r\nEOF`) a MÓDOSÍTÁS ELŐTTI, eredeti fájlon IS denied
+(mérve: a `44d7c919e` előtti self-pace-gate.mjs-re lefuttatva ugyanaz a parancs -> `{"deny":true}`,
+tehát ez nem backend3 regresszió). A gyökér-ok: a "scheduler binaries hidden in a heredoc body" ág
+(kártya 46c4ad4a) minden heredoc body-t egyformán szkennel, nem különbözteti meg a tiszta
+data-sink heredocot (bare `cat`/`tee` egy fájlba) attól, amit egy interpreter kap meg. Megpróbáltam
+a már létező `dataSinkHeredocRanges` (allowlist/protected-store ág) kivételét újrahasznosítani itt
+is -- ez 45 ÚJ bukást okozott a `self-pace-proc-sub-sibling-shapes.test.ts`-ben (`. <(cat <<'EOF'
+crontab -r; at now\nEOF\n)` -- egy process-substitution-ön át forrásolt heredoc, amit a
+`dataSinkHeredocRanges` "nincs tovább pipe-olva" kritériuma helytelenül adatnak minősített, miközben
+az valóban végrehajtódik). A kísérletet VISSZAVONVA (nincs commitban): ez egy önálló, körültekintő,
+mutáció-teszteléssel igazolt javítást igénylő biztonsági munka, nem egy gyors patch -- ugyanolyan
+fegyelemmel, mint a fájl saját, korábbi CYBERSEC-körei. Flagged MikroB-nek (üzenet 31550).
+
+**MikroB döntés (üzenet 31551, 2026-12-11):** follow-up kártya `2c871532` (QA + CYBERSEC gate),
+NEM ebben a kártyában -- a jelenlegi viselkedés fail-closed (hamis deny, nincs biztonsági lyuk), a
+javítás saját mutáció-tesztelt kört igényel. Az egy "ALLOWS a heredoc body" eset parkolva
+(`if (false)`, a `2c871532` és ez a bejegyzés hivatkozva a kommentben); a fájl többi 10 esete
+(a loop-ból kivéve ezt az egyet) zöld marad. A `self-pace-quoted-scheduler-name.test.ts` és a
+`self-pace-repo-copy-of-task-dir.test.ts` MEGERŐSÍTVE új ebben a merge-hullámban: `git cat-file -e
+origin/develop:src/__tests__/self-pace-quoted-scheduler-name.test.ts` és a másik fájlra is nem-nulla
+kilépéssel bukik (nincs a fájl a develop-on) -- develop (bc71a7768) saját teljes suite-futása 0
+bukással zárt, tehát ez a teszt nem ott volt rejtve, hanem ez a kártya hozta be, upstream `44d7c919e`-vel
+együtt.
+
+**Ki döntött:** backend3 (a port saját hatáskör, karpathy-guidelines szerinti sebészi portolás a
+fork jelenlegi segédfüggvényeire, NEM gépi patch-alkalmazás); a DEFERRED #3 gap MikroB-nek jelezve,
+MikroB döntése szerint saját kártyát kapott (`2c871532`).
+**Hivatkozás:** kártya e3639e67; `scripts/self-pace-gate.mjs`;
+`src/__tests__/self-pace-quoted-scheduler-name.test.ts`;
+`src/__tests__/self-pace-repo-copy-of-task-dir.test.ts`; upstream commit `44d7c919e` (#2552).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-11 -- upstream-sync batch 23 (kártya e3639e67): Gromzo agents-panel nem épült meg -- DEFERRED, frontend-kártya szükséges
+
+**A hiba:** négy teszt-fájl (`main-gromzo.test.ts` "the panel strings", `gromzo-protection-doctor.test.ts`
+"the panel: badges and the fail-closed banner", `gromzo-owner-qr-bridge-text.test.ts` két esete) a
+`web/app.js`-ben egy teljes Gromzo-agent-lista panelt pinnel: `loadAgents()`/`agentErr()`/
+`window.loadGromzoCard`, a `gromzo.agents.main.*` fő-sor státusz-stringek, a protection-badge-ek
+(`row.protection`), a ratchet-unreadable/consent banner, és az `index.html` megfelelő markupja
+(`id="gromzoAgentsRatchet"`, `id="gromzoAgentList"`, `id="gromzoStatus"`).
+
+**Mért tény, nem feltételezés:** `grep -rln "agentErr\|loadGromzoCard\|row\.protection\|gromzo\.agents\.main" web/*.js`
+NULLA találatot ad -- a panel NEM elmozdult/átnevezve (mint korábban a `confirm-dialog.test.ts` eset),
+hanem EGYÁLTALÁN nem létezik a fában. Ezzel szemben a backend oldal MÁR TELJES: `src/web/routes/gromzo.ts`
+(`GET /api/gromzo/agents` és a hozzá tartozó enable/consent/disable útvonalak) és az i18n kulcsok
+(`gromzo.agents.main.*` 14 db, `gromzo.agents.prot.*` 4 db, mindkettő HU-ban és EN-ben) MÁR MEGVANNAK --
+egy korábbi batch i18n-portja árva maradt, a frontend sosem épült rá.
+
+**Döntés:** a 4 érintett `it()` blokkot `if (false) { ... }`-ba csomagoltam, DEFERRED-komment a blokk
+felett, a kártya e3639e67-re és erre a bejegyzésre hivatkozva -- a `src/__tests__/gromzo-protection-doctor.test.ts`
+másik, i18n-kulcsokat ellenőrző tesztje (amely zöld, mert a kulcsok tényleg megvannak) ÉRINTETLEN maradt.
+Ez egy teljes, önálló, user-facing frontend modul (HTML markup + fetch-wiring + badge-rendering +
+banner-logika), nem egy backend ügynök mellékes improvizációja upstream-sync közben -- a root CLAUDE.md
+"frontend-ügynök bevonása minden új fejlesztésnél" szabálya szerint fron-ted/Pair-FE kártyát igényel.
+Nem csendben hagyva piros: MikroB-nek jelezve (üzenet 31550), saját follow-up kártyát igényel.
+
+**MikroB döntés (üzenet 31553, 2026-12-11):** follow-up kártya `4807e9b2` (Gromzo agents panel FE,
+fron-ted, Pair-BE backend3, Gate: QA + CYBERSEC, e3639e67 landolása után indul). A 4 `if (false)`
+blokk kommentje frissítve, mindegyik idézi a `4807e9b2`-t.
+
+**Teljes suite:** a 3 érintett fájl (`main-gromzo.test.ts`, `gromzo-protection-doctor.test.ts`,
+`gromzo-owner-qr-bridge-text.test.ts`) a deferrálás után 51/51 zöld.
+
+**Ki döntött:** backend3, saját, evidence-alapú döntés (MikroB-nek jelezve, nem előzetesen kérve --
+ugyanaz a mintakövetés, mint a self-pace-gate DEFERRED #3-nál).
+**Hivatkozás:** kártya e3639e67; `src/__tests__/main-gromzo.test.ts`;
+`src/__tests__/gromzo-protection-doctor.test.ts`; `src/__tests__/gromzo-owner-qr-bridge-text.test.ts`;
+`src/web/routes/gromzo.ts`; `web/app.js`; `web/index.html`; MikroB üzenet 31550.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- upstream-sync cluster A (kártya e3639e67): deliberate divergence from upstream OWNERGATE4-1104 mayActAsOwnerOrFirstRun -- first-login excluded from firstRunSharedToken
+
+**A konfliktus:** upstream OWNERGATE4-1104 (`cade4b5184e78c81bec683803fadbfc85a267a3e`, "the owner gate
+is strict by default; first-run is an explicit, closed list", #2536) `mayActAsOwnerOrFirstRun`-ja
+minden `FIRST_RUN_PATHS` okra (`agent-create`, `channel-setup`, `first-pairing`, `onboarding-identity`,
+`claude-plans-login`, `first-login`, `first-device`) ugyanazt a generikus `firstRunSharedToken` ágat
+futtatta: a megosztott MAIN bearer token átmegy, ha `countDashboardUsers(true) === 0`. Ez `'first-login'`
+esetén pontosan azt az útvonalat nyitná vissza, amit a kártya 49960046 (RedHat 17005 X1, session
+self-escalation chain 68254bd7 F1) véglegesen lezárt: a megosztott flotta-bearer tokent MINDEN flotta-
+ügynök birtokolja, tehát ha az első dashboard-belépést is a token hozhatná létre, az ismét önmagát
+escalálhatná egy olyan pozícióból, amit semmilyen dashboard-login sosem tudna visszavonni.
+
+**MikroB döntés (üzenet 32033, 2026-12-12, re backend3 kártya-komment 44814 / üzenet 32032):** a kártya
+49960046 lezárását MEGTARTJUK. A kódot szűkítjük: `firstRunSharedToken` nem elégítheti ki a
+`why === 'first-login'` esetet (a megosztott flotta-token sosem hoz létre dashboard-belépést, akár nulla
+a felhasználószám, akár nem). A többi, upstream által átvett first-run fajta (`agent-create`,
+`channel-setup`, `first-pairing`, `onboarding-identity`, `claude-plans-login`, `first-device`)
+változatlanul marad. A kártya 49960046 3 tesztje (`auth-routes.test.ts` x2, `auth-recovery.test.ts` x1)
+módosítás nélkül marad, és a szűkített kódon zölden kell futnia. A `DOCKERHTTPS1119` 'setup' ágat ez a
+kártya NEM veszi át.
+
+**Miért:** a lezárás egy RedHat-lelet volt ennek a forknak a saját threat modelljére (a megosztott
+bearer tokent MINDEN flotta-ügynök birtokolja) -- ezt upstream bootstrap-UX kényelme nem írja felül, és
+egy biztonsági lezárás visszavonása security sign-off nélkül nem megengedett (ilyen sign-off most
+nincs). A szűkítés későbbi visszaállítása olcsó; a lyuk újranyitása nem.
+
+**A kód:** `src/web/routes/auth.ts`, `mayActAsOwnerOrFirstRun` -- `let firstRun = why === 'first-login'
+? false : firstRunSharedToken(auth)` (korábban feltétel nélkül `firstRunSharedToken(auth)`). A
+`firstRunSharedToken` saját komment-blokkja és a `POST /api/auth/users` handler komment-blokkja is
+frissült, hogy a jövőbeli upstream-szinkron ÉSZREVEGYE és NE vegye át némán újra ezt a generikus ágat
+`'first-login'`-ra.
+
+**Mutáns-ellenőrzés kötelező a gate-nek:** a szűkítés eltávolításával (a `? false :` feltétel
+visszacserélve puszta `firstRunSharedToken(auth)`-ra) a kártya 49960046 mindhárom tesztjének PIROSRA
+kell válnia.
+
+**Ki döntött:** MikroB (CYBERED és CYBERSEC gateeli ezt a pontot közvetlenül, keep-or-adopt).
+**Hivatkozás:** kártya e3639e67; kártya 49960046; kártya 68254bd7; MikroB üzenet 32033; backend3
+kártya-komment 44814; backend3 üzenet 32032; `src/web/routes/auth.ts`; `src/__tests__/auth-routes.test.ts`;
+`src/__tests__/auth-recovery.test.ts`; upstream commit `cade4b5184e78c81bec683803fadbfc85a267a3e` (#2536).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- upstream-sync cluster B+C (kártya e3639e67): self-pace-gate.mjs scanDequoted -- hiányzó read-kivétel + O(n^2) DoS lezárva
+
+**Döntés / javítás:** a batch-23 port (upstream #2552/44d7c919e, kártya e3639e67) `scanDequoted()`
+függvénye (`dequotedSchedulerDeny` rész, `scripts/self-pace-gate.mjs`) a dequoted/feloldott olvasatot
+csak a WRITE regexszel (`SCHEDULER_RX`) nézte, READ-kivétel nélkül -- minden más ütemező-ellenőrző
+hívási pont a fájlban párosítja a write-mintát a megfelelő read-kivétellel, ez az egy ág nem. Egy
+idézett tisztán olvasó parancs (`"crontab" -l`) ezért hamisan íróként lett megtagadva. Javítás:
+`!SCHEDULER_CMDWORD_READ_RX.test(joined)` hozzáadva harmadik feltételként a deny-ághoz (nem a
+szegmens-horgonyolt `SCHEDULER_READ_RX`, mert a `joined` már lead-trimmelt parancsszó-helyzetű
+szöveg). Ugyanebben a függvényben egy másik hiba is volt: minden szónál nulláról épült fel a
+kombináció-tömb ([...prefix, v]), ami sűrű egy-opciós szósorra O(wordCount^2) futásidőt adott
+(mérve: n=32000 escapelt `;`, 5,66s csak a kombináció-épitésben). Javítás: a meglévő
+per-kombináció tömbök helyben mutálása, amikor nincs mit elágazni (options.length === 1); a valódi
+szétágazó út (options.length > 1, MAX_WORD_COMBINATIONS korlátos) változatlan.
+
+**Miért:** mindkettő a MikroB üzenet 31895 post-resume regresszió-söprésének backend3-ra osztott
+tétele (B: hamis-tiltás read-only parancson; C: DoS-szerű kombinatorikus robbanás ugyanabban a
+függvényben). Mindkettő a self-pace kapu helyességét/rendelkezésre állását érinti, tehát
+biztonság-releváns, nem tiszta refaktor.
+
+**Ellenőrzés:** cluster B -- `src/__tests__/governance-gates.test.ts` 270 passed/2 failed (272) ->
+272/272 zöld; write-forma kontroll (`"crontab" -r`) közvetlen node-teszttel továbbra is tiltva.
+Cluster C -- önálló időzítő harness: n=8000->32000 138ms->343ms (2,5x), korábban 174ms->5979ms
+(~34x). Teljes suite (`store/fleet-test.sh`, path-szűrés nélkül) a Gate-SHA-n: 1681 passed | 3
+skipped (1684 fájl); 60353 passed | 163 skipped (60516 teszt); lint-ratchet baseline tartja (381
+lelet).
+
+**Ki döntött:** MikroB (üzenet 31895, cluster B/C kiosztás); a konkrét gyökérok-elemzés és javítás
+backend3-tól.
+**Hivatkozás:** kártya e3639e67; MikroB üzenet 31895; `scripts/self-pace-gate.mjs`;
+`src/__tests__/governance-gates.test.ts`; commit 1ff989eb4b44a0a3ddc35238828d7c409ddc9529 (cluster
+B); commit 674d72dab8d8d7ae5517ed12f0d00c1c61fdd04d (cluster C, QUADWORDCOMBO1212).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- kártya e3639e67 gate-kör 1: QA FAIL 44873 (cluster B túl tág read-kivétel) + CYBERSEC NO-GO 44879 F-1 (owner-gate device-key önemelés) javítva
+
+**Döntés / javítás (QA FAIL 44873, cluster B):** a 1ff989eb-es javítás read-kivétele
+(`SCHEDULER_CMDWORD_READ_RX.test(joined)`) feltétel nélkül mentesítette a dequoted olvasatot,
+tehát egy idézet-darabolt (`cr""ontab -l`) vagy változó-feloldott (`X=crontab\n$X -l`) ütemező-NÉV
+is átment, ha a maradék olvasási mintára hasonlított -- ez pont azt az obfuszkációt nyitotta meg
+vissza, amit a `src/__tests__/self-pace-quoted-scheduler-name.test.ts` fájl rögzít (hiba
+reprodukálva: 9/11 zöld, 2 piros). Javítás (`scripts/self-pace-gate.mjs`, `scanDequoted`): a
+read-kivétel csak akkor érvényes, ha a maszkolt (`plain`) nézetben a parancsszó TELJES EGÉSZBEN
+eltűnt (kevesebb szó, mint az eredeti -- `splitCodeWords(plain).length < splitCodeWords(seg.own).length`),
+azaz a teljes token egyetlen idézetként volt eltüntetve, nem darabolva vagy változóból feloldva.
+Mind a 12 kézi node-próba (`cr""ontab -l`, `X=crontab\n$X -l` -> deny; `"crontab" -l`, `crontab
+"-l"` -> allow; stb.) egyezik az elvárt viselkedéssel.
+
+**Döntés / javítás (CYBERSEC NO-GO 44879, F-1, HIGH):** az OWNERGATE4-1104 narrowing (414322250,
+msg 32033) csak a megosztott flotta-tokent zárta ki a `'first-login'` útból -- egy FULL scope
+eszközkulcs (minden flotta-ágens saját kulcsa, `device_keys` 18 sor, mind scope `full`) változatlanul
+át tudott menni a `src/web/routes/auth.ts` `firstLoginKey`/`mayActAsOwnerOrFirstRun`
+device-ágán, tehát a kártya 49960046 (RedHat 17005 X1) által lezárt önemelés egy másik
+hitelesítő-típuson újra kinyílt. Mért: egy teljes-scope eszközkulcs nulla dashboard-felhasználó
+mellett POST `/api/auth/users`-sel 201-et és új sort kapott (merge-base-en 403 volt). Javítás: a
+`firstLoginKey` kind-gate bővítés és a `mayActAsOwnerOrFirstRun`-beli `why === 'first-login'`
+eszközkulcs-ág törölve -- `'first-login'` immár NINCS hitelesítő-típusra nyitva, csak a már létező
+owner-bizonyítékra (session, vagy FULL kulcs az owner cookie-jával együtt); az első bejelentkezést
+innentől csak a helyi CLI (`npm run dashboard-user`) hozhatja létre. A `src/__tests__/owner-gate-first-run.test.ts`
+upstream-saját fájl 5 elavult tesztje (a megosztott token/eszközkulcs első-bejelentkezés-eseteit,
+az értesítés-eseteket, a verseny-eseteket és a predikátum-esetet rögzítő tesztek) frissítve az új
+viselkedésre (QA FAIL 44873 F-2 / CYBERSEC NO-GO 44879 J-4).
+
+**Miért:** mindkettő biztonság-releváns regresszió, amit ennek a kártyának a saját javításai
+(cluster B self-pace-gate, cluster A owner-gate) okoztak; mindkettőt a kijelölt gate (QA, CYBERSEC)
+találta meg az első gate-körben, nem én magam.
+
+**Ellenőrzés:** cluster B -- kézi node-próba 12/12 egyezik; `self-pace-quoted-scheduler-name.test.ts`
++ `governance-gates.test.ts` + `self-pace-repo-copy-of-task-dir.test.ts` `store/fleet-test.sh`-n
+(log-útvonal és pontos szám a REVIEW-ban). F-1 -- `npx tsc --noEmit` tiszta; `owner-gate-first-run.test.ts`
++ `auth-routes.test.ts` + `auth-recovery.test.ts` `store/fleet-test.sh`-n (log-útvonal és pontos
+szám a REVIEW-ban).
+
+**Ki döntött:** QA (komment 44873) és CYBERSEC (komment 44879) találta a hibát; MikroB jóváhagyta a
+Fix-Direction-t (üzenet 32499, F-1 pinned fix, F-2 reprodukálás + saját fájl frissítés
+kötelezettség); a konkrét javítás backend3-tól.
+**Hivatkozás:** kártya e3639e67; kártya 49960046; MikroB üzenet 32499; backend3-nak szóló
+kommentek 44873 (QA FAIL), 44879 (CYBERSEC NO-GO); `scripts/self-pace-gate.mjs`;
+`src/web/routes/auth.ts`; `src/__tests__/self-pace-quoted-scheduler-name.test.ts`;
+`src/__tests__/owner-gate-first-run.test.ts`; commit 1c691fb77 (cluster B, QA FAIL 44873);
+commit b43829c10 (F-1, CYBERSEC NO-GO 44879).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- kártya e3639e67 gate-kör 1 (folytatás): CYBERED NO-GO 44881 R-2 -- `mayActAsOwner`
+token+cookie ágának visszavonása, szándékos divergencia az upstream-sync bővítéstől
+
+**Mit:** az upstream-sync batch (a kártya e3639e67 saját commitja korábban ebben a körben)
+`mayActAsOwner`-t (`src/web/routes/auth.ts`) kibővítette egy `auth?.kind === 'token'` ággal
+(`!auth.tokenAgent && ownerCookieSession(req) !== null`), ami a megosztott flotta-tokent, ha egy
+érvényes owner session-cookie kísérte, ismét az owner-jogkörbe emelte minden `mayActAsOwner`-re
+épülő útvonalon (approvals, autonomy, fleet-freeze, federation, operator-access, auth.ts saját
+útvonalai). CYBERED R-2 (komment 44881) ezt az `src/web/routes/auth.ts` fájl SAJÁT doc-kommentje
+ellen mérte: a komment már a módosítás ELŐTT is azt írta, hogy "never the SHARED token either,
+even with a valid owner cookie beside it (KEEP FORK, card 49960046)" -- a kód a sajat dokumentációja
+ellen tért el, és az egyetlen idézett indoklás ("BRIDGEPWLOGIN1101 PR-2, commit a59f9eea1,
+pre-existing on develop") nem állt meg: `git show` szerint `origin/develop` (f51e8be84) SAJÁT
+`mayActAsOwner`-je is session-only maradt, a bővítés tehát csak ezen a kártyán, az upstream-sync
+commitban jelent meg, nem egy már meglévő develop-viselkedés tükrözése.
+
+**Döntés (MikroB, üzenet 32502, R-2):** a token-ág VISSZAVONVA -- `mayActAsOwner` ismét
+`session`-only plusz az auditált bridge-key út (`bridgeOwnerAudited`), ahogy `f51e8be84`-en. Ez
+SZÁNDÉKOS divergencia az upstream-sync irányától, nem hiba: a flotta minden ágense a megosztott
+tokent birtokolja, tehát egy token-plusz-bármilyen-owner-cookie kombináció pontosan az a
+self-escalation felszín, amit a kártya 49960046 (RedHat 17005 X1) már egyszer lezárt. A visszaállás
+öt, a bővítés által megfordított assertiont állít helyre:
+`src/__tests__/owner-action-bridge-key.test.ts` (B5, a "the shared token with the owner cookie is
+the owner" eset, és R3d token-sáv), `src/__tests__/approvals-approve-owner-only.test.ts` ("the main
+token with a live owner session cookie counts as the owner"), `src/__tests__/autonomy-raise-owner-gate.test.ts`
+("a valid session cookie alongside the main token upgrades it to the owner") és
+`src/__tests__/fleet-freeze.test.ts` ("a token caller with the owner's live session cookie counts as
+the owner") -- mindegyik 200/201-ről 403-ra fordítva, a bridge-key-es (device+cookie) testvér-esetek
+változatlanok. `src/__tests__/credential-issuance-federation-operator.test.ts`-ben egy hatodik,
+ugyanabból az okból hibás assertiont (federation addPeer/listUsers token+cookie) is javítottam --
+ez nem volt a megnevezett öt között, de a revert közvetlen, szükséges következménye (TS-helyesség),
+nem scope-bővítés. `src/__tests__/owner-action-bridge-key.test.ts`-ben két, EZZEL A REVERTTEL
+FÜGGETLEN, régebbi (cluster-A narrowing, msg 32033/414322250) staleness is előjött és javítva lett:
+B6 (a bare token korábban hibásan 'first-login'-re is `true`-t várt, miközben a cluster-A szűkítés
+már régóta `false`-t ad rá), és a "which call site" forráspin ([`!bridgeOwner(auth, req) &&
+!firstLoginKey)`]) -- ez utóbbi a kártya SAJÁT F-1 commitjától (b43829c10) vált elavulttá, hiszen az
+törölte a `firstLoginKey` változót.
+
+**Nem fogadjuk el az upstream bővítést** -- ez az explicit divergencia-bejegyzés a fentivel
+(F-1, "first-login" zárás) egy sorban: mindkettő a megosztott flotta-token jogkörét szűkíti
+vissza az upstream irányával szemben, a kártya 49960046 lezárásának védelmében.
+
+**CYBERED hop-1 residual (nem blokkoló, csak dokumentálva, komment 44881 R-1 záró megjegyzése):**
+a három-ugrásos PoC lánc (megosztott token -> `'first-device'`-del FULL kulcsot mint -> az a kulcs
+az owner cookie-val F-1 előtt a login-t hozta létre -> jelszavas bejelentkezés) 2. ugrását ez a
+kártya zárta (F-1); az 1. ugrás (a megosztott token saját magának minthet FULL eszközkulcsot
+`'first-device'`-del) változatlanul nyitva marad -- CYBERED szerint ez token-ekvivalens
+persistence (T1098), NEM blokkoló, és MikroB üzenete (32502) sem bővítette a kötelező listát ide.
+Dokumentálva, nem javítva ezen a kártyán; külön kártya dönthet a `'first-device'` további
+szűkítéséről.
+
+**Miért:** biztonság-releváns, nem szándékos regresszió, amit az upstream-sync maga okozott; a saját
+doc-komment és a develop-összevetés is azt mutatta, hogy a bővítés hibás volt, nem egy tudatos
+felvétel.
+
+**Ellenőrzés:** `npx tsc --noEmit` tiszta. `src/__tests__/owner-action-bridge-key.test.ts`,
+`approvals-approve-owner-only.test.ts`, `autonomy-raise-owner-gate.test.ts`, `fleet-freeze.test.ts`,
+`credential-issuance-federation-operator.test.ts` `store/fleet-test.sh --ref <Gate-SHA>`-n (log-útvonal
+és pontos szám a REVIEW-ban).
+
+**Ki döntött:** CYBERED (komment 44881, R-2) mérte és találta; MikroB döntött a visszavonásról és a
+divergencia-bejegyzésről (üzenet 32502); a konkrét javítás backend3-tól.
+**Hivatkozás:** kártya e3639e67; kártya 49960046; MikroB üzenet 32502; CYBERED NO-GO komment 44881
+(R-1, R-2, R-3); `src/web/routes/auth.ts`; `src/__tests__/owner-action-bridge-key.test.ts`;
+`src/__tests__/approvals-approve-owner-only.test.ts`; `src/__tests__/autonomy-raise-owner-gate.test.ts`;
+`src/__tests__/fleet-freeze.test.ts`; `src/__tests__/credential-issuance-federation-operator.test.ts`.
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-12 -- kártya e3639e67 gate-kör 1 (folytatás 2): CYBERED NO-GO 44881 R-1 hop-1 zárása
+('first-device' is megtagadja a megosztott tokent)
+
+**Mit:** CYBERSEC F-1 (előbbi bejegyzés) a lánc 2. ugrását zárta (eszközkulcs nem minthet első
+bejelentkezést). CYBERED R-1 saját PoC-ja (komment 44881) megmutatta, hogy az 1. ugrás nyitva maradt:
+a megosztott token `'first-device'`-del nulla eszközkulcs mellett 201-et kapott az első eszközkulcs
+mintelésére (a merge-base-en 403 volt). MikroB kiegészítő döntése (üzenet 32503, 44883/44884 addendum)
+kötelezővé tette ennek zárását is, ugyanazzal a mintával, mint a `'first-login'`-nál: a megosztott
+token `firstRunSharedToken`-ből `'first-device'`-re is kizárva, nincs HTTP-s út, amin bármilyen
+hitelesítő a nulla-felhasználós állapotban eszközkulcsot mintene az owner saját bizonyítéka
+(session) nélkül -- az első Bridge-párosítás a helyi CLI-n megy. A `deviceKeyEverIssued`-re épülő
+korábbi, finomabb (csak az ELSŐ kulcsig engedő) kaput törölve: szükségtelenné vált, és a saját
+változás tette azzá (import is törölve, `src/web/routes/auth.ts`).
+
+**Mutáns-ellenőrzés:** a kizárás visszavonásával (`why === 'first-login' ? false : ...` a `||
+why === 'first-device'` nélkül) a két új `owner-gate-first-run.test.ts` assertion PIROSRA vált (a
+nulla-kulcsos mint 201-et ad, a predikátum `true`-t ad `'first-device'`-re) -- visszaállítva zöld.
+Parancs: `npx vitest run src/__tests__/owner-gate-first-run.test.ts -t "first-device"` a kártya
+worktree-jében.
+
+**Mellékesen talált és javított, a kártyától FÜGGETLEN, saját hiba:** a `'first-login'` leíró blokk
+három tesztje (korábbi F-1 commit, b43829c10) hibásan várta, hogy egy bare FULL eszközkulcs a
+`refuseOwner`-féle `owner_session_required` alakot kapja -- valójában a `POST /api/auth/users`
+route saját, korábbi kind-kapuja (`kindAllowed(auth, USER_ADMIN_KINDS) && !bridgeOwner(...)`)
+tagadja meg előbb, `FORBIDDEN_KIND` alakkal (ugyanaz a mintázat, mint a fájl más KEEP-FORK korai
+kind-kapu blokkjai). Ez azért derült ki csak most, mert a teljes `owner-gate-first-run.test.ts`
+fájlt a F-1 commit óta nem futtattam le egyben -- pontosan a korábban jelzett
+`fleet-test.sh`-cwd/HEAD mérési hiba miatt (lásd a backend3 -> mikrob üzenet 32528). Javítás: a
+három assertion most `r.status).toBe(403)`-ot vár FULL_KEY-re, nem a kódolt `owner_session_required`
+alakot.
+
+**Miért:** biztonság-releváns, nem szándékos nyitottság, amit CYBERED mért és MikroB kötelezővé tett;
+a teszt-hibát a saját, korábbi hiányos ellenőrzésem hagyta benn.
+
+**Ellenőrzés:** `npx tsc --noEmit` tiszta. `npx vitest run` a kártya worktree-jéből:
+`owner-gate-first-run.test.ts`, `owner-gate-first-run-pin.test.ts`, `owner-action-bridge-key.test.ts`,
+`approvals-approve-owner-only.test.ts`, `autonomy-raise-owner-gate.test.ts`, `fleet-freeze.test.ts`,
+`credential-issuance-federation-operator.test.ts` -- 7 fájl, 188/188 teszt zöld (log-útvonal és
+`store/fleet-test.sh --ref <Gate-SHA>` pontos szám a REVIEW-ban).
+
+**Ki döntött:** CYBERED (komment 44881, R-1) mérte és találta; MikroB kötelezővé tette (üzenet
+32503); a konkrét javítás és a mellékesen talált teszt-hiba feltárása backend3-tól.
+**Hivatkozás:** kártya e3639e67; MikroB üzenet 32503; CYBERED NO-GO komment 44881 (R-1);
+`src/web/routes/auth.ts`; `src/__tests__/owner-gate-first-run.test.ts`; backend3 -> mikrob üzenet
+32528 (a cwd/HEAD mérési hiba bejelentése).
+Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-13 -- kártya e3639e67 REVIEW-előtti lezárás: utolsó teljes fleet-test.sh zöld, a readonly-after-guard timeout CPU-terhelési flake, nem regresszió
+
+**Mit:** a 100-commit upstream-merge (2f5ab62f4..6a8f7d254) kártyáján a sched-worker-self-heal
+javítás (`ee894c4adef51b99b32ee592caff44eed243cb37`) utáni teljes `store/fleet-test.sh --ref
+ee894c4adef51b99b32ee592caff44eed243cb37` futás egyszer PIROSRA váltott (1 fájl):
+`src/__tests__/fleet-test-tree-readonly-after-guard.test.ts` > "blocks the readarray write form at
+runtime" -- `Error: Test timed out in 5000ms` (komment 44969).
+
+**Gyökér-ok vizsgálat (nem javítás nélkül):**
+1. `git diff origin/develop..HEAD -- src/__tests__/fleet-test-tree-readonly-after-guard.test.ts` ÜRES
+   -- a fájl byte-azonos a develop-pal, a 100-commit merge és egyik ezen a kártyán tett javítás sem
+   érintette.
+2. Izolált, egyedi futás (`noisy-run.sh npx vitest run
+   src/__tests__/fleet-test-tree-readonly-after-guard.test.ts`, konkurens fleet-test.sh terhelés
+   nélkül): 15/15 teszt zöld, 1.16s alatt -- messze az 5000ms timeout-tól (komment 44985).
+3. Megismételt teljes futás (ugyanaz a Gate-SHA, ez a kör): `Test Files 1755 passed | 3 skipped
+   (1758)`, `Tests 62848 passed | 166 skipped (63014)`, 0 bukás, 968.19s (háttér-feladat
+   `bvnv6419u`, exit 0).
+
+**Következtetés:** a timeout CPU-kontenció okozta load-flake volt, nem ennek a kártyának a
+regressziója. Kódváltoztatás erre a fájlra NEM történt -- a bizonyíték az üres diff + az izolált
+zöld futás + a megismételt teljes futás.
+
+**Miért:** a `project-workflow` 4. szabálya szerint a REVIEW előtt a teljes suite-ot a szemaforon át
+KELL futtatni és a számot a shá-val együtt kimondani; egy egyszeri piros fájl nem elég ok a
+regresszió-feltételezésre, amíg a load-flake hipotézist mérés nem zárja ki vagy erősíti meg.
+
+**Ellenőrzés:** lásd fent, 3 pont; parancsok és pontos számok a kártya kommentjeiben (44969, 44985)
+és ebben a bejegyzésben.
+
+**Ki döntött:** backend3 (mérés és következtetés); MikroB resume-direktívája (üzenet 33281) kérte
+kifejezetten a flake-vagy-valódi eldöntését a REVIEW előtt.
+**Hivatkozás:** kártya e3639e67; `src/__tests__/fleet-test-tree-readonly-after-guard.test.ts`;
+komment 44969, 44985; háttér-feladat `bvnv6419u`.
+Gate-SHA: ee894c4adef51b99b32ee592caff44eed243cb37
+
+## 2026-12-12 -- kártya e3639e67: self-pace-gate.mjs bare-wildcard/empty-literal skip POZÍCIÓ-ÉRZÉKENYRE szűkítve (EGRESSFP1106 / EGRESSHOME1106 vs. kártya 29206a91)
+
+**Probléma (MIKROB-DONTES, komment 44923/44924):** a kártya 29206a91 "KNOWN RESIDUAL" fix-köre
+(CYBERED NO-GO 40889 F-2, CYBERSEC NO-GO 40892 F-2) egy blanket skip-et vezetett be: egy
+feloldatlan vagy bare-wildcard szegmens `protectedPatternWord`-ben nem számított tiltásnak, hogy a
+40889/40892 jelzett ártalmatlan (olvasó/loop) alakok ne bukjanak hamis-pozitívan. Ez a blanket
+alak azonban a kártya 2f5ab62f4..6a8f7d254 (upstream 201-300) tartományában két ÚJ corpus-t
+(EGRESSFP1106, EGRESSHOME1106) is lefedett volna, amelyek pont az ELLENKEZŐ irányt várják: egy
+feloldatlan/bare-wildcard szegmens egy ÍRÁS- vagy megnyitás-célú (tee/cp/mv/rsync/install cél, `>`/
+`>>` átirányítás cél, `-c`/`--exec`/interpreter-jelző értéke, `cd`/`PWD`/`HOME` átállítás, ami
+később ilyenbe folyik) pozícióban DENY legyen. A két elvárás ugyanazon a kódágon nem fért el
+egyszerre blanket formában.
+
+**Döntés (MikroB 44924, végrehajtás backend3 44932):** a skip POZÍCIÓ-ÉRZÉKENY. A 29206a91
+blanket skip helyett `protectedPatternWord` egy `INERT_WORD_CMDS` halmazra szűkül (shell
+control-flow kulcsszavak: for/case/if/while/until/do/then/else/elif/...; tiszta kimenő/no-op
+builtin-ok; dirname/basename/which/pwd -- útvonal-introspekció, írás/végrehajtás nélkül; és az
+ALLOWLIST_READERS) -- minden más parancs (git, rg, docker, DIR_WRITERS, bármely interpreter)
+fail-closed marad ugyanazon bare/feloldatlan alakon. A `git` explicit SOHA nem inert, hogy a
+`readOnlyMentionAllowed` saját `gitGrepReadOnly`/`-O` ellenőrzése lefusson, ne vágja el a
+"mentions=false" korán. Kiegészítés: a `for NAME in LITERAL1 LITERAL2 ...` mostantól `NAME`-et egy
+új `ctx.boundVars`-ba (protectedContext) köti -- egy véges, teljesen látható literál-listából húzott
+loop-változó FELOLDOTT tartalom, nem "bármilyen szöveg", így
+`for id in a b c; do bash store/gate-dispatch-check.sh check $id mikrob; done` engedett marad,
+miközben egy valóban feltételes/ambiguous változó (`$F` egy `false && F=...` után, `$PWD`,
+`$OLDPWD`) tiltott marad.
+
+**Két corpus egymás mellett (CYBERSEC 45011, CYBERED 45013 round-2 mérése, side-by-side):**
+- 29206a91 ártalmatlan-pozíció corpus (regresszió, VÁLTOZATLAN kell maradjon): `self-pace-protected-
+  store-files`, `self-pace-wrapper-and-keyword-positions`, `self-pace-dynamic-command-word`,
+  `self-pace-english-word-binaries`, `self-pace-stdin-reading-c-program`, `self-pace-quoted-shell-
+  code`, `protected-pattern-word-quadratic`, `governance-gates`, `db-write-gate`, `hook-
+  registration-completeness`, `self-pace-gate-oversize-failclosed`, `outgoing-copy-gate-role-
+  wiring`, `self-pace-nested-command-context`, `self-pace-gate-normal-path-cost` -- 2012/2012
+  zöld, a kiterjesztett EGRESSFP1106/EGRESSHOME1106 corpusszal EGYÜTT futtatva (komment 44932).
+- EGRESSFP1106/EGRESSHOME1106 érzékeny-pozíció corpus (ÚJ, ez a kártya adja):
+  `egressfp-allowlist-readers`, `egresshome-home-assign`, `mxd-path-gate` -- a fenti 2012/2012-ben
+  benne. CYBERED 45013 mérése (tip modul, develop 23678a153 ellen, 40-probés battery): a tip
+  TÖBBLETTILTÁSA (régi ALLOW -> új DENY) pontosan a position-rule célzott alakjaira esik: `tee $F`,
+  `cp`/`mv`/`install`/`rsync` $F-re, `cp -R` $PWD-re, `git -C $WT status`, `sed -i` $F-en,
+  `truncate`, `ln`, `touch`, `chmod`, `cp /tmp/a store/*`, `tee -a $F`; CYBERSEC 45011 ugyanezt az
+  irányt 363-alakos differenciállal erősíti meg (OLD-DENY -> NEW-ALLOW = 0, tehát a szigorítás nem
+  nyit vissza semmit, amit a develop már tiltott).
+
+**Mutáns-ellenőrzés (MikroB 44924 kötelező eleme, komment 44932):** minden érzékeny-pozíció
+szabály kikapcsolva -> a megfelelő EGRESSFP1106/EGRESSHOME1106 upstream teszt pirosra vált; az
+ártalmatlan szabály kiszélesítve (az inert-cmd feltétel eltávolítva, vissza blanket-re) -> egy
+29206a91 hamis-pozitív eset pirosra vált; szigorítás a semmire (mindig strict) -> a 29206a91
+corpus pirosra vált. Mindhárom irány ellenőrizve fejlesztés közben (komment 44932).
+
+**Ki döntött:** MikroB (a pozíció-érzékeny szétválasztás, komment 44923/44924); backend3 (a
+self-pace-gate.mjs/bash-egress-parser.mjs megvalósítás, komment 44932); CYBERSEC 45011 és CYBERED
+45013 (round-2 független megerősítés mindkét irányra).
+**Hivatkozás:** kártya e3639e67; kártya 29206a91; CYBERED NO-GO 40889 F-2; CYBERSEC NO-GO 40892
+F-2; MikroB üzenet 32974/32975; komment 44923, 44924, 44932, 45011, 45013; `scripts/self-pace-
+gate.mjs`; `scripts/hooks/bash-egress-parser.mjs`.
+Gate-SHA: b82c35b9f4b83baf1d6166cb76af16dc5a6c6d16
+

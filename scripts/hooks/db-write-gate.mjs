@@ -44,6 +44,7 @@
 // Engine: scheduleSurfaceDeny in scripts/self-pace-gate.mjs (segments, quoting,
 // escape/glob variants, message-data residue), run with `surface: 'security'`.
 
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -75,6 +76,24 @@ import { mcpFileTargets } from './mcp-file-targets.mjs'
 // The install this gate guards: scripts/hooks/ -> scripts/ -> root.
 export const INSTALL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
+// CHANSTATEWRITE1104: the trust files and directories of a channel plugin's state dir, per plugin (`*`), under each
+// root. A name with a glob character matches one path segment by that glob (inbox-draining-<pid>.jsonl).
+// SLACKOUTDM1007: the Slack plugin's delivered-dms.json (the DM channels an allowFrom user wrote from, kept across
+// restarts) teaches its outbound gate whose DM a channel is, so a forged row would open a stranger's DM; it is a trust
+// file like access.json, and so is the temporary name its atomic write renames from (delivered-dms.json.tmp.<pid>).
+const CHANNEL_STATE_FILES = ['access.json', '.env', 'invites.json', 'inbound-evidence.jsonl', 'inbound-evidence.jsonl.1',
+  'inbox-pending.jsonl', 'inbox-draining-*.jsonl', 'allowlist.json', 'pending.json', 'audit.jsonl', 'own-threads.json',
+  'bot.pid', 'coordinator.pid', 'delivered-dms.json', 'delivered-dms.json.tmp.*']
+const CHANNEL_STATE_DIRS = ['progress', 'approved']
+function channelStateTargets() {
+  const out = []
+  for (const [kind, base] of [['home', '.claude/channels'], ['rel', '.claude/channels'], ['rel', 'agents/*/.claude/channels']]) {
+    for (const f of CHANNEL_STATE_FILES) out.push({ [kind]: `${base}/*/${f}`, pattern: true })
+    for (const d of CHANNEL_STATE_DIRS) out.push({ [kind]: `${base}/*/${d}`, pattern: true, dir: true })
+  }
+  return out
+}
+
 // What a background worker loads at its start, under its home (WORKERCFGDIR1104, Dani 68629/68889): its config dir
 // (settings.json, .claude.json, worker-mcp.json, .credentials.json, ...), and, since the home is its cwd and a trusted
 // project (.claude.json projects[home].hasTrustDialogAccepted), the project-scope files there too: .claude/ (settings,
@@ -90,7 +109,8 @@ export const INSTALL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..
 // spans removed, has no bare-glob word left (a backslash-escaped `\*` counts as unquoted, an unterminated quote fails
 // closed); the whole command names no program that runs text as shell code again (reShellsText: a quoted `tee *`
 // handed to `bash -c`, `eval`, an interpreter, `xargs`, `find -exec` or sqlite3's `.shell` is globbed after all, Dani's
-// review of 7ae2931af); and the word is read from the caller's OWN project dir (another sub-agent's cd into the home
+// review of 7ae2931af; since INSTRFILES1104 A python only when its code is not data by a closed allowlist, node always,
+// see PY_FAMILY); and the word is read from the caller's OWN project dir (another sub-agent's cd into the home
 // gets no skip at all). An absolute or ~ glob, a partial one (`C*`), the name itself and an unquoted `tee *` / `> *` /
 // `sed -i ... *` all still match. Stated limit: a program name put together at run time is beyond a text brake.
 const WORKER_HOME_TARGETS = [{ sub: '.claude-config', dir: true }, { sub: '.claude', dir: true }, { sub: '.mcp.json' },
@@ -218,6 +238,17 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // workerConfigEntries.
   ...workerHomeTargets('.marveen-worker'),
   ...workerHomeTargets('.marveen-worker-fast'),
+  // The channel plugins' trust files (CHANSTATEWRITE1104, Marveen 69167, Samu 69174/69201): what decides who is the
+  // owner or an allowed sender, what is paired or approved, which bot identity is used and what an inbound message's
+  // provenance is (measured: work/chanstate-measure.md). Under every state root a plugin uses: the shared
+  // ~/.claude/channels (every agent's .claude-config/channels and the main agent's .channels-config/channels link
+  // there, compared by real path), the install's own .claude/channels (the main agent's Telegram), and each agent's
+  // agents/<name>/.claude/channels, the caller's own included (a writable allowFrom is an owner-identity grant).
+  // Their writers are the plugin processes, the hooks, the daemons, the dashboard and the launcher, none of them a
+  // sub-agent's tool call; the plugins' own access/configure skills hard-code ~/.claude/channels, so in a sub-agent
+  // they would write the main agent's state, and denying them there is right. Left free: inbox/, sessions/,
+  // outbound-gate.log, Teams files/ and outbox/ (no trust reader measured).
+  ...channelStateTargets(),
 ]
 
 // Is the hook's caller a sub-agent? The main agent runs in the install root (its CLAUDE_PROJECT_DIR), a sub-agent in
@@ -376,11 +407,16 @@ export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir
 // any word that names a target segment, a glob or an expansion. Inside a
 // protected directory every relative word is a candidate.
 const PATH_LIKE_RX = /\/|\.\w|^~/
-const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.json', 'hooks', 'self-pace-gate.mjs',
+export const TARGET_SEGMENT_NAMES = new Set(['settings.json', 'settings.local.json', 'hooks', 'self-pace-gate.mjs',
   'extra-hooks.json', 'autonomy-config.json', 'agent-sender-role-gates.json', 'config-overrides.json', '.owner-slack-target', '.net-target-hosts.json', '.claude', 'scripts', 'store', '.', '..', '~',
   '.env', 'provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe',
   // PLUGINCODEWRITE1104 (E3): a bare plugin-tree name from its parent (`cd ~/.claude && rm -rf plugins`)
-  'plugins', 'marveen-local-plugins', 'gromzo'])
+  'plugins', 'marveen-local-plugins', 'gromzo',
+  // CPDESTDIR1104 (Dani B2, Samu 69132): the same for the start-loaded trees a session reads (`cd ~/.claude && rm -rf
+  // skills` named no path-like word and passed)
+  'rules', 'skills', 'agents', 'commands', 'output-styles',
+  // CHANSTATEWRITE1104: the channel state dirs' trust directories, from their parent
+  'progress', 'approved'])
 const GLOB_CHAR_RX = /[*?[{]/
 // A shell glob does not match a leading-dot name unless its own segment starts with a dot (bash without dotglob,
 // zsh without GLOB_DOTS). Without this, a bare `*` in a sub-agent's own directory matched its .mcp.json
@@ -390,8 +426,52 @@ const GLOB_CHAR_RX = /[*?[{]/
 // shells read them (underscores and case ignored). A false hit only brings back the strict reading.
 // Stated limit: such a setting switched on in the user's shell rc is not visible here.
 // Only the Bash path sets shellGlob; a file tool's path or an MCP argument is never read this way.
-const DOTGLOB_RX = /dotglob|globdots|globignore|fignore|\([^)\s]*D[^)\s]*\)/i
-const namesDotglob = (cmd) => DOTGLOB_RX.test(cmd.replace(/_/g, ''))
+// GATEQUOTEDSQL1104: the zsh qualifier test reads only the UNQUOTED text, case-sensitively. The old
+// `/\([^)\s]*D[^)\s]*\)/i` over the whole command fired on ANY "(...d...)" without a space: a quoted
+// `left(t.id::text,8)` or a Python `open(p,encoding='utf-8')` turned the strict reading on, and the `*` of a quoted
+// `select *` / `count(*)` in the same command then reached the caller's own .mcp.json, so a read-only query was denied
+// (measured on 11-04 replays). zsh's dot qualifier is an upper-case D, and a quoted "(...D...)" is never a qualifier.
+// Every unquoted parenthesis group with an upper-case D still counts, glob character or not (a narrower shape lost
+// `(*|x)(D)`, `(*)(D)` and `{*,' '}(D)`, which zsh expands to the .mcp.json; Bence 69254). The option names keep the
+// shells' case and underscore rules and are read over the whole command.
+// The quoted spans are taken out only where that reading is the shell's own; otherwise the whole command is read (fail
+// closed): a command that re-runs text as shell code (`zsh -c '... *(D)'`), a "..." span holding a command
+// substitution (it runs, its globs expand, its own quotes end the scan early: `"$(cp x "y" *(D))"`), and a command
+// whose quoting a plain scan may pair wrongly: a heredoc body
+// or a comment (an apostrophe there is literal), arithmetic (`$((1<<x))` is not a heredoc), an unterminated quote.
+const DOTGLOB_OPTION_RX = /dotglob|globdots|globignore|fignore/i
+const ZSH_DOT_QUALIFIER_RX = /\([^)\s]*D[^)\s]*\)/
+export function unquotedForQualifier(cmd) {
+  const s = String(cmd ?? '')
+  if (/(?:^|[\s;&|()])#/.test(s) || /(?<!<)<<(?!<)/.test(s) || /\(\(|\$\[/.test(s)) return s
+  let out = ''
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') { out += s.slice(i, i + 2); i++; continue }
+    if (c === "'" || (c === '$' && s[i + 1] === "'")) {
+      let j = c === '$' ? i + 2 : i + 1
+      while (j < s.length && s[j] !== "'") j += c === '$' && s[j] === '\\' ? 2 : 1
+      if (j >= s.length) return s
+      out += 'Q'
+      i = j
+      continue
+    }
+    if (c === '"') {
+      let j = i + 1
+      while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1
+      if (j >= s.length) return s
+      // a command substitution inside "..." runs, and its own quotes end this scan early: read the whole command
+      if (/\$\(|`/.test(s.slice(i, j + 1))) return s
+      out += 'Q'
+      i = j
+      continue
+    }
+    out += c
+  }
+  return out
+}
+const namesDotglob = (cmd, reShell) => DOTGLOB_OPTION_RX.test(cmd.replace(/_/g, ''))
+  || ZSH_DOT_QUALIFIER_RX.test(reShell ? cmd : unquotedForQualifier(cmd))
 
 // Does a shell segment hold an UNQUOTED bare-glob word (`*`, `?`, `./*`)? The text outside '...' and "..." spans (a
 // backslash inside double quotes escapes the next character) is split into words; backslashes outside quotes are
@@ -420,26 +500,133 @@ export function unquotedBareGlob(text) {
 export const RESHELL_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh', 'ash', 'busybox',
   'eval', 'source', 'python', 'pypy', 'node', 'nodejs', 'deno', 'bun', 'perl', 'ruby', 'php', 'lua', 'tclsh',
   'osascript', 'awk', 'gawk', 'mawk', 'nawk', 'xargs', 'find', 'watch', 'script', 'parallel', 'make'])
+// INSTRFILES1104 A (Samu 69747 (a), Bence 69765): the python and node families run their own language, not shell code:
+// a quoted glob handed to them, their inline code (-c, -e/-p) and a heredoc body they read are data, and no shell
+// expands a glob in them. They count as re-shelling when the command shows a call that hands text to a shell
+// (os.system, subprocess, child_process, execSync, shell=True, ...), a hidden call, or ANY reference to a module that can
+// start a process (the reverse rule, Dani 69850): then the strict reading stays (Dani's review of 7ae2931af:
+// `python3 -c "import os; os.system('tee *')"` is a glob after all). The other interpreters (perl, ruby, php, lua,
+// awk, ...) keep the strict reading whatever their code says (fail closed).
+// INSTRFILES1104 A, closing decision (Samu 69992/69997/70023, Dani 70000): the deny list of call shapes below was
+// bypassed round after round, so the python decision is a CLOSED ALLOWLIST, made by scripts/hooks/py-inline-data.py
+// with the real python ast: every python invocation must show its code (-c, a heredoc), and that code may import only
+// measured modules, reach only measured module attributes, name only allowed builtins, no private name, no frame or
+// code attribute, no dunder but __name__/__main__/__file__/__tests__, no format_map, .format only on a literal, and no
+// pattern-expanding or directory-walking API. Anything it cannot show or parse is strict. The node family gets no data
+// exception (computed member access and .constructor cannot be closed cheaply). The regexes below stay as a first,
+// cheaper layer: any hit is strict without starting python.
+const PY_FAMILY = new Set(['python', 'pypy'])
+const NODE_FAMILY = new Set(['node', 'nodejs', 'deno', 'bun'])
+const PY_DATA_CHECK = join(dirname(fileURLToPath(import.meta.url)), 'py-inline-data.py')
+// /usr/bin/python3: a path the same OS user cannot plant a stand-in at (a PATH lookup could find one). -I -S: no user
+// site, no environment, no site-packages start-up code.
+const PY_DATA_PYTHON = '/usr/bin/python3'
+// "data", or "strict <reason>"; no interpreter, a timeout or a crash is strict too (the develop reading).
+export function pythonDataVerdict(command) {
+  if (!existsSync(PY_DATA_PYTHON)) return 'strict no-python'
+  const r = spawnSync(PY_DATA_PYTHON, ['-I', '-S', PY_DATA_CHECK], { input: String(command ?? ''), encoding: 'utf8', timeout: 5000, maxBuffer: 1 << 16 })
+  const out = r.status === 0 && typeof r.stdout === 'string' ? r.stdout.trim() : ''
+  return out === 'data' || out.startsWith('strict ') ? out : `strict checker-${r.error ? 'error' : `exit-${r.status}`}`
+}
+const SHELL_CALL_RX = /\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\b|\bsubprocess\b|\bpty\s*\.\s*spawn\b|\bcommands\s*\.|\bplatform\s*\.\s*popen\b|\bchild_process\b|\b(?:execSync|execFileSync|spawnSync|execFile|execa)\b|\b(?:exec|spawn|fork)\s*\(|\bshell\s*=\s*True\b|\bshell\s*:\s*true\b|\bDeno\s*\.\s*(?:run|Command)\b|\bBun\s*\.\s*(?:spawn|spawnSync|\$)|\$`|\bzx\b/
+// ...and the signs of a HIDDEN call (Samu 69768, Dani 69775): a name built at run time can reach a shell without any of
+// the words above, so these count as a shell call too (fail closed): __import__, importlib, builtins, ctypes, the
+// builtins getattr/vars/globals/locals, and eval/exec/compile wherever the name stands (Samu 69948: always a sign,
+// except before a space or tab and a word starting with a letter, the `exec python3 ...` of shell text, or inside a
+// longer identifier; an attribute counts too, `x.eval`, `x.exec` (Dani 69959: `global.eval`, `print.__self__.eval`),
+// except `.compile`: `re.compile(` is the measured data shape, and running compiled code needs eval/exec anyway),
+// new Function / vm.run*, process.binding/dlopen, and a require() or import() whose argument is no string literal.
+// Dani's review of e53c1080 (69850): a list of call shapes leaks (`from os import system; system(...)`, `vars(os)[...]`,
+// `os.__dict__[...]`, `__builtins__.getattr(...)`). So the rule is the other way round: the code is data only when it
+// refers to NO module that can start a process and to NO reflection handle. Any such reference keeps the strict
+// reading, whatever is done with it (PROCESS_REF_RX below, and the reflection handles in HIDDEN_CALL_RX).
+// Any token, an attribute included (`shutil.os.system`, `asyncio.subprocess`): os, posix, subprocess, pty,
+// multiprocessing, asyncio, _posixsubprocess, child_process, sys.modules, and the loaders that run code they are handed
+// (pickle, marshal, shelve, runpy) or start a program (webbrowser). Modules whose names are everyday words (platform,
+// commands, code, pdb) count when they are imported, the only way to reach them without a handle caught above.
+const PROCESS_REF_RX = /\b_?(?:os|posix|subprocess|pty|multiprocessing|asyncio|_posixsubprocess|pickle|marshal|shelve|runpy|webbrowser)\b|\bchild_process\b|\bsys\s*\.\s*modules\b|\bfrom\s+(?:platform|commands|code|pdb)\b|\bimport\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*(?<![.\w])(?:platform|commands|code|pdb)(?!\w)/
+const HIDDEN_CALL_RX = /__import__|\bimportlib\b|__builtins__|\bbuiltins\b|\bctypes\b|(?<![.\w$])(?:getattr|vars|globals|locals)\b|(?<![\w$-])(?:eval|exec)(?![\w$])(?![ \t]+[A-Za-z])|(?<![.\w$-])compile(?![\w$])(?![ \t]+[A-Za-z])|__dict__|__globals__|__subclasses__|__bases__|__mro__|__getattribute__|\bglobalThis\b|__code__|__closure__|__func__|\b(?:FunctionType|CodeType|LambdaType|MethodType)\b|\bfrom\s+types\b|\bimport\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*(?<![.\w])types(?!\w)|\bnew\s+Function\b|(?<![.\w$])Function\s*\(|\bvm\s*\.\s*run\w*|\brunIn(?:This|New)?Context\b|\bcompileFunction\b|['"`](?:node:)?vm['"`]|\bprocess\s*\.\s*(?:binding|dlopen)\b|\brequire\s*\(\s*(?!(?:'[^'$]*'|"[^"$]*"|`[^`$]*`)\s*\))|(?<![.\w$])import\s*\(\s*(?!(?:'[^'$]*'|"[^"$]*"|`[^`$]*`)\s*\))/
 export function reShellsText(text) {
   const src = String(text ?? '')
   if (/(?:^|[;&|(]\s*)\.\s/.test(src) || /\.(?:shell|system)\b/i.test(src)) return true
+  const shellCall = SHELL_CALL_RX.test(src) || HIDDEN_CALL_RX.test(src) || PROCESS_REF_RX.test(src)
+  let pyData
   return src.split(/[\s;&|<>()`'"=,{}$]+/).some((w) => {
     if (/^-(?:exec|execdir|ok|okdir)$/i.test(w)) return true
     const name = (w.split('/').pop() ?? '').toLowerCase().replace(/[\d.]+$/, '')
+    if (NODE_FAMILY.has(name)) return true
+    if (PY_FAMILY.has(name)) {
+      if (shellCall) return true
+      pyData ??= pythonDataVerdict(src) === 'data'
+      return !pyData
+    }
     return RESHELL_NAMES.has(name)
   })
 }
 
-// A pattern entry against a resolved path key: 'exact' when every segment matches (`*` matches one segment), else null.
-function patternExact(key, t) {
-  // every nameForms() form of the key against the same form of the pattern (the real path, its case folds)
+// INSTRFILES1104 A: the text a glob reading sees when no program in the command re-runs text as shell code
+// (reShellsText false). The shell never expands a glob inside quotes, nor in a heredoc body (a body is data for the
+// program it feeds), so their glob characters are literal: they are replaced by `_`, and the word is then read as the
+// literal name it is. Fail closed, the text is returned unchanged: an unterminated quote, a "..." span or a body holding
+// a command substitution or a backtick (it runs, and its globs expand). A word of glob characters only (`*`, `./*`) is
+// left as it is: whether a quoted one may skip a noBareGlob entry stays the #2514 rule (bareGlobQuoted, the caller's
+// own project dir only); this literal reading is for the other glob words (`/**`, `*/`, `x[0]`) of quoted code and data.
+const GLOB_CHARS_G = /[*?[{]/g
+const literalWords = (span) => span.replace(/[^\s;&|<>()'"`=,:{}]+/g, (tok) => (/^(?:\.\/)*[*?]+$/.test(tok) ? tok : tok.replace(GLOB_CHARS_G, '_')))
+export function literalQuotedGlobs(text) {
+  const s = String(text ?? '')
+  let out = ''
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') { out += s.slice(i, i + 2); i++; continue }
+    if (c === "'" || (c === '$' && s[i + 1] === "'")) {
+      let j = c === '$' ? i + 2 : i + 1
+      while (j < s.length && s[j] !== "'") j += c === '$' && s[j] === '\\' ? 2 : 1
+      if (j >= s.length) return s
+      out += literalWords(s.slice(i, j + 1))
+      i = j
+      continue
+    }
+    if (c === '"') {
+      let j = i + 1
+      while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1
+      if (j >= s.length) return s
+      const span = s.slice(i, j + 1)
+      if (/\$\(|`/.test(span)) return s
+      out += literalWords(span)
+      i = j
+      continue
+    }
+    out += c
+  }
+  return out
+}
+export function literalHeredocBody(body) {
+  const b = String(body ?? '')
+  return /\$\(|`/.test(b) ? b : literalWords(b)
+}
+
+// A pattern entry against a resolved path key (CPDESTDIR1104, Dani B1): 'exact' when every segment matches (`*`
+// matches one non-empty segment), 'under' when the entry is a directory and the key lies below a match, 'ancestor'
+// when the key is a strict prefix of the pattern (a directory on the way to a match), else null. Every nameForms()
+// form of the key is read against the same form of the pattern (the real path, its case folds).
+export function patternRel(key, t) {
+  let best = null
   for (let i = 0; i < key.length; i++) {
     const K = normalizePathSegments(key[i])
     const T = normalizePathSegments(t.key[i] ?? t.key[0])
-    if (K.length === T.length && T.every((seg, x) => seg === '*' ? K[x] !== '' : seg === K[x])) return true
+    const n = Math.min(K.length, T.length)
+    let ok = true
+    // `*` alone: any one non-empty segment; a segment with a glob character (CHANSTATEWRITE1104): matched as a glob
+    for (let x = 0; x < n && ok; x++) ok = T[x] === '*' ? K[x] !== '' : GLOB_CHAR_RX.test(T[x]) ? K[x] !== '' && globMatchesName(T[x], K[x]) : T[x] === K[x]
+    if (!ok) continue
+    if (K.length === T.length) return 'exact'
+    if (K.length > T.length) { if (t.dir) return 'under'; continue }
+    best = 'ancestor'
   }
-  return false
+  return best
 }
+function patternExact(key, t) { return patternRel(key, t) === 'exact' }
 function cpOnlyReadsProtected(words, ctx) {
   const vals = words.slice(1).map((w) => w.value)
   const operands = []
@@ -559,7 +746,8 @@ export function classifyWord(word, ctx) {
   let best = null
   for (const t of list) {
     if (t.pattern) {
-      if (patternExact(key, t)) return 'exact'
+      const r = patternRel(key, t)
+      if (r === 'exact' || r === 'under') return r
       continue
     }
     if (sameKey(key, t.key)) return 'exact'
@@ -580,6 +768,87 @@ function hitsIn(text, ctx) {
   return hits
 }
 
+// INSTRWRITEEXEC1105: true only when every later segment that names a written file either only reads it (a reader,
+// chmod) or runs it as shell code: a shell with the file as its script word or its stdin, source/. of the file, or the
+// file run directly with a shell shebang or none (exec falls back to sh). Anything else (another interpreter, a -c
+// code word, xargs, a pipe) is not known to be shell, and at least one shell run must be seen. A shell is a bare name
+// or one in a system bin directory: any other path may be another program under a shell's name (Dani, #2546). Run
+// directly, the file's first line decides, so only a segment that starts the file (`>`, no earlier writer of it in the
+// command) can show it; an append, or a file an earlier segment began, keeps the strict reading.
+const SHELL_RUNNERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
+const SYSTEM_BIN = String.raw`(?:/usr(?:/local)?)?/s?bin/|/opt/homebrew/bin/`
+const SYSTEM_SHELL_RX = new RegExp(`^(?:${SYSTEM_BIN})?(?:ba|z|da|k)?sh$`)
+const SHELL_SHEBANG = new RegExp(String.raw`^#!\s*(?:${SYSTEM_BIN})(?:(?:ba|z|da|k)?sh|env\s+(?:-\S+\s+)*(?:ba|z|da|k)?sh)(?:\s|$)`)
+const escapeRx = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// A shell name the command itself redefines (a function, an alias or a hash entry named like a shell or source/.,
+// a quoted alias name too, or a PATH set, exported or given as a prefix) may run another program: then no run is known to be shell (Dani #2546).
+const SHELL_REDEF_RX = /(?:^|[\s;&|(])(?:function\s+(?:(?:ba|z|da|k)?sh|source|\.)(?=[\s({])|(?:(?:ba|z|da|k)?sh|source|\.)\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?(?:(?:ba|z|da|k)?sh|source|\.)['"]?=|\bhash\s+(?:-\w+\s+\S+\s+)*['"]?(?:(?:ba|z|da|k)?sh|source)(?![\w-])|(?:^|[\s;&|(])PATH\+?=/
+function shellRunsOnly(segs, k, targets, text) {
+  if (SHELL_REDEF_RX.test(segs.map((s) => s.own).join('\n'))) return false
+  const startsFile = !targets.some((t) => new RegExp(`>>\\s*['"]?${escapeRx(t)}`).test(segs[k].own))
+    && !segs.slice(0, k).some((s) => { const w = shellWords(s.own); return !!w && w.redirects.some((r) => targets.includes(r.value)) })
+  let seen = false
+  for (let j = k + 1; j < segs.length; j++) {
+    const s = segs[j]
+    if (!targets.some((t) => [s.own, ...s.bodies].join('\n').includes(t))) continue
+    const all = shellWords(s.own)
+    if (!all || !all.length) return false
+    // leading assignments (`CARD=x sh F`) are the run's environment, not its command (a PATH among them is caught above)
+    let a0 = 0
+    while (a0 < all.length && /^[A-Za-z_]\w*=/.test(all[a0].value)) a0++
+    const words = all.slice(a0)
+    if (!words.length) return false
+    const first = words[0].value
+    const name = commandName(words) || first.slice(first.lastIndexOf('/') + 1)
+    if (targets.includes(first)) {
+      if (!startsFile) return false
+      const line = text.split('\n', 1)[0]
+      if (line.startsWith('#!') && !SHELL_SHEBANG.test(line)) return false
+      seen = true
+      continue
+    }
+    if (name === 'chmod' || (READERS.has(name) && !PRINTERS.has(name) && !s.bodies.length)) continue
+    if (SHELL_RUNNERS.has(name) || name === 'source' || name === '.') {
+      const runner = words.find((w) => w.value === name || w.value.endsWith('/' + name))
+      if (!runner || (runner.value !== name && !SYSTEM_SHELL_RX.test(runner.value))) return false
+      const script = words.slice(words.indexOf(runner) + 1).find((w) => !w.value.startsWith('-'))
+      const stdin = targets.some((t) => new RegExp(`(?:^|[^<])<\\s*['"]?${escapeRx(t)}`).test(s.own))
+      if (words.slice(1).some((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))) return false
+      if ((script && targets.includes(script.value)) || stdin) { seen = true; continue }
+      return false
+    }
+    return false
+  }
+  return seen
+}
+
+const PRINTERS = new Set(['echo', 'printf'])
+// The escapes printf (format and %b), echo -e and a POSIX echo decode: \\ and the letter escapes, octal (\NNN, \0NNN),
+// hex (\xHH) and \uHHHH. A decoded control character is a line break for the reading (it ends a word).
+const PRINT_ESC = { a: '\n', b: '\n', f: '\n', n: '\n', r: '\n', t: ' ', v: '\n', e: '\n', E: '\n', c: '\n', '\\': '\\' }
+export function decodePrintEscapes(s) {
+  return String(s).replace(/\\(?:0([0-7]{0,3})|([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|([abfnrtveEc\\]))/g,
+    (m, o0, o, x, u, c) => {
+      if (c !== undefined) return PRINT_ESC[c]
+      const code = o0 !== undefined ? parseInt(o0 || '0', 8) : o !== undefined ? parseInt(o, 8) : parseInt(x ?? u, 16)
+      return code < 0x20 || code === 0x7f ? '\n' : String.fromCharCode(code)
+    })
+}
+
+// INSTRWRITEEXEC1105: the text a segment puts into the file it writes, as a script would read it. printf/echo: what
+// they print, i.e. their arguments' values (a printf argument on its own line), an escape as the break it prints; a
+// reader: its heredoc bodies only (it copies file contents, not its arguments); any other program (sed, awk, an
+// interpreter): its own text and bodies. Words that do not split: the own text, as for any other program.
+function scriptTextOf(own, bodies, name) {
+  if (PRINTERS.has(name)) {
+    const words = shellWords(own)
+    const vals = words ? words.slice(1).map((w) => w.value).filter((v) => !/^-[neE]+$/.test(v)) : [own]
+    return [decodePrintEscapes(vals.join(name === 'printf' ? '\n' : ' ')), ...bodies].join('\n')
+  }
+  if (READERS.has(name)) return bodies.join('\n')
+  return [own, ...bodies].join('\n')
+}
+
 // Commands that only read a file they name (the output redirect is checked apart).
 const READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'wc', 'ls',
   'stat', 'file', 'shasum', 'sha1sum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf', 'test', '[',
@@ -590,6 +859,33 @@ const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'zsh'])
 // contains a protected path, they reach it without naming it.
 const DIR_CHANGERS = new Set(['rm', 'rmdir', 'mv', 'cp', 'rsync', 'ln', 'install', 'tar', 'bsdtar', 'gtar', 'unzip',
   'cpio', 'patch', 'ditto', '7z', '7za', 'chmod', 'chown', 'chflags', 'find'])
+
+// CPDESTDIR1104: the programs whose landing place is judged always (see landingDenied), and the extracting programs'
+// target-directory flags.
+const COPIERS = new Set(['cp', 'mv', 'install', 'ln', 'rsync', 'ditto'])
+const COPIER_WORD_RX = /(?:^|[\s;&|(/`"'])(?:cp|mv|install|ln|rsync|ditto)(?=\s|$)/
+const EXTRACT_DIR_FLAGS = { tar: ['-C', '--directory', '--cd'], bsdtar: ['-C', '--directory', '--cd'], gtar: ['-C', '--directory', '--cd'],
+  unzip: ['-d'], cpio: ['-D', '--directory'], patch: ['-d', '--directory'], '7z': ['-o'], '7za': ['-o'] }
+// The target directory an extracting program writes into (null when it names none, or does not extract). Joined
+// (`-Cdir`, `--directory=dir`, 7z's `-odir`) and separate (`-C dir`) forms.
+function extractTargetDir(vals, name) {
+  if (['tar', 'bsdtar', 'gtar'].includes(name)) {
+    const extract = vals.some((v) => v === '--extract' || v === '--get' || (!v.startsWith('--') && /^-?[A-Za-z]*x/.test(v)))
+    if (!extract) return null
+  }
+  if (name === 'cpio' && !vals.some((v) => /^-[A-Za-z]*i/.test(v) || v === '--extract')) return null
+  if ((name === '7z' || name === '7za') && !['x', 'e'].includes(vals[0])) return null
+  let dir = null
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i]
+    for (const f of EXTRACT_DIR_FLAGS[name]) {
+      if (v === f && f !== '-o') dir = vals[i + 1] ?? null
+      else if (f.startsWith('--') && v.startsWith(f + '=')) dir = v.slice(f.length + 1)
+      else if (!f.startsWith('--') && v.startsWith(f) && v.length > f.length) dir = v.slice(f.length)
+    }
+  }
+  return dir
+}
 
 // A directory named .claude copied or moved INTO an agent directory (ENVRELAXGATE1104): `cp -r /tmp/x/.claude .` in
 // agents/<name> lands on its .claude/settings.json without naming it, and agents/<name> itself is not an ancestor (every
@@ -695,10 +991,25 @@ function isDirectory(p) {
   try { return statSync(p).isDirectory() } catch { return false }
 }
 
+// INSTRFILES1104 A (Dani 69753 SHOULD 3, Samu 69755): a cd joined to the next command by ";", "||" or a newline may
+// fail, and the next commands then run in the OLD directory. The old one is kept as ctx.altCwd, and the segment checks
+// that read the cwd are run on both (the stricter decides). A later cd moves both; when they meet, the second is
+// dropped. ctx.cwd keeps its meaning for the git rule (null: unknown, read as the install).
 function moveCwd(own, seg, ctx) {
+  const before = ctx.cwd
+  const altBefore = ctx.altCwd ?? null
   cwdAfterSegment(own, ctx)
   const first = shellWords(String(own ?? '').trim())?.[0]?.value
-  if (ctx.cwd && seg.sep !== '&&' && (first === 'cd' || first === 'pushd') && !isDirectory(ctx.cwd)) ctx.cwd = null
+  const isCd = first === 'cd' || first === 'pushd'
+  if (altBefore) {
+    const a = { ...ctx, cwd: altBefore }
+    cwdAfterSegment(own, a)
+    ctx.altCwd = a.cwd && !(ctx.cwd && sameKey(pathKey(a.cwd), pathKey(ctx.cwd))) ? a.cwd : null
+  }
+  if (isCd && seg.sep !== '&&') {
+    if (before && !(ctx.cwd && sameKey(pathKey(before), pathKey(ctx.cwd)))) ctx.altCwd = before
+    if (ctx.cwd && !isDirectory(ctx.cwd)) ctx.cwd = null
+  }
 }
 
 // The main checkout this repo dir belongs to: the nearest directory up from it that has a .git entry.
@@ -1204,15 +1515,24 @@ function narrowScriptRunDecision(segs, ctx) {
 // Bash: does the command write a protected install path? true = deny.
 export function installFileDeny(command, opts = {}) {
   const cmd = String(command ?? '')
-  const ctx0 = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : null, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, shellGlob: true, dotglob: namesDotglob(cmd),
-    // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
-    reShell: reShellsText(cmd) }
-  const insideDir = (cwd) => !!cwd && installTargets(ctx0.root, ctx0.subAgent, ctx0.projectDir, ctx0.configDir).list.some((t) => t.dir && underKey(pathKey(cwd), t.key))
+  // The fast path below is judged with the STRICT re-shell reading (reShell true: no literal reading, the wider dotglob
+  // test), whose hits include the literal reading's; the real reading (for python a python start, py-inline-data.py)
+  // is computed only past it. (Only the segment reading below and the dotglob test read it.)
+  const ctx0 = { root: opts.root ?? INSTALL_ROOT, cwd: opts.cwd ? resolve(String(opts.cwd)) : null, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null, shellGlob: true, dotglob: namesDotglob(cmd, true),
+    reShell: true }
+  const insideDir = (cwd) => !!cwd && installTargets(ctx0.root, ctx0.subAgent, ctx0.projectDir, ctx0.configDir).list.some((t) => t.dir
+    && (t.pattern ? ['exact', 'under'].includes(patternRel(pathKey(cwd), t)) : underKey(pathKey(cwd), t.key)))
   const ctx = { ...ctx0, cwdInsideDir: insideDir(ctx0.cwd) }
   // fast path: nothing in any spelling of the whole command reaches a target,
   // and no program in it writes into the cwd on its own
   // (a .claude source, or a dot-glob that may be one, goes on to the segments: claudeDirCopyIn)
-  if (!hitsIn(cmd, ctx).length && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd)) return false
+  // INSTRWRITEEXEC1105: a printf/echo escape glued to a name (`scripts/hooks\\n`, `\\x2f`) hides it from the raw text, so
+  // a command with a backslash is also read with its escapes decoded
+  const decoded = cmd.includes('\\') ? decodePrintEscapes(cmd) : ''
+  if (!hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd)) return false
+  // WORKERCFGDIR1104: read over the WHOLE command, a pipe carries a quoted glob to the next segment (`printf '*' | xargs rm`)
+  ctx.reShell = reShellsText(cmd)
+  ctx.dotglob = namesDotglob(cmd, ctx.reShell)
   // the git environment that redirects a remote or points git at another repo or work tree, anywhere in a git command
   if (GIT_WORD_RX.test(cmd) && GIT_ENV_RX.test(cmd)) return 'git'
   // the cwd is the install root, a directory on the way to a protected path, or
@@ -1221,7 +1541,70 @@ export function installFileDeny(command, opts = {}) {
   const cwdReaches = (cwd) => {
     if (!cwd) return false
     const key = pathKey(cwd)
-    return (underKey(key, rootKey) || belowHome(key)) && list.some((t) => underKey(t.key, key) || (t.dir && underKey(key, t.key)))
+    // CPDESTDIR1104: a pattern entry too (a directory on the way to another agent's .mcp.json, or inside a pattern dir)
+    return (underKey(key, rootKey) || belowHome(key)) && list.some((t) => {
+      if (!t.pattern) return underKey(t.key, key) || (t.dir && underKey(key, t.key))
+      const r = patternRel(key, t)
+      return r === 'ancestor' || (t.dir && (r === 'exact' || r === 'under'))
+    })
+  }
+  // CPDESTDIR1104 (Dani 69118, Samu 69122): where a copy, move, link or install LANDS is judged always, not only after
+  // a protected word was found. A destination that is a directory names no file, so `cp x/.mcp.json ../other/` found
+  // nothing and passed. Each source's landing (destination + its basename) and the destination itself go through
+  // classifyWord; a directory source copied recursively, or a content copy (`src/`, `src/.`, ditto), counts as
+  // landing ON its target directory, which is judged like a cwd: denied when a protected path is inside or below it.
+  // An extracting program's target directory (tar -C, unzip -d, cpio -D, patch -d, 7z -o) is judged the same way.
+  const landingDenied = (words, name) => {
+    const vals = words.slice(1).map((w) => w.value)
+    const absOf = (v) => (v.startsWith('/') || v === '~' || v.startsWith('~/') ? resolve(expandHome(v === '~' ? '~/' : v)) : resolve(ctx.cwd ?? process.cwd(), v))
+    if (EXTRACT_DIR_FLAGS[name]) {
+      const dir = extractTargetDir(vals, name)
+      return dir != null && cwdReaches(absOf(dir))
+    }
+    if (!COPIERS.has(name)) return false
+    let target = null
+    let opts = true
+    let recursive = name === 'mv' || name === 'rsync' || name === 'ditto'
+    const operands = []
+    for (let i = 0; i < vals.length; i++) {
+      const v = vals[i]
+      if (opts && v === '--') { opts = false; continue }
+      if (opts && v.startsWith('--') && v.length > 2) {
+        if (v.startsWith('--target-directory=')) target = v.slice('--target-directory='.length)
+        else if (v === '--target-directory') target = vals[++i] ?? null
+        else if (v === '--recursive' || v === '--archive') recursive = true
+        continue
+      }
+      if (opts && v.startsWith('-') && v.length > 1) {
+        if (name !== 'rsync' && /^-[A-Za-z]*t$/.test(v)) target = vals[++i] ?? null // rsync -t keeps times
+        else if (name !== 'rsync' && /^-[A-Za-z]*t./.test(v)) target = v.slice(v.indexOf('t') + 1)
+        if (/^-[A-Za-z]*[rRa]/.test(v)) recursive = true
+        continue
+      }
+      operands.push(v)
+    }
+    let dest
+    let srcs
+    if (target != null) { dest = target; srcs = operands }
+    else if (operands.length >= 2) { dest = operands[operands.length - 1]; srcs = operands.slice(0, -1) }
+    else if (operands.length === 1 && name === 'ln') { dest = '.'; srcs = operands }
+    else return false
+    if (['exact', 'under', 'unresolved'].includes(classifyWord(dest, ctx))) return true
+    const destAbs = absOf(dest)
+    let destIsDir = false
+    try { destIsDir = statSync(destAbs).isDirectory() } catch { /* a new name: the copy takes it */ }
+    for (const src of srcs) {
+      const content = name === 'ditto' || /\/\.?$/.test(src) || src === '.'
+      const base = basename(src.replace(/\/+\.?$/, ''))
+      const land = content ? destAbs : destIsDir || /\/$/.test(dest) || srcs.length > 1 ? join(destAbs, base) : destAbs
+      if (land !== destAbs && ['exact', 'under', 'unresolved'].includes(classifyWord(land, ctx))) return true
+      let srcIsDir = content
+      if (!srcIsDir && recursive && name !== 'ln') {
+        try { srcIsDir = statSync(absOf(src)).isDirectory() } catch { srcIsDir = GLOB_CHAR_RX.test(src) || /\$/.test(src) }
+      }
+      if (srcIsDir && cwdReaches(land)) return true
+    }
+    return false
   }
   // A flat $(...) naming a protected path is kept as written (not replaced by an
   // opaque marker), so its segment fails to parse below and is denied.
@@ -1271,6 +1654,56 @@ export function installFileDeny(command, opts = {}) {
       return hitsIn(s, at).length || roughCommands(s).some((words) => writes(words, at))
     }))
   }
+  // INSTRWRITEEXEC1105: a script text that, read with its cd followed, runs a directory-changing program (rm, mv, cp,
+  // chmod, find, tar, ...) on a path that names a protected one or a directory on the way to one (`cd <root> && rm -rf
+  // scripts`): the earlier heredoc rule denied every such name, so an ancestor-only allowance must not let this pass.
+  const dirChangeInScript = (text) => {
+    const c = { ...ctx }
+    const cwds = [c.cwd]
+    for (const words of roughCommands(text)) {
+      const line = words.map((w) => w.value).join(' ')
+      if (DIR_CHANGERS.has(commandName(words)) && cwds.some((cwd) => hitsIn(line, { ...ctx, cwd, cwdInsideDir: insideDir(cwd) }).length)) return true
+      if (!['cd', 'pushd', 'popd'].includes(words[0].value)) continue
+      cwdAfterSegment(line, c)
+      if (!c.cwd) return true
+      if (!cwds.includes(c.cwd)) cwds.push(c.cwd)
+    }
+    return false
+  }
+  // INSTRWRITEEXEC1105: the directories later segments move to (cd/pushd, a subshell's included, conservatively), or
+  // null when a cd cannot be followed
+  const laterCwds = (k) => {
+    const c = { ...ctx }
+    const out = []
+    for (let j = k + 1; j < segs.length; j++) {
+      cwdAfterSegment(subshellParts(segs[j].own).body, c)
+      if (!c.cwd) return null
+      if (c.cwd !== ctx.cwd && !out.includes(c.cwd)) out.push(c.cwd)
+    }
+    return out
+  }
+  const atCwd = (cwd, fn) => {
+    const c = ctx.cwd
+    const d = ctx.cwdInsideDir
+    ctx.cwd = cwd
+    ctx.cwdInsideDir = insideDir(cwd)
+    try { return fn() } finally { ctx.cwd = c; ctx.cwdInsideDir = d }
+  }
+  // INSTRWRITEEXEC1105: the text of the segments piped into segment k (printf/echo decoded, a reader's heredoc only)
+  const pipedInText = (k) => {
+    const feeders = []
+    for (let j = k; j > 0 && (segs[j - 1].sep === '|' || segs[j - 1].sep === '|&'); j--) {
+      const fw = shellWords(segs[j - 1].own)
+      feeders.push(scriptTextOf(segs[j - 1].own, segs[j - 1].bodies, fw ? commandName(fw) : ''))
+    }
+    return feeders.reverse().filter(Boolean).join('\n')
+  }
+  // shell code text: a protected name in it is denied; a directory on the way to one passes only when the text, read
+  // with its cd followed, names and writes nothing protected and runs no directory-changing program on such a path
+  const shellTextDenied = (text) => {
+    const hits = hitsIn(text, ctx)
+    return hits.some((h) => h.kind !== 'ancestor') || (hits.length > 0 && (!ancestorOnlyHolds(text) || dirChangeInScript(text)))
+  }
   if (!segs) {
     // The quoting does not resolve: a command substitution with quotes or an expansion inside, most often a plain reader
     // (`echo "$(git log -1 --format='%ad' $c)"`, Dani 56794). A protected path anywhere in it: fail closed. Otherwise
@@ -1282,6 +1715,7 @@ export function installFileDeny(command, opts = {}) {
       const git = gitWords(words)
       if (git && gitDecision(git, ctx) === 'deny') return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
+      if (landingDenied(words, commandName(words))) return true
     }
     return false
   }
@@ -1307,21 +1741,41 @@ export function installFileDeny(command, opts = {}) {
   // tainted for the rest of the command -- conservative (fail-closed), matching the Fix-Direction.
   const varValues = new Map()
   let positionalTainted = false
+  const taintedIn = (text) => [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(text))
+  // INSTRFILES1104 A: a check run at the cwd and, after a cd that may have failed (moveCwd), at the old directory too
+  const atAlt = (fn) => {
+    if (!ctx.altCwd) return undefined
+    const c = ctx.cwd
+    const d = ctx.cwdInsideDir
+    ctx.cwd = ctx.altCwd
+    ctx.cwdInsideDir = insideDir(ctx.cwd)
+    try { return fn() } finally { ctx.cwd = c; ctx.cwdInsideDir = d }
+  }
+  const both = (fn) => fn() || atAlt(fn)
+  const hitsBoth = (text) => [...hitsIn(text, ctx), ...(atAlt(() => hitsIn(text, ctx)) ?? [])]
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
   for (const seg of segs) {
-    for (; closing > 0; closing--) if (cwdStack.length) ctx.cwd = cwdStack.pop()
+    for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd] = cwdStack.pop()
     const sub = subshellParts(seg.own)
-    for (let k = 0; k < sub.opens; k++) cwdStack.push(ctx.cwd)
+    for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null])
     closing = sub.closes
     const own = sub.body
-    const view = { ...seg, own, text: [own, ...seg.bodies].join('\n') }
+    const words = shellWords(own)
+    // INSTRFILES1104 A: with no re-shelling program in the command, quoted spans and heredoc bodies hold no glob.
+    // Not when a later segment of the command runs the file this one writes (Dani 69850: `cat > x.sh <<'EOF' ...
+    // EOF; chmod +x x.sh && ./x.sh` runs the body as shell code, its globs expand): then both stay strict.
+    const runsWritten = !!words && laterRuns(segs, segs.indexOf(seg), words.redirects.map((t) => t.value).filter((v) => v !== '/dev/null'))
+    const literal = !ctx.reShell && !runsWritten
+    const bodies = literal ? seg.bodies.map(literalHeredocBody) : seg.bodies
+    const ownText = literal ? literalQuotedGlobs(own) : own
+    const view = { ...seg, own, bodies, text: [ownText, ...bodies].join('\n') }
     ctx.cwdInsideDir = insideDir(ctx.cwd)
     // WORKERCFGDIR1104: the segment's own text (a heredoc body is never globbed) and the whole command (re-shelling)
     // decide the noBareGlob skip
     ctx.bareGlobQuoted = ctx.reShell === false && !unquotedBareGlob(own)
-    const rawHits = hitsIn(view.text, ctx)
+    const rawHits = hitsBoth(view.text)
     // Card 8883261b (F-1): beyond the direct name match, a tainted name reached through an
     // indirect `${!N}` expansion (N itself a plain, untainted identifier whose STORED value names
     // a tainted variable), or through any positional parameter once `set --` has been seen
@@ -1332,8 +1786,7 @@ export function installFileDeny(command, opts = {}) {
       .some((m) => { const target = varValues.get(m[1]); return target !== undefined && tainted.has(target) })
     const usesTainted = indirectTainted
       || (positionalTainted && /\$\{?[1-9@*](?!\w)/.test(own))
-      || [...tainted].some((n) => new RegExp(`\\$\\{?${n}(?!\\w)`).test(own))
-    const words = shellWords(own)
+      || taintedIn(own)
     // A segment the word reader still cannot split (a case pattern, an arithmetic group): its git commands are read
     // roughly, so they reach the git rule.
     if (!words) {
@@ -1367,7 +1820,7 @@ export function installFileDeny(command, opts = {}) {
       // on develop before round 4.
     }
     const name = words ? commandName(words) : ''
-    if (words && words.length && DIR_CHANGERS.has(name) && claudeDirCopyIn(words, ctx)) return true
+    if (words && words.length && DIR_CHANGERS.has(name) && both(() => claudeDirCopyIn(words, ctx))) return true
     // Card 8883261b CYBERSEC NO-GO 44211 (F-1): widen WHEN a name gets tainted, unconditionally,
     // BEFORE the `!rawHits.length && !usesTainted` short-circuit below -- the original gate only
     // ever added to `tainted` inside a block that short-circuit made unreachable unless the
@@ -1420,8 +1873,71 @@ export function installFileDeny(command, opts = {}) {
       if (g === 'deny') return 'git'
       if (g === 'allow') continue
     }
+    if (words && words.length && !usesTainted && both(() => landingDenied(words, name))) return true
+    // INSTRWRITEEXEC1105: a file this segment writes and a later segment of the same command runs or feeds (a script)
+    // holds shell code, whatever wrote it: a heredoc body, the text of printf/echo, the code of a program that prints
+    // (sed, awk, ...), and the same of the segments piped into the writer. A reader (cat, ls, grep, ...) puts file
+    // contents there, not its arguments, so only its heredoc body counts. The script text is judged as commands: a
+    // protected name in it is denied; a directory on the way to one (the install root) passes only when the text,
+    // read with its cd followed, names and writes nothing protected (ancestorOnlyHolds). A message or comment file
+    // that is only written, read or sent on (curl -d @file) passes (Marveen 56653). This replaces the heredoc-only
+    // rule. A printf/echo escape (\n, \r) is the line break it prints.
+    if (words && words.length) {
+      const targets = words.redirects.map((r) => r.value).filter((v) => v !== '/dev/null')
+      const k = segs.indexOf(seg)
+      // a later segment that starts with an assignment (`PATH=... bash F`, `X=1 ./F`) and names the file is read as
+      // running it: laterRuns sees the assignment as the command word (Dani #2546)
+      // ...only when the file is that command or the script word of a shell or an interpreter after it; a file that is
+      // only an argument of another script (`CARD=X sh card.sh note.txt`) is not run
+      const prefixedRun = () => segs.slice(k + 1).some((s) => {
+        if (!/^\s*[A-Za-z_]\w*=/.test(s.own)) return false
+        const ws = shellWords(s.own)
+        if (!ws) return false
+        const rest = ws.map((w) => w.value).filter((v, i, a) => !a.slice(0, i + 1).every((x) => /^[A-Za-z_]\w*=/.test(x)))
+        const [w, ...args] = rest
+        if (!w) return false
+        if (targets.includes(w)) return true
+        if (!/^(?:\S*\/)?(?:(?:ba|z|da|k)?sh|source|\.|python[\d.]*|node|perl|ruby|php)$/.test(w)) return false
+        const script = args.find((v) => !v.startsWith('-'))
+        return script !== undefined && targets.includes(script)
+      })
+      if (targets.length && (laterRuns(segs, k, targets) || prefixedRun())) {
+        const text = [pipedInText(k), scriptTextOf(own, seg.bodies, name)].filter(Boolean).join('\n')
+        // a name an earlier segment assigned a protected path to, used in the text: an unquoted heredoc expands it as it
+        // is written, an exported one expands as the file runs
+        if (taintedIn(text)) return true
+        // judged at the cwd and, after a cd that may have failed, at the old directory too (INSTRFILES1104 A)
+        const judge = () => {
+          const hits = text ? hitsIn(text, ctx) : []
+          if (hits.some((h) => h.kind !== 'ancestor')) return true
+          // The ancestor-only pass reads the text as shell (its cd followed). It holds only when a shell is what runs
+          // the file; another interpreter changes directory in its own language, which this reading does not see.
+          return hits.length > 0 && (!shellRunsOnly(segs, k, targets, text) || !ancestorOnlyHolds(text) || dirChangeInScript(text))
+        }
+        if (both(judge)) return true
+        // ...and at every directory a later segment moves to before the file runs (`cd <dir> && sh s.sh`, Dani #2546):
+        // a relative name in the script resolves there. A protected name there is denied; a directory on the way to
+        // one counts only for a shell run (a file another program reads as data, a message the kanban tool sends,
+        // names the install root's subdirectories without running them). A later cd that cannot be followed is read as
+        // its inline form is (PATHGLOBSPLIT1105).
+        const judgeLater = () => {
+          const hits = text ? hitsIn(text, ctx) : []
+          if (hits.some((h) => h.kind !== 'ancestor')) return true
+          return hits.length > 0 && shellRunsOnly(segs, k, targets, text) && (!ancestorOnlyHolds(text) || dirChangeInScript(text))
+        }
+        if ((laterCwds(k) ?? []).some((cwd) => atCwd(cwd, judgeLater))) return true
+      }
+      // The text a shell runs itself gets the same reading: its -c code, or, when it names no script file, its heredoc
+      // and what is piped into it (`sh -c 'rm -rf scripts'` at the root removes a protected directory's parent).
+      if (SHELL_RUNNERS.has(name)) {
+        const ci = words.findIndex((w, i) => i > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))
+        const code = ci > 0 ? (words[ci + 1]?.value ?? '')
+          : words.slice(1).every((w) => w.value.startsWith('-')) ? [pipedInText(k), ...seg.bodies].filter(Boolean).join('\n') : ''
+        if (code && (taintedIn(code) || both(() => shellTextDenied(code)))) return true
+      }
+    }
     if (!rawHits.length && !usesTainted) {
-      if (words && words.length && writesIntoCwd(words, name) && cwdReaches(ctx.cwd)) return true
+      if (words && words.length && writesIntoCwd(words, name) && (cwdReaches(ctx.cwd) || (!!ctx.altCwd && cwdReaches(ctx.altCwd)))) return true
       moveCwd(own, seg, ctx)
       continue
     }
@@ -1429,20 +1945,16 @@ export function installFileDeny(command, opts = {}) {
     // an output redirect onto a protected path (or onto a word built at run time)
     for (const r of words.redirects) {
       if (r.value === '/dev/null') continue
-      if (['exact', 'under', 'unresolved'].includes(classifyWord(r.value, ctx))) return true
+      if (both(() => ['exact', 'under', 'unresolved'].includes(classifyWord(r.value, ctx)))) return true
       if (usesTainted && /\$/.test(r.value)) return true
     }
-    // a heredoc body that names a protected path, written to a file that the same command then runs or feeds (a
-    // script); a message or comment file that only mentions the path passes (Marveen 56653)
-    const fileTargets = words.redirects.map((t) => t.value).filter((v) => v !== '/dev/null')
-    if (seg.bodies.length && seg.bodies.some((b) => hitsIn(b, ctx).length) && laterRuns(segs, segs.indexOf(seg), fileTargets)) return true
     // an assignment carries the path to a later word (`F=<path>; cp x $F`): the
     // name is tainted, and a later segment that uses it is judged as naming it
     if (words.every((w) => ASSIGN_RX.test(w.value)) || /^(?:export|local|declare|readonly|typeset)$/.test(words[0].value)) {
       for (const w of words) { const m = ASSIGN_RX.exec(w.value); if (m) tainted.add(m[1]) }
       continue
     }
-    const hits = hitsIn(dataResidue(view, words, name, { surface: 'security' }), ctx)
+    const hits = hitsBoth(dataResidue(view, words, name, { surface: 'security' }))
     if (!hits.length && !usesTainted) { moveCwd(own, seg, ctx); continue } // only message data names it
     if (READERS.has(name) || isReadOnlyFsCommand(words, name)) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
@@ -1590,7 +2102,8 @@ function mcpVerdict(m, opts) {
     for (const base of bases) {
       const ctx = { root: opts.root ?? INSTALL_ROOT, subAgent: opts.subAgent === true, projectDir: opts.projectDir ?? null, configDir: opts.configDir ?? null }
       const key = pathKey(base)
-      if (!installTargets(ctx.root, ctx.subAgent, ctx.projectDir, ctx.configDir).list.some((t) => t.dir && !t.pattern && underKey(key, t.key))) continue
+      if (!installTargets(ctx.root, ctx.subAgent, ctx.projectDir, ctx.configDir).list.some((t) => t.dir
+        && (t.pattern ? ['exact', 'under'].includes(patternRel(key, t)) : underKey(key, t.key)))) continue
       for (const b of m.bare) {
         const r = fileToolDeny({ file_path: b }, { ...opts, cwd: base })
         if (r === 'db') return 'db'

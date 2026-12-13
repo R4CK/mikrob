@@ -17,19 +17,21 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { wholeFilePlaceholders } from './helpers/seed-render-sites.js'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const UPDATE = readFileSync(join(REPO, 'update.sh'), 'utf-8')
 const INSTALL = readFileSync(join(REPO, 'install-linux.sh'), 'utf-8')
 
-/** Placeholders a script substitutes, i.e. every `{{X}}` appearing on a sed `s/…/…/g` line. */
-function renderedPlaceholders(script: string): Set<string> {
-  const out = new Set<string>()
-  for (const line of script.split('\n')) {
-    if (!/-e\s+"s[/|]\{\{/.test(line)) continue
-    for (const m of line.matchAll(/\{\{([A-Z_]+)\}\}/g)) out.add(m[1] as string)
-  }
-  return out
+// SEEDRENDERLITERAL1108 moved the scheduled-task loops in install-linux.sh/install-macos.sh onto
+// the shared, pure-bash scripts/lib/seed-refresh.sh render_seed_template() -- a plain sed-line
+// extractor over the whole file goes blind to that call site (it has no sed -e lines of its own).
+// update.sh shadows render_seed_template with its own local, still-sed-based function instead
+// (MikroB decision on msg 31441/31442: left alone -- dropping the shadow is its own DEFERRED card),
+// so for update.sh the old whole-file sed scan is still accurate on its own.
+const SCHED_LOCATOR = '"$target/$sub'
+function renderedPlaceholders(seeder: 'update.sh' | 'install-linux.sh'): Set<string> {
+  return wholeFilePlaceholders(REPO, seeder, SCHED_LOCATOR)
 }
 
 /** Placeholders that actually occur in the seed corpus. */
@@ -55,13 +57,13 @@ const RUNTIME_PLACEHOLDERS = new Set(['INPUT'])
 describe('seed rendering parity between installer and updater (card d041760b)', () => {
   it('parses a non-trivial placeholder set from both scripts', () => {
     // an over-strict regex here would make every assertion below vacuously true
-    expect(renderedPlaceholders(UPDATE).size).toBeGreaterThan(3)
-    expect(renderedPlaceholders(INSTALL).size).toBeGreaterThan(3)
+    expect(renderedPlaceholders('update.sh').size).toBeGreaterThan(3)
+    expect(renderedPlaceholders('install-linux.sh').size).toBeGreaterThan(3)
   })
 
   it('substitutes the same placeholders in both scripts', () => {
-    const u = renderedPlaceholders(UPDATE)
-    const i = renderedPlaceholders(INSTALL)
+    const u = renderedPlaceholders('update.sh')
+    const i = renderedPlaceholders('install-linux.sh')
     // A placeholder handled by only one of them renders differently in the two paths, which is exactly
     // what made seed_copy_is_untouched blind.
     expect([...u].filter((p) => !i.has(p)).sort()).toEqual([])
@@ -71,7 +73,7 @@ describe('seed rendering parity between installer and updater (card d041760b)', 
   it('covers every placeholder the seed corpus actually uses', () => {
     const seedUsed = [...placeholdersInSeeds()].filter((p) => !RUNTIME_PLACEHOLDERS.has(p))
     expect(seedUsed.length).toBeGreaterThan(2)
-    const u = renderedPlaceholders(UPDATE)
+    const u = renderedPlaceholders('update.sh')
     expect(seedUsed.filter((p) => !u.has(p)).sort()).toEqual([])
   })
 
@@ -93,10 +95,15 @@ describe('seed rendering parity between installer and updater (card d041760b)', 
   // Every {{CHAT_ID}} substitution must carry its OWN `:-` default, not rely on a top-level
   // assignment running first. render_seed_template is sliced out and executed on its own under
   // `set -u` by seed-refresh-untouched-only.test.ts; without the in-line default that probe dies
-  // with "SCHED_CHAT_ID: unbound variable" (QA FAIL on 7a376c9). The redundancy IS the safety net.
-  it('gives every CHAT_ID substitution its own default', () => {
+  // with "SCHED_CHAT_ID: unbound variable" (QA FAIL on 7a376c9).
+  // SEEDRENDERLITERAL1108 (#2625, card e3639e67) centralized every CHAT_ID call site in update.sh
+  // into ONE local render_seed_template() function (previously several separate inline sed
+  // pipelines) -- so there is now deliberately exactly one substitution site, not several; the
+  // "redundancy is the safety net" framing no longer applies, but the :- default on that one site
+  // still must hold for the same reason.
+  it('gives the one CHAT_ID substitution its own default', () => {
     const subs = [...UPDATE.matchAll(/-e "s\/\{\{CHAT_ID\}\}\/([^"]*)\/g"/g)].map((m) => m[1] as string)
-    expect(subs.length, 'no CHAT_ID substitution found -- the regex would make this vacuous').toBeGreaterThanOrEqual(3)
+    expect(subs.length, 'no CHAT_ID substitution found -- the regex would make this vacuous').toBe(1)
     for (const sub of subs) expect(sub, `substitution "${sub}" has no :- default`).toMatch(/:-.+\}$/)
   })
 

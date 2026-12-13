@@ -119,8 +119,8 @@ run_hook() { # $1 = prompt text (may be empty), $2 = session id (default: fresh 
              # session id on purpose). Extra env vars already exported by caller.
   local sid="${2:-selftest-$RANDOM-$RANDOM}"
   printf '{"prompt": %s, "cwd": "/home/neon/marveen/agents/backend", "session_id": "%s"}' \
-    "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1")" "$sid" \
-    | (cd "$WORKDIR" && WEB_PORT="$PORT" KG_PROMPT_HOOK_MARKER_DIR="$MARKER_DIR" python3 scripts/hooks/kg-prompt-pointer-hook.py)
+    "$(python3 -I -S -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1")" "$sid" \
+    | (cd "$WORKDIR" && WEB_PORT="$PORT" KG_PROMPT_HOOK_MARKER_DIR="$MARKER_DIR" python3 -I -S scripts/hooks/kg-prompt-pointer-hook.py)
 }
 
 CARD_PROMPT='how do we fix 69f63a1a'
@@ -220,7 +220,7 @@ pass "F8: a tiny max_chars budget still leaves exactly one balanced open/close p
 #     try/except BaseException wrapper around main(). Simulated by feeding a non-dict stdin
 #     payload (a JSON array), which makes payload.get(...) raise AttributeError deep inside
 #     main(), past the outer json.load try/except. ---
-OUT_CRASH="$(printf '[]' | (cd "$WORKDIR" && WEB_PORT="$PORT" KG_PROMPT_HOOK_ENABLED=on python3 scripts/hooks/kg-prompt-pointer-hook.py))"
+OUT_CRASH="$(printf '[]' | (cd "$WORKDIR" && WEB_PORT="$PORT" KG_PROMPT_HOOK_ENABLED=on python3 -I -S scripts/hooks/kg-prompt-pointer-hook.py))"
 RC_CRASH=$?
 [ -z "$OUT_CRASH" ] || fail "F10: expected empty output on a non-dict stdin payload, got: $OUT_CRASH"
 [ "$RC_CRASH" = "0" ] || fail "F10: expected exit 0 on a non-dict stdin payload, got rc=$RC_CRASH"
@@ -232,7 +232,7 @@ pass "F10: an uncaught exception inside main() still exits 0 with empty stdout (
 #     the HISTORICAL BUGGY order (replace markers first, strip control chars after) DOES let the
 #     hidden char reassemble a live marker -- proving this input is actually a sensitive probe,
 #     not a vacuous one; (2) the REAL _escape_frame, same input, does NOT. ---
-HIDDEN_MARKER_OUT="$(python3 -c "
+HIDDEN_MARKER_OUT="$(python3 -I -S -c "
 import importlib.util
 
 hidden = '[KG\x00-POINTER vege]'
@@ -304,7 +304,7 @@ pass "F13: /api/settings times out past the hook's own 5s timeout -- fail-closed
 #     asked for: the hook must still exit 0 with empty stdout under total network loss, never a
 #     traceback or a non-zero exit that could block the prompt (38632). ---
 DEAD_PORT=$(( (RANDOM % 5000) + 30000 ))
-OUT_DEAD_PORT="$(printf '{"prompt": %s, "cwd": "/home/neon/marveen/agents/backend"}' "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$CARD_PROMPT")" | (cd "$WORKDIR" && WEB_PORT="$DEAD_PORT" KG_PROMPT_HOOK_ENABLED=on python3 scripts/hooks/kg-prompt-pointer-hook.py))"
+OUT_DEAD_PORT="$(printf '{"prompt": %s, "cwd": "/home/neon/marveen/agents/backend"}' "$(python3 -I -S -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$CARD_PROMPT")" | (cd "$WORKDIR" && WEB_PORT="$DEAD_PORT" KG_PROMPT_HOOK_ENABLED=on python3 -I -S scripts/hooks/kg-prompt-pointer-hook.py))"
 RC_DEAD_PORT=$?
 [ "$RC_DEAD_PORT" = "0" ] || fail "F14: expected exit 0 under total connectivity loss, got rc=$RC_DEAD_PORT"
 [ -z "$OUT_DEAD_PORT" ] || fail "F14: expected empty output under total connectivity loss, got: $OUT_DEAD_PORT"
@@ -340,8 +340,8 @@ pass "G2: a different session id for the same card id is not suppressed by anoth
 : > "$HIT_LOG"
 UNWRITABLE_PARENT="$WORKDIR/not-a-dir"
 printf 'x' > "$UNWRITABLE_PARENT"
-OUT_G3="$(printf '{"prompt": %s, "cwd": "/home/neon/marveen/agents/backend", "session_id": "g3-session"}' "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$CARD_PROMPT")" \
-  | (cd "$WORKDIR" && WEB_PORT="$PORT" KG_PROMPT_HOOK_MARKER_DIR="$UNWRITABLE_PARENT/markers" python3 scripts/hooks/kg-prompt-pointer-hook.py))"
+OUT_G3="$(printf '{"prompt": %s, "cwd": "/home/neon/marveen/agents/backend", "session_id": "g3-session"}' "$(python3 -I -S -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$CARD_PROMPT")" \
+  | (cd "$WORKDIR" && WEB_PORT="$PORT" KG_PROMPT_HOOK_MARKER_DIR="$UNWRITABLE_PARENT/markers" python3 -I -S scripts/hooks/kg-prompt-pointer-hook.py))"
 RC_G3=$?
 [ "$RC_G3" = "0" ] || fail "G3: expected exit 0 even when the marker dir cannot be created, got rc=$RC_G3"
 [ -n "$OUT_G3" ] || fail "G3: expected the normal non-empty block despite an unwritable marker dir (fail-open, not fail-closed)"

@@ -117,7 +117,7 @@ def _run_main(tmp, chat_id, text, api_base, outbox_api, env_extra=None, bot_toke
     if env_extra:
         env.update(env_extra)
     proc = subprocess.run(
-        [sys.executable, SCRIPT, chat_id, text, "--state-dir", sd, "--sid", "selftest-sid"],
+        [sys.executable, '-I', '-S', SCRIPT, chat_id, text, "--state-dir", sd, "--sid", "selftest-sid"],
         env=env, capture_output=True, text=True, timeout=15,
     )
     return proc
@@ -231,9 +231,9 @@ try:
         env["TELEGRAM_OUTBOX_API"] = base
         env["TELEGRAM_OUTBOX_TOKEN_FILE"] = dash_token_file
         env["MIKROB_TG_OUTBOX"] = "1"
-        subprocess.run([sys.executable, SCRIPT, "777", "same text twice", "--state-dir", sd, "--sid", "same-sid"],
+        subprocess.run([sys.executable, '-I', '-S', SCRIPT, "777", "same text twice", "--state-dir", sd, "--sid", "same-sid"],
                        env=env, capture_output=True, text=True, timeout=15)
-        subprocess.run([sys.executable, SCRIPT, "777", "same text twice", "--state-dir", sd, "--sid", "same-sid"],
+        subprocess.run([sys.executable, '-I', '-S', SCRIPT, "777", "same text twice", "--state-dir", sd, "--sid", "same-sid"],
                        env=env, capture_output=True, text=True, timeout=15)
         posts = _outbox_posts()
         check("B2: two separately-triggered identical sends produce two POSTs", len(posts), 2)
@@ -256,10 +256,10 @@ try:
         env["TELEGRAM_OUTBOX_API"] = base
         env["TELEGRAM_OUTBOX_TOKEN_FILE"] = dash_token_file
         env["MIKROB_TG_OUTBOX"] = "1"
-        subprocess.run([sys.executable, SCRIPT, "777", "retry me", "--state-dir", sd, "--sid", "same-sid",
+        subprocess.run([sys.executable, '-I', '-S', SCRIPT, "777", "retry me", "--state-dir", sd, "--sid", "same-sid",
                         "--idempotency-key", "caller-owned-retry-key"],
                        env=env, capture_output=True, text=True, timeout=15)
-        subprocess.run([sys.executable, SCRIPT, "777", "retry me", "--state-dir", sd, "--sid", "same-sid",
+        subprocess.run([sys.executable, '-I', '-S', SCRIPT, "777", "retry me", "--state-dir", sd, "--sid", "same-sid",
                         "--idempotency-key", "caller-owned-retry-key"],
                        env=env, capture_output=True, text=True, timeout=15)
         posts = _outbox_posts()

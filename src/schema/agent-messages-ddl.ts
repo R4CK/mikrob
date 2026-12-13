@@ -101,6 +101,11 @@ export const AGENT_MESSAGES_ALTER_COLUMNS: readonly string[] = [
   // which is the default). The row's `status` stays 'pending' throughout: see getPendingMessages
   // in db.ts for why no new status value was added.
   `ALTER TABLE agent_messages ADD COLUMN held_until INTEGER`,
+  // card e3639e67 merge: affects_current_work was added inline in db.ts instead of here -- the
+  // exact drift class this file exists to prevent, so the coordinator process never got it.
+  // Self-declared free text (not a trust boundary), read by the busy-pane heuristic to decide
+  // whether an incoming message should be folded into the current turn's context.
+  `ALTER TABLE agent_messages ADD COLUMN affects_current_work TEXT`,
 ]
 
 // Card 95b9cdb7: the bot-loop guard's per-pair sliding-window state, one row per unordered

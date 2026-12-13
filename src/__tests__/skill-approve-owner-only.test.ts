@@ -2,8 +2,8 @@
 // caller with the shared dashboard token (which every agent holds) read a pending skill's hash with
 // GET /api/skills/pending/<id> and approved it, and the skill went live in the GLOBAL root the whole
 // fleet loads. Approve and reject now go through the predicate that guards issuing credentials
-// (mayIssueCredentials, #2163): the owner's session, also when the browser sends the stored token
-// alongside it; the bare token only before the first dashboard login exists.
+// (mayActAsOwner, #2163): the owner's session, also when the browser sends the stored token
+// alongside it; the bare token never, not even before the first dashboard login exists (OWNERGATE4-1104).
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
@@ -65,12 +65,11 @@ beforeEach(() => {
   _clearSessionCacheForTest()
 })
 
-describe('pending skill approve/reject: the owner session (mayIssueCredentials)', () => {
+describe('pending skill approve/reject: the owner session (mayActAsOwner)', () => {
   // Card 7c79badc (CYBERED NO-GO F2, predates this koteg): the WHOLE /api/skills/pending surface
   // -- not only approve/reject -- is already gated to session/human-device BEFORE the
-  // mayIssueCredentials check below ever runs, so the shared token 403s on the GET too (hashOf
-  // returns undefined, not a real hash) and the error body carries that gate's own message, not
-  // mayIssueCredentials's OWNER_SESSION_REQUIRED code.
+  // mayActAsOwner check below ever runs, so the shared token 403s on the GET too (hashOf returns
+  // undefined, not a real hash) and the error body carries that gate's own message, no `code` field.
   it('once a login exists, the shared token cannot even read the hash, and approving with it is 403: nothing goes live', async () => {
     await addOwner()
     const { meta, live } = queue('planted-by-token')
@@ -87,11 +86,10 @@ describe('pending skill approve/reject: the owner session (mayIssueCredentials)'
     expect(q.getPending(meta.id)).not.toBeNull()
   })
 
-  // Card 49960046: the fork's mayIssueCredentials checks only `auth.kind` -- a token-kind caller
-  // stays refused no matter what cookie it carries (upstream's own version resolves a session
-  // from the cookie on a token caller too; NOT adopted, see auth.ts's file-top comment). Only a
-  // caller whose auth was already resolved to `kind: 'session'` upstream of this handler counts.
-  it('a token caller with a live session cookie is STILL refused -- the fork checks auth.kind only, not the cookie', async () => {
+  // Card 7c79badc: the isPendingRoute early gate (skills.ts) refuses any non-session/non-human-device
+  // kind unconditionally, before mayActAsOwner's own cookie-aware resolution is ever reached -- a
+  // token stays refused no matter what cookie it carries, for that earlier reason.
+  it('a token caller with a live session cookie is STILL refused -- the earlier isPendingRoute gate never reaches mayActAsOwner', async () => {
     await addOwner()
     const { meta, live } = queue('owner-browser')
     const owner = getDb().prepare('SELECT id FROM dashboard_users WHERE username = ?').get('owner') as { id: number }
@@ -127,13 +125,16 @@ describe('pending skill approve/reject: the owner session (mayIssueCredentials)'
     expect(q.getPending(other.meta.id)).toBeNull()
   })
 
-  // Card 49960046: no first-run exception in this fork -- the token can NEVER approve, even
-  // before any dashboard user exists (unlike upstream's own mayIssueCredentials, which is NOT
-  // adopted; see src/web/routes/auth.ts's file-top comment).
+  // Card 49960046 + OWNERGATE4-1104: no first-run exception for a skill decision -- an agent could
+  // otherwise put its own quarantined skill live, fleet-wide. isPendingRoute (skills.ts) refuses the
+  // bare token with its own plain {error, no code} shape before mayActAsOwner is even reached, same
+  // as the token-with-cookie case above -- not owner_session_required/setup_required.
   it('before the first dashboard login exists, the token is STILL refused -- no bootstrap exception in this fork', async () => {
     const { meta, live } = queue('first-run')
     const r = await call('POST', `/api/skills/pending/${meta.id}/approve`, { hash: await hashOf(meta.id) }, TOKEN)
     expect(r.status).toBe(403)
+    expect(r.body.code).toBeUndefined()
     expect(existsSync(live)).toBe(false)
+    expect(q.getPending(meta.id)).not.toBeNull()
   })
 })

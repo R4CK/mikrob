@@ -47,9 +47,9 @@
 //     have their own paths;
 //   - editing a LIVE skill's SKILL.md through PUT /api/skills/:name;
 //   - who approves: since kanban 2c72e07c the approve and reject routes take
-//     the owner's session (mayIssueCredentials, the #2163 predicate), not the
-//     shared dashboard token every agent holds; the bare token only before the
-//     first dashboard login exists. That makes "only a human approves" hold as
+//     the owner's session (mayActAsOwner, the #2163 predicate), not the
+//     shared dashboard token every agent holds; not even before the first
+//     dashboard login exists (OWNERGATE4-1104). That makes "only a human approves" hold as
 //     far as the dashboard can tell a human apart; an agent able to hijack the
 //     owner's browser session is outside it (per-agent identity, #1985).
 
@@ -995,6 +995,9 @@ function hasTraversalSegment(entry: string): boolean {
   return entry.split(/[/\\]/).some((seg) => seg === '..')
 }
 
+// A symlink entry in `unzip -Z` (zipinfo) output: the Unix mode string starts with `l`.
+const SYMLINK_ENTRY_RE = /^l[rwxsStT-]{9}\s/
+
 // The zip import for both scopes: extract into a scratch dir inside the
 // pending area (never into a skill root), keep the structural checks the
 // routes had (path traversal, name clash, symlinks, a SKILL.md per skill),
@@ -1029,6 +1032,19 @@ export function importArchiveToPending(target: SkillTarget, data: Buffer): Impor
       const clash = nameConflict(target, td)
       if (clash === 'live') return { ok: false, status: 409, error: `Skill already exists: ${td}. Delete it first if you want to overwrite.` }
       if (clash === 'pending') return { ok: false, status: 409, error: `A skill named ${td} is already waiting for approval.` }
+    }
+    // A symlink entry is refused from the listing, before anything is extracted. Apple's unzip
+    // on macOS 27.2 will not create a link to an absolute target and exits non-zero, which the
+    // extract step below would report as a 500. hasSymlink() stays as the check on what was
+    // actually extracted.
+    let longListing: string
+    try {
+      longListing = execFileSync('unzip', ['-Z', zip], { timeout: 5000, encoding: 'utf-8' })
+    } catch {
+      return { ok: false, status: 400, error: 'Failed to read the archive' }
+    }
+    if (longListing.split('\n').some((l) => SYMLINK_ENTRY_RE.test(l))) {
+      return { ok: false, status: 400, error: 'Invalid skill file: symlink entries rejected' }
     }
     try {
       execFileSync('unzip', ['-o', '-q', zip, '-d', out], { timeout: 10000 })
