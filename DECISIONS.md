@@ -49864,12 +49864,16 @@ fleetBaseRulesBlock/renderFleetBaseRules + deps agentUsesApiHelper/dashboardToke
 agentTextLang, none of which exist in this fork), are deliberately NOT ported here -- that whole
 install/apply subsystem is deferred to follow-up card a7af3fe5.
 
-**Off by default:** a new `AGENT_CATALOG_ENABLED` boolean (config-registry.ts, default '0',
-ownerGated: true), mirroring kg.ts's `KG_ENABLED`/`kgEnabled()` kill-switch pattern. Every route in
-`tryHandleAgentPackages` checks `agentCatalogEnabled()` first and answers 404
-`agent_catalog_disabled` when off -- before the owner-auth check even runs, and before
-`deps.remote` is ever reached. `makeRemote()` itself only builds closures (no call at
-construction), so a cold start makes zero outbound calls to api.marveen.io by default.
+**Off by default:** a new `AGENT_CATALOG_ENABLED` boolean (config-registry.ts, default '0'), owner-
+session-required to flip on via `loosens` (NOT `ownerGated: true` -- that field is reserved for the
+5 network-destination keys, see the fix-round entry below), mirroring kg.ts's `KG_ENABLED`/
+`kgEnabled()` kill-switch pattern. Every route in `tryHandleAgentPackages` checks
+`agentCatalogEnabled()` first and answers 404 `agent_catalog_disabled` when off -- before the
+owner-auth check even runs, and before `deps.remote` is ever reached. `makeRemote()` itself only
+builds closures (no call at construction), so a cold start makes zero outbound calls to
+api.marveen.io by default. (Fix round 2 corrected the exact gating shape: `loosens` fires for any
+value that is not 0/false/empty, trimmed and case-insensitive, while the route consumer counts only
+the canonical trimmed `'1'` as on -- see that entry below.)
 
 **Egress-allowlist: deliberately NOT touched.** Adding `api.marveen.io` to the allowlist is
 Peti/root-only (MikroB comment 44649 on the card); the outbound call stays off by default

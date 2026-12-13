@@ -138,20 +138,37 @@ describe('AGENT_CATALOG_ENABLED (this fork\'s off-by-default switch)', () => {
     expect(entry![0]).toContain('loosens:')
   })
 
-  // CYBERSEC NO-GO 45078, F-2: the test above only matches the substring 'loosens:' in the source
-  // text, which stays green even with a broken/always-false loosens function (measured: 7 test
-  // files, 1098 passed, unchanged). This pins the actual BEHAVIOR of the registered loosens
-  // predicate, so a broken or removed gate goes red here.
-  it('loosens: the 0->1 flip loosens, every other transition does not', async () => {
-    const { SETTINGS_REGISTRY } = await import('../config-registry.js')
+  // CYBERSEC NO-GO 45078, F-2 (refined by cybered's root-cause note, fix round 2): the test above
+  // only matches the substring 'loosens:' in the source text, which stays green even with a
+  // broken/always-false loosens function (measured: 7 test files, 1098 passed, unchanged). This
+  // pins the actual BEHAVIOR of the registered loosens predicate: it must fire for ANY off->on
+  // transition, not only the literal '0'->'1' pair -- otherwise envValueTightens() (config-
+  // registry.ts) misreads a .env value like 'true'/'on' as "tightening" and lets it through
+  // ignored-rule-free, even though it is actually a loosening change.
+  it('loosens: any off->on transition loosens; off->off and on->anything do not', async () => {
+    const { SETTINGS_REGISTRY, envValueTightens } = await import('../config-registry.js')
     const def = SETTINGS_REGISTRY.find((d) => d.key === 'AGENT_CATALOG_ENABLED')!
     expect(def.loosens).toBeDefined()
     expect(def.loosens!('0', '1')).toBe(true)
+    expect(def.loosens!('0', 'true')).toBe(true)
+    expect(def.loosens!('0', 'TRUE')).toBe(true)
+    expect(def.loosens!('0', 'on')).toBe(true)
+    expect(def.loosens!('0', 'On')).toBe(true)
+    expect(def.loosens!('0', 'yes')).toBe(true)
+    expect(def.loosens!('0', '01')).toBe(true)
+    expect(def.loosens!('0', '2')).toBe(true)
     expect(def.loosens!('1', '0')).toBe(false)
     expect(def.loosens!('0', '0')).toBe(false)
+    expect(def.loosens!('0', '')).toBe(false)
+    expect(def.loosens!('0', 'false')).toBe(false)
     expect(def.loosens!('1', '1')).toBe(false)
-    expect(def.loosens!('0', 'true')).toBe(false)
-    expect(def.loosens!('0', 'on')).toBe(false)
+    expect(def.loosens!('1', 'true')).toBe(false)
+    // envValueTightens() (settings-store's .env-ignore gate) must therefore treat every one of
+    // these as a loosening .env line (= NOT tightening = ignored), not just the literal '1'.
+    for (const v of ['1', 'true', 'TRUE', 'on', 'On', 'yes', '01', '2']) {
+      expect(envValueTightens(def, v)).toBe(false)
+    }
+    expect(envValueTightens(def, '0')).toBe(true)
   })
 
   it('every route in the handler checks it before the owner gate', () => {

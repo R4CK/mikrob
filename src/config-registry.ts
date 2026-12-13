@@ -1434,7 +1434,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'agent-package',
     secret: false,
     requiresRestart: false,
-    loosens: (oldValue: string, newValue: string) => oldValue.trim() === '0' && newValue.trim() === '1',
+    // CYBERSEC NO-GO 45078 / cybered F-1 (card 1a1bb34f fix round 2): loosens must fire for ANY
+    // non-off value, not only the canonical '1' -- otherwise envValueTightens() (config-registry.ts)
+    // misreads a .env line of 'true'/'on'/'yes'/... as "tightening" (so NOT ignored by the
+    // overrides-only rule), even though such a value is actually a loosening change. The route
+    // consumer (routes/agent-packages.ts's agentCatalogEnabled()) independently accepts only the
+    // exact trimmed '1' as on -- the two sides must both hold for the owner-flip gate to be sound.
+    loosens: (oldValue: string, newValue: string) => {
+      const isOff = (v: string) => ['0', 'false', ''].includes(v.trim().toLowerCase())
+      return isOff(oldValue) && !isOff(newValue)
+    },
   },
 ]
 
