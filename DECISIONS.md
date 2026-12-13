@@ -50592,3 +50592,209 @@ F-2; MikroB üzenet 32974/32975; komment 44923, 44924, 44932, 45011, 45013; `scr
 gate.mjs`; `scripts/hooks/bash-egress-parser.mjs`.
 Gate-SHA: b82c35b9f4b83baf1d6166cb76af16dc5a6c6d16
 
+
+## 2026-12-13: 1a1bb34f adopt upstream agentCatalog, read-side only, off by default
+
+**Döntés:** adopted upstream's agentCatalog remote package-marketplace client
+(src/web/agent-package/{remote,keys,verify}.ts + src/web/routes/agent-packages.ts), scoped to
+READ-SIDE ONLY this landing: GET/POST/DELETE /api/agent-packages/credential (device-link
+connect/disconnect) and GET /api/agent-packages/catalog (browse). install-package / package/check
+/ package/apply, and the agent-creation machinery an install needs (upstream's
+fleetBaseRulesBlock/renderFleetBaseRules + deps agentUsesApiHelper/dashboardTokenPathFor/
+agentTextLang, none of which exist in this fork), are deliberately NOT ported here -- that whole
+install/apply subsystem is deferred to follow-up card a7af3fe5.
+
+**Off by default:** a new `AGENT_CATALOG_ENABLED` boolean (config-registry.ts, default '0'), owner-
+session-required to flip on via `loosens` (NOT `ownerGated: true` -- that field is reserved for the
+5 network-destination keys, see the fix-round entry below), mirroring kg.ts's `KG_ENABLED`/
+`kgEnabled()` kill-switch pattern. Every route in `tryHandleAgentPackages` checks
+`agentCatalogEnabled()` first and answers 404 `agent_catalog_disabled` when off -- before the
+owner-auth check even runs, and before `deps.remote` is ever reached. `makeRemote()` itself only
+builds closures (no call at construction), so a cold start makes zero outbound calls to
+api.marveen.io by default. (Fix round 2 corrected the exact gating shape: `loosens` fires for any
+value that is not 0/false/empty, trimmed and case-insensitive, while the route consumer counts only
+the canonical trimmed `'1'` as on -- see that entry below.)
+
+**Egress-allowlist: deliberately NOT touched.** Adding `api.marveen.io` to the allowlist is
+Peti/root-only (MikroB comment 44649 on the card); the outbound call stays off by default
+(AGENT_CATALOG_ENABLED='0') until an owner explicitly turns it on AND the allowlist entry is added
+separately.
+
+**Adaptations from upstream (fork drift, not scope changes):** (1) this fork's bounded-body
+reader (`federation/http.ts` `readBoundedBody`) does a lossy UTF-8 decode (`Buffer#toString`),
+unlike upstream's strict `TextDecoder(fatal:true)` -- a local `readBoundedBytes` was added inside
+remote.ts instead of widening the shared federation helper, so malformed-UTF-8 upstream bodies are
+still rejected rather than silently decoded with replacement characters. (2) this fork's
+`mayActAsOwner` (KEEP FORK, card 49960046) does NOT let a bearer/shared token plus a valid owner
+cookie through -- only a FULL device key plus the cookie does; the ported routes test's "positive
+control" case was adjusted to match (and a new case added asserting the token+cookie combination
+is still refused, per this fork's own stricter posture). (3) `verify.ts` here is a deliberately
+partial port: only the `Jwk` type and the `SLUG_RE`/`VERSION_RE`/`MAX_DELIVERY_BYTES` constants
+that `remote.ts`/`keys.ts` need -- the actual signature-verification logic (`verifyDelivery`,
+`parseVersion`, `meetsMinMarveenVersion`) belongs to the install path and is deferred to a7af3fe5.
+(4) upstream's `download`/`downloadAt`/`DownloadResult` are NOT ported: no route in this landing
+calls them, and this fork's bounded-body helper returns a UTF-8 string, not raw bytes, which is
+wrong for a binary package delivery -- a raw-bytes-safe adapter is a real gap a7af3fe5 has to
+solve, not invented speculatively here.
+
+**Store-watcher wiring:** `agent-package-credential.json` added to both `SYSTEM_FILES` (Marveen-
+managed state, not agent-created noise) and `SENSITIVE_NAMES` (holds the mdt_ device token) in
+`store-watcher.ts`, matching upstream's posture. `removeCredentialTmpLeftovers()` wired into
+`index.ts` startup (after `initDatabase()`, before `startWebServer`), matching upstream's T3
+interrupted-write cleanup.
+
+**Ki döntött:** Peti approval for the agentCatalog scope (Telegram 15769 "Mindegyik kell", quoted
+on the card as comment 44649); MikroB's scope-narrowing decision to read-side-only for this first
+landing (comment 45002, in response to backend2's architecture blocker report on comment 45001).
+
+**Hivatkozás:** kártya 1a1bb34f (child of fázis f6e9d3af), follow-up kártya a7af3fe5 (install side).
+
+## 2026-12-13: 1a1bb34f fix round -- AGENT_CATALOG_ENABLED is not an ownerGated network-target key
+
+**Döntés:** corrected a self-authored test (`agent-package-source-scan.test.ts`) that incorrectly
+asserted a literal `ownerGated: true` on the `AGENT_CATALOG_ENABLED` registry entry, contradicting
+the 5-key-only network-destination invariant in `net-target-owner-gated.test.ts` (DASHBOARD_PUBLIC_URL,
+AGENT_API_ORIGIN, AGENT_LOCAL_BASE_URL, OLLAMA_URL, EMBED_URL -- exactly these five). The actual
+implementation (owner-session-required-to-flip-on via `loosens`, matching
+`FREELLM_FIRST_SUMMARIES_ENABLED`) was correct; the test was fixed, not the registry. Also added the
+new `settings.desc.AGENT_CATALOG_ENABLED` key to the `lang-overlay-pilot-zero-drift` snapshot
+fixtures (card ee132dfc guard), which flagged the new key as unexpected drift.
+
+**Ki döntött:** backend2, root-caused via sp-systematic-debugging against a full-suite run on
+commit ff5fea6ca67fad1c957ff00afb4d290a43478f03.
+
+**Hivatkozás:** kártya 1a1bb34f.
+
+## 2026-12-13: 1a1bb34f merge round -- origin/develop (5c767d6a) merged into card/1a1bb34f
+
+**Döntés:** merged origin/develop into card/1a1bb34f per MikroB's instruction (msg_id:33835/33837)
+so the gates run once, on the sha that actually lands. Develop moved past this card's base
+(23678a153) by one more landed card (5c767d6a, merge 0efd720ce). Conflicts were DECISIONS.md
+(tail-append, same pattern as other cards this cycle: kept develop's content byte-for-byte,
+appended this card's own entries at the tail -- verified with the byte-prefix check) and both
+lang-overlay-pilot-snapshot-{hu,en}.json fixtures (regenerated with the test's own mergedDict()
+vm-merge logic, not hand-merged; both came out to 3222 keys). web/lang/fork-{hu,en}.js,
+src/config-registry.ts, and the other develop-side files (secret-gate-hook tsx fix,
+kanban-landed-guard autopiac entry, llm-ledger budget-advisory test) merged cleanly, untouched by
+hand. No code change to this card's own scope.
+
+**Ki döntött:** backend2 (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33835/33837.
+
+## 2026-12-13: 1a1bb34f fix round 2 -- AGENT_CATALOG_ENABLED owner-flip gate bypassable via .env shape
+
+**Döntés:** fixed CYBERSEC NO-GO 45078 (F-1, F-2) on Gate-SHA c90a566b0bb628dde90c84d54b93bf59ed31047b.
+F-1: the route consumer `agentCatalogEnabled()` in `src/web/routes/agent-packages.ts` accepted the
+set `{1, true, on}` (case-insensitive), copied from `kg.ts`'s `KG_ENABLED` pattern, while the
+registry's `loosens` owner-flip gate on `AGENT_CATALOG_ENABLED` only recognizes the exact pair
+`'0' -> '1'`. A `.env` value outside that single accepted shape (`true`, `TRUE`, `on`, `On`, `yes`,
+`01`, ...) therefore turned the feature on while bypassing the owner-session-required flip the
+registry entry and this file's earlier entries both claimed held. Fixed: the consumer now accepts
+only the exact trimmed string `'1'`, matching the gate exactly. The final gating for
+`AGENT_CATALOG_ENABLED` is: default `'0'`; no `ownerGated` field (reserved for the 5
+network-destination keys); owner-session-required-to-flip-on via `loosens`, and the route consumer
+is now exactly as strict as that gate (no `true`/`on`/`yes`/`01` alias).
+F-2: the only test covering the owner-flip property was a substring match on the registry's source
+text (`toContain('loosens:')`), which stayed green even with an always-false `loosens` mutant
+(cybersec's own mutant: 7 files, 1098 passed, unchanged). Added a behavioral pin
+(`agent-package-source-scan.test.ts`) that calls the registered `loosens` predicate directly and
+checks it against the `'0'->'1'` pair plus several non-matching transitions, and a route-level
+shape pin (`agent-package-routes.test.ts`) that the `true`/`TRUE`/`on`/`On`/`yes`/`01`/`2` env
+shapes stay disabled (404) while the exact `'1'` is accepted.
+
+**Ki döntött:** backend2, per CYBERSEC's measured finding and suggested fix shape (comment 45078,
+Fix-Direction pinned to backend2), dispatched by MikroB (msg_id:33904).
+
+**Hivatkozás:** kártya 1a1bb34f, CYBERSEC comment 45078, MikroB msg_id:33904.
+
+## 2026-12-13: 1a1bb34f merge round 2 -- origin/develop (39f52399) merged into card/1a1bb34f
+
+**Döntés:** merged origin/develop into card/1a1bb34f per MikroB's instruction (msg_id:33934), after
+39f52399 (fleet-test.sh completion-notifier fix) landed. Develop tip is now
+b3532052e8787bc46bc221cb2860ac2ebd16029c. Only DECISIONS.md conflicted (tail-append, same pattern
+as the prior merge round: kept develop's content byte-for-byte, appended this card's own entries at
+the tail -- verified with the byte-prefix check). package.json, store/fleet-test.sh,
+store/fleet-test-notify-injection.selftest.sh and the related test files (new
+fleet-test-nested-invocation-no-notify.test.ts, fleet-test-notify-injection-selftest-nested-root-pid.test.ts,
+and edits to selftest-harness-env-isolation.test.ts, setup/isolate-land-selftest-state.ts) merged
+cleanly, untouched by hand. No code change to this card's own scope.
+
+**Ki döntött:** backend2 (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33934.
+
+## 2026-12-13: 1a1bb34f fix round 2b -- `agent-package-catalog-env-gate.test.ts` test-file fixes, no product change
+
+A `store/fleet-test.sh --ref 300f1385a78347dced92e9640ffd383c5a352952` teljes suite futása (MikroB
+msg_id:33934 szerinti lépés) két hibát talált a fix round 2 saját új teszt-fájljában
+(`src/__tests__/agent-package-catalog-env-gate.test.ts`), MINDKETTŐ a teszt-fájl saját hibája, nem a
+termékkód (`agent-packages.ts`/`config-registry.ts`) hibája:
+
+1. **MEGFIGYELÉS -- TDZ a vi.mock factory-ban.** A fájl végén egy STATIC importtal hozta be a
+   `makeRemote`-ot (`../web/agent-package/remote.ts`), ami tranzitívan `config.js`-t és `env.js`-t
+   importálja, és `env.js`-nek a mockolt `readEnvFile`-ja modul-betöltéskor lefut. Egy ES static
+   import viszont MINDIG a saját modulja összes top-level kódja előtt fut le, FÜGGETLENÜL attól,
+   hol áll szövegben -- így a `const envFile = {}` sor még a TDZ-jében volt, amikor a mockolt
+   `readEnvFile` megpróbálta elérni (`ReferenceError: Cannot access 'envFile' before
+   initialization`). Javítás: a `makeRemote` importot is dinamikus importra váltottuk (ugyanúgy mint
+   a `settings-store`/`agent-packages`/`db` sorokat fölötte), a referencia-minta
+   (`cli-inventory-setting-gate.test.ts`) ugyanezért nem static importál semmi ilyet a saját
+   fájljában.
+2. **MEGFIGYELÉS -- három teszteset el nem érhető utat tesztelt.** A `setOverride(KEY, 'true'|'on'|'2')`
+   hívás a `config-registry.ts`'s `validateSettingValue`-n megy át, ami `boolean` típusú kulcsnál MÁR
+   normalizál ('1'/'true' -> kanonikus '1') vagy elutasít ('on', '2' -> `ok:false`) -- egy owner
+   override SOHA nem tárolhatja a '1'-től eltérő "on" alakot, csak egy nyers .env sor (ezt a fix
+   round 2 fő tesztje már lefedte). A három hibás eset helyett egy pin-teszt került be, ami ezt a
+   normalizációt/elutasítást rögzíti, plusz a meglévő "owner override of 1" eset owner-session auth-ot
+   kapott (`{kind:'session', user:'owner'}` a korábbi `{kind:'token'}` helyett, mert minden route a
+   flag-ellenőrzés UTÁN az owner-kaput is ellenőrzi).
+
+Mért: `npx vitest run src/__tests__/agent-package-catalog-env-gate.test.ts` 14/14 zöld; a testvér
+fájlok (`agent-package-routes.test.ts`, `agent-package-source-scan.test.ts`) 141/141 zöld, változatlan;
+`npx tsc --noEmit -p .` tiszta; `store/lint-ratchet.sh` tartja a 381-es baseline-t (a fix round 2
+commitban bevitt +1 unused-vars finding is ezzel a commitnal megszűnt, egy fölösleges `registry`
+import törlésével). Nincs termékkód-változás ebben a commitban.
+
+**Ki döntött:** backend2 (saját teszt-fájl hibájának javítása, a fleet-test.sh teljes suite futása
+találta; nincs benne termékdöntés).
+
+**Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33934 (a "futtasd le a fleet-test.sh-t" lépés).
+
+## 2026-12-13: 1a1bb34f merge round 3 -- origin/develop (e3639e67 landed) merged, no code change
+
+**MEGFIGYELÉS.** `store/fleet-test.sh --ref 7ea3061ccc386231411b35bd2165d4e728fad611` zölden zárt
+(QA PASS 45092, QA2 PASS 45090, CYBERSEC GO 45093, CYBERED GO 45094), majd MikroB utasítására
+(msg_id:33965) e3639e67 (upstream-sync hullám 29-31/3, 413 fájl, HIGH) landolt a developre --
+`ab90ab4c6` merge, verzió 1.48.0+mikrob.1470, origin/develop feje
+`d5635221d4569bef6776592c6a5fa827771a063a`. Ez a kör csak az `origin/develop` bemergelése a
+`card/1a1bb34f`-be, termékkód-változás nélkül ezen a kártyán.
+
+**LEVEZETÉS -- mi ütközött, mi nem.** A merge egyetlen valódi tartalmi ütközése a `DECISIONS.md`
+volt (a két ág egymástól független tail-append-je); a feloldás a szokott minta: a develop-oldali
+tartalom byte-azonos prefixként marad, ez a kártya összes korábbi bejegyzése (eredeti landolás, F-1/F-2
+fix kör, 2. merge kör, fix kör 2b) a farokra kerül, ez a bejegyzés pedig ezek után. Ellenőrizve:
+Python byte-prefix check `origin/develop:DECISIONS.md` ellen -- `True`. A `src/config-registry.ts`,
+`src/index.ts`, `src/web.ts`, és a két `lang-overlay-pilot-snapshot-{hu,en}.json` fixture AUTOMATIKUSAN,
+ütközés nélkül mergelt (git maga oldotta, nem kézi beavatkozás). `src/web/routes/auth.ts` -- az
+e3639e67 által módosított `mayActAsOwner`/`bridgeOwnerAudited` felület -- SZINTÉN ütközés nélkül
+mergelt, és ez a kártya a hozzá tartozó saját fájlokat (`src/web/routes/agent-packages.ts`,
+`src/__tests__/agent-package-routes.test.ts`, `src/__tests__/agent-package-catalog-env-gate.test.ts`,
+`src/__tests__/agent-package-source-scan.test.ts`) egyáltalán nem érintette a merge (üres diff ezekre
+a fájlokra) -- vagyis e3639e67 nem nyúlt ezekhez a fájlokhoz.
+
+**KÖVETKEZTETÉS -- a cybered R-3 / owner-gate 14. teszteset ellenőrzése nem igényelt kódmódosítást.**
+A 14. leírás-blokk (`agent-package-routes.test.ts`, "(14) the owner gate, before the body and before
+any request") már eleve a jelenlegi `mayActAsOwner` alakot (session átmegy; bare/shared token sosem,
+cookie mellett sem; csak egy `kind:'device', scope:'full'` kulcs owner-cookie mellett) tételezte fel --
+ezt a merge nem változtatta meg, csak ugyanazt a logikát hozta be a saját, korábban már ismert
+forrásából. Mért: `npx vitest run` a három agent-package teszt-fájlra -- 3 fájl, 155/155 zöld, 0 piros
+(nem kellett egyetlen tesztet sem módosítani). `npx tsc --noEmit -p .` a teljes worktree-n tiszta.
+`npx eslint` a kártya saját fájljaira (auth.ts, a két agent-package teszt-fájl) tiszta.
+
+**Ki döntött:** backend2 (merge-only kör, termékdöntés nélkül, MikroB utasítására msg_id:33965).
+
+**Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33957 és msg_id:33965 (a végső merge-only kör), cybered
+R-3 (owner-gate / mayActAsOwner re-check).

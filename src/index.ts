@@ -36,6 +36,7 @@ import { startSettingsHealth } from './settings-health.js'
 import { noticeNetTargetDrift } from './net-target-notice.js'
 import { AGENTS_BASE_DIR, agentDir, listAgentNames, readFileOr } from './web/agent-config.js'
 import { migrateSenderRoleGates } from './web/sender-role-gate-store.js'
+import { removeCredentialTmpLeftovers } from './web/agent-package/remote.js'
 import {
   acquirePortLock,
   acquirePidfileLock,
@@ -513,6 +514,17 @@ async function main(): Promise<void> {
     if (moved) logger.info({ agents: moved }, 'sender-role gates moved to store/agent-sender-role-gates.json (once)')
   } catch (err) {
     logger.error({ err }, 'sender-role gate migration failed')
+  }
+
+  // Card 1a1bb34f (MIOAGENTINSTALL1114 T3, ported): an atomic write of the agent package
+  // credential interrupted between write and rename leaves its tmp file (holding the token) in
+  // the store; nothing else ever removes it. Runs regardless of AGENT_CATALOG_ENABLED -- it only
+  // cleans up a leftover from a PAST write, never makes one of its own.
+  try {
+    const removed = removeCredentialTmpLeftovers()
+    if (removed > 0) logger.info({ removed }, 'agent package credential: interrupted-write leftovers removed')
+  } catch (err) {
+    logger.warn({ err }, 'agent package credential leftover cleanup did not run')
   }
 
   // Backfill embeddings for memories saved before Ollama was available.
