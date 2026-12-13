@@ -15,6 +15,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO_ROOT } from './helpers/repo-location.js'
+import { seederPlaceholders } from './helpers/seed-render-sites.js'
 
 /** The scripts that render seed-scheduled-tasks/ into an install. */
 const SEEDERS = ['update.sh', 'install-linux.sh', 'install-macos.sh']
@@ -40,27 +41,21 @@ function placeholdersUsedInTemplates(): Set<string> {
 }
 
 /**
- * The placeholder names a seeder's SCHEDULED-TASK sed pipeline replaces.
+ * The placeholder names a seeder's SCHEDULED-TASK rendering actually substitutes.
  *
- * Scoped to that ONE pipeline on purpose: update.sh also substitutes {{CHAT_ID}} in an unrelated
- * CLAUDE.md re-render block, so a whole-file grep reports CHAT_ID as covered even after the
- * scheduled-task loop drops it -- which is exactly the omission this file exists to catch (verified:
- * with a whole-file grep, deleting the loop's CHAT_ID line left every assertion green).
+ * Scoped to that ONE call site on purpose: update.sh also substitutes {{CHAT_ID}} in an unrelated
+ * CLAUDE.md re-render block, so a whole-file check reports CHAT_ID as covered even after the
+ * scheduled-task loop drops it -- which is exactly the omission this file exists to catch.
  *
- * The loop is identified by its output redirection into `$target/`, which only the scheduled-task
- * seeding block uses.
+ * Delegates to seederPlaceholders (helpers/seed-render-sites.ts): SEEDRENDERLITERAL1108 moved
+ * install-linux.sh's/install-macos.sh's scheduled-task loops onto the shared, pure-bash
+ * scripts/lib/seed-refresh.sh render_seed_template(), which has no sed -e lines of its own -- a
+ * sed-pipeline marker search (the previous approach here) goes blind to that call site entirely.
+ * update.sh still shadows render_seed_template with its own local sed-based function, which
+ * seederPlaceholders also follows.
  */
 function placeholdersSubstitutedBy(seeder: string): Set<string> {
-  const src = readFileSync(join(REPO_ROOT, seeder), 'utf-8')
-  const marker = src.indexOf('"$f" > "$target/')
-  expect(marker, `${seeder} must contain the scheduled-task seeding loop`).toBeGreaterThan(-1)
-  // Walk back to the `sed` that opens this pipeline; everything between is its -e list.
-  const sedStart = src.lastIndexOf('sed ', marker)
-  expect(sedStart, `${seeder}: no sed opening the scheduled-task loop`).toBeGreaterThan(-1)
-  const block = src.slice(sedStart, marker)
-  const out = new Set<string>()
-  for (const m of block.matchAll(/s[|/]\{\{([A-Z_]+)\}\}[|/]/g)) out.add(m[1]!)
-  return out
+  return seederPlaceholders(REPO_ROOT, seeder, '"$target/$sub')
 }
 
 describe('seed template placeholders are all substituted by every seeder', () => {

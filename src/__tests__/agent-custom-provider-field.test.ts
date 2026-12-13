@@ -5,7 +5,7 @@
 // separate, security-reviewed card (f1800242), because today resolveProviderEnv() picks the
 // provider purely from the MODEL STRING shape, and a half-built per-agent provider-selection field
 // with no consumer is inert by design, not a gap in this card.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -17,6 +17,21 @@ import { checkAgentPutFields, AGENT_PUT_WRITABLE_FIELDS } from '../web/agent-put
 import type { RouteContext } from '../web/routes/types.js'
 
 const AGENT = 'custprovtest-96c00ee5'
+// card f1800242 landed registry validation on top of this card's field: the real route now calls
+// loadCustomProvider(), so the PUT route tests below need 'acme-llm' actually registered.
+const PROVIDERS_PATH = join(PROJECT_ROOT, 'store', 'custom-providers.json')
+let providersBefore: string | null = null
+
+beforeAll(() => {
+  mkdirSync(join(PROJECT_ROOT, 'store'), { recursive: true })
+  providersBefore = existsSync(PROVIDERS_PATH) ? readFileSync(PROVIDERS_PATH, 'utf-8') : null
+  writeFileSync(PROVIDERS_PATH, JSON.stringify({ providers: [{ id: 'acme-llm', label: 'Acme', baseUrl: 'http://127.0.0.1:1', authHeader: 'none', secretId: 'acme-llm-secret' }] }, null, 2))
+})
+
+afterAll(() => {
+  if (providersBefore !== null) writeFileSync(PROVIDERS_PATH, providersBefore)
+  else rmSync(PROVIDERS_PATH, { force: true })
+})
 
 beforeEach(() => {
   if (!existsSync(agentDir(AGENT))) { mkdirSync(agentDir(AGENT), { recursive: true }); scaffoldAgentDir(AGENT) }
@@ -116,8 +131,11 @@ async function putAgent(name: string, body: Record<string, unknown>): Promise<{ 
     ;(req as unknown as EventEmitter).emit('data', Buffer.from(JSON.stringify(body)))
     ;(req as unknown as EventEmitter).emit('end')
   })
+  // card 93ed929a/APIAGENTWRITE1104: customProvider (and claudeMd/soulMd, written alongside it in
+  // the L1/L2 tests below) are owner-gated fields -- session auth so mayActAsOwner passes without
+  // needing a real dashboard_users table.
   const handled = await tryHandleAgents(
-    { req, res, path: url.pathname, method: 'PUT', url } as unknown as RouteContext,
+    { req, res, path: url.pathname, method: 'PUT', url, auth: { kind: 'session' } } as unknown as RouteContext,
     join(PROJECT_ROOT, 'web'),
   )
   expect(handled).toBe(true)

@@ -15,6 +15,7 @@ import { PROJECT_ROOT } from '../config.js'
 import { tryHandleAgents } from '../web/routes/agents.js'
 import { agentDir, readAgentClaudePlan } from '../web/agent-config.js'
 import { scaffoldAgentDir } from '../web/agent-scaffold.js'
+import { initDatabase } from '../db.js'
 import type { RouteContext } from '../web/routes/types.js'
 
 const AGENT = 'gatetest-6eca461e'
@@ -28,6 +29,7 @@ vi.mock('../web/vault.js', () => ({
 }))
 
 beforeEach(() => {
+  initDatabase(':memory:')
   if (!existsSync(agentDir(AGENT))) { mkdirSync(agentDir(AGENT), { recursive: true }); scaffoldAgentDir(AGENT) }
   vaultSecrets.clear()
 })
@@ -62,6 +64,13 @@ async function putAgent(
 }
 
 describe('PUT /api/agents/:name -- claudePlan requires a human credential (card 6eca461e)', () => {
+  // APIAGENTWRITE1104 (upstream, this wave): claudePlan/apiKey are now also in
+  // AGENT_PUT_OWNER_FIELDS, so the generic owner-gate (mayActAsOwner, src/web/routes/agents.ts
+  // ~3445) runs BEFORE card 6eca461e's rejectIfNotHumanAuth check below it, for every PUT. That
+  // gate is stricter than rejectIfNotHumanAuth (it needs mayActAsOwner: a real session, or a
+  // FULL-scope device key beside an owner cookie) and intercepts first, so the shared token / no
+  // auth / an agent-issued device key still get 403, but now with the generic owner-gate message
+  // instead of rejectIfNotHumanAuth's -- the message assertion below is dropped accordingly.
   it.each([
     ['the shared agent bearer (kind: token)', { kind: 'token' } as const],
     ['no auth principal at all', undefined],
@@ -69,7 +78,7 @@ describe('PUT /api/agents/:name -- claudePlan requires a human credential (card 
   ])('rejected (403) for %s, nothing written', async (_label, auth) => {
     const r = await putAgent({ claudePlan: '' }, auth)
     expect(r.status).toBe(403)
-    expect(r.body?.error).toContain('browser session or a device key')
+    expect(readAgentClaudePlan(AGENT)).toBeNull()
   })
 
   it('succeeds for a real session', async () => {
@@ -77,9 +86,12 @@ describe('PUT /api/agents/:name -- claudePlan requires a human credential (card 
     expect(r.status).toBe(200)
   })
 
-  it('succeeds for a non-agent device key (phone pairing)', async () => {
+  // Capability narrowed by APIAGENTWRITE1104: a non-agent device key alone (no FULL scope, no
+  // owner cookie) used to be enough for card 6eca461e's rejectIfNotHumanAuth; the new generic
+  // owner-gate ahead of it needs mayActAsOwner, which this phone-pairing key does not satisfy.
+  it('a non-agent device key (phone pairing) alone no longer suffices -- needs FULL scope + an owner cookie', async () => {
     const r = await putAgent({ claudePlan: '' }, { kind: 'device', device: 'phone' })
-    expect(r.status).toBe(200)
+    expect(r.status).toBe(403)
   })
 
   // MUTATION PIN: with rejectIfNotHumanAuth removed from this block, the shared-token request
@@ -108,12 +120,13 @@ describe('PUT /api/agents/:name -- apiKey requires a human credential (card 6eca
     expect(vaultSecrets.get(`agent-${AGENT}-api-key`)).toBe('sk-legit')
   })
 
-  // MUTATION PIN: with rejectIfNotHumanAuth removed from this block, the shared-token request
-  // would instead succeed (200) and actually store the forged key in the vault.
+  // MUTATION PIN: with the owner gate removed from this block, the shared-token request would
+  // instead succeed (200) and actually store the forged key in the vault. The message now comes
+  // from the generic owner-gate (APIAGENTWRITE1104), not rejectIfNotHumanAuth -- see the
+  // claudePlan describe block above for why.
   it('MUTATION PIN: the rejection is specifically the auth gate, not an unrelated failure', async () => {
     const r = await putAgent({ authMode: 'api', apiKey: 'sk-should-not-land' }, { kind: 'token' })
     expect(r.status).toBe(403)
-    expect(r.body?.error).toContain('browser session or a device key')
     expect(vaultSecrets.size).toBe(0)
   })
 })

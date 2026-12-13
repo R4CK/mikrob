@@ -65,6 +65,9 @@ describe('agent_messages DDL parity (card 26ad5302)', () => {
         // reasoning -- a column createAgentMessage writes to, and the coordinator winning the
         // boot race must create it too.
         'held_until',
+        // card e3639e67 merge: affects_current_work. Same reasoning -- a column createAgentMessage
+        // writes to, and the coordinator winning the boot race must create it too.
+        'affects_current_work',
       ].sort(),
     )
     const indexes = handle

@@ -55,6 +55,7 @@ import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 // message-router-window.ts entry) -- fork's own selectFairBatch (this file) is used instead.
 import { isStopMessage, isUrgentDelivery } from './message-router-window.js'
 import { deliveryHoldFor, type DeliveryHold } from './delivery-hold.js'
+import { shouldInterruptForUnblock, buildUnblockInterruptContent } from './unblocks-interrupt.js'
 
 // Upstream, adopted 2026-10-24 during Koteg 19: extracted so the POST /api/messages route can
 // quote the same number without importing the whole router.
@@ -1405,10 +1406,14 @@ export async function runMessageRouterTick(): Promise<void> {
       // Card 795d1f48 (a): an authenticated urgent row takes the same path (isUrgentDelivery),
       // with the same pane checks.
       const isStop = isUrgentDelivery(msg, MAIN_AGENT_ID)
-      const urgentLabel = isStopMessage(msg, MAIN_AGENT_ID) ? 'STOP' : 'URGENT'
       const paneNotReady = !worksourceServing && !(await isSessionReadyForPrompt(session, host))
+      // UNBLOCKS925: the one named case besides STOP/urgent that may reach a busy pane: a row the main agent
+      // flagged affects_current_work = 'unblocks'. It takes the urgent path below (same pane-hold check, same
+      // last look before the first key), but sends a SHORT notice instead of the full text.
+      const unblockPass = !isStop && shouldInterruptForUnblock(msg, !paneNotReady, MAIN_AGENT_ID)
+      const urgentLabel = isStopMessage(msg, MAIN_AGENT_ID) ? 'STOP' : unblockPass ? 'UNBLOCK' : 'URGENT'
       let stopPassesBusyPane = false
-      if (isStop && !worksourceServing) {
+      if ((isStop || unblockPass) && !worksourceServing) {
         const stopPane = capturePane(session, host)
         const hold = detectUrgentPaneHold(stopPane)
         if (hold) {
@@ -1637,7 +1642,7 @@ export async function runMessageRouterTick(): Promise<void> {
         // channel-inbound carries the STT-applied deliveryContent; the agent
         // wrap (trusted/untrusted) carries the raw content. Single-source frame.
         // msgId passed so receiving agents can write back via PUT /api/messages/:id.
-        const content = isChannelInbound ? deliveryContent : msg.content
+        const content = isChannelInbound ? deliveryContent : unblockPass ? buildUnblockInterruptContent(msg.content, msg.id) : msg.content
         // Freshness/supersession (adopted from upstream, card f27c999b): a DIFFERENT question from
         // the board re-check below -- "has this sender said more since?" rather than "did the board
         // move?". Both are wired here because either alone leaves a real stale-replay path open.
@@ -1713,7 +1718,10 @@ export async function runMessageRouterTick(): Promise<void> {
           // own envelope. Opt-in per recipient (ROUTER_BATCH_INJECT_AGENTS), so
           // it is measured on one agent before it is widened. Channel-inbound
           // rows (user messages, possibly voice/STT) stay on the serial path.
-          const mates = collectBatchMates(pending, msg, now, agentSessionCache)
+          // An unblock notice goes alone, like a STOP: its mates must keep waiting for an idle pane.
+          const mates = unblockPass
+            ? { items: [], rows: [], remaining: 0, lastTraceCtx: null }
+            : collectBatchMates(pending, msg, now, agentSessionCache)
           if (mates.items.length > 0) {
             // The head envelope keeps staleNote/queueDepthNote (card 9566a197/30a34eba) --
             // they describe the HEAD row's own wait/backlog, appended to its own wrapped text
@@ -1746,7 +1754,7 @@ export async function runMessageRouterTick(): Promise<void> {
             // a running turn can open a permission prompt between the check above and either
             // of them (urgentEmitRefusal). Ordinary mail keeps the staleNote/queueDepthNote
             // tail; a STOP/urgent row skips it (time-critical, and upstream's own send omits it).
-            if (isStop) {
+            if (isStop || unblockPass) {
               const outcome = await sendPromptToSession(session, prefix + wrapped, host, { waitForIdle: false, emitGuard: urgentEmitRefusal })
               if (outcome === 'aborted-guard' || outcome === 'aborted-guard-typed') {
                 const typed = outcome === 'aborted-guard-typed'
@@ -1757,7 +1765,7 @@ export async function runMessageRouterTick(): Promise<void> {
                 if (hold) noticeUrgentHold(msg, session, hold, urgentLabel, now, typed)
                 continue
               }
-              logger.info({ id: msg.id, to: msg.to_agent, urgent: msg.urgent === 1 }, 'message-router: urgent or STOP row sent without waiting for an idle pane')
+              logger.info({ id: msg.id, to: msg.to_agent, urgent: msg.urgent === 1, unblock: unblockPass }, 'message-router: urgent, STOP or unblock row sent without waiting for an idle pane')
             } else {
               await sendPromptToSession(session, prefix + wrapped + staleNote + queueDepthNote, host)
             }

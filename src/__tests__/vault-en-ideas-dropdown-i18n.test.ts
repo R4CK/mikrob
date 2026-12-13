@@ -26,14 +26,20 @@ function valueOf(src: string, key: string): string | null {
   return m ? m[1] : null
 }
 
+// The upstream Vault retranslation (5b3c93627, card e3639e67) split the single "SSH Key
+// Store" heading this describe block originally pinned into two separate subsections --
+// keys and servers, each with its own granular title/subtitle/empty-state keys
+// (vault.ssh.keys.* / vault.ssh.servers.*) -- superseding the flat vault.ssh.* keys below.
+// The underlying requirement (no hardcoded Hungarian, every heading has a data-i18n
+// binding) still holds; only the key names changed shape.
 describe('#vaultPage EN gaps (card fed2dcb6, follow-up of C 44715)', () => {
   const cases: Array<[string, string]> = [
     ['vaultSyncBtn', 'vault.btn.sync'],
     ['vault.stat.storage_value', 'vault.stat.storage_value'],
-    ['vault.ssh.title', 'vault.ssh.title'],
-    ['vault.ssh.subtitle', 'vault.ssh.subtitle'],
-    ['vault.ssh.empty_msg', 'vault.ssh.empty_msg'],
-    ['vault.ssh.empty_hint', 'vault.ssh.empty_hint'],
+    ['vault.ssh.keys.title', 'vault.ssh.keys.title'],
+    ['vault.ssh.keys.sub', 'vault.ssh.keys.sub'],
+    ['vault.ssh.keys.empty', 'vault.ssh.keys.empty'],
+    ['vault.ssh.keys.empty_hint', 'vault.ssh.keys.empty_hint'],
   ]
 
   it('the Sync button carries data-i18n="vault.btn.sync"', () => {
@@ -48,10 +54,10 @@ describe('#vaultPage EN gaps (card fed2dcb6, follow-up of C 44715)', () => {
   })
 
   it('the SSH Key Store title/subtitle/empty-state carry data-i18n bindings', () => {
-    expect(HTML).toContain('data-i18n="vault.ssh.title"')
-    expect(HTML).toContain('data-i18n="vault.ssh.subtitle"')
-    expect(HTML).toContain('data-i18n="vault.ssh.empty_msg"')
-    expect(HTML).toContain('data-i18n="vault.ssh.empty_hint"')
+    expect(HTML).toContain('data-i18n="vault.ssh.keys.title"')
+    expect(HTML).toContain('data-i18n="vault.ssh.keys.sub"')
+    expect(HTML).toContain('data-i18n="vault.ssh.keys.empty"')
+    expect(HTML).toContain('data-i18n="vault.ssh.keys.empty_hint"')
   })
 
   it.each(cases)('%s resolves to a real, non-identical EN string (not a HU fallback, not the raw key)', (_label, key) => {

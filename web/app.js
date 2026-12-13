@@ -1039,6 +1039,12 @@ async function loadUpdates() {
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const data = await res.json()
     window._updatesStatus = data
+    if (data.deployment === 'docker') {
+      summary.className = 'updates-summary'
+      summary.textContent = t('updates.docker_managed')
+      applyBtn.hidden = true
+      return
+    }
     renderUpdatesBadge(data)
     renderUpdatesVersion(data)
     updateBranchDriftUI(data)
@@ -1321,6 +1327,72 @@ document.getElementById('deepseekConfigLink')?.addEventListener('click', (e) => 
 // (Moved to app-archive-timeline.js as part of modularisation, slice 15/N.
 //  app-archive-timeline.js is loaded AFTER this file in index.html.)
 /* STUB -- content removed */
+
+// GROMZOLINKCONFIRM1106: the Gromzo card's status line, pure so the tests can run it. A link that waits for the
+// owner's confirmation says where to confirm and until when (on 2026-11-06 the owner saw only "not linked yet"
+// and the request ran out); a refused or expired one says what to do next. A new pending request wins over an
+// older refusal.
+const GROMZO_LINK_REFUSAL_KINDS = ['expired', 'refused', 'owner_mismatch', 'not_found']
+function gromzoStatusLine(s, nowMs) {
+  if (!s || !s.available) {
+    if (s && (s.code === 'not_running' || s.code === 'no_access')) return { key: 'gromzo.status.not_running' }
+    return { key: 'gromzo.status.unknown', params: { code: String((s && s.code) || '?') } }
+  }
+  if (s.linked) return { key: 'gromzo.status.linked' }
+  if (Number.isInteger(s.linkPendingExpiresIn)) {
+    if (s.linkPendingExpiresIn <= 0) return { key: 'gromzo.status.link_expired' }
+    return { key: 'gromzo.status.link_pending', until: nowMs + s.linkPendingExpiresIn * 1000 }
+  }
+  if (typeof s.linkRefusal === 'string') {
+    if (GROMZO_LINK_REFUSAL_KINDS.includes(s.linkRefusal)) return { key: 'gromzo.status.link_' + s.linkRefusal }
+    return { key: 'gromzo.status.link_failed', params: { kind: s.linkRefusal } }
+  }
+  return { key: 'gromzo.status.not_linked' }
+}
+
+// GROMZOLINKCONFIRM1106 follow-up (Dani, #2555 review): the deadline in the UI's own language (24-hour clock in both),
+// and the re-read of a pending link, both pure so the tests run the shipped code: 15 s after a pending line, once,
+// and only while the card is still on the page.
+const GROMZO_STATUS_REFRESH_MS = 15000
+function gromzoUntilText(untilMs, lang) {
+  return new Date(untilMs).toLocaleTimeString(lang === 'en' ? 'en-GB' : 'hu-HU', { hour: '2-digit', minute: '2-digit' })
+}
+function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
+  return setT(() => { if (isConnected()) reload() }, GROMZO_STATUS_REFRESH_MS)
+}
+
+// === Gromzo card: the link status (GROMZOOWNERQR1030) ===
+// The card keeps the link status line; restored on this fork's own merge (card e3639e67) -- the agent-pick panel
+// (GROMZOAGENTPICK1101, setupGromzoAgents) is NOT restored here, it has no failing test and is a separate,
+// untested gap (see the FINDING sent for it).
+;(function setupGromzoCard() {
+  const card = document.getElementById('gromzoCard')
+  if (!card) return
+  const statusEl = document.getElementById('gromzoStatus')
+  if (!statusEl) return
+
+  // While a link waits for the owner's confirmation the line is read again, so the card turns to "linked" on its
+  // own once the owner confirms (or to "expired" when the 15 minutes run out). Only while the card is on the page.
+  let statusRefresh = null
+  async function loadStatus() {
+    if (statusRefresh) { clearTimeout(statusRefresh); statusRefresh = null }
+    statusEl.textContent = t('gromzo.status.loading')
+    try {
+      const r = await fetch('/api/gromzo/status', { cache: 'no-store' })
+      const s = r.ok ? await r.json() : { available: false, code: 'http_' + r.status }
+      const line = gromzoStatusLine(s, Date.now())
+      if (line.until) {
+        statusEl.textContent = t(line.key, { until: gromzoUntilText(line.until, window._lang) })
+        statusRefresh = gromzoScheduleStatusRefresh(() => statusEl.isConnected, () => { statusRefresh = null; loadStatus() }, setTimeout)
+      } else {
+        statusEl.textContent = t(line.key, line.params)
+      }
+    } catch (e) {
+      statusEl.textContent = t('gromzo.status.unknown', { code: 'network' })
+    }
+  }
+  window.loadGromzoCard = loadStatus
+})()
 
 // VIDEOREVIEW1002: reveal the sidebar link to the review page only when the
 // install has a video root configured. Failure-proof like the other optional

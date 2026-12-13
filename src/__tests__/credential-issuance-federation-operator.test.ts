@@ -2,8 +2,8 @@
 // Once a dashboard login exists, issuing a federation peer's inbound token (add,
 // full-document PUT, rotate), revealing it, editing a peer (it re-points the
 // peer's outbound token), switching federation on, widening the operator switches and
-// listing the usernames take the owner's session; the bearer token keeps them
-// only for the first-run setup (no user yet).
+// listing the usernames take the owner's session. OWNERGATE4-1104: the bearer token no
+// longer keeps them for the first-run setup either (none of them is a first-run path).
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
@@ -115,19 +115,29 @@ afterAll(() => {
   rmSync(TMP, { recursive: true, force: true })
 })
 
-// Card 49960046: no first-run exception in this fork -- the token is refused on every one of
-// these routes even before any dashboard user exists (unlike upstream's own mayIssueCredentials,
-// which IS adopted upstream but NOT here; see src/web/routes/auth.ts's file-top comment).
-describe('first-run setup (no dashboard user yet): the token is STILL refused -- no bootstrap exception in this fork', () => {
-  it('adding a peer, rotating/revealing its token, writing the switches and listing users are all refused', async () => {
+// Card 49960046 + OWNERGATE4-1104: no first-run exception for any of these routes -- none is on
+// FIRST_RUN_PATHS, so the token is refused with the ordinary setup_required shape even before any
+// dashboard user exists.
+describe('first-run setup (no dashboard user yet): the token issues nothing', () => {
+  it('adding a peer, rotate, reveal, the full PUT, the operator switches and the user list are 403 setup_required', async () => {
     const added = await addPeer(TOKEN_AUTH)
     expect(added.status).toBe(403)
     expect(added.json()).not.toHaveProperty('inboundToken')
-    expect((await rotate(TOKEN_AUTH)).status).toBe(403)
-    expect((await reveal(TOKEN_AUTH)).status).toBe(403)
-    expect((await putDoc(TOKEN_AUTH)).status).toBe(403)
-    expect((await putOperator(TOKEN_AUTH)).status).toBe(403)
-    expect((await listUsers(TOKEN_AUTH)).status).toBe(403)
+    expect(getFederationConfig().peers).toEqual([])
+    seedPeer()
+    for (const r of [await rotate(TOKEN_AUTH), await reveal(TOKEN_AUTH), await putDoc(TOKEN_AUTH), await listUsers(TOKEN_AUTH)]) {
+      expect(r.status).toBe(403)
+      expect(r.json().code).toBe('owner_session_required')
+      expect(r.json().setup_required).toBe(true)
+    }
+    // operator-access.ts's OWNER_KINDS=['session'] gates the WHOLE route before mayActAsOwner/
+    // refuseOwner is ever reached -- a bare token gets the plain {error, code: undefined} shape,
+    // not owner_session_required/setup_required (same "KEEP FORK" pattern as security.ts/settings.ts).
+    const op = await putOperator(TOKEN_AUTH)
+    expect(op.status).toBe(403)
+    expect(op.json().code).toBeUndefined()
+    expect(getFederationConfig().peers[0]!.inboundToken).toBe(IN_TOKEN)
+    expect(h.operatorAccess).toBeNull()
   })
 })
 
@@ -223,12 +233,10 @@ describe('once a login exists, the token cannot issue a peer token or widen the 
     expect((await listUsers(SESSION_AUTH)).status).toBe(200)
   })
 
-  // Card 49960046: the fork's mayIssueCredentials checks only `auth.kind` -- a token-kind caller
-  // stays refused no matter what cookie it carries (upstream's own version resolves a session
-  // from the cookie on a token caller too; NOT adopted, see src/web/routes/auth.ts's file-top
-  // comment). Only a caller whose auth was already resolved to `kind: 'session'` upstream of this
-  // handler (SESSION_AUTH, used elsewhere in this file) counts.
-  it('a token caller with a live session cookie is STILL refused -- the fork checks auth.kind only, not the cookie', async () => {
+  // CYBERED NO-GO R-2 (card e3639e67, comment 44881): the upstream-sync batch widened mayActAsOwner so
+  // the main token with a live owner cookie beside it ALSO counted as the owner here -- reverted (the
+  // justification, "BRIDGEPWLOGIN1101 PR-2, pre-existing on develop", did not hold for this fork).
+  it('the main token with a live owner session cookie still does NOT count as the owner (reverted, card 49960046)', async () => {
     const u = getDashboardUser('owner')!
     const cookie = `${SESSION_COOKIE_NAME}=${createSession({ userId: u.id, username: u.username })}`
     expect((await addPeer(TOKEN_AUTH, 'zeta', { cookie })).status).toBe(403)

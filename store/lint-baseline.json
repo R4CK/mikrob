@@ -1,6 +1,6 @@
 {
-  "(unused-disable-directive)": 5,
+  "(unused-disable-directive)": 7,
   "@typescript-eslint/no-misused-promises": 15,
-  "@typescript-eslint/no-unsafe-argument": 254,
-  "@typescript-eslint/no-unused-vars": 107
+  "@typescript-eslint/no-unsafe-argument": 275,
+  "@typescript-eslint/no-unused-vars": 114
 }

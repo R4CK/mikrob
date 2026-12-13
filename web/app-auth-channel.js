@@ -105,8 +105,13 @@ document.getElementById('authFlowInitBtn').addEventListener('click', async () =>
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     })
-    const data = await res.json()
-    if (data.ok && data.authUrl) {
+    // OWNERGATE3-1104: a refusal (403 owner_session_required) is shown in the page language (refusalReason).
+    const reply = await readActionReply(res)
+    const data = reply.body
+    if (!reply.ok) {
+      errorDiv.textContent = refusalReason(res, data)
+      errorDiv.hidden = false
+    } else if (data.ok && data.authUrl) {
       const urlEl = document.getElementById('authFlowUrl')
       urlEl.href = data.authUrl
       urlEl.textContent = data.authUrl
@@ -834,7 +839,10 @@ document.getElementById('chDisconnectBtn').addEventListener('click', async () =>
   const provLabel = getProviderLabel()
   if (!confirm(`Biztosan levalasztod a ${provLabel} csatornat?`)) return
   try {
-    await fetch(`${channelApiBase()}`, { method: 'DELETE' })
+    // OWNERGATE2-1104: the server may refuse (403 owner_session_required); a refusal is never shown as done.
+    const res = await fetch(`${channelApiBase()}`, { method: 'DELETE' })
+    const reply = await readActionReply(res)
+    if (!reply.ok) { showToast(refusalReason(res, reply.body)); return }
     showToast(`${provLabel} levalasztva`)
     await openAgentDetail(currentAgent.name)
     loadAgents()

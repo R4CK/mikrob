@@ -38,6 +38,7 @@ import { findSensitiveShape, truncateUtf8, type SensitiveShape } from '../federa
 import { decidePriority, parsePriorityField } from '../message-priority.js'
 import { botLoopGuardEnabled, isBotLoopExempt, recordBotLoopEvent } from '../bot-loop-guard.js'
 import { rankedSenders } from '../../delivery-order.js'
+import { validateAffectsCurrentWork } from '../unblocks-interrupt.js'
 import type { RouteContext } from './types.js'
 
 // Card 2ba008f2 (Cybered NO-GO, comment 32445, Finding 3): a night-scoped device key is a
@@ -276,10 +277,10 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
 
   if (path === '/api/messages' && method === 'POST') {
     const body = await readBody(req)
-    let from: string, to: string, content: string, origin_note: string | undefined, priority: unknown, urgent: unknown, drain_id: unknown
+    let from: string, to: string, content: string, origin_note: string | undefined, priority: unknown, urgent: unknown, drain_id: unknown, affects_current_work: unknown
     try {
-      ;({ from, to, content, origin_note, priority, urgent, drain_id } = JSON.parse(body.toString()) as
-        { from: string; to: string; content: string; origin_note?: string; priority?: unknown; urgent?: unknown; drain_id?: unknown })
+      ;({ from, to, content, origin_note, priority, urgent, drain_id, affects_current_work } = JSON.parse(body.toString()) as
+        { from: string; to: string; content: string; origin_note?: string; priority?: unknown; urgent?: unknown; drain_id?: unknown; affects_current_work?: unknown })
     } catch {
       json(res, { error: 'Invalid JSON body' }, 400)
       return true
@@ -343,6 +344,21 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     if (drain_id !== undefined && !mayMarkUrgent(ctx.auth, DRAIN_DEVICE_KEY_IDS)) {
       logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: drain_id without a listed device key')
       json(res, { error: 'drain_id requires a device key listed in MESSAGE_DRAIN_DEVICE_IDS; the shared dashboard token (the agent API) cannot tag a drain row' }, 403)
+      return true
+    }
+    // UNBLOCKS925: the optional, named exception to "wait for an idle pane". One value, set by the main agent
+    // alone, never inferred from the text; anything else is a loud 400 so a typo does not send an ordinary row.
+    // It reaches a busy pane exactly as an urgent row does, so it sits behind the SAME key: a second route around
+    // the urgent gate is what the gate exists to prevent. The sender name in the body is self-declared, so the key,
+    // not the name, is what authenticates the request.
+    const affects = validateAffectsCurrentWork(affects_current_work, from.trim(), MAIN_AGENT_ID)
+    if (!affects.ok) {
+      json(res, { error: affects.error }, 400)
+      return true
+    }
+    if (affects.value !== null && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS)) {
+      logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: affects_current_work without a listed device key')
+      json(res, { error: 'affects_current_work requires a device key listed in MESSAGE_URGENT_DEVICE_IDS, the same key as urgent delivery; the shared dashboard token (the agent API) cannot set it' }, 403)
       return true
     }
     // HBTEMPLATELEAK1002: a heartbeat report that still carries its template's
@@ -667,7 +683,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
         )
       }
     }
-    const msg = createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, drainId, heldUntil })
+    const msg = createAgentMessage(from.trim(), storedTo, stampedContent, trimmedOriginNote, null, { urgent: urgent === true, priority: decided.priority, drainId, heldUntil, affectsCurrentWork: affects.value })
     // Card cbeccdfc R3: the boot side's contract (fleet-drain-state.json) is written here, at the
     // same moment the structural tag is stored, so the two halves of the drain never disagree
     // about whether a given drain_id is "live" for this agent. Only for a qualified single

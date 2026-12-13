@@ -6,7 +6,7 @@ import { findConsumableApproval, consumeApproval, findPendingApproval } from '..
 import { createAndNotifyApproval } from './approvals.js'
 import { agentKeyToAgentId } from '../auth-device-keys.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
-import { mayActAsOwner, OWNER_SESSION_REQUIRED, rejectIfNotHumanAuth } from './auth.js'
+import { mayActAsOwner, refuseOwner, rejectIfNotHumanAuth } from './auth.js'
 import type { RouteContext } from './types.js'
 
 // Card 68254bd7 (RedHat NO-GO 14837, MikroB decision 14841): the 'session'/'device' kind-check
@@ -95,7 +95,7 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
       return true
     }
     if (vaultPassword && !mayActAsOwner(ctx.auth, req)) {
-      json(res, OWNER_SESSION_REQUIRED, 403)
+      refuseOwner(res, 'Exporting the fleet with its secrets needs the dashboard login (an owner session).')
       return true
     }
     try {
@@ -140,7 +140,7 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
     // Before the body is read: a refused apply does no work at all. Unreachable while
     // FLEET_IMPORT_APPLY_FAIL_CLOSED is true (see above); kept UPDATED for when it is removed.
     if (apply && !mayActAsOwner(ctx.auth, req)) {
-      json(res, OWNER_SESSION_REQUIRED, 403)
+      refuseOwner(res, 'Applying a fleet import needs the dashboard login (an owner session).')
       return true
     }
 

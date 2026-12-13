@@ -115,10 +115,9 @@ describe('a vault-password export takes the owner session; the dry run stays on 
     expect(h.exports).toEqual([{ vaultPassword: VAULT_PW }])
   })
 
-  // RE-DECIDED (card 1535f7f9, Koteg 28 upstream sync): mayIssueCredentials (auth.ts) explicitly
-  // `void req`s its request param -- a resolved auth kind is trusted as-is, never re-derived from
-  // a cookie the request happens to also carry (same card 49960046 hardening). A session cookie
-  // alongside a token context therefore does NOT make the export call the owner's.
+  // Card ddeb2e17/O2: /api/fleet/export gates on an early, unconditional `ctx.auth?.kind !==
+  // 'session' && !isHumanDevice` check (fleet.ts), not mayActAsOwner/mayIssueCredentials -- there is
+  // no cookie resolution step at all here, so a session cookie beside a token context never helps.
   it('a valid session cookie alongside the token does not upgrade it to the owner (no cookie fallback)', async () => {
     await addOwnerDirectly()
     const u = getDashboardUser('owner')!

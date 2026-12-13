@@ -57,7 +57,7 @@ def raw_verdict(payload_obj, rules_path=None, env_extra=None, argv=None):
     env.pop("OUTGOING_COPY_GATE_TELEGRAM_BASH", None)
     env.update(env_extra or {})
     p = subprocess.run(
-        [sys.executable, str(GATE), *(argv or [])],
+        [sys.executable, '-I', '-S', str(GATE), *(argv or [])],
         input=payload, capture_output=True, text=True, env=env,
     )
     return (BLOCK if p.returncode == 2 else ALLOW), (p.stderr or "").strip()
@@ -438,7 +438,7 @@ def main():
             env["OUTGOING_COPY_GATE_RULES"] = str(empty_rules)
             env.pop("OUTGOING_COPY_GATE_TELEGRAM_BASH", None)
             payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
-            p2 = subprocess.run([sys.executable, str(GATE), "--telegram-bash"], input=payload,
+            p2 = subprocess.run([sys.executable, '-I', '-S', str(GATE), "--telegram-bash"], input=payload,
                                 capture_output=True, text=True, env=env)
             got = "systemMessage" in (p2.stdout or "")
             ok = got == expected and p2.returncode == 0

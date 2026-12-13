@@ -210,6 +210,9 @@ export async function tryHandleClaudePlans(ctx: RouteContext): Promise<boolean> 
 
   // Create a new plan.
   if (path === '/api/claude-plans' && method === 'POST') {
+    // card 4aa87fdf / acknowledged-conflicts.ts: rejectIfNotHumanAuth is the fork's own principal
+    // gate here (93ed929a WhiteHat F1, 6eca461e RedHat N2/N3) -- upstream's OWNERGATE2-1104
+    // mayActAsOwner/refuseOwner swap is NOT adopted, keep as-is.
     if (rejectIfNotHumanAuth(ctx)) return true
     let body: unknown
     try {
@@ -469,7 +472,7 @@ export async function tryHandleClaudePlans(ctx: RouteContext): Promise<boolean> 
 
     const usage = usageFromProbe(result)
     logger.info(
-      { id: planId, ok: result.ok, error: result.ok ? undefined : result.error, httpStatus: result.httpStatus },
+      { id: planId, caller: ctx.auth?.kind ?? 'none', ok: result.ok, error: result.ok ? undefined : result.error, httpStatus: result.httpStatus },
       'Claude plan usage probed',
     )
     const payload = {

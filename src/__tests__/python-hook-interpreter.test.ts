@@ -89,7 +89,9 @@ describe('a missing python3 must BLOCK, not exit 127 (card d2b881ab)', () => {
   })
 
   it('still quotes the script path -- a home dir with a space must not split', () => {
-    expect(pythonHookCommand('/Users/a b/guard.py')).toContain('python3 "/Users/a b/guard.py"')
+    // SITEPKGPLANT1104 (1): -I -S between python3 and the path, so no start-up code the gate did not
+    // ship can run inside it.
+    expect(pythonHookCommand('/Users/a b/guard.py')).toContain('python3 -I -S "/Users/a b/guard.py"')
   })
 })
 

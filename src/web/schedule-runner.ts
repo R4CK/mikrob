@@ -28,7 +28,7 @@ import {
   CHANNEL_PROVIDER,
   TASK_STALL_TIMEOUT_MS,
 } from '../config.js'
-import { resolveOwnerChatId, configuredOwnerChatFor, normalizeChatId } from '../owner-chat.js'
+import { ownerAlertChatOverride, resolveOwnerChatId, configuredOwnerChatFor, normalizeChatId } from '../owner-chat.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import {
   appendTaskRun,
@@ -1221,6 +1221,7 @@ export function channelDisplayName(provider: ChannelProviderType): string {
     case 'googlechat': return 'Google Chat'
     case 'teams': return 'Teams'
     case 'telegram': return 'Telegram'
+    case 'gromzo': return 'Gromzo'
   }
 }
 
@@ -1317,6 +1318,8 @@ export function channelDeliveryName(provider: ChannelProviderType): string {
       return "Teamsen";
     case "telegram":
       return "Telegramon";
+    case "gromzo":
+      return "Gromzón";
     // No default: the switch is exhaustive over ChannelProviderType, so a new
     // provider is a compile error here instead of silently reading "Telegramon".
   }
@@ -2939,8 +2942,9 @@ export function resolveSchedulerAlertToken(
 // Slack install) and the paired fallback from slack/access.json (the live
 // CHANNEL_PROVIDER=slack install has no telegram access.json at all, so the
 // default path returned null and every scheduler alert was suppressed).
+// ISSUE2556X: the owner's OWNER_ALERT_CHAT_ID wins when set (a delivery target only; unset, this is unchanged).
 function resolveSchedulerOwnerChat(): string | null {
-  return resolveOwnerChatId(undefined, configuredOwnerChatFor(CHANNEL_PROVIDER), CHANNEL_PROVIDER)
+  return ownerAlertChatOverride(CHANNEL_PROVIDER) ?? resolveOwnerChatId(undefined, configuredOwnerChatFor(CHANNEL_PROVIDER), CHANNEL_PROVIDER)
 }
 
 // Send a system-level scheduler alert over the MAIN agent's bound channel. The

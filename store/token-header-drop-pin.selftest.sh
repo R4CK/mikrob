@@ -189,24 +189,31 @@ fleet_test_notify_finish agent1 0 \"$WORK/src.log\"
 
 # --- Round 2 + round 3 call sites (this card's own fix rounds) -----------------------------------
 # Line number below: card e30b6a0a (10a189bed) collapsed this from a 2-line stdin-pipe statement
-# (lines 266-267 before) to a single process-substitution line (now 264) and shortened the comment
+# (lines 266-267 before) to a single process-substitution line (then 264) and shortened the comment
 # above it -- the old hardcoded 266,267 range silently started grabbing the unrelated `ok "..."` /
 # `else` lines instead, which never call curl at all.
+# Re-measured (card e3639e67 upstream-sync, this round's merge added the "Hook double-run" block
+# above this site, pushing the curl line from 264 to 275): confirmed via direct read, same single
+# process-substitution line, just shifted -- not a behaviour change.
 check_site "scripts/doctor.sh Dashboard API block" "
 mkdir -p \"$WORK/doc/store\"; printf '%s' 'DOCFAKE1' > \"$WORK/doc/store/.dashboard-token\"
 cd \"$WORK/doc\"
 WEB_PORT=9
-$(sed -n '264p' "$REPO_ROOT/scripts/doctor.sh")
+$(sed -n '275p' "$REPO_ROOT/scripts/doctor.sh")
 " "Authorization: Bearer DOCFAKE1"
 
 # Line numbers below: card e30b6a0a's upstream merge shrank channels.sh by ~38 lines (net), shifting
-# both trigger bodies up from 1536/1562 to 1481/1507.
+# both trigger bodies up from 1536/1562 to 1481/1507 (then).
+# Re-measured (card e3639e67 upstream-sync, this round's merge grew the main-agent-isolated-config
+# block above these triggers): confirmed via direct read, same two inner `if [ -f
+# "$INSTALL_DIR/store/.dashboard-token" ]; then ... fi` bodies, same 18/16-line size, just shifted
+# to 1614,1631 / 1640,1655 -- not a behaviour change.
 check_site "scripts/channels.sh trigger-1 guard alert" "
 INSTALL_DIR=\"$WORK/ch1\"; mkdir -p \"\$INSTALL_DIR/store\"
 printf '%s' 'CHFAKE1' > \"\$INSTALL_DIR/store/.dashboard-token\"
 MAIN_AGENT_ID=marveen
 $(sed -n '/^_guard_sender() {/,/^}/p' "$REPO_ROOT/scripts/channels.sh")
-$(sed -n '1481,1498p' "$REPO_ROOT/scripts/channels.sh")
+$(sed -n '1614,1631p' "$REPO_ROOT/scripts/channels.sh")
 " "Authorization: Bearer CHFAKE1"
 
 check_site "scripts/channels.sh trigger-2 guard alert" "
@@ -214,7 +221,7 @@ INSTALL_DIR=\"$WORK/ch2\"; mkdir -p \"\$INSTALL_DIR/store\"
 printf '%s' 'CHFAKE2' > \"\$INSTALL_DIR/store/.dashboard-token\"
 MAIN_AGENT_ID=marveen
 $(sed -n '/^_guard_sender() {/,/^}/p' "$REPO_ROOT/scripts/channels.sh")
-$(sed -n '1507,1522p' "$REPO_ROOT/scripts/channels.sh")
+$(sed -n '1640,1655p' "$REPO_ROOT/scripts/channels.sh")
 " "Authorization: Bearer CHFAKE2"
 
 check_site "store/git-object-integrity-monitor.sh corruption alert" "

@@ -10,7 +10,11 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-claude-plans-probe-test-'))
 
 // STORE_DIR: claude-plans.ts now imports ./auth.js (card 6eca461e, rejectIfNotHumanAuth
 // relocation), which imports ../auth-gate.js, which reads STORE_DIR at module scope.
-// APP_TZ (Koteg 25): also required by this round's upstream additions.
+// APP_TZ (Koteg 25): also required by this round's upstream additions. web/routes/auth.js is NOT
+// mocked (unlike upstream's OWNERGATE2-1104 fake mayActAsOwner): the probe route itself (POST
+// /api/claude-plans/:id/probe) has no owner gate at all in this fork, so the real module just
+// needs its own config deps satisfied, same as the file's other routes already confirmed to keep
+// rejectIfNotHumanAuth (acknowledged-conflicts.ts, card 4aa87fdf).
 vi.mock('../config.js', () => ({ PROJECT_ROOT: tmpRoot, STORE_DIR: join(tmpRoot, 'store'), MAIN_AGENT_ID: 'agent-a', DEFAULT_AGENT_MODEL: 'claude-opus-5', APP_TZ: 'Europe/Budapest' }))
 vi.mock('../settings-store.js', () => ({ getEffectiveSettingValue: () => '' }))
 vi.mock('../web/channel-monitor.js', () => ({ hardRestartMarveenChannels: () => ({ ok: true }) }))

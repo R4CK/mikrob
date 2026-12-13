@@ -1,9 +1,9 @@
 // BASHSANDBOX1022 security review of #2149: a sandboxed agent reaches the dashboard on localhost with
 // the shared fleet token, so through POST /api/settings it could take itself off BASH_SANDBOX_AGENTS.
 // A setting whose registry entry says a change LOOSENS it accepts that change only from the owner,
-// through the predicate that guards issuing credentials (mayIssueCredentials, #2163): the owner's
-// session, also when the browser sends the stored token alongside it; the bare token only before the
-// first dashboard login exists. Tightening (adding an agent) stays open to every caller.
+// through the owner gate (mayActAsOwner, #2163): the owner's session, also when the browser sends
+// the stored token alongside it; the bare token never, not even before the first dashboard login
+// exists (OWNERGATE4-1104). Tightening (adding an agent) stays open to every caller.
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 
 const settings = new Map<string, string>()
@@ -105,12 +105,19 @@ describe('BASH_SANDBOX_AGENTS: a human may tighten it, only the owner session ma
     expect((await call('DELETE', '/api/settings/BASH_SANDBOX_AGENTS', undefined, { kind: 'session', user: 'owner' })).status).toBe(200)
   })
 
-  // Card 49960046: no first-run exception in this fork -- the token can NEVER loosen (or reach
-  // this route at all), even before any dashboard user exists.
+  // Card 49960046 + OWNERGATE4-1104: /api/settings gates on rejectIfNotHumanAuth (settings.ts:74)
+  // BEFORE mayActAsOwner/refuseOwner is ever reached -- same KEEP-FORK early-kind-gate pattern as
+  // security.ts/operator-access.ts/fleet.ts. The token is refused with that gate's plain
+  // {error, no code} shape, not owner_session_required/setup_required, even before any dashboard
+  // user exists -- there is no first-run exception here, and none is possible: rejectIfNotHumanAuth
+  // runs first regardless of login state.
   it('before the first dashboard login exists, the token is STILL refused -- no bootstrap exception in this fork', async () => {
     getDb().exec('DELETE FROM dashboard_users')
     settings.set('BASH_SANDBOX_AGENTS', 'soma')
-    expect((await set('', { kind: 'token' })).status).toBe(403)
+    const r = await set('', { kind: 'token' })
+    expect(r.status).toBe(403)
+    expect(r.body.code).toBeUndefined()
+    expect(settings.get('BASH_SANDBOX_AGENTS')).toBe('soma')
   })
 
   it('the loosens rule: removal loosens, reordering, spacing and case do not', () => {

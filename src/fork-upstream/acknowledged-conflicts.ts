@@ -2733,7 +2733,20 @@ export const ACKNOWLEDGED_CONFLICTS = {
     "pre-merge blob + tsc + fork-upstream-conflict-guard.test.ts, all clean). Resolution unchanged " +
     "-- the fork's allowlist mechanism still covers the same ground on a first read; a full side-" +
     "by-side against BASH_EGRESS_HOST_ALLOW specifically is deferred to its own LOW research card " +
-    "(card a93874fb, MikroB dispatch msg 19457/19483), not decided here. Blob bumped.",
+    "(card a93874fb, MikroB dispatch msg 19457/19483), not decided here. Blob bumped. " +
+    "Re-measured 2026-12-13 (backend3, card e3639e67, Hullam 29-31 part 3/3): upstream moved again " +
+    "within this card's 100-commit range (commit 8c60375415006896f29b56c4c817a9e52150d0ac, " +
+    "GATECOMMENTQUOTE1104 -- shared maskInertLiterals gains shell-comment masking so a quote inside " +
+    "a comment stops pairing with one on a later line). Checked the diff directly: 5 " +
+    "insertions/1 deletion, only extends the shared comment-masking the egress parser's own " +
+    "classify() reads words through; the fork-owned side of this fix (self-pace-gate.mjs, " +
+    "db-write-gate) lands via the ordinary merge, not through this un-adopted hook. Separately: " +
+    "this card's own merge (c9f2adad5) accidentally DROPPED the fork's tracked copy of this file " +
+    "from the tree entirely; restored byte-identical to its pre-merge content in commit 8efca490d " +
+    "(executable bit fixed in 67a26ceb2) -- a mechanical undo of the merge casualty, not a " +
+    "re-adoption or edit. CYBERSEC (comment 45011) confirmed post-restore the hook is still absent " +
+    "from .claude/settings.json (0 matches) -- the NOT ADOPTED resolution is unaffected by either " +
+    "event. Blob bumped.",
 
   // Card 1eae1b41 (test/docs group of the 7f0efce3 drift decomposition, DevO, 2026-10-17). The
   // argv-token pattern: upstream's side of all three template files below puts the dashboard
@@ -3839,6 +3852,40 @@ export const ACKNOWLEDGED_CONFLICTS = {
     'heartbeat/telegram-coordinator/channel-coordinator name-collision gap open, same as before ' +
     'this round. Follow-up: port FIXED_RESERVED_AGENT_IDS + RESERVED_AGENT_IDS and wire it in ' +
     'alongside (not instead of) isReservedSenderId at both call sites in this file.',
+
+  // Card e3639e67 (upstream 201-300, 2f5ab62f4..6a8f7d254), MikroB decision 31172: same custom-provider
+  // REST surface DEFERRED per card 965b0b2b above (tryHandleCustomProviders, src/web/custom-providers.ts) --
+  // this is its "usedBy" test, wholly about the deferred route. Dropped rather than adopted; re-add
+  // if/when card 965b0b2b's follow-up builds the route.
+  'src/__tests__/custom-providers-used-by.test.ts':
+    'NOT ADOPTED -- same premise as the tryHandleCustomProviders entry above (card 965b0b2b): the ' +
+    'whole file exercises the deferred /api/custom-providers REST surface\'s "usedBy" feature, which ' +
+    'this fork does not ship. Dropped whole; re-add if that surface is ever adopted.',
+
+  // Card e3639e67, MikroB decision 31176 (re comment 44640): defer the WHOLE English-install agent-text
+  // feature (PERSONAESC1107, commit 7c88111d4), not just the 5 builder functions this session found
+  // missing the dispatch -- half the dispatch sites already existed from an earlier session and the
+  // content-parity test showed 55/91 cases still red (translated text doesn't match this fork's own,
+  // diverged Hungarian wording in several already-wired sections). Half-adopted was judged worse than
+  // none. Follow-up: card 40b56847 (backend3, full adopt with English text authored against OUR
+  // Hungarian content, parity table, 91/91 tests) -- do not start it until e3639e67 lands.
+  'src/web/agent-scaffold-en.ts':
+    'DEFERRED (not refused), follow-up card 40b56847 -- the English-twin bodies exist but were ' +
+    'authored against UPSTREAM\'s own Hungarian wording, which has diverged from this fork\'s; wiring ' +
+    'the dispatch without re-authoring the content against our actual text landed 55/91 tests red. ' +
+    'Removed from this merge; 40b56847 does the real-content port.',
+  'src/__tests__/generated-sections-en.test.ts':
+    'DEFERRED, same decision as the src/web/agent-scaffold-en.ts entry above (its content-parity test) ' +
+    '-- follow-up card 40b56847.',
+
+  // Card e3639e67: trimmed one case (the second-reviewer describeCall formatting test) out of
+  // approval-texts-en.test.ts. Genuinely undecided, not precedent-backed like the entries above --
+  // flagged here rather than silently dropped, no follow-up card opened yet.
+  'src/web/routes/review-action.ts':
+    'DEFERRED (approval-texts-en.test.ts\'s second-reviewer describeCall case trimmed) -- the whole ' +
+    'second-reviewer approval flow predates this card\'s 201-300 range and has zero prior precedent ' +
+    'here; not re-decided under this round\'s time budget. No follow-up card opened yet -- flag for ' +
+    'MikroB before the next wave touches this file.',
 } as const
 
 // THE UPSTREAM CONTENT EACH RULE ABOVE WAS DECIDED AGAINST (card a1d613e3, Cybersec msg 19105).
@@ -3894,7 +3941,10 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   // Re-measured 2026-11-29 (backend2, card a9417631, Hullam 29-31 part 1): upstream added the
   // measure-only host class (EGRESSMEASURE1025, #2259) on top. NOT ADOPTED decision unchanged
   // (see ACKNOWLEDGED_CONFLICTS entry above); blob bumped to track it.
-  'scripts/hooks/bash-egress-parser.mjs': 'a8e35d820f787852f6c5f982150545984c575b0a',
+  // Re-measured 2026-12-13 (backend3, card e3639e67, Hullam 29-31 part 3): upstream commit
+  // 8c60375415006896f29b56c4c817a9e52150d0ac (GATECOMMENTQUOTE1104) extended the shared comment
+  // masking. NOT ADOPTED decision unchanged (see ACKNOWLEDGED_CONFLICTS entry above); blob bumped.
+  'scripts/hooks/bash-egress-parser.mjs': 'a38fe2e0c10f10e027374d95c5acded284664158',
   'src/__tests__/bash-egress-measure.test.ts': '37b52fc3f97c4ab252be48b6badcf20d21f555e9',
   'src/__tests__/connector-install-scripts.test.ts': 'a20eba1b0d727a8f0e7e5b8d26d540f08c94f37d',
   'src/web/agent-scaffold.ts': '351cb47f5c60aa7e7cd41f6f1c3aca937a771a7b',
@@ -4317,6 +4367,10 @@ export const ACKNOWLEDGED_UPSTREAM_BLOBS: Readonly<Record<keyof typeof ACKNOWLED
   'scripts/test_garmin_run_gate.py': ABSENT_UPSTREAM_BLOB,
   'scripts/hooks/telegram_progress_clear.py': 'b41a49ce35652eb671aaf4dcf916c3f8b6a7217d',
   'src/web/agent-bundle.ts': 'd1942be7793e78b3438f4b78b745c8799049adb5',
+  'src/__tests__/custom-providers-used-by.test.ts': '5803ab77d0958c2ec4c79f519815961d09f328a0',
+  'src/web/agent-scaffold-en.ts': '50a72a14fba234361917b78061eb227e207ecfb1',
+  'src/__tests__/generated-sections-en.test.ts': '3467c763f5c7d57d06c5dfca418bbaf426251c31',
+  'src/web/routes/review-action.ts': '26f3c87de1e87dab758e4f849cfde1d7628319a9',
 }
 
 /** A conflict whose written rule was decided against DIFFERENT upstream content than what is
@@ -4427,6 +4481,19 @@ export interface ForkAnchor {
 }
 
 export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED_CONFLICTS, ForkAnchor>> = {
+  // Card e3639e67: the custom-providers-used-by.test.ts entry above NOT ADOPTS the whole deferred
+  // /api/custom-providers REST surface (card 965b0b2b) -- same decision, so the needle watches the
+  // same import this fork does not have. If tryHandleCustomProviders appears in src/web.ts, the
+  // route was adopted without re-deciding this test.
+  'src/__tests__/custom-providers-used-by.test.ts': {
+    needle: 'tryHandleCustomProviders',
+    file: 'src/web.ts',
+    expect: 'absent',
+    because:
+      "card 965b0b2b: the /api/custom-providers route this test exercises is DEFERRED, not " +
+      "built here -- its own route handler, tryHandleCustomProviders, is not wired into src/web.ts. " +
+      "If it appears, the route was adopted and this test's NOT-ADOPTED verdict needs revisiting.",
+  },
   // Card 647e0b6f (fullstack/DevO, 2026-10-23): the install-lang.sh entry above NOT ADOPTS
   // upstream's macos.ollama_* translation keys, because they only back upstream's inline
   // Ollama-install step in install-macos.sh, which this fork deliberately does not run (Peti
@@ -4521,7 +4588,7 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
   // line disappears, 3026a591 (or something else) already replaced it with the resolver, and the
   // CHATID0 test section should be re-evaluated for adoption alongside it, not left refused.
   'scripts/__tests__/limit-monitor-signals.test.sh': {
-    needle: 'resolve_owner_chat_id "$INSTALL_DIR/.env"',
+    needle: 'resolve_alert_chat_id "$INSTALL_DIR/.env"',
     file: 'scripts/limit-monitor.sh',
     expect: 'present',
     because:
@@ -4537,7 +4604,11 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
       "owner-chat.sh added to new_case()'s copied libs. Mutation-proof: reverted limit-monitor.sh " +
       "to the pre-fix raw-read shape, confirmed exactly the 3 new CHATID0 cases went red for the " +
       "expected reason (chat_id=0 sent, or no refusal-reason logged), restored, re-confirmed all " +
-      "green.",
+      "green. " +
+      "RENAMED 2026-12-11 (backend3, card e3639e67): a later OWNER_ALERT_CHAT_ID override card " +
+      "wrapped resolve_owner_chat_id into resolve_alert_chat_id (which falls back to it) and " +
+      "limit-monitor.sh's call site moved to the wrapper; needle updated to the current call " +
+      "name, same reasoning unchanged.",
   },
   // Card 14284837 (backend2, 2026-09-25): project-settings-hook-anchor.test.ts's entry above
   // refuses upstream's simplified EXPECTED map -- keeping the fork's test means it keeps pinning
@@ -5012,7 +5083,7 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
       "back to the false 'possible hang' alerts the 45-minute value was measured to fix.",
   },
   'scripts/notify.sh': {
-    needle: 'resolve_owner_chat_id "$ENV_FILE"',
+    needle: 'resolve_alert_chat_id "$ENV_FILE"',
     file: 'scripts/notify.sh',
     expect: 'present',
     because:
@@ -5025,7 +5096,11 @@ export const ACKNOWLEDGED_FORK_ANCHORS: Partial<Record<keyof typeof ACKNOWLEDGED
       "strictly stronger, not a regression: it still refuses the bare \"0\"/empty placeholder, AND " +
       "additionally recovers a real owner chat from the main install's access.json when one is " +
       "paired. The needle moved to the resolver call so this guard tracks the actual current " +
-      "protection instead of a literal that no longer exists in the file.",
+      "protection instead of a literal that no longer exists in the file. " +
+      "RENAMED 2026-12-11 (backend3, card e3639e67): a later OWNER_ALERT_CHAT_ID override card " +
+      "wrapped resolve_owner_chat_id into resolve_alert_chat_id (which falls back to it) and " +
+      "notify.sh's call site moved to the wrapper; needle updated to the current call name, same " +
+      "reasoning unchanged.",
   },
   'scripts/github-pr-monitor.sh': {
     needle: 'AUTH_ALERT_COOLDOWN=21600',

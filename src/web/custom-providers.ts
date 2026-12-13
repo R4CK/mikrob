@@ -113,6 +113,12 @@ export function listCustomProviders(): CustomProviderDef[] {
   return defs
 }
 
+/** APIAGENTWRITE1104: an agent's customProvider field is validated against this on write/read, so the
+ *  caller does not need the whole list to check one id. */
+export function loadCustomProvider(id: string): CustomProviderDef | null {
+  return listCustomProviders().find((p) => p.id === id) ?? null
+}
+
 /** Validates every entry (fail-closed, same rule as listCustomProviders) BEFORE writing any of
  *  them -- a bad entry never reaches disk, "mentéskor" validation per Peti's decision.
  *

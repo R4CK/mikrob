@@ -81,7 +81,7 @@ const {
   ensureAgentToken, createAgentTokenResolver, dashboardTokenPathFor, matchAgentToken, helperTokenEnv,
   migrateAgentClaudeMdTokenRefs, revertAgentClaudeMdTokenRefs, syncAgentTokenOnStart, loadAgentTokens, agentTokenPath, mainTokenPath,
 } = await import('../web/agent-tokens.js')
-const { mayIssueCredentials } = await import('../web/routes/auth.js')
+const { mayActAsOwner, mayActAsOwnerOrFirstRun, mayIssueCredentials, FIRST_RUN_PATHS } = await import('../web/routes/auth.js')
 const { vaultReadRefused, principalOf } = await import('../web/vault-acl.js')
 const { tryHandleSchedules } = await import('../web/routes/schedules.js')
 const { tryHandleMessages } = await import('../web/routes/messages.js')
@@ -151,14 +151,34 @@ describe('isScheduleWrite / agentScopeDenial (pure policy)', () => {
   })
   // Card 49960046 (RedHat 17005 X1/X3, src/fork-upstream/acknowledged-conflicts.ts): the fork
   // retired the first-run/bootstrap exception that would make a bare TOKEN-kind auth the owner
-  // before any dashboard user exists -- mayIssueCredentials is session-only
-  // (CREDENTIAL_MINT_KINDS, routes/auth.ts), no exceptions, with or without a dashboard user.
-  // A sub-agent token is additionally never the owner either way (tokenAgent set or not).
-  it('no token is ever the owner, with or without a dashboard user: mayIssueCredentials is session-only', () => {
+  // before any dashboard user exists FOR CREDENTIAL ISSUANCE -- mayIssueCredentials is
+  // session-only (CREDENTIAL_MINT_KINDS, routes/auth.ts), no exceptions, with or without a
+  // dashboard user. A sub-agent token is additionally never the owner either way (tokenAgent set
+  // or not).
+  it('no token is ever the owner for credential issuance, with or without a dashboard user: mayIssueCredentials is session-only', () => {
     expect(listDashboardUsers()).toHaveLength(0)
     expect(mayIssueCredentials({ kind: 'token' })).toBe(false)
     expect(mayIssueCredentials({ kind: 'token', agent: AGENT })).toBe(false)
     expect(mayIssueCredentials({ kind: 'token', agent: AGENT, tokenAgent: AGENT })).toBe(false)
+  })
+
+  // OWNERGATE4-1104: a SEPARATE, narrower mechanism from mayIssueCredentials above (that one
+  // stays retired for credential issuance) -- before any dashboard login exists, the shared
+  // token is "the one credential there is" for the closed FIRST_RUN_PATHS list (onboarding,
+  // pairing the first device, creating the first login). A sub-agent's own token never qualifies.
+  // KEEP FORK (card e3639e67 / CYBERSEC NO-GO 44879 F-1 / CYBERED NO-GO 44881 R-1, see
+  // mayActAsOwnerOrFirstRun's own comment in auth.ts): 'first-login' and 'first-device' are excluded
+  // even for the shared token -- no credential but the owner's own proof may create the first
+  // dashboard login or pair the first device (card 49960046 / RedHat 17005 X1 self-escalation chain).
+  it('a sub-agent token is never the owner: no first-run path passes it, the shared token passes the first-run ones only, except first-login/first-device', () => {
+    expect(listDashboardUsers()).toHaveLength(0)
+    expect(mayActAsOwner({ kind: 'token' })).toBe(false)
+    for (const why of FIRST_RUN_PATHS) {
+      const excluded = why === 'first-login' || why === 'first-device'
+      expect(mayActAsOwnerOrFirstRun({ kind: 'token' }, undefined, why), why).toBe(!excluded)
+      expect(mayActAsOwnerOrFirstRun({ kind: 'token', agent: AGENT }, undefined, why), why).toBe(!excluded)
+      expect(mayActAsOwnerOrFirstRun({ kind: 'token', agent: AGENT, tokenAgent: AGENT }, undefined, why), why).toBe(false)
+    }
   })
 })
 
@@ -629,10 +649,11 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
   // Card 49960046 (RedHat 17005 X1/X3, see src/fork-upstream/acknowledged-conflicts.ts): the
   // fork retired the first-run/bootstrap exception that let the bare shared token mint or
   // approve before any dashboard user existed -- the shared bearer could otherwise mint itself
-  // a session and self-escalate (chain 68254bd7/9655494c). There is no "before any dashboard
-  // user exists" carve-out any more: the main token is refused by mayIssueCredentials the same
-  // as after a login exists, and the agent token is refused by the identity binding either way.
-  it('approvals: with no dashboard user yet, neither the agent nor the bare main token can create a born-approved row', async () => {
+  // a session and self-escalate (chain 68254bd7/9655494c). Approvals has no mayActAsOwnerOrFirstRun
+  // call at all (not on the OWNERGATE4-1104 FIRST_RUN_PATHS list), so there is no "before any
+  // dashboard user exists" carve-out here either way: the main token is refused the same as after
+  // a login exists, and the agent token is refused by the identity binding either way.
+  it('approvals: before any dashboard user exists, neither the main token nor the agent token creates a born-approved row', async () => {
     expect(listDashboardUsers()).toHaveLength(0)
     const hash = 'b'.repeat(64)
     const agent = await call('POST', '/api/approvals', agentTok, {
@@ -645,6 +666,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     })
     expect(main.status, JSON.stringify(main.json)).toBe(403)
     expect(main.json.code).toBe('owner_session_required')
+    expect(main.json.setup_required).toBe(true)
   })
 
   // The denylist draft's bypasses. Each must be 403 'agent-token-scope' for a sub-agent token.
@@ -657,12 +679,32 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
   // agent token, just by a different rule (FORBIDDEN_KIND/forbidden_credential/the fleet-import
   // fail-closed message, never 'agent-token-scope').
   const bypasses: Array<{ what: string; method: string; path: string; agentBody: unknown; mainBody: unknown; mainStatus: number }> = [
+    // OWNERGATE4-1104: an applied import is no first-run path, so the main token reaches the handler and its owner
+    // gate refuses it before any login exists (403 owner_session_required, not the scope rule).
     { what: 'fleet import writes the schedule store', method: 'POST', path: '/api/fleet/import?apply=true',
       agentBody: { schemaVersion: 1, agents: [], scheduledTasks: [{ dirName: 'letezo', skillMd: 'x', config: {} }] },
       mainBody: {}, mainStatus: 403 },
-    { what: 'device-key minting', method: 'POST', path: '/api/auth/device-keys', agentBody: { name: 'lopott-kulcs' }, mainBody: { name: 'fo-kulcs' }, mainStatus: 403 },
+    // OWNERGATE4-1104: enrollment BEFORE minting, since the first-device path is open only while no key was ever
+    // issued. Bridge-enroll's own ENROLL_KINDS = ['session'] (routes/security.ts, acknowledged-conflicts.ts) rejects
+    // a bare token before it can even reach the first-run check, so this stays 403 forbidden_credential, not 400 --
+    // unlike device-key minting below, the first-run exception never fires here (dead for this handler).
     { what: 'bridge enrollment (mints a key)', method: 'POST', path: '/api/security/bridge-enroll', agentBody: { key_line: 'ssh-ed25519 AAAA x', name: 'lopott' }, mainBody: {}, mainStatus: 403 },
-    { what: 'terminal-input toggle', method: 'POST', path: '/api/terminal-input', agentBody: { enabled: true }, mainBody: {}, mainStatus: 400 },
+    // KEEP FORK (card e3639e67 / CYBERED NO-GO 44881 R-1): upstream's OWNERGATE4-1104 'first-device' would let the
+    // main token pass here (no dashboard user, no device key ever issued yet); this fork excludes 'first-device'
+    // from mayActAsOwnerOrFirstRun even for the shared token (self-escalation chain, card 49960046 / RedHat 17005
+    // X1), so it is refused too, same as the agent token's own scope rule but via the owner gate (403, no rule field).
+    { what: 'device-key minting', method: 'POST', path: '/api/auth/device-keys', agentBody: { name: 'lopott-kulcs' }, mainBody: { name: 'fo-kulcs' }, mainStatus: 403 },
+    // OWNERGATE3-1104: the main token passes the scope gate and reaches the handler, whose strict owner gate then
+    // refuses it: this table runs before any dashboard login exists, and the toggle never takes the first-run branch
+    // (403 owner_session_required + setup_required, not the scope rule).
+    { what: 'terminal-input toggle', method: 'POST', path: '/api/terminal-input', agentBody: { enabled: true }, mainBody: {}, mainStatus: 403 },
+    // LAST on purpose: once a dashboard user exists, the bare main token no longer issues
+    // credentials, approves, or passes any first-run path, so every main-token call above runs
+    // while there is still no login. KEEP FORK (card e3639e67 / CYBERSEC NO-GO 44879 F-1): upstream's
+    // OWNERGATE4-1104 'first-login' would let the main token pass here too and create 'fo-felhasznalo';
+    // this fork excludes 'first-login' the same way as 'first-device' above (card 49960046 / RedHat
+    // 17005 X1) -- no credential but the owner's own proof may create the first dashboard login. The
+    // agent token still never qualifies either (tokenAgent set), caught by the identity binding.
     { what: 'dashboard user creation', method: 'POST', path: '/api/auth/users',
       agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026' }, mainStatus: 403 },
   ]
@@ -677,13 +719,19 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
       expect(String(a.json.error)).toContain('via /api/messages')
       const m = await call(b.method, b.path, MAIN_TOKEN, b.mainBody)
       expect(m.status, JSON.stringify(m.json)).toBe(b.mainStatus)
+      // The main token always gets past the scope gate: a 403 here is the handler's own owner gate, never this rule.
+      expect(m.json?.rule).toBeUndefined()
     })
   }
 
-  // Card 49960046: neither caller's device-key/user-creation calls above reached a handler --
-  // the main token is refused by FORBIDDEN_KIND the same as the agent token, just by a
-  // different rule -- so NEITHER 'fo-kulcs' nor 'fo-felhasznalo' exist either.
-  it('the refused agent AND the refused main-token calls minted nothing', async () => {
+  // Card 49960046: the AGENT token's device-key/user-creation calls above never reached a
+  // handler (agent-token-scope, then the identity binding) -- 'lopott-kulcs' and 'lopott' don't
+  // exist. KEEP FORK (card e3639e67 / CYBERSEC NO-GO 44879 F-1 / CYBERED NO-GO 44881 R-1): the MAIN
+  // token's calls above are ALSO refused now (device-key minting, dashboard user creation,
+  // bridge-enroll, the terminal-input toggle) -- 'fo-kulcs' and 'fo-felhasznalo' never get minted
+  // either, since this fork excludes 'first-device'/'first-login' from the shared token's
+  // first-run exception (self-escalation chain, card 49960046 / RedHat 17005 X1).
+  it('the refused agent calls minted nothing; the main token minted nothing either (first-device/first-login excluded)', async () => {
     const keys = await call('GET', '/api/auth/device-keys', MAIN_TOKEN)
     expect(keys.status).toBe(200)
     const names = (keys.json.keys as Array<{ name: string }>).map((k) => k.name)
