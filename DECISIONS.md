@@ -49788,3 +49788,20 @@ msg_id:31702.
 d7de42b0 merge round 4).
 
 **Hivatkozás (ez az addendum):** kártya d7de42b0, mikrob dispatch msg_id:33183 (2. pont).
+
+## 2026-12-13: landed-guard NO_REPO_PROJECTS gets the research-only Autopiac project
+
+**Döntés:** added `'autopiac'` to `src/web/kanban-landed-guard.ts`'s `NO_REPO_PROJECTS` set.
+Autopiac is a research-only project with no git repo (artifacts under
+`store/research/autopiac/`); without this entry every Autopiac card close needed `force:true`
+(measured on cards 4a1d3d91, 6e37a351 — MEGFIGYELES, MikroB 2026-12-13 07:3x). The guard's own
+call sites already normalise the stored `project` value via `.toLowerCase()` before checking
+this set, so the added key is lowercase, matching the existing `'ingatlan'` entry — no new
+normalisation logic needed. Test coverage: a card with `project = 'Autopiac'` (the actual stored
+casing) now closes without `force`; the existing unknown-project test (`'some-other-product'`)
+still blocks; `''` and `'ingatlan'` still pass; a new mutation-sensitive case proves dropping
+`'autopiac'` from the set reddens the allow.
+
+**Ki döntött:** backend, per MikroB's explicit dispatch (msg_id:33464).
+
+**Hivatkozás:** kártya e49b30e4.
