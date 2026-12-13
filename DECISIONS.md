@@ -49109,3 +49109,61 @@ kifejezetten a flake-vagy-valódi eldöntését a REVIEW előtt.
 **Hivatkozás:** kártya e3639e67; `src/__tests__/fleet-test-tree-readonly-after-guard.test.ts`;
 komment 44969, 44985; háttér-feladat `bvnv6419u`.
 Gate-SHA: ee894c4adef51b99b32ee592caff44eed243cb37
+
+## 2026-12-12 -- kártya e3639e67: self-pace-gate.mjs bare-wildcard/empty-literal skip POZÍCIÓ-ÉRZÉKENYRE szűkítve (EGRESSFP1106 / EGRESSHOME1106 vs. kártya 29206a91)
+
+**Probléma (MIKROB-DONTES, komment 44923/44924):** a kártya 29206a91 "KNOWN RESIDUAL" fix-köre
+(CYBERED NO-GO 40889 F-2, CYBERSEC NO-GO 40892 F-2) egy blanket skip-et vezetett be: egy
+feloldatlan vagy bare-wildcard szegmens `protectedPatternWord`-ben nem számított tiltásnak, hogy a
+40889/40892 jelzett ártalmatlan (olvasó/loop) alakok ne bukjanak hamis-pozitívan. Ez a blanket
+alak azonban a kártya 2f5ab62f4..6a8f7d254 (upstream 201-300) tartományában két ÚJ corpus-t
+(EGRESSFP1106, EGRESSHOME1106) is lefedett volna, amelyek pont az ELLENKEZŐ irányt várják: egy
+feloldatlan/bare-wildcard szegmens egy ÍRÁS- vagy megnyitás-célú (tee/cp/mv/rsync/install cél, `>`/
+`>>` átirányítás cél, `-c`/`--exec`/interpreter-jelző értéke, `cd`/`PWD`/`HOME` átállítás, ami
+később ilyenbe folyik) pozícióban DENY legyen. A két elvárás ugyanazon a kódágon nem fért el
+egyszerre blanket formában.
+
+**Döntés (MikroB 44924, végrehajtás backend3 44932):** a skip POZÍCIÓ-ÉRZÉKENY. A 29206a91
+blanket skip helyett `protectedPatternWord` egy `INERT_WORD_CMDS` halmazra szűkül (shell
+control-flow kulcsszavak: for/case/if/while/until/do/then/else/elif/...; tiszta kimenő/no-op
+builtin-ok; dirname/basename/which/pwd -- útvonal-introspekció, írás/végrehajtás nélkül; és az
+ALLOWLIST_READERS) -- minden más parancs (git, rg, docker, DIR_WRITERS, bármely interpreter)
+fail-closed marad ugyanazon bare/feloldatlan alakon. A `git` explicit SOHA nem inert, hogy a
+`readOnlyMentionAllowed` saját `gitGrepReadOnly`/`-O` ellenőrzése lefusson, ne vágja el a
+"mentions=false" korán. Kiegészítés: a `for NAME in LITERAL1 LITERAL2 ...` mostantól `NAME`-et egy
+új `ctx.boundVars`-ba (protectedContext) köti -- egy véges, teljesen látható literál-listából húzott
+loop-változó FELOLDOTT tartalom, nem "bármilyen szöveg", így
+`for id in a b c; do bash store/gate-dispatch-check.sh check $id mikrob; done` engedett marad,
+miközben egy valóban feltételes/ambiguous változó (`$F` egy `false && F=...` után, `$PWD`,
+`$OLDPWD`) tiltott marad.
+
+**Két corpus egymás mellett (CYBERSEC 45011, CYBERED 45013 round-2 mérése, side-by-side):**
+- 29206a91 ártalmatlan-pozíció corpus (regresszió, VÁLTOZATLAN kell maradjon): `self-pace-protected-
+  store-files`, `self-pace-wrapper-and-keyword-positions`, `self-pace-dynamic-command-word`,
+  `self-pace-english-word-binaries`, `self-pace-stdin-reading-c-program`, `self-pace-quoted-shell-
+  code`, `protected-pattern-word-quadratic`, `governance-gates`, `db-write-gate`, `hook-
+  registration-completeness`, `self-pace-gate-oversize-failclosed`, `outgoing-copy-gate-role-
+  wiring`, `self-pace-nested-command-context`, `self-pace-gate-normal-path-cost` -- 2012/2012
+  zöld, a kiterjesztett EGRESSFP1106/EGRESSHOME1106 corpusszal EGYÜTT futtatva (komment 44932).
+- EGRESSFP1106/EGRESSHOME1106 érzékeny-pozíció corpus (ÚJ, ez a kártya adja):
+  `egressfp-allowlist-readers`, `egresshome-home-assign`, `mxd-path-gate` -- a fenti 2012/2012-ben
+  benne. CYBERED 45013 mérése (tip modul, develop 23678a153 ellen, 40-probés battery): a tip
+  TÖBBLETTILTÁSA (régi ALLOW -> új DENY) pontosan a position-rule célzott alakjaira esik: `tee $F`,
+  `cp`/`mv`/`install`/`rsync` $F-re, `cp -R` $PWD-re, `git -C $WT status`, `sed -i` $F-en,
+  `truncate`, `ln`, `touch`, `chmod`, `cp /tmp/a store/*`, `tee -a $F`; CYBERSEC 45011 ugyanezt az
+  irányt 363-alakos differenciállal erősíti meg (OLD-DENY -> NEW-ALLOW = 0, tehát a szigorítás nem
+  nyit vissza semmit, amit a develop már tiltott).
+
+**Mutáns-ellenőrzés (MikroB 44924 kötelező eleme, komment 44932):** minden érzékeny-pozíció
+szabály kikapcsolva -> a megfelelő EGRESSFP1106/EGRESSHOME1106 upstream teszt pirosra vált; az
+ártalmatlan szabály kiszélesítve (az inert-cmd feltétel eltávolítva, vissza blanket-re) -> egy
+29206a91 hamis-pozitív eset pirosra vált; szigorítás a semmire (mindig strict) -> a 29206a91
+corpus pirosra vált. Mindhárom irány ellenőrizve fejlesztés közben (komment 44932).
+
+**Ki döntött:** MikroB (a pozíció-érzékeny szétválasztás, komment 44923/44924); backend3 (a
+self-pace-gate.mjs/bash-egress-parser.mjs megvalósítás, komment 44932); CYBERSEC 45011 és CYBERED
+45013 (round-2 független megerősítés mindkét irányra).
+**Hivatkozás:** kártya e3639e67; kártya 29206a91; CYBERED NO-GO 40889 F-2; CYBERSEC NO-GO 40892
+F-2; MikroB üzenet 32974/32975; komment 44923, 44924, 44932, 45011, 45013; `scripts/self-pace-
+gate.mjs`; `scripts/hooks/bash-egress-parser.mjs`.
+Gate-SHA: b82c35b9f4b83baf1d6166cb76af16dc5a6c6d16
