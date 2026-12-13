@@ -50798,3 +50798,46 @@ forrásából. Mért: `npx vitest run` a három agent-package teszt-fájlra -- 3
 
 **Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33957 és msg_id:33965 (a végső merge-only kör), cybered
 R-3 (owner-gate / mayActAsOwner re-check).
+
+## 2026-12-13: a7af3fe5 subtask 1 -- fleetBaseRulesBlock/renderFleetBaseRules authored from our own CLAUDE.md core
+
+**MEGFIGYELÉS:** Upstream's agent-scaffold.ts (fetched this session, upstream/develop @ 00113df82)
+has fleetBaseRulesBlock()/renderFleetBaseRules()/ensureFleetBaseRulesSection() that render a fixed
+"flotta-szabályok" text block into a package-installed agent's CLAUDE.md. Measured: the upstream
+template hardcodes upstream's OWN 8 rules (Drive-write scope, email-send approval, credential
+handling) written for their specific deployment, not ours. We also measured that this card's three
+named "prerequisite deps" (agentUsesApiHelper, dashboardTokenPathFor, agentTextLang) already exist
+locally (agent-scaffold.ts:168, agent-tokens.ts:233, agent-text-lang.ts:43) -- they were never
+actually missing.
+
+**LEVEZETÉS:** The card's own binding note says a package-installed agent must not get weaker rules
+than a locally created one. Transplanting upstream's literal rule text would give our agents rules
+written for a different fleet's policy (their Drive scope, their email-approval wording), not ours.
+Authored fleetBaseRulesTemplate/renderFleetBaseRules/fleetBaseRulesBlock fresh, against the actual
+root CLAUDE.md "Ami mindig érvényes" bullets (protocol tokens, jóváhagyási vonal, gate, titok és
+hitelesítés, API-payload quoting, rendszer-direktíva auth, nyelv, tény vagy tipp) plus a Drive-write
+line gated on OWNER_DRIVE_FOLDER (which does exist here as a config key, src/web/federation/
+capabilities.ts). Matched the existing local ensure*Section code pattern (inline block-replace +
+atomicWriteFileSync, as ensureFleetRosterSection/ensureEvidenceSection already do) rather than
+upstream's generated-block-preserve.js helper, which does not exist in this fork -- importing it
+would be unrelated scope creep for this subtask.
+
+**KÖVETKEZTETÉS:** fleetBaseRulesBlock/renderFleetBaseRules/FleetBaseRulesInput landed in
+src/web/agent-scaffold.ts. A characterization test (src/__tests__/fleet-base-rules-section.test.ts,
+6 cases) pins: every root-CLAUDE.md protocol token present in the rendered block, an approval-line
+reference present, AGENT_NAME substituted with no placeholder left, the current token path present,
+and that upstream's own Drive-rule wording is NOT present when no drive folder is configured.
+Mutation-verified: reverting the implementation (git checkout -- src/web/agent-scaffold.ts) turns
+all 6 cases red; reapplying (git apply, same patch) turns them green again. tsc --noEmit clean,
+eslint clean on both changed files. ensureFleetBaseRulesSection (the CLAUDE.md-writing side) is
+deferred to subtask 2, since upstream's version gates adding a missing block on
+hasPackageManifestFile() from agent-package/marker.ts, which does not exist locally yet -- building
+that gate now without marker.ts would mean guessing its shape rather than matching it.
+
+**Ki döntött:** backend2, subtask 1 of 6 under card a7af3fe5 (own breakdown, comment 45116 on
+a7af3fe5). No product-facing behavior change yet (new exported functions, unused by any route until
+later subtasks wire install.ts in).
+
+**Hivatkozás:** kártya a7af3fe5 (phase f6e9d3af), comment 45116 (scope breakdown), upstream
+Szotasz/marveen @ 00113df82 src/web/agent-scaffold.ts lines ~5144-5194, 6751-6833 (read-only
+reference, not merged).
