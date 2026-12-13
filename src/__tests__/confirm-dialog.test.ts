@@ -916,19 +916,17 @@ describe('the idea and idea attachment deletes use it', () => {
     expect(IDEA).toContain("'\\n\\n' + t('ideas.confirm.delete_children')")
   })
 
-  // DEFERRED (card e3639e67, DECISIONS.md "idea-attachment frontend UI not ported" entry):
-  // upstream's deleteIdeaAttachmentItem() pins a whole idea-attachment UI (upload widget, list
-  // rendering with a PDF-text marker, download links, delete button) whose BACKEND this fork
-  // already has (src/web/routes/ideas.ts: GET/POST .../attachments, DELETE
-  // .../attachments/:id, GET .../attachments/:id/download -- confirmed present) but whose
-  // FRONTEND was never built here at all (grep for "attach"/"Attach" in web/app-ideas.js: zero
-  // hits, confirmed). This is a net-new user-facing feature, not a file that moved or a
-  // confirm()->confirmDialog() port -- CLAUDE.md's "frontend-ügynök bevonása minden új
-  // fejlesztésnél" rule puts building it with fron-ted/a Pair-FE card, not improvised here by a
-  // backend agent mid test-fixup. Owner: card d9425eee (fron-ted, Pair-BE backend3, MikroB msg
-  // 31477) -- that card re-enables this block when the frontend is built.
-  if (false) {
-  it('the attachment delete: a danger confirmDialog naming the file, no native confirm()', () => {
+  // RE-ENABLED (card d9425eee, fron-ted): the idea-attachment frontend UI (upload widget, list
+  // rendering with a PDF-text marker, download links, delete button) is now built in
+  // web/app-ideas.js against the existing backend (src/web/routes/ideas.ts). The upstream spec's
+  // literal `onclick="deleteIdeaAttachmentItem(...)"` wiring is NOT used here: this fork's CSP
+  // (card bac41395/807d6afb, src/__tests__/csp.test.ts) has no 'unsafe-inline' on script-src, so
+  // an inline onclick= attribute built into innerHTML is silently dropped by the browser -- the
+  // same class of bug that test guards against for app-ideas.js by name. The button instead
+  // carries data-action="delete-attachment" + data-attachment-id/-filename, picked up by a
+  // delegated click listener on #ideaAttachmentsList, matching every other idea action button's
+  // existing data-action pattern in this file.
+  it('the attachment delete: a danger confirmDialog naming the file, no native confirm(), and no inline onclick= (CSP)', () => {
     const ATTACH = between('async function deleteIdeaAttachmentItem(', '\n}\n')
     expect(ATTACH).toContain('const confirmed = await confirmDialog({')
     expect(ATTACH).toContain("title: t('ideas.detail.attach.confirm_delete_title')")
@@ -936,9 +934,10 @@ describe('the idea and idea attachment deletes use it', () => {
     expect(ATTACH).toContain("okLabel: t('ideas.detail.attach.confirm_delete_ok')")
     expect(ATTACH).toContain('danger: true')
     expect(ATTACH).not.toMatch(/(^|[^.\w])(confirm|alert)\(/)
-    expect(APP_IDEAS).toContain('onclick="deleteIdeaAttachmentItem(${jsArg(encodeURIComponent(a.id))}, ${jsArg(a.filename)})"')
+    expect(APP_IDEAS).not.toContain('onclick="deleteIdeaAttachmentItem(')
+    expect(APP_IDEAS).toContain('data-action="delete-attachment"')
+    expect(APP_IDEAS).toContain("deleteIdeaAttachmentItem(btn.dataset.attachmentId, btn.dataset.attachmentFilename)")
   })
-  }
 
   it('a "no" stops it, before the request', () => {
     const ask = IDEA.indexOf('const confirmed = await confirmDialog({')
