@@ -126,12 +126,16 @@ describe('the released build and the credential (PR-I2)', () => {
 // Card 1a1bb34f: AGENT_CATALOG_ENABLED is the kill switch this landing adds (not upstream's
 // concern -- upstream has no such flag). Pinned here beside the rest of the module-shape checks.
 describe('AGENT_CATALOG_ENABLED (this fork\'s off-by-default switch)', () => {
-  it('is registered in config-registry.ts, default off, owner-gated', () => {
+  it('is registered in config-registry.ts, default off, owner-session-required to flip on', () => {
+    // NOT `ownerGated: true` -- that flag is reserved for the five network-destination keys
+    // (src/__tests__/net-target-owner-gated.test.ts). The owner-session-required-to-flip-on
+    // property comes from `loosens`, same as FREELLM_FIRST_SUMMARIES_ENABLED.
     const registry = readFileSync(join(SRC, 'config-registry.ts'), 'utf8')
     const entry = registry.match(/\{\s*key: 'AGENT_CATALOG_ENABLED'[\s\S]*?\n {2}\}/)
     expect(entry).not.toBeNull()
     expect(entry![0]).toContain("default: '0'")
-    expect(entry![0]).toContain('ownerGated: true')
+    expect(entry![0]).not.toContain('ownerGated')
+    expect(entry![0]).toContain('loosens:')
   })
 
   it('every route in the handler checks it before the owner gate', () => {
