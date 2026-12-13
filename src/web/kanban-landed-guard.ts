@@ -90,9 +90,14 @@ export const PROJECT_REPOS: Readonly<Record<string, RepoTarget>> = {
  * exact same allowUnverified('no-repo-mapping') branch, indistinguishable from each other.
  *
  * Census against the live kanban_cards.project column (2026-10-16), not hand-picked: the only
- * values with no PROJECT_REPOS entry are '' (no project set) and 'ingatlan'.
+ * values with no PROJECT_REPOS entry were '' (no project set) and 'ingatlan'.
+ *
+ * 'autopiac' added (card e49b30e4, 2026-12-13): Autopiac is a research-only project with no repo
+ * (artifacts under store/research/autopiac/). Without this entry every Autopiac card close needed
+ * force:true (measured on cards 4a1d3d91, 6e37a351). Stored as 'Autopiac' in kanban_cards.project;
+ * every call site normalises via .toLowerCase() before checking this set, same as 'ingatlan'.
  */
-export const NO_REPO_PROJECTS: ReadonlySet<string> = new Set(['', 'ingatlan'])
+export const NO_REPO_PROJECTS: ReadonlySet<string> = new Set(['', 'ingatlan', 'autopiac'])
 
 
 const SHA_RX = /\b[0-9a-f]{7,40}\b/g
