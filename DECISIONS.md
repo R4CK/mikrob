@@ -50798,3 +50798,19 @@ forrásából. Mért: `npx vitest run` a három agent-package teszt-fájlra -- 3
 
 **Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33957 és msg_id:33965 (a végső merge-only kör), cybered
 R-3 (owner-gate / mayActAsOwner re-check).
+
+## 2026-12-13 -- Dashboard port-lock self-kill of own ancestor chain (card 11036429)
+
+`npx tsx src/index.ts` runs the dashboard under a supervisor chain (npx -> sh -> tsx CLI); the tsx
+CLI process is own-UID, node, same cwd, argv matches DASHBOARD_BINARY_PATTERN. `acquirePortLock`'s
+own first run treated it as a stale/foreign dashboard candidate and SIGTERMed it -- its own
+ancestor -- tearing down the freshly-started second instance from a card worktree as collateral.
+
+Fix: `ProcessLockContext.isOwnAncestor(pid)`, backed by a one-time `/proc/<pid>/stat` parent-pid walk
+(`ps -o ppid=` fallback for macOS), excluded in `filterOwnNodeCandidates` the same way `currentPid`
+itself is excluded (src/process-lock.ts, src/index.ts). Verified: mutation-tested unit test (ancestor
+spared, non-ancestor still signaled) and a live 60s-survival measurement (pid 952166, port 3999).
+
+**Ki döntött:** backend (self-advance pickup, MikroB rule 11).
+
+**Hivatkozás:** kártya 11036429.
