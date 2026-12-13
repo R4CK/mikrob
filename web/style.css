@@ -9250,6 +9250,12 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .gromzo-agent-state.is-warn { color: var(--accent); }
 .gromzo-agent-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; }
 .gromzo-agent-row .btn-compact { min-height: 36px; }
+/* Rule 13 (card 4807e9b2): .btn-compact's own 36px is below the 44px touch-target floor on a
+   coarse pointer; bump it there without changing the mouse-pointer density of a row with
+   several action buttons. */
+@media (pointer: coarse) {
+  .gromzo-agent-row .btn-compact { min-height: 44px; }
+}
 /* GROMZONAMETAKEN1106: the agent's name on Gromzo, shown on a row after a name refusal. */
 .gromzo-agent-namefield { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; font-size: 12px; color: var(--text-muted); max-width: 360px; }
 .gromzo-agent-namefield input { width: 100%; }
