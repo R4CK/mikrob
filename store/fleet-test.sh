@@ -30,6 +30,21 @@
 # Exit: the vitest exit code | 2 bad usage | 3 setup failed
 set -uo pipefail
 
+# ROOT-INVOCATION MARKER (card 39f52399): FLEET_TEST_CALLER_AGENT is an exported env var, so a
+# NESTED invocation of this very script (e.g. a test file that shells out to fleet-test.sh to
+# test ITS OWN locking/priority/queueing behavior, as fleet-test-relative-tree-is-root.test.ts and
+# several siblings do) inherits it from the real run's shell and would otherwise fire its own
+# bogus completion notification. Measured: 48 self-messages backend3->backend3 in one window
+# while backend3's one real run was still going (card description); reproduced live 2026-12-11
+# during card 40cfee40's own verification run (10+ stray backend->backend PASS/FAIL messages,
+# several pointing at empty "(no test run output...)" placeholder logs, one claiming an unrelated
+# 814-test full-suite result that cannot belong to the single-file run that produced it).
+# FLEET_TEST_ROOT_PID names the ONE process allowed to notify: set to $$ only if not already
+# inherited, so the outermost invocation's own $$ matches it, while every nested invocation
+# inherits the OUTER pid (never its own) and fails the match at notify time below.
+FLEET_TEST_ROOT_PID="${FLEET_TEST_ROOT_PID:-$$}"
+export FLEET_TEST_ROOT_PID
+
 # SANDBOX OPT-IN (card fd074adc, F1 of onfejlesztes/2026-11-26.md item 1): FLEET_TEST_SANDBOX=1
 # re-execs this entire run inside store/fleet-test-sandbox.sh (bwrap, live clone read-only except
 # the handful of paths this script itself writes). Unset/0 = unsandboxed, today's behavior,
@@ -524,7 +539,7 @@ fleet_test_on_exit() {
         printf '(no test run output -- exited before vitest started or printed anything)\n' > "$notify_log"
       fi
     fi
-    if [ -n "${FLEET_TEST_CALLER_AGENT:-}" ]; then
+    if [ -n "${FLEET_TEST_CALLER_AGENT:-}" ] && [ "$$" = "$FLEET_TEST_ROOT_PID" ]; then
       [ -n "$notify_log" ] && fleet_test_notify_finish "$FLEET_TEST_CALLER_AGENT" "$st" "$notify_log"
     else
       [ -n "$notify_log" ] && fleet_test_persist_failure_log "$st" "$notify_log"

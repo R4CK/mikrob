@@ -78,6 +78,7 @@ beforeEach(() => {
   savedEnv = {
     KANBAN_COMMENT_API: process.env.KANBAN_COMMENT_API,
     KANBAN_COMMENT_TOKEN_FILE: process.env.KANBAN_COMMENT_TOKEN_FILE,
+    FLEET_TEST_CALLER_AGENT: process.env.FLEET_TEST_CALLER_AGENT,
   }
 })
 
@@ -168,6 +169,9 @@ describe('card 1634bf55: the real applyDeadLandSelftestEnv mechanism, exercised 
     expect(existsSync(DEAD_LAND_SELFTEST_ENV.KANBAN_COMMENT_TOKEN_FILE)).toBe(false)
     expect(existsSync(DEAD_LAND_SELFTEST_ENV.GATE_CHECK_TOKEN_FILE)).toBe(false)
     expect(existsSync(DEAD_LAND_SELFTEST_ENV.LAND_RUN_JOURNAL_FILE)).toBe(false)
+    // Card 39f52399: blank, not unset -- `env[key] = value` always ASSIGNS, so the real value
+    // must be the empty string, not merely falsy-looking in this assertion by accident.
+    expect(DEAD_LAND_SELFTEST_ENV.FLEET_TEST_CALLER_AGENT).toBe('')
   })
 
   it('protection, real mechanism: an unstubbed call site cannot reach an ambient leak target once applyDeadLandSelftestEnv runs', async () => {
@@ -207,5 +211,62 @@ describe('card 1634bf55: the real applyDeadLandSelftestEnv mechanism, exercised 
     expect(hits[0]?.path).toBe('/api/kanban/probe-card/comments')
     expect(hits[0]?.body).toContain('PROBE-BODY')
     rmSync(work, { recursive: true, force: true })
+  })
+})
+
+describe('card 39f52399 (land refusal 44809): a test-spawned fleet-test.sh child never notifies', () => {
+  // This reproduces store/cleancore-suite-run.selftest.sh and store/mopsion-suite-run.selftest.sh
+  // case 15's exact shape: a REAL `bash fleet-test.sh ...` child, spawned with NO
+  // FLEET_TEST_ROOT_PID of its own set by the test (so it looks like a genuine top-level run to
+  // fleet-test.sh's own `$$ = $FLEET_TEST_ROOT_PID` check), while FLEET_TEST_CALLER_AGENT is
+  // whatever the REAL outer fleet-test.sh run executing this suite happens to have set --
+  // simulated here by setting it directly, since that is indistinguishable from true ambient
+  // inheritance from the script's point of view (same reasoning as the FLEET_TEST_ROOT_PID
+  // simulation in fleet-test-nested-invocation-no-notify.test.ts).
+  const SCRIPT = join(REPO_ROOT, 'store', 'fleet-test.sh')
+
+  function runNestedFleetTestPath(env: NodeJS.ProcessEnv): string {
+    const work = mkdtempSync(join(tmpdir(), 'selftest-notify-'))
+    const binDir = join(work, 'bin')
+    const hitsDir = join(work, 'hits')
+    const logDir = join(work, 'logs')
+    for (const d of [binDir, hitsDir, logDir]) execFileSync('mkdir', ['-p', d])
+    const curlStub = join(binDir, 'curl')
+    writeFileSync(
+      curlStub,
+      '#!/bin/bash\n' + 'cat >/dev/null\n' + `mktemp "${hitsDir}/hit-XXXXXX" >/dev/null\n` + 'exit 0\n',
+    )
+    execFileSync('chmod', ['755', curlStub])
+    const tokenFile = join(work, 'token')
+    writeFileSync(tokenFile, 'guardtest-token-not-a-real-secret\n')
+    const mergedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      FLEET_TEST_LOG_DIR: logDir,
+      FLEET_TEST_NOTIFY_TOKEN_FILE: tokenFile,
+      ...env,
+    }
+    delete mergedEnv.FLEET_TEST_ROOT_PID
+    execFileSync('bash', [SCRIPT, '--path'], { encoding: 'utf-8', env: mergedEnv })
+    const count = execFileSync('sh', ['-c', `ls -1 "${hitsDir}" 2>/dev/null | wc -l`], { encoding: 'utf-8' })
+    rmSync(work, { recursive: true, force: true })
+    return count.trim()
+  }
+
+  it('protection, real mechanism: a selftest-spawned fleet-test.sh with an inherited CALLER_AGENT but no ancestor ROOT_PID does not notify once applyDeadLandSelftestEnv has run', async () => {
+    const { applyDeadLandSelftestEnv } = await loadSetupModule()
+    // Ambient leak: something upstream (the real outer fleet-test.sh run executing this very
+    // worker) set FLEET_TEST_CALLER_AGENT -- applyDeadLandSelftestEnv must blank process.env's
+    // copy, so the spread below carries the blank value forward exactly like a real selftest's
+    // plain `{ ...process.env }` call site would.
+    process.env.FLEET_TEST_CALLER_AGENT = 'guardtest-leaked-ambient'
+    applyDeadLandSelftestEnv()
+    expect(runNestedFleetTestPath({})).toBe('0')
+  })
+
+  it('MUTANT: the identical scenario DOES notify when FLEET_TEST_CALLER_AGENT is not blanked', () => {
+    // Pre-fix shape: the selftest's own env object never mentions FLEET_TEST_CALLER_AGENT at all,
+    // so the ambient value (set here to simulate the real outer run) passes straight through.
+    expect(runNestedFleetTestPath({ FLEET_TEST_CALLER_AGENT: 'guardtest-leaked-ambient' })).toBe('1')
   })
 })
