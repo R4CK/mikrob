@@ -50799,7 +50799,7 @@ forrásából. Mért: `npx vitest run` a három agent-package teszt-fájlra -- 3
 **Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33957 és msg_id:33965 (a végső merge-only kör), cybered
 R-3 (owner-gate / mayActAsOwner re-check).
 
-## Idea attachments frontend (upload/list/download/delete)
+## 2026-12-13: Idea attachments frontend (upload/list/download/delete)
 
 **Döntés:** a backend (src/web/routes/ideas.ts) már teljes volt, csak a frontend hiányzott
 (web/app-ideas.js). Az upstream-spec literal `onclick="deleteIdeaAttachmentItem(...)"` törlés-
