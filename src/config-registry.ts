@@ -1434,7 +1434,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'agent-package',
     secret: false,
     requiresRestart: false,
-    ownerGated: true,
     loosens: (oldValue: string, newValue: string) => oldValue.trim() === '0' && newValue.trim() === '1',
   },
 ]
