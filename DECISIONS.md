@@ -49805,3 +49805,50 @@ still blocks; `''` and `'ingatlan'` still pass; a new mutation-sensitive case pr
 **Ki döntött:** backend, per MikroB's explicit dispatch (msg_id:33464).
 
 **Hivatkozás:** kártya e49b30e4.
+
+## 2026-12-13 -- secret-gate pre-commit hook: tsx resolution a node_modules nélküli worktree-ben
+
+**Probléma (MEGFIGYELES, MikroB, kártya 5c767d6a):** a `scripts/install-secret-gate-hook.sh`
+által telepített pre-commit hook `npx --no-install tsx scripts/secret-gate.ts --staged`-et futtat
+a worktree saját toplevel-jében. A `store/marveen-land.sh` landoló scratch worktree-je
+(`git worktree add --detach -q "$wt" "origin/$DEFAULT_BRANCH"`, marveen-land.sh:1960) soha nem
+kap node_modules-t, tehát ott az `npx --no-install tsx` a registry felé próbál feloldani, és az a
+pillanat, amikor a cache-nél (4.23.15) újabb tsx-kiadás (4.23.16) jelenik meg a registry-n, canceled
+üzenettel ("no YES option") BEZÁRJA a hookot minden ilyen worktree-beli commit-ra -- a kártya
+39f52399 landolásán fatálisan (a DECISIONS.md auto-union commit magában a merge-ben bukott), a
+d7de42b0 landolásán csendesen (a verzió-bump commit elmaradt, merge 9ee4a2ac5-ben nincs
+chore(version) commit).
+
+**Döntés:** a hook (`scripts/install-secret-gate-hook.sh` generálta sub-hook) a tsx-et ELŐSZÖR a
+MAIN checkout node_modules-jéből próbálja futtatni (`git rev-parse --git-common-dir` -> a megosztott
+.git szülője -> `node_modules/.bin/tsx`), és csak ha az nem létezik/futtatható, esik vissza
+`npx --no-install tsx`-re; ha SEM a MAIN tsx-je, SEM az npx nem elérhető, a hook fail-closed marad
+(explicit "BLOCKING" + "no tsx found" üzenettel), ugyanúgy mint korábban.
+
+**Hogyan ellenőrizve:** új teszt-fájl,
+`src/__tests__/secret-gate-hook-worktree-tsx-resolution.test.ts` -- valódi git worktree-pár (MAIN +
+node_modules nélküli worktree, pontosan a `git worktree add --detach` alakkal), PATH-ból kiszedve
+minden npx-et szolgáltató könyvtár, hogy egy zöld teszt csak a MAIN_ROOT-fallback valódi lefutását
+jelenthesse. Három eset: (1) tiszta commit sikeres a worktree-ben npx nélkül is (a fallback
+tényleg lefut); (2) a hook ugyanott egy staged secretet továbbra is BLOKKOL (fail-closed megmarad);
+(3) ha SEM a MAIN node_modules/tsx-je, SEM az npx nem elérhető, a hook "BLOCKING"+"no tsx found"
+üzenettel bukik, nem crashel. Mind a három teszt a JAVÍTÁS ELŐTTI hook-tartalommal pirosra vált
+(ellenőrizve: a régi heredoc-ra visszaállítva mindhárom teszt elbukott a várt módon, majd a
+javítással visszaállítva ismét zöld), tehát a teszt valóban a hibát fogja, nem vákuumot mér.
+`npx --no-install tsx scripts/secret-gate.ts --staged` hívás a futásban SEHOL nem jelenik meg (a
+teszt kifejezetten ellenőrzi, hogy a kimenet nem tartalmazza az "npx" szót a tiszta-commit esetben).
+
+**Nincs benne:** a `store/marveen-land.sh` maga nem hív `npx`-et sehol (ellenőrizve:
+`grep -n npx store/marveen-land.sh` nulla találat) -- a verzió-bump commit és a DECISIONS
+auto-union commit is csak AZÉRT bukott, mert a pre-commit hook minden worktree-beli commit-ot
+elkapja; a javítás kizárólag a hookban van, a land-script maga változatlan.
+
+**Reinstall:** a hatálybalépéshez a MAIN checkout `.git/hooks`-ja alatti telepített hookot újra
+kell generálni: `bash scripts/install-secret-gate-hook.sh` a landolt `origin/develop` tippen --
+MikroB dönt a pontos futtatásról (a telepített hook a repón kívül él, nem landol automatikusan).
+
+**Ki döntött:** backend3 (diagnózis + javítás + regressziós teszt), MikroB dispatch alapján
+(kártya 5c767d6a, msg_id:33479).
+
+**Hivatkozás:** kártya 5c767d6a; store/marveen-land.sh:1960 (scratch worktree létrehozás);
+scripts/install-secret-gate-hook.sh; src/__tests__/secret-gate-hook-worktree-tsx-resolution.test.ts.
