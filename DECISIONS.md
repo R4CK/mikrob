@@ -49672,3 +49672,19 @@ on the card as comment 44649); MikroB's scope-narrowing decision to read-side-on
 landing (comment 45002, in response to backend2's architecture blocker report on comment 45001).
 
 **Hivatkozás:** kártya 1a1bb34f (child of fázis f6e9d3af), follow-up kártya a7af3fe5 (install side).
+
+## 2026-12-13: 1a1bb34f fix round -- AGENT_CATALOG_ENABLED is not an ownerGated network-target key
+
+**Döntés:** corrected a self-authored test (`agent-package-source-scan.test.ts`) that incorrectly
+asserted a literal `ownerGated: true` on the `AGENT_CATALOG_ENABLED` registry entry, contradicting
+the 5-key-only network-destination invariant in `net-target-owner-gated.test.ts` (DASHBOARD_PUBLIC_URL,
+AGENT_API_ORIGIN, AGENT_LOCAL_BASE_URL, OLLAMA_URL, EMBED_URL -- exactly these five). The actual
+implementation (owner-session-required-to-flip-on via `loosens`, matching
+`FREELLM_FIRST_SUMMARIES_ENABLED`) was correct; the test was fixed, not the registry. Also added the
+new `settings.desc.AGENT_CATALOG_ENABLED` key to the `lang-overlay-pilot-zero-drift` snapshot
+fixtures (card ee132dfc guard), which flagged the new key as unexpected drift.
+
+**Ki döntött:** backend2, root-caused via sp-systematic-debugging against a full-suite run on
+commit ff5fea6ca67fad1c957ff00afb4d290a43478f03.
+
+**Hivatkozás:** kártya 1a1bb34f.
