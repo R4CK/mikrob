@@ -50839,3 +50839,14 @@ product decision).
 
 **Hivatkozás:** kártya d9425eee, MikroB msg_id:33987.
 Gate-SHA: aa8d50138da853c90bf89e8985a3e99ac5fbe119
+
+## 2026-12-13: d9425eee -- dated the entry header for the append-union guard
+
+**Döntés:** the "Idea attachments frontend" entry header above was missing the required
+`YYYY-MM-DD` date prefix (decisions-header-guard, card 84f90b4e's scope-add); corrected to
+`## 2026-12-13: Idea attachments frontend (upload/list/download/delete)` in the prior commit, no
+content change beyond the header line.
+
+**Ki döntött:** fron-ted (kártya d9425eee).
+**Hivatkozás:** kártya d9425eee.
+Gate-SHA: 0124f47933d4150956a6942ed6ffd296cbd4f8e9
