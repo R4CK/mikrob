@@ -49073,3 +49073,39 @@ a teszt-hibát a saját, korábbi hiányos ellenőrzésem hagyta benn.
 `src/web/routes/auth.ts`; `src/__tests__/owner-gate-first-run.test.ts`; backend3 -> mikrob üzenet
 32528 (a cwd/HEAD mérési hiba bejelentése).
 Gate-SHA: lásd a kártya e3639e67 REVIEW kommentjét
+
+## 2026-12-13 -- kártya e3639e67 REVIEW-előtti lezárás: utolsó teljes fleet-test.sh zöld, a readonly-after-guard timeout CPU-terhelési flake, nem regresszió
+
+**Mit:** a 100-commit upstream-merge (2f5ab62f4..6a8f7d254) kártyáján a sched-worker-self-heal
+javítás (`ee894c4adef51b99b32ee592caff44eed243cb37`) utáni teljes `store/fleet-test.sh --ref
+ee894c4adef51b99b32ee592caff44eed243cb37` futás egyszer PIROSRA váltott (1 fájl):
+`src/__tests__/fleet-test-tree-readonly-after-guard.test.ts` > "blocks the readarray write form at
+runtime" -- `Error: Test timed out in 5000ms` (komment 44969).
+
+**Gyökér-ok vizsgálat (nem javítás nélkül):**
+1. `git diff origin/develop..HEAD -- src/__tests__/fleet-test-tree-readonly-after-guard.test.ts` ÜRES
+   -- a fájl byte-azonos a develop-pal, a 100-commit merge és egyik ezen a kártyán tett javítás sem
+   érintette.
+2. Izolált, egyedi futás (`noisy-run.sh npx vitest run
+   src/__tests__/fleet-test-tree-readonly-after-guard.test.ts`, konkurens fleet-test.sh terhelés
+   nélkül): 15/15 teszt zöld, 1.16s alatt -- messze az 5000ms timeout-tól (komment 44985).
+3. Megismételt teljes futás (ugyanaz a Gate-SHA, ez a kör): `Test Files 1755 passed | 3 skipped
+   (1758)`, `Tests 62848 passed | 166 skipped (63014)`, 0 bukás, 968.19s (háttér-feladat
+   `bvnv6419u`, exit 0).
+
+**Következtetés:** a timeout CPU-kontenció okozta load-flake volt, nem ennek a kártyának a
+regressziója. Kódváltoztatás erre a fájlra NEM történt -- a bizonyíték az üres diff + az izolált
+zöld futás + a megismételt teljes futás.
+
+**Miért:** a `project-workflow` 4. szabálya szerint a REVIEW előtt a teljes suite-ot a szemaforon át
+KELL futtatni és a számot a shá-val együtt kimondani; egy egyszeri piros fájl nem elég ok a
+regresszió-feltételezésre, amíg a load-flake hipotézist mérés nem zárja ki vagy erősíti meg.
+
+**Ellenőrzés:** lásd fent, 3 pont; parancsok és pontos számok a kártya kommentjeiben (44969, 44985)
+és ebben a bejegyzésben.
+
+**Ki döntött:** backend3 (mérés és következtetés); MikroB resume-direktívája (üzenet 33281) kérte
+kifejezetten a flake-vagy-valódi eldöntését a REVIEW előtt.
+**Hivatkozás:** kártya e3639e67; `src/__tests__/fleet-test-tree-readonly-after-guard.test.ts`;
+komment 44969, 44985; háttér-feladat `bvnv6419u`.
+Gate-SHA: ee894c4adef51b99b32ee592caff44eed243cb37
