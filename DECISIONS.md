@@ -50817,3 +50817,25 @@ minimum alatt, 13. szabály) -- javítva a meglévő `@media (pointer: coarse)` 
 **Ki döntött:** fron-ted (kártya d9425eee, önálló frontend-munka, backend-szerződés változatlan).
 **Hivatkozás:** kártya d9425eee; kártya bac41395/807d6afb (CSP onclick= előzmény); src/__tests__/csp.test.ts; src/__tests__/confirm-dialog.test.ts.
 Gate-SHA: 8133636ae271961e7a0a4995fd14ca9657a4af6c
+
+## 2026-12-13: d9425eee merge round -- origin/develop (0397e1f6c) merged into card/d9425eee
+
+**Döntés:** merged origin/develop into card/d9425eee per MikroB's instruction (msg_id:33987), so
+the gate runs once on the sha that actually lands. Base was d5635221d; develop moved to
+0397e1f6c40b19a1fb7942ad2b4c39626739c6f0 after card 1a1bb34f landed. Only DECISIONS.md conflicted
+(tail-append, same pattern as other cards this cycle: kept develop's content byte-for-byte,
+appended this card's own entry at the tail -- verified with a Python byte-prefix check against
+origin/develop:DECISIONS.md, result True). This card's own 3 files (web/app-ideas.js,
+web/style.css, src/__tests__/confirm-dialog.test.ts) did not overlap develop's delta; everything
+else (package.json, agent-package/* files, lang-overlay snapshot fixtures, config-registry.ts,
+store-watcher.ts, web.ts, fork-{hu,en}.js) merged automatically, untouched by hand.
+
+Full gate suite re-run via store/fleet-test.sh --ref aa8d50138da853c90bf89e8985a3e99ac5fbe119,
+wrapper exit code 0: 1772/1775 test files passed (3 skipped), 64163/64329 tests passed (166
+skipped), lint-ratchet.sh no regression (410 findings, baseline holds).
+
+**Ki döntött:** fron-ted (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya d9425eee, MikroB msg_id:33987.
+Gate-SHA: aa8d50138da853c90bf89e8985a3e99ac5fbe119
