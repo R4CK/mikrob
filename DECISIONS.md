@@ -50098,3 +50098,40 @@ cleanly, untouched by hand. No code change to this card's own scope.
 product decision).
 
 **Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33934.
+
+## 2026-12-13: 1a1bb34f fix round 2b -- `agent-package-catalog-env-gate.test.ts` test-file fixes, no product change
+
+A `store/fleet-test.sh --ref 300f1385a78347dced92e9640ffd383c5a352952` teljes suite futása (MikroB
+msg_id:33934 szerinti lépés) két hibát talált a fix round 2 saját új teszt-fájljában
+(`src/__tests__/agent-package-catalog-env-gate.test.ts`), MINDKETTŐ a teszt-fájl saját hibája, nem a
+termékkód (`agent-packages.ts`/`config-registry.ts`) hibája:
+
+1. **MEGFIGYELÉS -- TDZ a vi.mock factory-ban.** A fájl végén egy STATIC importtal hozta be a
+   `makeRemote`-ot (`../web/agent-package/remote.ts`), ami tranzitívan `config.js`-t és `env.js`-t
+   importálja, és `env.js`-nek a mockolt `readEnvFile`-ja modul-betöltéskor lefut. Egy ES static
+   import viszont MINDIG a saját modulja összes top-level kódja előtt fut le, FÜGGETLENÜL attól,
+   hol áll szövegben -- így a `const envFile = {}` sor még a TDZ-jében volt, amikor a mockolt
+   `readEnvFile` megpróbálta elérni (`ReferenceError: Cannot access 'envFile' before
+   initialization`). Javítás: a `makeRemote` importot is dinamikus importra váltottuk (ugyanúgy mint
+   a `settings-store`/`agent-packages`/`db` sorokat fölötte), a referencia-minta
+   (`cli-inventory-setting-gate.test.ts`) ugyanezért nem static importál semmi ilyet a saját
+   fájljában.
+2. **MEGFIGYELÉS -- három teszteset el nem érhető utat tesztelt.** A `setOverride(KEY, 'true'|'on'|'2')`
+   hívás a `config-registry.ts`'s `validateSettingValue`-n megy át, ami `boolean` típusú kulcsnál MÁR
+   normalizál ('1'/'true' -> kanonikus '1') vagy elutasít ('on', '2' -> `ok:false`) -- egy owner
+   override SOHA nem tárolhatja a '1'-től eltérő "on" alakot, csak egy nyers .env sor (ezt a fix
+   round 2 fő tesztje már lefedte). A három hibás eset helyett egy pin-teszt került be, ami ezt a
+   normalizációt/elutasítást rögzíti, plusz a meglévő "owner override of 1" eset owner-session auth-ot
+   kapott (`{kind:'session', user:'owner'}` a korábbi `{kind:'token'}` helyett, mert minden route a
+   flag-ellenőrzés UTÁN az owner-kaput is ellenőrzi).
+
+Mért: `npx vitest run src/__tests__/agent-package-catalog-env-gate.test.ts` 14/14 zöld; a testvér
+fájlok (`agent-package-routes.test.ts`, `agent-package-source-scan.test.ts`) 141/141 zöld, változatlan;
+`npx tsc --noEmit -p .` tiszta; `store/lint-ratchet.sh` tartja a 381-es baseline-t (a fix round 2
+commitban bevitt +1 unused-vars finding is ezzel a commitnal megszűnt, egy fölösleges `registry`
+import törlésével). Nincs termékkód-változás ebben a commitban.
+
+**Ki döntött:** backend2 (saját teszt-fájl hibájának javítása, a fleet-test.sh teljes suite futása
+találta; nincs benne termékdöntés).
+
+**Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33934 (a "futtasd le a fleet-test.sh-t" lépés).

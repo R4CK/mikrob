@@ -24,12 +24,16 @@ vi.mock('../env.js', async (orig) => {
   }
 })
 
+// remote.js is dynamically imported too, like the lines above: a STATIC import of it would still
+// run before SANDBOX/envFile above are initialized (ES static imports always execute before any
+// plain top-level code in the importing module, regardless of textual position), and remote.js
+// pulls in config.js -> env.js, which calls the mocked readEnvFile() at module-load time -- the
+// same "Cannot access 'envFile' before initialization" TDZ failure this avoids.
 const store = await import('../settings-store.js')
-const registry = await import('../config-registry.js')
 const { tryHandleAgentPackages } = await import('../web/routes/agent-packages.js')
 const { initDatabase } = await import('../db.js')
+const { makeRemote } = await import('../web/agent-package/remote.js')
 import { TEST_ORIGIN, callRoute, makeFakeServer, type FakeServer } from './helpers/agent-package-fake-server.js'
-import { makeRemote } from '../web/agent-package/remote.js'
 import type { PackageDeps } from '../web/routes/agent-packages.js'
 
 const KEY = 'AGENT_CATALOG_ENABLED'
@@ -46,7 +50,8 @@ beforeEach(() => {
   deps = { keys: [], fetchImpl: fake.fetchImpl, now: () => new Date(), remote: makeRemote(TEST_ORIGIN) }
 })
 
-const getCredential = () => callRoute((ctx) => tryHandleAgentPackages(ctx, deps), 'GET', '/api/agent-packages/credential', { kind: 'token' })
+const getCredential = (auth: Parameters<typeof callRoute>[3] = { kind: 'token' }) =>
+  callRoute((ctx) => tryHandleAgentPackages(ctx, deps), 'GET', '/api/agent-packages/credential', auth)
 
 describe('AGENT_CATALOG_ENABLED: the real settings-store .env resolution, through the route', () => {
   it('no .env line, no override: default 0, route 404', async () => {
@@ -90,14 +95,17 @@ describe('AGENT_CATALOG_ENABLED: the real settings-store .env resolution, throug
     envFile[KEY] = 'true'
     expect(store.setOverride(KEY, '1').ok).toBe(true)
     expect(store.getEffectiveSettingSource(KEY)).toEqual({ value: '1', source: 'override' })
-    const { out } = await getCredential()
+    const { out } = await getCredential({ kind: 'session', user: 'owner' })
     expect(out).toMatchObject({ status: 200, body: { connected: false } })
   })
 
-  it.each(['true', 'on', '2'])('an owner override of %s (not canonical "1") still leaves the route disabled', async (value) => {
-    expect(store.setOverride(KEY, value).ok).toBe(true)
-    expect(store.getEffectiveSettingSource(KEY)).toEqual({ value, source: 'override' })
-    const { out } = await getCredential()
-    expect(out).toMatchObject({ status: 404, body: { error: 'agent_catalog_disabled' } })
+  // setOverride's own boolean validation (config-registry.ts's validateSettingValue) already
+  // normalises 'true'/'1' to the canonical '1' and rejects anything else ('on', '2', ...) outright
+  // -- an owner override can never carry a non-canonical "on" value in the first place, only a raw
+  // .env line can (the cases above). This pins that normalisation holds for the values F-1 named.
+  it.each(['true', 'on', '2'])('setOverride(%s) either normalises to the canonical "1" or is rejected, never stored as-is', (value) => {
+    const result = store.setOverride(KEY, value)
+    if (result.ok) expect(store.getEffectiveSettingSource(KEY)).toEqual({ value: '1', source: 'override' })
+    else expect(result.error).toBeTruthy()
   })
 })
