@@ -474,6 +474,7 @@ describe('BRIDGEFIRSTLOGIN1106: at zero users no HTTP issuer gives out a FULL ke
       .split('\n').filter(Boolean).sort()
     expect(files).toEqual([
       'scripts/bridge-device-key.ts',
+      'scripts/dashboard-user.ts',
       'scripts/remote-access-enroll.ts',
       'src/web/auth-device-keys.ts',
       'src/web/bridge-enroll.ts',

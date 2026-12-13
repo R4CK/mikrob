@@ -2724,18 +2724,18 @@
         <div class="page-header-row">
           <div>
             <h1>Vault</h1>
-            <p class="subtitle" data-i18n="vault.page_subtitle">Titkosított kulcsok és API tokenek</p>
+            <p class="subtitle">Titkosított API-kulcsok, tokenek és SSH-kulcsok</p>
           </div>
           <div style="display:flex;gap:8px">
-            <button class="btn-secondary btn-compact" id="vaultBindBtn" data-i18n-title="vault.bind_tooltip" title="Vault kulcs hozzárendelése MCP szerverhez">
+            <button class="btn-secondary btn-compact" id="vaultBindBtn" title="API-kulcs hozzárendelése egy MCP szerverhez" data-i18n="vault.btn.bind" data-i18n-title="vault.btn.bind_title">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-              <span data-i18n="vault.bind_btn">Hozzárendelés</span>
+              Hozzárendelés
             </button>
-            <button class="btn-secondary btn-compact" id="vaultScanBtn" data-i18n-title="vault.scan_tooltip" title="MCP konfigok átvizsgálása érzékeny kulcsokért">
+            <button class="btn-secondary btn-compact" id="vaultScanBtn" title="Érzékeny értékek keresése az MCP konfigurációkban" data-i18n="vault.btn.scan" data-i18n-title="vault.btn.scan_title">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               Keresés és import
             </button>
-            <button class="btn-secondary btn-compact" id="vaultSyncBtn" data-i18n="vault.btn.sync" data-i18n-title="vault.sync_tooltip" title="Vault értékek szinkronizálása a .mcp.json fájlokba">
+            <button class="btn-secondary btn-compact" id="vaultSyncBtn" title="A Vault értékeinek kiírása a .mcp.json fájlokba" data-i18n="vault.btn.sync" data-i18n-title="vault.btn.sync_title">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
               Szinkron
             </button>
@@ -2747,15 +2747,15 @@
             </button>
           </div>
         </div>
-        <div class="info-box" data-i18n-html="vault.info_box_html">
-          <strong>AES-256-GCM</strong> titkosítás &middot; A kulcsok kizárólag a helyi gépen tárolódnak, soha nem hagyják el a rendszert. MCP szerverek telepítésekor a szükséges API kulcsokat itt tárolhatod biztonságosan.
+        <div class="info-box" data-i18n-html="vault.info_html">
+          <strong>AES-256-GCM</strong> titkosítás &middot; A kulcsok csak a helyi gépen tárolódnak, és soha nem hagyják el a rendszert. MCP szerverek telepítésekor a szükséges API-kulcsokat itt tárolhatod biztonságosan.
         </div>
       </div>
 
       <div class="vault-stats" id="vaultStats">
         <div class="stat-card">
           <div class="stat-value" id="vaultStatTotal">0</div>
-          <div class="stat-label" data-i18n="vault.stat.total">Tárolt kulcs</div>
+          <div class="stat-label" data-i18n="vault.stat.total">API-kulcs</div>
         </div>
         <div class="stat-card">
           <div class="stat-value">AES-256</div>
@@ -2771,10 +2771,20 @@
         </div>
       </div>
 
+      <div class="ssh-section-header vault-secrets-header">
+        <div>
+          <h2 class="ssh-section-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span data-i18n="vault.section.title">API-kulcsok és tokenek</span>
+          </h2>
+          <p class="ssh-section-sub" data-i18n="vault.section.sub">Titkos értékek, amelyeket az MCP szerverek környezeti változóként kapnak meg</p>
+        </div>
+      </div>
+
       <!-- Add new secret panel (hidden by default, toggled by button) -->
       <div class="vault-add-panel" id="vaultAddPanel" hidden>
         <div class="vault-add-panel-header">
-          <h3 data-i18n="vault.panel.title">Új kulcs hozzáadása</h3>
+          <h3 data-i18n="vault.panel.title">Új API-kulcs hozzáadása</h3>
           <button class="modal-close" id="vaultAddPanelClose">&times;</button>
         </div>
         <div class="vault-add-fields">
@@ -2784,7 +2794,7 @@
           </div>
           <div class="vault-field-group">
             <label class="vault-field-label" data-i18n="vault.field.desc_label">Leírás (opcionális)</label>
-            <input type="text" id="vaultPageLabelInput" class="input" maxlength="200" placeholder="pl. OpenAI production key">
+            <input type="text" id="vaultPageLabelInput" class="input" maxlength="200" placeholder="pl. OpenAI éles kulcs" data-i18n-placeholder="vault.field.desc_ph">
           </div>
           <div class="vault-field-group">
             <label class="vault-field-label" data-i18n="vault.field.value_label">Érték</label>
@@ -2803,7 +2813,7 @@
         <svg class="vault-search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
         </svg>
-        <input type="text" id="vaultSearchInput" class="vault-search" placeholder="Keresés a kulcsok között..." data-i18n-placeholder="vault.search_placeholder">
+        <input type="text" id="vaultSearchInput" class="vault-search" placeholder="Keresés az API-kulcsok között..." data-i18n-placeholder="vault.search_placeholder">
       </div>
 
       <div class="vault-grid" id="vaultPageList"></div>
@@ -2811,19 +2821,19 @@
         <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
           <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1"/>
         </svg>
-        <p data-i18n="vault.empty_msg">Még nincs tárolt kulcs</p>
-        <p class="vault-empty-hint" data-i18n="vault.empty_hint">Adj hozzá egyet az Új kulcs gombbal</p>
+        <p data-i18n="vault.empty_msg">Még nincs tárolt API-kulcs</p>
+        <p class="vault-empty-hint" data-i18n="vault.empty_hint">Adj hozzá egyet az „Új API-kulcs” gombbal</p>
       </div>
 
       <!-- === SSH Key Store section === -->
       <div class="ssh-section ssh-key-store-section">
         <div class="ssh-section-header">
           <div>
-            <h2 class="ssh-section-title" data-i18n="vault.ssh.title">
+            <h2 class="ssh-section-title" data-i18n="vault.ssh.keys.title">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
               SSH-kulcstároló
             </h2>
-            <p class="ssh-section-sub" data-i18n="vault.ssh.subtitle">Generált ed25519 kulcspárok – ezeket rendelheted a szerverekhez</p>
+            <p class="ssh-section-sub" data-i18n="vault.ssh.keys.sub">Generált ed25519 kulcspárok, ezeket rendelheted a szerverekhez</p>
           </div>
           <div class="ssh-section-actions">
             <button class="btn-primary btn-compact" id="sshKeyNewBtn" title="Új ed25519 SSH-kulcspár generálása az SSH-kulcstárolóba" data-i18n="vault.ssh.keys.new_btn" data-i18n-title="vault.ssh.keys.new_btn_title">
@@ -2836,11 +2846,11 @@
           <table class="ssh-table">
             <thead>
               <tr>
-                <th data-i18n="vault.ssh.label_col">Címke</th>
-                <th>Felhasználónév</th>
-                <th>Típus</th>
-                <th>Ujjlenyomat</th>
-                <th>Létrehozva</th>
+                <th data-i18n="vault.ssh.col_label">Címke</th>
+                <th data-i18n="vault.ssh.col_username">Felhasználónév</th>
+                <th data-i18n="common.type">Típus</th>
+                <th data-i18n="vault.ssh.col_fingerprint">Ujjlenyomat</th>
+                <th data-i18n="common.created_at">Létrehozva</th>
                 <th></th>
               </tr>
             </thead>
@@ -2849,8 +2859,8 @@
         </div>
         <div id="sshKeysEmpty" class="vault-empty">
           <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-          <p data-i18n="vault.ssh.empty_msg">Még nincs kulcs</p>
-          <p class="vault-empty-hint" data-i18n="vault.ssh.empty_hint">Generálj egyet, majd rendeld hozzá a szerverekhez</p>
+          <p data-i18n="vault.ssh.keys.empty">Még nincs SSH-kulcs</p>
+          <p class="vault-empty-hint" data-i18n="vault.ssh.keys.empty_hint">Generálj egyet, majd rendeld hozzá a szerverekhez</p>
         </div>
       </div>
 
@@ -2973,8 +2983,8 @@
             <p class="vault-scan-desc" data-i18n="vault.ssh.keygen.desc">Új ed25519 kulcspár generálása. A privát kulcs titkosítva tárolódik a Vaultban, és soha nem hagyja el a szervert.</p>
             <div id="sshKeygenForm">
               <div class="form-group">
-                <label for="sshKeygenLabelInput" data-i18n="vault.ssh.label_col">Címke</label>
-                <input type="text" id="sshKeygenLabelInput" class="input" placeholder="pl. bishop-ro jumphost">
+                <label for="sshKeygenLabelInput" data-i18n="vault.ssh.col_label">Címke</label>
+                <input type="text" id="sshKeygenLabelInput" class="input" placeholder="pl. bishop-ro jumphost" data-i18n-placeholder="vault.ssh.keygen.label_ph">
               </div>
               <div class="form-group">
                 <label for="sshKeygenUserInput" data-i18n="vault.ssh.keygen.user_label">Felhasználónév (SSH-komment)</label>
@@ -3090,7 +3100,7 @@
       <div class="modal-overlay" id="vaultBindOverlay">
         <div class="modal" style="max-width:500px">
           <div class="modal-header">
-            <h2 data-i18n="vault.bind_modal_title">Kulcs hozzárendelése</h2>
+            <h2 data-i18n="vault.bind.title">API-kulcs hozzárendelése</h2>
             <button class="modal-close" id="vaultBindClose">&times;</button>
           </div>
           <div class="modal-body">
@@ -3104,12 +3114,12 @@
             </div>
             <div class="form-group">
               <label for="vaultBindEnvVar" data-i18n="vault.field.env_var">Környezeti változó neve</label>
-              <input type="text" id="vaultBindEnvVar" class="input" placeholder="pl. API_KEY">
+              <input type="text" id="vaultBindEnvVar" class="input" placeholder="pl. API_KEY" data-i18n-placeholder="vault.bind.env_ph">
             </div>
             <div id="vaultBindStatus" hidden class="vault-bind-status"></div>
           </div>
           <div class="modal-footer">
-            <button class="btn-primary" id="vaultBindSaveBtn" data-i18n="vault.bind_btn">Hozzárendelés</button>
+            <button class="btn-primary" id="vaultBindSaveBtn" data-i18n="vault.btn.bind">Hozzárendelés</button>
           </div>
         </div>
       </div>
@@ -3118,16 +3128,16 @@
       <div class="modal-overlay" id="vaultScanOverlay">
         <div class="modal" style="max-width:700px">
           <div class="modal-header">
-            <h2 data-i18n="vault.scan_modal_title">MCP titkok keresése</h2>
+            <h2 data-i18n="vault.scan.title">Titkok keresése az MCP konfigurációkban</h2>
             <button class="modal-close" id="vaultScanClose">&times;</button>
           </div>
           <div class="modal-body">
-            <p class="vault-scan-desc" data-i18n="vault.scan_desc">A rendszer átvizsgálja az összes .mcp.json fájlt és megkeresi az érzékeny konfigurációs értékeket (API kulcsok, tokenek, jelszó-szerű értékek).</p>
+            <p class="vault-scan-desc" data-i18n="vault.scan.desc">A rendszer átvizsgálja az összes .mcp.json fájlt, és megkeresi az érzékeny konfigurációs értékeket (API-kulcsok, tokenek, jelszószerű értékek).</p>
             <div id="vaultScanResults"></div>
-            <div id="vaultScanEmpty" hidden style="text-align:center;color:var(--text-muted);padding:24px" data-i18n="vault.scan_empty">Nem találtam érzékeny értéket a konfigurációkban.</div>
+            <div id="vaultScanEmpty" hidden style="text-align:center;color:var(--text-muted);padding:24px" data-i18n="vault.scan.empty">Nem találtam érzékeny értéket a konfigurációkban.</div>
           </div>
           <div class="modal-footer" id="vaultScanFooter" hidden>
-            <button class="btn-primary" id="vaultScanImportBtn" data-i18n="vault.scan_import_btn">Kiválasztottak importálása</button>
+            <button class="btn-primary" id="vaultScanImportBtn" data-i18n="vault.scan.import_btn">Kiválasztottak importálása</button>
           </div>
         </div>
       </div>
