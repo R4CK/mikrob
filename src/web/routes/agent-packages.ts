@@ -51,12 +51,16 @@ const AGENT_CATALOG_DISABLED = { error: 'agent_catalog_disabled' }
 /** AGENT_CATALOG_ENABLED (platform kill switch, config-registry.ts) -- off (the default) means
  *  every route below 404s and the remote module is never called, same no-op-until-flagged
  *  pattern kg.ts's kgEnabled() uses. hasCredential()/readCredentialView() never run while this is
- *  off, so a stored credential does nothing until an owner explicitly turns it on. */
-const TRUE_VALUES = new Set(['1', 'true', 'on'])
-
+ *  off, so a stored credential does nothing until an owner explicitly turns it on.
+ *
+ *  The accepted "on" value is EXACTLY the trimmed string '1', not a wider true/on/yes set
+ *  (CYBERSEC NO-GO 45078, F-1): the registry's `loosens` owner-flip gate only recognizes the
+ *  0->1 pair, so a .env value outside that single shape (true, TRUE, on, On, yes, 01, ...)
+ *  would read as enabled here while bypassing the owner-session-required flip the registry and
+ *  DECISIONS.md both claim. Widening this set again silently reopens that bypass. */
 function agentCatalogEnabled(): boolean {
   try {
-    return TRUE_VALUES.has(String(getEffectiveSettingValue('AGENT_CATALOG_ENABLED')).toLowerCase())
+    return String(getEffectiveSettingValue('AGENT_CATALOG_ENABLED')).trim() === '1'
   } catch {
     return false
   }

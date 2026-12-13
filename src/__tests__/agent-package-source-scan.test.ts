@@ -138,6 +138,22 @@ describe('AGENT_CATALOG_ENABLED (this fork\'s off-by-default switch)', () => {
     expect(entry![0]).toContain('loosens:')
   })
 
+  // CYBERSEC NO-GO 45078, F-2: the test above only matches the substring 'loosens:' in the source
+  // text, which stays green even with a broken/always-false loosens function (measured: 7 test
+  // files, 1098 passed, unchanged). This pins the actual BEHAVIOR of the registered loosens
+  // predicate, so a broken or removed gate goes red here.
+  it('loosens: the 0->1 flip loosens, every other transition does not', async () => {
+    const { SETTINGS_REGISTRY } = await import('../config-registry.js')
+    const def = SETTINGS_REGISTRY.find((d) => d.key === 'AGENT_CATALOG_ENABLED')!
+    expect(def.loosens).toBeDefined()
+    expect(def.loosens!('0', '1')).toBe(true)
+    expect(def.loosens!('1', '0')).toBe(false)
+    expect(def.loosens!('0', '0')).toBe(false)
+    expect(def.loosens!('1', '1')).toBe(false)
+    expect(def.loosens!('0', 'true')).toBe(false)
+    expect(def.loosens!('0', 'on')).toBe(false)
+  })
+
   it('every route in the handler checks it before the owner gate', () => {
     const route = readFileSync(ROUTE_FILE, 'utf8')
     const head = route.indexOf('export async function tryHandleAgentPackages(ctx: RouteContext, deps: PackageDeps = RELEASED_DEPS)')

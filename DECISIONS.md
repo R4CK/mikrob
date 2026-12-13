@@ -49938,3 +49938,29 @@ hand. No code change to this card's own scope.
 product decision).
 
 **Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33835/33837.
+
+## 2026-12-13: 1a1bb34f fix round 2 -- AGENT_CATALOG_ENABLED owner-flip gate bypassable via .env shape
+
+**Döntés:** fixed CYBERSEC NO-GO 45078 (F-1, F-2) on Gate-SHA c90a566b0bb628dde90c84d54b93bf59ed31047b.
+F-1: the route consumer `agentCatalogEnabled()` in `src/web/routes/agent-packages.ts` accepted the
+set `{1, true, on}` (case-insensitive), copied from `kg.ts`'s `KG_ENABLED` pattern, while the
+registry's `loosens` owner-flip gate on `AGENT_CATALOG_ENABLED` only recognizes the exact pair
+`'0' -> '1'`. A `.env` value outside that single accepted shape (`true`, `TRUE`, `on`, `On`, `yes`,
+`01`, ...) therefore turned the feature on while bypassing the owner-session-required flip the
+registry entry and this file's earlier entries both claimed held. Fixed: the consumer now accepts
+only the exact trimmed string `'1'`, matching the gate exactly. The final gating for
+`AGENT_CATALOG_ENABLED` is: default `'0'`; no `ownerGated` field (reserved for the 5
+network-destination keys); owner-session-required-to-flip-on via `loosens`, and the route consumer
+is now exactly as strict as that gate (no `true`/`on`/`yes`/`01` alias).
+F-2: the only test covering the owner-flip property was a substring match on the registry's source
+text (`toContain('loosens:')`), which stayed green even with an always-false `loosens` mutant
+(cybersec's own mutant: 7 files, 1098 passed, unchanged). Added a behavioral pin
+(`agent-package-source-scan.test.ts`) that calls the registered `loosens` predicate directly and
+checks it against the `'0'->'1'` pair plus several non-matching transitions, and a route-level
+shape pin (`agent-package-routes.test.ts`) that the `true`/`TRUE`/`on`/`On`/`yes`/`01`/`2` env
+shapes stay disabled (404) while the exact `'1'` is accepted.
+
+**Ki döntött:** backend2, per CYBERSEC's measured finding and suggested fix shape (comment 45078,
+Fix-Direction pinned to backend2), dispatched by MikroB (msg_id:33904).
+
+**Hivatkozás:** kártya 1a1bb34f, CYBERSEC comment 45078, MikroB msg_id:33904.

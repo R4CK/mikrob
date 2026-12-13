@@ -94,6 +94,25 @@ describe('AGENT_CATALOG_ENABLED (off by default)', () => {
   it('on: the routes behave normally (the released build defaults off; this flips it on for the test)', async () => {
     expect(await call('GET', '/api/agent-packages/credential')).toMatchObject({ status: 200, body: { connected: false } })
   })
+
+  // CYBERSEC NO-GO 45078, F-1/F-2: the owner-flip gate in config-registry.ts's `loosens` only
+  // recognizes the exact pair '0' -> '1'. The consumer here must be exactly as strict, or a .env
+  // value outside that single shape (true, TRUE, on, On, yes, 01, ...) would read as enabled
+  // while bypassing the owner-session-required flip the registry and DECISIONS.md both claim.
+  it.each(['true', 'TRUE', 'on', 'On', 'yes', '01', '2'])('on only for the exact shape "1" -- %s stays disabled (404), not an accepted alias', async (value) => {
+    agentCatalogEnabledValue = value
+    storeCredential()
+    const out = await call('GET', '/api/agent-packages/credential', TOKEN_ONLY)
+    expect(out).toMatchObject({ status: 404, body: { error: 'agent_catalog_disabled' } })
+    expect(fake.requests).toHaveLength(0)
+  })
+
+  it('on only for the exact shape "1": a bare "1" (and " 1 " trimmed) is accepted', async () => {
+    for (const value of ['1', ' 1 ']) {
+      agentCatalogEnabledValue = value
+      expect((await call('GET', '/api/agent-packages/credential')).status).toBe(200)
+    }
+  })
 })
 
 describe('the released build', () => {
