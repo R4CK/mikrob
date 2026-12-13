@@ -50081,3 +50081,20 @@ shapes stay disabled (404) while the exact `'1'` is accepted.
 Fix-Direction pinned to backend2), dispatched by MikroB (msg_id:33904).
 
 **Hivatkozás:** kártya 1a1bb34f, CYBERSEC comment 45078, MikroB msg_id:33904.
+
+## 2026-12-13: 1a1bb34f merge round 2 -- origin/develop (39f52399) merged into card/1a1bb34f
+
+**Döntés:** merged origin/develop into card/1a1bb34f per MikroB's instruction (msg_id:33934), after
+39f52399 (fleet-test.sh completion-notifier fix) landed. Develop tip is now
+b3532052e8787bc46bc221cb2860ac2ebd16029c. Only DECISIONS.md conflicted (tail-append, same pattern
+as the prior merge round: kept develop's content byte-for-byte, appended this card's own entries at
+the tail -- verified with the byte-prefix check). package.json, store/fleet-test.sh,
+store/fleet-test-notify-injection.selftest.sh and the related test files (new
+fleet-test-nested-invocation-no-notify.test.ts, fleet-test-notify-injection-selftest-nested-root-pid.test.ts,
+and edits to selftest-harness-env-isolation.test.ts, setup/isolate-land-selftest-state.ts) merged
+cleanly, untouched by hand. No code change to this card's own scope.
+
+**Ki döntött:** backend2 (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 1a1bb34f, MikroB msg_id:33934.
