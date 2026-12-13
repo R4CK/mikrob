@@ -2192,11 +2192,6 @@ window._i18n.hu = {
   'ideas.toast.ai_elaborating':  'AI kidolgozza az ötletet...',
   'ideas.toast.breakdown_error': 'Breakdown hiba',
   'ideas.toast.no_subtasks':     'Az AI nem adott vissza részfeladatot',
-  'ideas.scope.label':           'Terület',
-  'ideas.scope.munka':           'Munka',
-  'ideas.scope.szemelyes':       'Személyes',
-  'ideas.scope.all':             'Mind',
-  'ideas.upload.button':         'Feltöltés',
 
   // --- Kanban card detail meta labels ---
   'kanban.meta.id':              'Azonosító',

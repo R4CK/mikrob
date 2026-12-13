@@ -2190,11 +2190,6 @@ window._i18n.en = {
   'ideas.toast.ai_elaborating':  'AI is elaborating the idea...',
   'ideas.toast.breakdown_error': 'Breakdown error',
   'ideas.toast.no_subtasks':     'AI returned no subtasks',
-  'ideas.scope.label':           'Scope',
-  'ideas.scope.munka':           'Work',
-  'ideas.scope.szemelyes':       'Personal',
-  'ideas.scope.all':             'All',
-  'ideas.upload.button':         'Upload',
 
   // --- Kanban card detail meta labels ---
   'kanban.meta.id':              'ID',
