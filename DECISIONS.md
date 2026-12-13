@@ -50592,3 +50592,22 @@ F-2; MikroB üzenet 32974/32975; komment 44923, 44924, 44932, 45011, 45013; `scr
 gate.mjs`; `scripts/hooks/bash-egress-parser.mjs`.
 Gate-SHA: b82c35b9f4b83baf1d6166cb76af16dc5a6c6d16
 
+
+## Idea attachments frontend (upload/list/download/delete)
+
+**Döntés:** a backend (src/web/routes/ideas.ts) már teljes volt, csak a frontend hiányzott
+(web/app-ideas.js). Az upstream-spec literal `onclick="deleteIdeaAttachmentItem(...)"` törlés-
+bekötését NEM alkalmaztuk: ez a fork CSP-je (script-src, nincs 'unsafe-inline') némán eldobja az
+innerHTML-be épített onclick= attribútumot (csp.test.ts, kártya bac41395/807d6afb pontosan
+app-ideas.js-t nevezi meg korábbi hordozóként). Helyette a projekt meglévő `data-action`
+delegálás-mintáját használtuk (data-action="delete-attachment" + delegated click listener),
+ugyanúgy mint `deleteIdeaItem` saját gombja. A `src/__tests__/confirm-dialog.test.ts` upstream-
+parkolt tesztjét ennek megfelelően élesítettük (nem az eredeti onclick= asszerciót, hanem a
+data-action mintát ellenőrzi).
+
+A `.attachment-item .btn-compact` gombok élő böngészős méréssel 34px magasnak adódtak (44px
+minimum alatt, 13. szabály) -- javítva a meglévő `@media (pointer: coarse)` blokkban, web/style.css.
+
+**Ki döntött:** fron-ted (kártya d9425eee, önálló frontend-munka, backend-szerződés változatlan).
+**Hivatkozás:** kártya d9425eee; kártya bac41395/807d6afb (CSP onclick= előzmény); src/__tests__/csp.test.ts; src/__tests__/confirm-dialog.test.ts.
+Gate-SHA: 8133636ae271961e7a0a4995fd14ca9657a4af6c
