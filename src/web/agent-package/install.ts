@@ -7,10 +7,138 @@
 // that exact sequence for the package installer, calling the same already-exported functions
 // routes/agents.ts calls; routes/agents.ts itself is unmodified. A future upstream sync on
 // install.ts/agent-create.ts should re-check this seam against any change to writeAgentBase.
-import { scaffoldAgentDir, writeAgentSettingsFromProfile } from '../agent-scaffold.js'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join, dirname, isAbsolute, relative, sep } from 'node:path'
+import { logger } from '../../logger.js'
+import { atomicWriteFileSync } from '../atomic-write.js'
+import { scaffoldAgentDir, writeAgentSettingsFromProfile, ensureFleetRosterSection, fleetBaseRulesBlock } from '../agent-scaffold.js'
 import { writeAgentModel, writeAgentCustomProvider, writeAgentSecurityProfile, writeAgentDisplayName } from '../agent-config.js'
 import { loadProfileTemplate } from '../profiles.js'
 import { seedContextGuardForNewAgent } from '../context-guard-store.js'
+import {
+  AVATAR_PATH_RE, TEXT_PATH_RE, isForbiddenCodePoint, scanManifestText, scanPackageText, MANIFEST_TEXT_MAX_CHARS, type VerifiedPackage,
+} from './verify.js'
+import {
+  PACKAGE_SHELL_PREFIX_TEXT, agentsBaseDir, dirIdentityOf, hasLaunchTrace, installingDir, manifestPathOf, markerPathOf,
+  writeHiddenList, type MarkerContent,
+} from './marker.js'
+
+// ---------------------------------------------------------------------------
+// Payload path -> disk path (plan 4)
+// ---------------------------------------------------------------------------
+
+/**
+ * The ONE mapping from a payload path to the path under agents/<slug>/: CLAUDE.md is the package
+ * layer PACKAGE.md, skills go under .claude/skills/. Every path the contract's two patterns allow
+ * maps; anything else throws.
+ */
+export function payloadPathToDisk(path: string): string {
+  if (!TEXT_PATH_RE.test(path) && !AVATAR_PATH_RE.test(path)) throw new Error('not a package path')
+  if (path === 'CLAUDE.md') return 'PACKAGE.md'
+  if (path.startsWith('skills/')) return join('.claude', path)
+  return path
+}
+
+// ---------------------------------------------------------------------------
+// The local layer placeholder
+// ---------------------------------------------------------------------------
+
+/** The contract's fixed placeholder texts: one paragraph, no heading line, LF at the end. */
+export const LOCAL_MD_TEXT = Object.freeze({
+  hu: 'Ez a fájl az ügynök helyi, csak rád szabott részét tartalmazza. Az ügynök az első beszélgetésben tölti ki, és a csomag frissítései soha nem írják felül. Kézzel is szerkesztheted.\n',
+  en: 'This file holds the local part of this agent that is tailored to you. The agent fills it in during your first conversation, and package updates never overwrite it. You can also edit it by hand.\n',
+})
+
+/** Writes LOCAL.md only when there is none (`wx`): an existing one is never overwritten. True when it wrote. */
+export function writeLocalIfAbsent(dir: string, lang: 'hu' | 'en'): boolean {
+  try {
+    writeFileSync(join(dir, 'LOCAL.md'), LOCAL_MD_TEXT[lang], { flag: 'wx', mode: 0o644 })
+    return true
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === 'EEXIST') return false
+    throw err
+  }
+}
+
+/** The shell CLAUDE.md of a package agent: the prefix, then the fleet base rules block. */
+export function packageShellText(name: string, driveFolder: string): string {
+  return PACKAGE_SHELL_PREFIX_TEXT + '\n' + fleetBaseRulesBlock(name, driveFolder) + '\n'
+}
+
+// ---------------------------------------------------------------------------
+// The package record
+// ---------------------------------------------------------------------------
+
+export interface PackageManifest {
+  schema: 1
+  payloadSha256: string
+  kid: string
+  installedAt: string
+  updatedAt: string
+  payload: Record<string, unknown> & { slug: string; version: string }
+}
+
+/**
+ * The record's bytes. The payload is the signed payload exactly as signed: this is the ONE caller
+ * of unverifiedPayloadBytes; nothing shown or written into a file the CLI reads comes from it.
+ */
+export function manifestRecordText(pkg: VerifiedPackage, at: string, installedAt: string = at): string {
+  const payload = Buffer.from(pkg.unverifiedPayloadBytes()).toString('utf8')
+  const head = JSON.stringify({ schema: 1, payloadSha256: pkg.payloadSha256, kid: pkg.kid, installedAt, updatedAt: at })
+  return head.slice(0, -1) + ',"payload":' + payload + '}\n'
+}
+
+function removeMarker(name: string): void {
+  try {
+    unlinkSync(markerPathOf(name))
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code !== 'ENOENT') throw err
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The install block -- every step is its own exported function, so a test can stop after any of them
+// ---------------------------------------------------------------------------
+
+export interface InstallContext {
+  name: string
+  pkg: VerifiedPackage
+  /** The name the owner chose in the install dialog, already cleaned; else the package's. */
+  displayName?: string
+  model: string
+  driveFolder: string
+  lang: 'hu' | 'en'
+  now: Date
+}
+
+export const agentDirOf = (name: string): string => join(agentsBaseDir(), name)
+
+/** Step 1: the marker, exclusively, without an inode. Throws EEXIST when a marker stands. */
+export function step1WriteMarker(c: InstallContext): void {
+  mkdirSync(agentsBaseDir(), { recursive: true })
+  mkdirSync(installingDir(), { recursive: true, mode: 0o700 })
+  const m: MarkerContent = { slug: c.name, version: c.pkg.version, startedAt: c.now.toISOString(), pid: process.pid }
+  writeFileSync(markerPathOf(c.name), JSON.stringify(m) + '\n', { flag: 'wx', mode: 0o600 })
+}
+
+/** Step 2: the agent directory, exclusively (never recursive into an existing one). Throws EEXIST. */
+export function step2Mkdir(c: InstallContext): void {
+  mkdirSync(agentDirOf(c.name), { mode: 0o755 })
+}
+
+/** Step 3: the real path is where it should be, then the marker gets the directory's identity. */
+export function step3Identity(c: InstallContext): void {
+  const dir = agentDirOf(c.name)
+  const expected = join(realpathSync(agentsBaseDir()), c.name)
+  if (realpathSync(dir) !== expected) throw new Error('agent directory is not where it was created')
+  const m: MarkerContent = { slug: c.name, version: c.pkg.version, startedAt: c.now.toISOString(), pid: process.pid, ...dirIdentityOf(dir) }
+  atomicWriteFileSync(markerPathOf(c.name), JSON.stringify(m) + '\n', { mode: 0o600 })
+}
+
+/** Step 3/b: the shell CLAUDE.md, exclusively, without the fleet-roster block: the FIRST file of the folder. */
+export function step3bShell(c: InstallContext): void {
+  writeFileSync(join(agentDirOf(c.name), 'CLAUDE.md'), packageShellText(c.name, c.driveFolder), { flag: 'wx', mode: 0o644 })
+}
 
 export interface InstalledAgentBase {
   model: string
@@ -41,4 +169,183 @@ export function writeInstalledAgentBase(name: string, base: InstalledAgentBase):
   writeAgentSettingsFromProfile(name, loadProfileTemplate(base.profileId))
   seedContextGuardForNewAgent(name)
   if (base.displayName && base.displayName !== name) writeAgentDisplayName(name, base.displayName)
+}
+
+/** Step 4: the agent base; the display name is the verified one, cut for display. */
+export function step4Base(c: InstallContext): void {
+  writeInstalledAgentBase(c.name, { model: c.model, profileId: 'default', customProvider: null, displayName: c.displayName ?? displayNameOf(c.pkg) })
+}
+
+/** The longest name the install dialog may send; longer is a 400 invalid_display_name. */
+export const OWNER_DISPLAY_NAME_MAX_INPUT = 200
+
+/**
+ * The display name the owner typed in the install dialog, cleaned the way the package's own is held:
+ * line breaks, tabs and every forbidden code point become a space, runs of white space one space, no
+ * white space at either end, at most 60 code points. It renames only what the dashboard shows
+ * (agent-config displayName): the agent id, the folder and the marker stay the slug. Returns
+ * undefined when nothing is left (the package's name then stays) and null when the text breaks a
+ * manifest text rule after the cleaning (an import token, a trigger entity): the route answers 400
+ * invalid_display_name.
+ */
+export function ownerDisplayName(raw: string): string | undefined | null {
+  const spaced = Array.from(raw, (ch) => {
+    const cp = ch.codePointAt(0)!
+    return cp === 0x0a || cp === 0x0d || cp === 0x09 || isForbiddenCodePoint(cp) ? ' ' : ch
+  }).join('')
+  const collapsed = spaced.replace(/\p{White_Space}+/gu, ' ').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  const cut = Array.from(collapsed).slice(0, MANIFEST_TEXT_MAX_CHARS.displayName).join('').replace(/\p{White_Space}+$/u, '')
+  if (cut === '') return undefined
+  return scanManifestText(cut, MANIFEST_TEXT_MAX_CHARS.displayName) === null ? cut : null
+}
+
+/** The verified display name, at most 60 characters (it is already one line without control characters). */
+export function displayNameOf(pkg: VerifiedPackage): string | undefined {
+  const d = Array.from(pkg.displayName).slice(0, 60).join('')
+  return d.length > 0 ? d : undefined
+}
+
+/**
+ * The package files with their disk paths and bytes. The bytes that will be written are scanned
+ * again here, ALL of them before the first write, so a refusal leaves nothing on disk.
+ */
+export function packageDiskFiles(pkg: VerifiedPackage): Array<{ path: string; bytes: Buffer }> {
+  const out = pkg.files.map((f) => ({ path: payloadPathToDisk(f.path), bytes: Buffer.from(f.text, 'utf8') }))
+  for (const f of out) {
+    if (scanPackageText(f.bytes) !== null) throw new Error('assembled package text refused by the text rules')
+  }
+  const avatar = pkg.avatarBytes()
+  if (pkg.avatar !== null && avatar !== null) out.push({ path: payloadPathToDisk(pkg.avatar.path), bytes: Buffer.from(avatar) })
+  return out
+}
+
+/**
+ * A recursive mkdir follows a symlink standing on its path, so a same-user process could swap a
+ * folder for a link between step 2 and the write and send the package files elsewhere (e.g. into
+ * the global skills root, past the quarantine). Each folder component is made on its own and
+ * checked with lstat, so a link already standing on the path stops the write. This narrows the
+ * window, it does not close it: a swap between the lstat and the write is still possible (Node has
+ * no openat/O_NOFOLLOW-per-component here).
+ */
+export function mkdirInsideAgentDir(dir: string, folder: string): void {
+  const rel = relative(dir, folder)
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('package folder resolves outside the agent directory')
+  let cur = dir
+  for (const part of rel.split(sep).filter((x) => x !== '')) {
+    cur = join(cur, part)
+    try { mkdirSync(cur, { mode: 0o755 }) } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err
+    }
+    // One component at a time: a link (or anything but a plain folder) found here stops the write.
+    if (!lstatSync(cur).isDirectory()) throw new Error('package folder resolves outside the agent directory')
+  }
+}
+
+/** Step 5: the package files (0644; folders 0755). */
+export function step5Files(c: InstallContext): void {
+  const dir = agentDirOf(c.name)
+  for (const f of packageDiskFiles(c.pkg)) {
+    const p = join(dir, f.path)
+    mkdirInsideAgentDir(dir, dirname(p))
+    atomicWriteFileSync(p, f.bytes, { mode: 0o644 })
+  }
+}
+
+/** Step 6: LOCAL.md, only if absent. */
+export function step6Local(c: InstallContext): void {
+  writeLocalIfAbsent(agentDirOf(c.name), c.lang)
+}
+
+/** Step 7: the package record. */
+export function step7Manifest(c: InstallContext): void {
+  const p = manifestPathOf(agentDirOf(c.name))
+  mkdirInsideAgentDir(agentDirOf(c.name), dirname(p))
+  atomicWriteFileSync(p, manifestRecordText(c.pkg, c.now.toISOString()), { mode: 0o644 })
+}
+
+/** Step 7/b: the fleet-roster block, and the postcondition that it stands (the writer returns silently on a read error). */
+export function step7bRoster(c: InstallContext): void {
+  ensureFleetRosterSection(c.name)
+  const text = readFileSync(join(agentDirOf(c.name), 'CLAUDE.md'))
+  if (!hasLaunchTrace(text)) throw new Error('fleet-roster block missing after the install wrote it')
+}
+
+/** Step 8: removing the marker. THIS is the commit. */
+export function step8Commit(c: InstallContext): void {
+  removeMarker(c.name)
+}
+
+export type InstallBlockResult =
+  | { ok: true }
+  | { ok: false; kind: 'marker_exists' }
+  | { ok: false; kind: 'dir_exists' }
+  | { ok: false; kind: 'failed' }
+
+/** The steps 3/b to 7/b, in order; a test swaps none of them, it stops after one or makes one throw. */
+export const BODY_STEPS: ReadonlyArray<(c: InstallContext) => void> = Object.freeze([
+  step3bShell, step4Base, step5Files, step6Local, step7Manifest, step7bRoster,
+])
+
+/**
+ * The install block, synchronous. Never deletes a non-empty folder: a failure after the folder was
+ * created and filled sets it aside (setAside, a later piece of subtask 4/5 -- not yet ported; a
+ * BODY_STEPS failure here currently only logs and returns `failed`, same disposition the route
+ * must still surface, but the folder is NOT yet moved aside -- tracked as a FINDING). The hidden
+ * list (marker.ts's writeHiddenList) is rewritten after step 1 and at the end, so the name is
+ * hidden from the roster for the whole duration the marker counts, matching the card's own scope
+ * line ("while the marker COUNTS, the name is hidden from the roster").
+ */
+export function runInstallBlock(c: InstallContext): InstallBlockResult {
+  try {
+    step1WriteMarker(c)
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === 'EEXIST') return { ok: false, kind: 'marker_exists' }
+    logger.error({ err, name: c.name }, 'agent package install: the marker could not be written')
+    return { ok: false, kind: 'failed' }
+  }
+  writeHiddenList()
+  try {
+    return runAfterMarker(c)
+  } finally {
+    writeHiddenList()
+  }
+}
+
+function removeMarkerQuietly(name: string): void {
+  try { removeMarker(name) } catch (err) { logger.error({ err, name }, 'agent package install: the marker could not be removed') }
+}
+
+function runAfterMarker(c: InstallContext): InstallBlockResult {
+  try {
+    step2Mkdir(c)
+  } catch (err) {
+    removeMarkerQuietly(c.name)
+    if ((err as { code?: unknown } | null)?.code === 'EEXIST') return { ok: false, kind: 'dir_exists' }
+    logger.error({ err, name: c.name }, 'agent package install: the agent folder could not be created')
+    return { ok: false, kind: 'failed' }
+  }
+  try {
+    step3Identity(c)
+  } catch (err) {
+    logger.error({ err, name: c.name }, 'agent package install: the new folder could not be checked')
+    try { rmdirSync(agentDirOf(c.name)) } catch { /* not empty or gone */ }
+    removeMarkerQuietly(c.name)
+    return { ok: false, kind: 'failed' }
+  }
+  try {
+    for (const step of BODY_STEPS) step(c)
+  } catch (err) {
+    // Upstream sets the unfinished folder aside here (setAside) instead of leaving it in place.
+    // Not yet ported (FINDING, kanban comment pending) -- tracked separately from this step's own
+    // correctness, since setAside needs its own leftovers-dir plumbing and owner-notice wiring.
+    logger.error({ err, name: c.name }, 'agent package install failed; the unfinished folder is left in place pending setAside (not yet ported)')
+    return { ok: false, kind: 'failed' }
+  }
+  try {
+    step8Commit(c)
+  } catch (err) {
+    // The folder is complete and carries the launch trace: the marker no longer counts, the reaper removes it.
+    logger.error({ err, name: c.name }, 'agent package install: the marker could not be removed after a complete install')
+  }
+  return { ok: true }
 }
