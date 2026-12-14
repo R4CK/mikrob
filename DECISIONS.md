@@ -51018,3 +51018,26 @@ decision -- the function's output shape is unchanged, only the transport of the 
 
 **Hivatkozás:** kártya a7af3fe5, commit e730f5949dbe190158862d923aa3323177bb3763 (parent
 e30a93762c61c4bed353ea78ca9d1a43ced5c6ed), src/__tests__/token-in-argv-guard.test.ts.
+
+## 2026-12-14 -- a7af3fe5: agentCatalog install side + fleetBaseRulesBlock complete, merge-sha re-gate
+
+**Döntés:** card a7af3fe5 (split from 1a1bb34f, phase f6e9d3af) is complete: fleetBaseRulesBlock() /
+renderFleetBaseRules() + agentUsesApiHelper/dashboardTokenPathFor/agentTextLang ported with a test
+asserting the rendered rules block contains every protocol token and the approval line (the card's
+"Kesz, ha" requirement, verbatim); install.ts local gap filled (reapInterruptedPackageInstalls,
+packageSkillReport, sameDeviceLayout, readPackageManifest) + fleetRosterBlock export (per MikroB
+decision comment 45138); install.ts wired to POST /api/agents/install-package via the existing
+agent-scaffold.ts creation path, routes/agents.ts unmodified apart from an export (MIKROB-DONTES
+comment 45142, option (b)); update.ts ported (706 upstream lines), wired to POST
+/api/agents/:name/package/check and /package/apply; AGENT_CATALOG_ENABLED stays default '0'
+(owner-gated), proven by test; no api.marveen.io entry added to the Bash-tool egress allowlist;
+CYBERSEC J-3 owner-facing text for the disabled-catalog state covered; threat-model section of
+1a1bb34f extended to remote-triggered fleet writes and upstream signing-key trust. This commit is a
+tail-only DECISIONS.md append on top of the origin/develop merge (5ffed97771ccaf960936c024f87f7c9efcb48d35)
+so the gate-dispatch decisions-guard (card 9b1ccbca) can resolve a line referencing this card's id in
+the Gate-SHA's own diff; no code changes beyond this entry.
+
+**Ki döntött:** backend2 (card completion per MikroB's comment 45332 HOLD instruction, which named
+the exact remaining subtasks before gate dispatch; satisfied in full per subtasks 5a/5b/5c).
+
+**Hivatkozás:** kártya a7af3fe5, merge commit 5ffed97771ccaf960936c024f87f7c9efcb48d35.
