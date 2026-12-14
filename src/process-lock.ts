@@ -63,6 +63,20 @@ export interface ProcessLockContext {
    */
   processBelongsToThisInstall(pid: number): boolean
   /**
+   * True when `pid` is an ancestor of this process (its parent, or an
+   * ancestor further up the chain). A supervisor that merely launched us
+   * (e.g. `npx tsx src/index.ts`, where npx execs a shell that execs the
+   * tsx CLI that forks the real node process running this code) is own-UID,
+   * a node/tsx command, and -- being launched from the same worktree --
+   * scoped to the same project root as a genuine predecessor. Without this
+   * exclusion, `acquirePortLock`'s own first run SIGTERMs its own launcher,
+   * which then tears down THIS process as collateral (the supervisor
+   * forwards the signal, or treats its own exit as a reason for the child
+   * to also exit): the dashboard kills itself seconds after starting
+   * (card 11036429).
+   */
+  isOwnAncestor(pid: number): boolean
+  /**
    * Send a signal. Signal 0 is the liveness probe. Returns:
    *  - 'sent' if the signal was delivered (process alive for sig 0)
    *  - 'gone' only for ESRCH (the process no longer exists)
@@ -149,6 +163,7 @@ function filterOwnNodeCandidates(
   for (const pid of pids) {
     if (!Number.isFinite(pid) || pid <= 0) continue
     if (pid === ctx.currentPid) continue
+    if (ctx.isOwnAncestor(pid)) continue
     if (seen.has(pid)) continue
     seen.add(pid)
     const cmd = ctx.getProcessCommand(pid)

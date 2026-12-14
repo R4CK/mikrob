@@ -50851,6 +50851,22 @@ content change beyond the header line.
 **Hivatkozás:** kártya d9425eee.
 Gate-SHA: 0124f47933d4150956a6942ed6ffd296cbd4f8e9
 
+## 2026-12-13 -- Dashboard port-lock self-kill of own ancestor chain (card 11036429)
+
+`npx tsx src/index.ts` runs the dashboard under a supervisor chain (npx -> sh -> tsx CLI); the tsx
+CLI process is own-UID, node, same cwd, argv matches DASHBOARD_BINARY_PATTERN. `acquirePortLock`'s
+own first run treated it as a stale/foreign dashboard candidate and SIGTERMed it -- its own
+ancestor -- tearing down the freshly-started second instance from a card worktree as collateral.
+
+Fix: `ProcessLockContext.isOwnAncestor(pid)`, backed by a one-time `/proc/<pid>/stat` parent-pid walk
+(`ps -o ppid=` fallback for macOS), excluded in `filterOwnNodeCandidates` the same way `currentPid`
+itself is excluded (src/process-lock.ts, src/index.ts). Verified: mutation-tested unit test (ancestor
+spared, non-ancestor still signaled) and a live 60s-survival measurement (pid 952166, port 3999).
+
+**Ki döntött:** backend (self-advance pickup, MikroB rule 11).
+
+**Hivatkozás:** kártya 11036429.
+
 ## 2026-12-13: a7af3fe5 subtask 1 -- fleetBaseRulesBlock/renderFleetBaseRules authored from our own CLAUDE.md core
 
 **MEGFIGYELÉS:** Upstream's agent-scaffold.ts (fetched this session, upstream/develop @ 00113df82)
