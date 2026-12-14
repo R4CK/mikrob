@@ -347,21 +347,7 @@ describe('the main row on the panel: observed, not assumed', () => {
 })
 
 describe('the panel strings', () => {
-  it('deferred -- see the DEFERRED comment above this describe block', () => {
-    expect(true).toBe(true)
-  })
-  // DEFERRED (card e3639e67, DECISIONS.md "Gromzo agents panel not ported" entry): this test pins
-  // an ENTIRE Gromzo agents panel in web/app.js (loadAgents/agentErr/loadGromzoCard, the
-  // gromzo.agents.main.* main-row status strings, the protection badges, the consent/ratchet
-  // banners) -- confirmed by direct grep, NONE of it exists anywhere in web/*.js today (not moved,
-  // not renamed: genuinely absent), while the backend (src/web/routes/gromzo.ts, GET
-  // /api/gromzo/agents and friends) and the i18n keys both already exist (an orphaned i18n port
-  // from an earlier batch of this card). This is a net-new, user-facing feature, not a file that
-  // moved or a confirm()->confirmDialog() port -- CLAUDE.md's "frontend-\u00fcgyn\u00f6k bevon\u00e1sa minden \u00faj
-  // fejleszt\u00e9sn\u00e9l" rule puts building it with fron-ted/a Pair-FE card, not improvised here by a
-  // backend agent mid upstream-sync. Own follow-up card: 4807e9b2 (Gromzo agents panel FE,
-  // fron-ted, Pair-BE backend3).
-  if (false) {
+  // Re-enabled, card 4807e9b2: setupGromzoAgents() is now built in web/app.js.
   it('every main-row key exists in HU and EN, with no dash characters', () => {
     const app = readFileSync(join(ROOT, 'web', 'app.js'), 'utf-8')
     const keys = [...new Set([...app.matchAll(/'(gromzo\.agents\.main\.[a-z_]+)'/g)].map((m) => m[1]))]
@@ -372,7 +358,6 @@ describe('the panel strings', () => {
       for (const line of src.split('\n').filter((l) => l.includes("'gromzo.agents.main."))) expect(line).not.toMatch(/[\u2013\u2014]/)
     }
   })
-  }
 })
 
 describe('the doctor (verify-channels-health.sh (d))', () => {

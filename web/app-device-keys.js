@@ -264,8 +264,9 @@ async function loadSettings() {
 
   renderAuthCard()
   // GROMZOLINKCONFIRM1106: refresh the Gromzo card's link status every time Settings reloads, same as the auth
-  // card above. loadGromzoAgents is NOT called here -- that panel's JS wiring is not restored yet (see the FINDING).
+  // card above. loadGromzoAgents (card 4807e9b2): the agents panel, same refresh-on-reload treatment.
   if (typeof window.loadGromzoCard === 'function') window.loadGromzoCard()
+  if (typeof window.loadGromzoAgents === 'function') window.loadGromzoAgents()
 
   try {
     const res = await fetch('/api/settings')

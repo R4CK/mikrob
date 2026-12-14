@@ -62,16 +62,11 @@ describe('D5a: the card has no owner QR of its own; it points at the Bridge wiza
     expect(APP).not.toMatch(/clearGromzoQr|gromzoAddPhoneBtn/)
     expect(INDEX).toMatch(/id="gromzoStatus"/)
   })
-  // DEFERRED (card e3639e67, DECISIONS.md "Gromzo agents panel not ported" entry): "the card still
-  // shows the link status" assumed a loadStatus()/window.loadGromzoCard wiring in web/app.js that
-  // does not exist anywhere in web/*.js today (the whole Gromzo agents-panel module is net-new,
-  // frontend-only work -- see the DECISIONS.md entry for the full scope). Own follow-up card:
-  // 4807e9b2 (Gromzo agents panel FE, fron-ted, Pair-BE backend3).
-  if (false) {
+  // Re-enabled, card 4807e9b2: window.loadGromzoCard = loadStatus was already in web/app.js
+  // (setupGromzoCard, restored by card e3639e67); only the agents panel below it was missing.
   it('the card still shows the link status (the agents panel is its own module)', () => {
     expect(APP).toMatch(/window\.loadGromzoCard = loadStatus/)
   })
-  }
 
   it('no text of the old QR surface is left in either language', () => {
     for (const d of [hu, en]) {
@@ -105,11 +100,7 @@ describe('the agents panel on consent_required: today\'s meaning (its own key)',
   it('deferred -- see the DEFERRED comment above this describe block', () => {
     expect(true).toBe(true)
   })
-  // DEFERRED (card e3639e67, DECISIONS.md "Gromzo agents panel not ported" entry): `agentErr`
-  // (and the rest of the Gromzo agents panel it renders inside) does not exist anywhere in
-  // web/*.js today -- the whole panel is net-new, frontend-only work, see the DECISIONS.md entry.
-  // Own follow-up card: 4807e9b2 (Gromzo agents panel FE, fron-ted, Pair-BE backend3).
-  if (false) {
+  // Re-enabled, card 4807e9b2: agentErr() is now built in web/app.js (setupGromzoAgents).
   it('shows the agent sentence (today\'s meaning), not a Bridge step', () => {
     const h = real('agentErr', hu)('consent_required')
     const e = real('agentErr', en)('consent_required')
@@ -118,7 +109,6 @@ describe('the agents panel on consent_required: today\'s meaning (its own key)',
     expect(h).not.toMatch(/Bridge-ben kéred/)
     expect(e).not.toMatch(/in the Marveen Bridge/)
   })
-  }
 
   it('the shared key is unchanged (Samu 72101: do not rewrite it)', () => {
     expect(hu['gromzo.err.consent_required']).toBe(OLD_HU)
