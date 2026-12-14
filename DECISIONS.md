@@ -50851,6 +50851,22 @@ content change beyond the header line.
 **Hivatkozás:** kártya d9425eee.
 Gate-SHA: 0124f47933d4150956a6942ed6ffd296cbd4f8e9
 
+## 2026-12-13 -- Dashboard port-lock self-kill of own ancestor chain (card 11036429)
+
+`npx tsx src/index.ts` runs the dashboard under a supervisor chain (npx -> sh -> tsx CLI); the tsx
+CLI process is own-UID, node, same cwd, argv matches DASHBOARD_BINARY_PATTERN. `acquirePortLock`'s
+own first run treated it as a stale/foreign dashboard candidate and SIGTERMed it -- its own
+ancestor -- tearing down the freshly-started second instance from a card worktree as collateral.
+
+Fix: `ProcessLockContext.isOwnAncestor(pid)`, backed by a one-time `/proc/<pid>/stat` parent-pid walk
+(`ps -o ppid=` fallback for macOS), excluded in `filterOwnNodeCandidates` the same way `currentPid`
+itself is excluded (src/process-lock.ts, src/index.ts). Verified: mutation-tested unit test (ancestor
+spared, non-ancestor still signaled) and a live 60s-survival measurement (pid 952166, port 3999).
+
+**Ki döntött:** backend (self-advance pickup, MikroB rule 11).
+
+**Hivatkozás:** kártya 11036429.
+
 ## 2026-12-13: card 4807e9b2 -- Gromzo agents panel frontend (upstream port)
 
 **Döntés:** a `setupGromzoAgents()` JS panel a `web/app.js`-be bekerült, kinyerve az upstream
@@ -50901,5 +50917,22 @@ untouched by hand (d9425eee's own files did not overlap this card's delta).
 product decision).
 
 **Hivatkozás:** kártya 4807e9b2, MikroB msg_id:34030.
+Gate-SHA: see REVIEW comment on card 4807e9b2 for the exact tip (this entry is written before
+the final test/push round, so the tip sha is not yet known at commit time).
+
+## 2026-12-14: card 4807e9b2 merge round 2 -- origin/develop (10a07a3d6) merged into card/4807e9b2
+
+**Döntés:** merged origin/develop into card/4807e9b2 per MikroB's instruction (msg_id:34201), so
+the gate re-runs once on the sha that actually lands. Base was 6975cdf59; develop moved to
+10a07a3d6b3abc37f1aa0b36b22c2fd2cd0a5ae1b after card 11036429 landed (merge d780fa095). Only
+DECISIONS.md conflicted (same tail-append pattern as the prior merge round): kept develop's
+11036429 entry ahead of this card's own entries, appended this entry at the tail, verified with a
+Python byte-prefix check against origin/develop:DECISIONS.md, result True. No other file
+conflicted.
+
+**Ki döntött:** fron-ted (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 4807e9b2, MikroB msg_id:34201.
 Gate-SHA: see REVIEW comment on card 4807e9b2 for the exact tip (this entry is written before
 the final test/push round, so the tip sha is not yet known at commit time).

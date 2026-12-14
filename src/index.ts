@@ -103,6 +103,47 @@ function argvBelongsToThisInstall(argv: string, pid: number): boolean {
   return cwd !== null && (cwd === PROJECT_ROOT || cwd.startsWith(PROJECT_ROOT + '/'))
 }
 
+/** Parent PID of `pid`, or null if unresolvable (process gone, no access). */
+function getPpid(pid: number): number | null {
+  try {
+    // Linux: /proc/<pid>/stat, field 4. comm (field 2) is parenthesized and
+    // may itself contain spaces/parens, so split on the LAST ')' rather than
+    // tokenizing from the start.
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
+    const afterComm = stat.slice(stat.lastIndexOf(')') + 2)
+    const ppid = parseInt(afterComm.split(' ')[1] ?? '', 10)
+    if (Number.isFinite(ppid) && ppid > 0) return ppid
+  } catch { /* not Linux or no access; try ps (macOS) */ }
+  try {
+    const raw = execFileSync('/bin/ps', ['-o', 'ppid=', '-p', String(pid)], { timeout: 2000, encoding: 'utf-8' }).trim()
+    const ppid = parseInt(raw, 10)
+    return Number.isFinite(ppid) && ppid > 0 ? ppid : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Walk the parent chain of `startPid` (our own process.pid) up to
+ * `maxDepth` hops, stopping at pid 1 (init) or an unresolvable/repeated
+ * PID. Computed once at startup (card 11036429): a supervisor that merely
+ * launched us -- `npx` -> a shell -> the `tsx` CLI -> the real node
+ * process running this file -- is own-UID, matches the dashboard binary
+ * pattern, and runs from the same cwd as a genuine previous instance
+ * would. `acquirePortLock` must never SIGTERM any PID in this set.
+ */
+function getAncestorPids(startPid: number, maxDepth = 32): Set<number> {
+  const out = new Set<number>()
+  let pid = startPid
+  for (let i = 0; i < maxDepth; i++) {
+    const ppid = getPpid(pid)
+    if (ppid == null || ppid <= 1 || out.has(ppid)) break
+    out.add(ppid)
+    pid = ppid
+  }
+  return out
+}
+
 // Build the I/O surface used by process-lock.ts. Kept here so the pure
 // module stays testable with a mock ctx and never imports node:child_process
 // or node:fs directly.
@@ -118,10 +159,14 @@ function buildProcessLockContext(): ProcessLockContext {
   } catch {
     selfProjectRoot = null
   }
+  const ancestorPids = getAncestorPids(process.pid)
   return {
     currentPid: process.pid,
     uid,
     selfProjectRoot,
+    isOwnAncestor(pid: number): boolean {
+      return ancestorPids.has(pid)
+    },
     getProcessCwd(pid: number): string | null {
       // Resolve the PID's cwd on BOTH platforms via the shared processCwd
       // helper: /proc on Linux, `lsof -a -p <pid> -d cwd` on macOS. A previous
