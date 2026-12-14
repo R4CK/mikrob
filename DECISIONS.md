@@ -50912,3 +50912,24 @@ d9425eee-round changes, unrelated to this card's scope).
 instruction).
 
 **Hivatkozás:** kártya a7af3fe5, MikroB msg_id:34063.
+
+## 2026-12-14: a7af3fe5 -- fleetBaseRulesTemplate curl-fallback token-in-argv fix
+
+**Döntés:** a full `store/fleet-test.sh` run against the merged branch tip (e30a93762) surfaced a
+real failure in `src/__tests__/token-in-argv-guard.test.ts` against this card's own subtask-1
+deliverable, `fleetBaseRulesTemplate` (src/web/agent-scaffold.ts). The curl-fallback (non-helper)
+branch of the agent ping recipe put `Authorization: Bearer $(cat ${tokenPath})` directly into
+curl's `-H` argv -- a `/proc/<pid>/cmdline` leak, the exact class the guard test exists to catch.
+Root-caused via `git log --oneline --all -- src/web/agent-scaffold.ts`: introduced by this card's
+own commit 6d67cb539 (subtask 1), not a pre-existing develop-side bug. Fixed by switching the
+branch to this same file's own already-established idiom (used elsewhere in it, e.g. lines
+~7021/7024/7037/7081): `printf 'Authorization: Bearer %s\n' "$(cat ${tokenPath})" | curl -s -H @-
+...` (token via STDIN, never argv). Verified: targeted vitest (token-in-argv-guard.test.ts +
+fleet-base-rules-section.test.ts, 2 files, 29056 tests, all green), tsc --noEmit clean, eslint
+clean, then the full fleet-test.sh suite green (1778 files / 64344 tests passed, 3/166 skipped).
+
+**Ki döntött:** backend2 (self-caught regression fix on own subtask-1 code, no product-facing
+decision -- the function's output shape is unchanged, only the transport of the token changed).
+
+**Hivatkozás:** kártya a7af3fe5, commit e730f5949dbe190158862d923aa3323177bb3763 (parent
+e30a93762c61c4bed353ea78ca9d1a43ced5c6ed), src/__tests__/token-in-argv-guard.test.ts.
