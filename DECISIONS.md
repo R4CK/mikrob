@@ -50913,7 +50913,7 @@ not picked up).
 Gate-SHA: see REVIEW comment on card f206006f for the exact tip (this entry is written before the
 final test/push round, so the tip sha is not yet known at commit time).
 
-## fron-ted: J-1 escaping test, unsatisfiable needle fix (card f206006f, follow-up round)
+## 2026-12-14 -- fron-ted: J-1 escaping test, unsatisfiable needle fix (card f206006f, follow-up round)
 
 After the J-3 and J-1/J-2 fixes above landed on this branch, a full fleet-test.sh run surfaced 3
 remaining failures in idea-attachments.test.ts, the "attachment filename escaping" describe
