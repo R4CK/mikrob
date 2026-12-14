@@ -72,7 +72,7 @@ vi.mock('../web/agent-team.js', () => ({
   resolveAgentSecurityProfile: () => 'default',
 }))
 
-const { ensureFleetRosterSection } = await import('../web/agent-scaffold.js')
+const { ensureFleetRosterSection, fleetRosterBlock } = await import('../web/agent-scaffold.js')
 
 const MARKER_BEGIN = '<!-- BEGIN GENERATED: fleet-roster (auto-generated, do not edit by hand) -->'
 const MARKER_END = '<!-- END GENERATED: fleet-roster -->'
@@ -347,5 +347,19 @@ describe('ensureFleetRosterSection', () => {
     } finally {
       agentListOverride = null; teamReportsToOverride = null; teamDelegatesOverride = null
     }
+  })
+})
+
+describe('fleetRosterBlock', () => {
+  it('wraps buildFleetRosterBody in the same generated-block markers ensureFleetRosterSection writes', () => {
+    const block = fleetRosterBlock('agent-a')
+    expect(block.startsWith(`${MARKER_BEGIN}\n`)).toBe(true)
+    expect(block.endsWith(`\n${MARKER_END}`)).toBe(true)
+
+    setup('block-agent', '# Block Agent\n')
+    ensureFleetRosterSection('block-agent')
+    const written = read('block-agent')
+    const ownBlock = fleetRosterBlock('block-agent')
+    expect(written).toContain(ownBlock)
   })
 })

@@ -70,6 +70,8 @@ import { atomicWriteFileSync } from './atomic-write.js'
 // loads like the global one; a proposal of a name that lives there replaces it THERE (never a second, global copy).
 export type SkillTarget = { scope: 'global' } | { scope: 'project' } | { scope: 'agent'; agent: string }
 export type PendingSource = 'generate' | 'import' | 'propose'
+/** Audit-line sources beyond the pending-quarantine queue's own PendingSource. */
+export type SkillAuditSource = PendingSource | 'agent-package'
 
 export interface PendingMeta {
   id: string
@@ -887,10 +889,10 @@ export function quarantineOn(read: () => unknown = () => getEffectiveSettingValu
 
 export type SkillAuditLine = {
   at: string
-  event: 'live_unquarantined' | 'held_unquarantined' | 'superseded_unquarantined'
+  event: 'live_unquarantined' | 'held_unquarantined' | 'superseded_unquarantined' | 'package_install_scanned'
   id: string
   name: string
-  source: PendingSource
+  source: SkillAuditSource
   target: SkillTarget
   proposedBy: string | null
   hash: string | null

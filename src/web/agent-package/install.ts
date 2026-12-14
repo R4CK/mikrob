@@ -15,12 +15,13 @@ import { scaffoldAgentDir, writeAgentSettingsFromProfile, ensureFleetRosterSecti
 import { writeAgentModel, writeAgentCustomProvider, writeAgentSecurityProfile, writeAgentDisplayName } from '../agent-config.js'
 import { loadProfileTemplate } from '../profiles.js'
 import { seedContextGuardForNewAgent } from '../context-guard-store.js'
+import { appendSkillAudit, globalSkillsRoot, quarantineOn, scanSkillDir } from '../skill-quarantine.js'
 import {
   AVATAR_PATH_RE, TEXT_PATH_RE, isForbiddenCodePoint, scanManifestText, scanPackageText, MANIFEST_TEXT_MAX_CHARS, type VerifiedPackage,
 } from './verify.js'
 import {
-  PACKAGE_SHELL_PREFIX_TEXT, agentsBaseDir, dirIdentityOf, hasLaunchTrace, installingDir, leftoversDir, manifestPathOf, markerPathOf,
-  writeHiddenList, type MarkerContent,
+  PACKAGE_SHELL_PREFIX_TEXT, agentsBaseDir, dirIdentityOf, hasLaunchTrace, installMarkerState, installingDir, isInstallableName, leftoversDir,
+  manifestPathOf, markerPathOf, parseMarker, writeHiddenList, type MarkerContent,
 } from './marker.js'
 
 // ---------------------------------------------------------------------------
@@ -76,6 +77,34 @@ export interface PackageManifest {
   installedAt: string
   updatedAt: string
   payload: Record<string, unknown> & { slug: string; version: string }
+}
+
+export type ManifestRead = { state: 'none' } | { state: 'ok'; manifest: PackageManifest } | { state: 'unreadable' }
+
+/** none (no file), ok, or unreadable (corrupt JSON, unknown schema, wrong shape). */
+export function readPackageManifest(dir: string): ManifestRead {
+  let text: string
+  try {
+    if (!lstatSync(manifestPathOf(dir)).isFile()) return { state: 'unreadable' }
+    text = readFileSync(manifestPathOf(dir), 'utf8')
+  } catch (err) {
+    return (err as { code?: unknown } | null)?.code === 'ENOENT' ? { state: 'none' } : { state: 'unreadable' }
+  }
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch {
+    return { state: 'unreadable' }
+  }
+  const o = v as Record<string, unknown>
+  if (v === null || typeof v !== 'object' || Array.isArray(v) || o.schema !== 1 || typeof o.payloadSha256 !== 'string'
+    || !/^[0-9a-f]{64}$/.test(o.payloadSha256) || typeof o.kid !== 'string' || typeof o.installedAt !== 'string'
+    || typeof o.updatedAt !== 'string') return { state: 'unreadable' }
+  const p = o.payload as Record<string, unknown> | null
+  if (p === null || typeof p !== 'object' || Array.isArray(p) || typeof p.slug !== 'string' || typeof p.version !== 'string') {
+    return { state: 'unreadable' }
+  }
+  return { state: 'ok', manifest: o as unknown as PackageManifest }
 }
 
 /**
@@ -482,4 +511,174 @@ function runAfterMarker(c: InstallContext): InstallBlockResult {
     logger.error({ err, name: c.name }, 'agent package install: the marker could not be removed after a complete install')
   }
   return { ok: true }
+}
+
+/**
+ * True when agents/ (its real path; its parent while it does not exist yet) and the store are on
+ * one device, so a set-aside is one rename. A failed stat counts as a different device (refused).
+ */
+export function sameDeviceLayout(storeDir: string, stat: (p: string) => { dev: number | bigint } = (p) => lstatSync(realpathSync(p))): boolean {
+  try {
+    const agents = existsSync(agentsBaseDir()) ? agentsBaseDir() : dirname(agentsBaseDir())
+    return String(stat(agents).dev) === String(stat(storeDir).dev)
+  } catch {
+    return false
+  }
+}
+
+function writeHiddenListBestEffort(): void {
+  try { writeHiddenList() } catch (err) { logger.error({ err }, 'agent package hidden list could not be written') }
+}
+
+// ---------------------------------------------------------------------------
+// The package skills and the quarantine
+// ---------------------------------------------------------------------------
+
+export interface SkillReport {
+  quarantineOn: boolean
+  /** Always false at install: the package's skills are not held, whatever the switch says. */
+  quarantineApplies: false
+  /** Pattern name -> count over all the package's skills; never an excerpt. */
+  findings: Record<string, number>
+  /** The package skills whose name a global skill already has (a folder probe per skill). */
+  globalNameCollisions: string[]
+}
+
+/**
+ * The existing scanner runs in REPORTING mode on the installed skills of `name`: one audit line per
+ * skill (store/skills-audit.jsonl, event package_install_scanned, source agent-package) and the
+ * counts in the install answer. Nothing is refused for it. Best effort per skill.
+ */
+export function packageSkillReport(name: string, pkg: VerifiedPackage, now: Date): SkillReport {
+  const skills = [...new Set(pkg.files.filter((f) => f.path.startsWith('skills/')).map((f) => f.path.split('/')[1]))].sort()
+  const findings: Record<string, number> = {}
+  const globalNameCollisions: string[] = []
+  for (const skill of skills) {
+    try {
+      const r = scanSkillDir(join(agentDirOf(name), '.claude', 'skills', skill))
+      const counts: Record<string, number> = {}
+      for (const f of r.findings) counts[f.pattern] = (counts[f.pattern] ?? 0) + 1
+      for (const [k, v] of Object.entries(counts)) findings[k] = (findings[k] ?? 0) + v
+      appendSkillAudit({
+        at: now.toISOString(), event: 'package_install_scanned', id: `${name}/${skill}`, name: skill, source: 'agent-package',
+        target: { scope: 'agent', agent: name }, proposedBy: null, hash: null, replaces: false, findings: counts,
+        findingsTruncated: r.findingsTruncated,
+      })
+    } catch (err) {
+      logger.warn({ err, name, skill }, 'agent package install: the skill scan did not run')
+    }
+    try {
+      if (existsSync(join(globalSkillsRoot(), skill))) globalNameCollisions.push(skill)
+    } catch { /* the probe is optional */ }
+  }
+  return { quarantineOn: quarantineOn(), quarantineApplies: false, findings, globalNameCollisions }
+}
+
+// ---------------------------------------------------------------------------
+// The reaper
+// ---------------------------------------------------------------------------
+
+/** The tmp name atomicWriteFileSync leaves for `<slug>.json` (`<file>.<pid>.<ms>.<hex>.tmp`). */
+const MARKER_TMP_RE = /^([a-z0-9-]+)\.json\.[0-9]+\.[0-9]+\.[0-9a-f]+\.tmp$/
+
+export interface ReapSummary {
+  setAside: number
+  removedMarkers: number
+  badMarkers: number
+  blocked: number
+}
+
+/**
+ * Walks the markers folder (never agents/ itself), and for each marker decides with
+ * installMarkerState: an interrupted install's folder is set aside, an orphan marker is removed, a
+ * bad marker is moved to leftovers/bad-markers, a link or folder in a marker's place is left alone
+ * with an owner notice. Writes the hidden list at the end. `only` limits it to one name (the install
+ * request's own name).
+ */
+export function reapInterruptedPackageInstalls(opts: { only?: string; now?: () => Date } = {}): ReapSummary {
+  const now = (opts.now ?? (() => new Date()))()
+  const sum: ReapSummary = { setAside: 0, removedMarkers: 0, badMarkers: 0, blocked: 0 }
+  let entries: string[]
+  try {
+    entries = readdirSync(installingDir())
+  } catch {
+    entries = []
+  }
+  if (opts.only !== undefined) entries = entries.filter((e) => e === `${opts.only}.json`)
+  for (const e of entries.sort()) {
+    try {
+      reapEntry(e, now, sum)
+    } catch (err) {
+      logger.error({ err, entry: e }, 'agent package reaper: an entry could not be handled')
+    }
+  }
+  writeHiddenListBestEffort()
+  return sum
+}
+
+function reapEntry(entry: string, now: Date, sum: ReapSummary): void {
+  const path = join(installingDir(), entry)
+  const st = lstatSync(path)
+  const tmp = MARKER_TMP_RE.exec(entry)
+  if (tmp !== null && isInstallableName(tmp[1]) && st.isFile()) {
+    unlinkSync(path)
+    return
+  }
+  const name = entry.endsWith('.json') ? entry.slice(0, -'.json'.length) : entry
+  if (!st.isFile()) {
+    // A link or a folder in a marker's place is never touched; the owner hears about it.
+    logger.error({ entry }, 'agent package reaper: a non-file stands in the markers folder; left alone')
+    writePendingNotice('marker_blocked', isInstallableName(name) ? name : 'unknown', path, now)
+    sum.blocked++
+    return
+  }
+  let content: MarkerContent | null = null
+  if (entry.endsWith('.json') && isInstallableName(name)) {
+    try {
+      content = parseMarker(readFileSync(path, 'utf8'), name)
+    } catch {
+      content = null
+    }
+  }
+  if (content === null) {
+    // A bad marker is moved aside; nothing under agents/ is touched.
+    const badDir = join(leftoversDir(), 'bad-markers')
+    mkdirSync(badDir, { recursive: true, mode: 0o700 })
+    const target = freePath(join(badDir, `${stampOf(now)}-${entry}`))
+    renameSync(path, target)
+    logger.warn({ entry, to: target }, 'agent package reaper: a malformed install marker was moved aside')
+    writePendingNotice('bad_marker', isInstallableName(name) ? name : 'unknown', target, now)
+    sum.badMarkers++
+    return
+  }
+  const dir = join(agentsBaseDir(), name)
+  let dst
+  try {
+    dst = lstatSync(dir)
+  } catch {
+    dst = null
+  }
+  const dropMarker = () => { removeMarker(name); sum.removedMarkers++ }
+  if (content.ino === undefined) {
+    if (dst === null) return dropMarker()
+    if (dst.isDirectory() && !dst.isSymbolicLink() && readdirSync(dir).length === 0) {
+      rmdirSync(dir)
+      return dropMarker()
+    }
+    logger.warn({ name }, 'agent package reaper: an inode-less marker stood beside a non-empty folder; the folder is left alone')
+    return dropMarker()
+  }
+  if (dst === null) return dropMarker()
+  const state = installMarkerState(name)
+  if (state.kind === 'valid') {
+    if (setAside(name, now) !== null) sum.setAside++
+    return
+  }
+  if (state.kind === 'invalid' && (state.why === 'launch_trace' || state.why === 'not_installer_dir')) {
+    dropMarker()
+    writePendingNotice('orphan_marker', name, dir, now)
+    return
+  }
+  logger.warn({ name, state }, 'agent package reaper: an orphan marker (another folder stands under the name) was removed; the folder is left alone')
+  dropMarker()
 }

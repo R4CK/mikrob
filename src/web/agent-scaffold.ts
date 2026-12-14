@@ -4329,8 +4329,8 @@ export function seedSettingsFromTemplate(resolved: string, ytIngestOnly: boolean
 // Do NOT change the marker strings without a coordinated migration: existing
 // CLAUDE.md files already contain them and ensureFleetRosterSection() relies
 // on exact string matching for idempotent replacement.
-const FLEET_ROSTER_BEGIN = '<!-- BEGIN GENERATED: fleet-roster (auto-generated, do not edit by hand) -->'
-const FLEET_ROSTER_END = '<!-- END GENERATED: fleet-roster -->'
+export const FLEET_ROSTER_BEGIN = '<!-- BEGIN GENERATED: fleet-roster (auto-generated, do not edit by hand) -->'
+export const FLEET_ROSTER_END = '<!-- END GENERATED: fleet-roster -->'
 
 // Non-greedy ([\\s\\S]*?) so the regex stops at the FIRST occurrence of the
 // end-marker. A greedy match would span from BEGIN all the way to the LAST
@@ -4520,6 +4520,14 @@ export function buildFleetRosterBody(selfName: string): string {
     ...(hierarchyLines.length > 0 ? [...hierarchyLines, ''] : []),
     T.outro,
   ].join('\n')
+}
+
+/** The fleet-roster section wrapped in its generated-block markers (upstream agent-scaffold.ts
+ *  shape, FINDING 45138 on card a7af3fe5): a package-install rewrite path needs the full block
+ *  text to compose a CLAUDE.md from scratch, the same way ensureFleetRosterSection composes it
+ *  for an in-place update. */
+export function fleetRosterBlock(name: string): string {
+  return `${FLEET_ROSTER_BEGIN}\n${buildFleetRosterBody(name)}\n${FLEET_ROSTER_END}`
 }
 
 // Builds the autonomy-wiring section body. Static per agent name: the content
