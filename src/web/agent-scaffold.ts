@@ -5305,9 +5305,9 @@ export function fleetBaseRulesTemplate(i: FleetBaseRulesInput): string {
   const { helper, tokenPath, driveFolder } = i
   const ping = helper
     ? `${apiHelper} message AGENT_NAME ${MAIN_AGENT_ID} ${shellWord(apiPayloadPath(i.agentName, 'uzenet'))}`
-    : `curl -s -X POST ${dashboardOrigin}/api/messages \\
+    : `printf 'Authorization: Bearer %s\\n' "$(cat ${tokenPath})" \\
+  | curl -s -H @- -X POST ${dashboardOrigin}/api/messages \\
   -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer $(cat ${tokenPath})" \\
   --data-binary @- <<'JSON'
 {"from":"AGENT_NAME","to":"${MAIN_AGENT_ID}","content":"..."}
 JSON`
