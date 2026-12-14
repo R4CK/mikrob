@@ -33,6 +33,13 @@ const {
 } = await import('../web/agent-package/install.js')
 const { verifyDelivery } = await import('../web/agent-package/verify.js')
 const { markerPathOf, installMarkerState } = await import('../web/agent-package/marker.js')
+const {
+  readAgentModel, readAgentSecurityProfile, readAgentDisplayName, agentDir,
+  writeAgentModel, writeAgentCustomProvider, writeAgentSecurityProfile, writeAgentDisplayName,
+} = await import('../web/agent-config.js')
+const { readContextGuardConfig, seedContextGuardForNewAgent } = await import('../web/context-guard-store.js')
+const { scaffoldAgentDir, writeAgentSettingsFromProfile } = await import('../web/agent-scaffold.js')
+const { loadProfileTemplate } = await import('../web/profiles.js')
 
 function sha256Hex(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex')
@@ -406,5 +413,63 @@ describe('flushPendingPackageNotices', () => {
   it('returns 0 without throwing when there is no pending-notices directory yet', async () => {
     const count = await flushPendingPackageNotices(async () => true)
     expect(count).toBe(0)
+  })
+})
+
+describe('equivalence with POST /api/agents (MIKROB-DONTES condition 3)', () => {
+  // routes/agents.ts:1417-1430's own creation sequence, copied verbatim (same functions, same
+  // order, same guards -- confirmed by the parity mapping in kanban comment 45144) rather than
+  // invoked through the HTTP route itself (which needs a live ServerResponse/auth/body -- this
+  // reaches the same on-disk result through the same exported functions step4Base calls).
+  function createViaRouteSequence(name: string, input: { model: string; customProvider: string | null; profileId: string; rawName?: string }): void {
+    // STORE_DIR itself is otherwise only created as a side effect of step1WriteMarker's
+    // mkdirSync(installingDir(), {recursive:true}) -- this path never calls that, so it needs its
+    // own mkdir before context-guard-store.ts's atomic write can create its temp file under it.
+    const { mkdirSync: mkdirSyncReal } = require('node:fs') as typeof import('node:fs')
+    mkdirSyncReal(join(mockRoot, 'store'), { recursive: true })
+    scaffoldAgentDir(name)
+    writeAgentModel(name, input.model)
+    if (input.customProvider) writeAgentCustomProvider(name, input.customProvider)
+    writeAgentSecurityProfile(name, input.profileId)
+    writeAgentSettingsFromProfile(name, loadProfileTemplate(input.profileId))
+    seedContextGuardForNewAgent(name)
+    if (input.rawName && input.rawName !== name) writeAgentDisplayName(name, input.rawName)
+  }
+
+  it('writeInstalledAgentBase produces the same base-creation result as the route sequence, for the same input', () => {
+    const input = { model: 'claude-sonnet-5', customProvider: null, profileId: 'default', rawName: 'My Package Agent' }
+
+    createViaRouteSequence('route-agent', input)
+    const c = freshContext({ name: 'install-agent', model: input.model, displayName: input.rawName })
+    step1WriteMarker(c); step2Mkdir(c); step3Identity(c); step3bShell(c)
+    step4Base(c)
+
+    expect(readAgentModel('install-agent')).toBe(readAgentModel('route-agent'))
+    expect(readAgentSecurityProfile('install-agent')).toBe(readAgentSecurityProfile('route-agent'))
+    expect(readAgentDisplayName('install-agent')).toBe(readAgentDisplayName('route-agent'))
+    expect(readContextGuardConfig('install-agent')).toEqual(readContextGuardConfig('route-agent'))
+
+    const settingsA = readFileSync(join(agentDir('install-agent'), '.claude', 'settings.json'), 'utf8')
+    const settingsB = readFileSync(join(agentDir('route-agent'), '.claude', 'settings.json'), 'utf8')
+    expect(settingsA).toBe(settingsB)
+
+    for (const sub of ['.claude/skills', '.claude/hooks', '.claude/agents', 'memory']) {
+      expect(existsSync(join(agentDir('install-agent'), sub))).toBe(existsSync(join(agentDir('route-agent'), sub)))
+    }
+  })
+
+  it('both paths skip writeAgentDisplayName the same way when the name equals the slug', () => {
+    const input = { model: 'claude-sonnet-5', customProvider: null, profileId: 'default', rawName: 'skip-name-agent' }
+    createViaRouteSequence('skip-name-agent', input)
+    const c = freshContext({ name: 'skip-name-agent-2', model: input.model, displayName: 'skip-name-agent-2' })
+    step1WriteMarker(c); step2Mkdir(c); step3Identity(c); step3bShell(c)
+    step4Base(c)
+    // Neither path wrote an explicit displayName (name === the guard's comparand in both), so
+    // neither agent-config.json carries a "displayName" key -- checked directly, not via the
+    // read-with-fallback helper (whose fallback text differs per-name and would be a false mismatch).
+    const configA = JSON.parse(readFileSync(join(agentDir('skip-name-agent'), 'agent-config.json'), 'utf8')) as Record<string, unknown>
+    const configB = JSON.parse(readFileSync(join(agentDir('skip-name-agent-2'), 'agent-config.json'), 'utf8')) as Record<string, unknown>
+    expect('displayName' in configA).toBe(false)
+    expect('displayName' in configB).toBe(false)
   })
 })
