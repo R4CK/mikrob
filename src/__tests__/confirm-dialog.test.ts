@@ -947,6 +947,19 @@ describe('the idea and idea attachment deletes use it', () => {
     expect(IDEA.slice(0, guard)).not.toMatch(/\bfetch\(/)
   })
 
+  // CYBERSEC J-2 (card f206006f, follow-up to d9425eee comment 45125, mutant M5): the IDEA block
+  // above already pins this for the idea delete itself, but the attachment delete is a separate
+  // handler with its own confirmDialog call and its own fetch -- unpinned, M5 (ignore the confirm
+  // result) stayed green on the prior gate.
+  it('the attachment delete: a "no" stops it, before the request', () => {
+    const ATTACH = between('async function deleteIdeaAttachmentItem(', '\n}\n')
+    const ask = ATTACH.indexOf('const confirmed = await confirmDialog({')
+    const guard = ATTACH.indexOf('if (!confirmed) return')
+    expect(ask).toBeGreaterThan(-1)
+    expect(guard).toBeGreaterThan(ask)
+    expect(ATTACH.slice(0, guard)).not.toMatch(/\bfetch\(/)
+  })
+
   it('a failed idea delete shows the server\'s reason or a translated toast, and the list is not reloaded as if it worked', () => {
     expect(IDEA).toContain("showToast(err.error || t('ideas.toast.delete_error'), 'error')")
     expect(IDEA).toContain("catch { showToast(t('ideas.toast.delete_error'), 'error'); return }")

@@ -314,15 +314,25 @@ function renderIdeaAttachments(attachments) {
   `).join('')
 }
 
+// CYBERSEC J-3 (card f206006f, follow-up to d9425eee comment 45125): ideaAttachmentsList is one
+// shared element and ideaDetailId is one shared global, so a response that outlives the detail it
+// was asked for must not render into the NEW idea's list. ideaAttachmentsLoadId is a per-call
+// generation token: a load only renders if it is still both the latest call AND still the open idea.
+let ideaAttachmentsLoadId = 0
+
 async function loadIdeaAttachments(id) {
   const list = document.getElementById('ideaAttachmentsList')
   if (!list) return
+  const loadId = ++ideaAttachmentsLoadId
+  const stillCurrent = () => loadId === ideaAttachmentsLoadId && id === ideaDetailId
   try {
     const res = await fetch(`/api/ideas/${encodeURIComponent(id)}/attachments`)
     if (!res.ok) throw new Error('load failed')
     const data = await res.json()
+    if (!stillCurrent()) return
     renderIdeaAttachments(data.attachments || [])
   } catch {
+    if (!stillCurrent()) return
     list.innerHTML = `<div style="color:var(--danger);font-size:12px">${t('ideas.detail.attach.load_error')}</div>`
   }
 }
@@ -339,7 +349,7 @@ async function uploadIdeaAttachment(id, file) {
       showToast(err.error || t('ideas.detail.attach.upload_error'), 'error')
       return
     }
-    await loadIdeaAttachments(id)
+    if (id === ideaDetailId) await loadIdeaAttachments(id)
   } catch {
     showToast(t('ideas.detail.attach.upload_error'), 'error')
   } finally {
@@ -351,7 +361,14 @@ document.getElementById('ideaAttachmentInput')?.addEventListener('change', async
   const files = Array.from(e.target.files || [])
   e.target.value = ''
   if (!files.length || !ideaDetailId) return
-  for (const file of files) await uploadIdeaAttachment(ideaDetailId, file)
+  // CYBERSEC J-3: capture the idea this upload started for ONCE, before the loop -- ideaDetailId is
+  // read per-iteration otherwise, so switching ideas mid-upload would silently attach later files
+  // to the newly-open idea instead of the one the file picker was opened for.
+  const uploadingFor = ideaDetailId
+  for (const file of files) {
+    if (ideaDetailId !== uploadingFor) break
+    await uploadIdeaAttachment(uploadingFor, file)
+  }
 })
 
 document.getElementById('ideaAttachmentsList')?.addEventListener('click', e => {

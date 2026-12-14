@@ -50866,3 +50866,49 @@ spared, non-ancestor still signaled) and a live 60s-survival measurement (pid 95
 **Ki döntött:** backend (self-advance pickup, MikroB rule 11).
 
 **Hivatkozás:** kártya 11036429.
+
+## 2026-12-14: card f206006f -- d9425eee CYBERSEC follow-ups (attachment test pins, idea-switch race)
+
+**Döntés:** picked up the three LOW JAVASLAT items from CYBERSEC comment 45125 on d9425eee (self-
+advance, rule 11; MikroB's own fleet-nudger pointed at this card as the independent, non-
+overlapping choice over 371092b6, which overlaps in-flight work on card/4807e9b2).
+
+J-1 (M1/M2/M3, filename escaping): pinned with a new test
+(src/__tests__/idea-attachments.test.ts) that renders renderIdeaAttachments against several
+hostile filenames (quote-closing img/svg payloads, a script tag, an autofocus attribute
+injection) and asserts the rendered tag/quote-count shape matches a benign filename exactly, with
+none of the payload substrings appearing live. No production code change: the escaping was
+already correct (escapeHtml on the text node, the title attribute and the data attribute).
+
+J-2 (M5/M7/M9/M11): four separate pins, no production code change (all were already correct):
+- M5 (attachment delete confirm result ignored): added to src/__tests__/confirm-dialog.test.ts,
+  mirroring the existing idea-delete "no stops it, before the request" pin.
+- M7/M11 (download href id / data-attachment-id not encoded): pinned in
+  idea-attachments.test.ts with a hostile id asserted to appear only percent-encoded.
+- M9 (44px touch target): pinned in idea-attachments.test.ts by asserting the existing
+  `.attachment-item .btn-compact { min-height: 44px; }` rule inside `@media (pointer: coarse)`.
+
+J-3 (race, real fix): loadIdeaAttachments re-read the global ideaDetailId with no guard, and the
+upload-input change handler re-read it per file inside the loop -- switching the open idea mid-
+load or mid-upload could render a stale idea's attachment list into the now-open idea's list
+element, or attach a later file to the wrong idea. Fixed in web/app-ideas.js: loadIdeaAttachments
+now takes a generation-token snapshot (`ideaAttachmentsLoadId`) and only renders/shows-error if
+it is still both the latest call AND still the open idea; the upload handler captures
+`ideaDetailId` once before the loop and breaks if it changes mid-loop; uploadIdeaAttachment only
+reloads the list for the idea it actually uploaded to. Pinned with a race-order test (idea A's
+load started first, idea B's resolves first after the switch, A's late response arrives after --
+only B's render survives) and two source-shape tests for the upload-loop capture/break and the
+reload guard.
+
+**Mért:** `npx tsc --noEmit -p .` clean on the two changed test files and app-ideas.js. Full
+fleet-test.sh run pending push (see REVIEW comment on card f206006f for the exact result and
+Gate-SHA).
+
+**Ki döntött:** fron-ted (self-advance pickup, rule 11; test-pin shape and the race-guard
+mechanism are my own call, not a new product decision -- CYBERSEC's comment named the mutants to
+kill and the race, not the exact fix).
+
+**Hivatkozás:** kártya f206006f, kártya d9425eee comment 45125, kártya 371092b6 (overlap note,
+not picked up).
+Gate-SHA: see REVIEW comment on card f206006f for the exact tip (this entry is written before the
+final test/push round, so the tip sha is not yet known at commit time).
