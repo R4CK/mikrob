@@ -65,18 +65,7 @@ describe('doctor: the Gromzo protection lines', () => {
 
 describe('the panel: badges and the fail-closed banner', () => {
   const app = readFileSync(join(ROOT, 'web', 'app.js'), 'utf-8')
-  it('deferred -- see the DEFERRED comment above this describe block', () => {
-    expect(true).toBe(true)
-  })
-  // DEFERRED (card e3639e67, DECISIONS.md "Gromzo agents panel not ported" entry, same gap as
-  // main-gromzo.test.ts's "the panel strings"): loadAgents()/the protection badges/the
-  // ratchet-unreadable banner this test pins live ENTIRELY in web/app.js, and none of it exists
-  // anywhere in web/*.js today (confirmed by direct grep, not moved/renamed) -- the backend route
-  // and the i18n keys this test also checks already exist. Net-new, user-facing panel, not a
-  // backend agent's improvisation mid upstream-sync -- CLAUDE.md's "frontend-ügynök bevonása
-  // minden új fejlesztésnél" rule. Own follow-up card: 4807e9b2 (Gromzo agents panel FE,
-  // fron-ted, Pair-BE backend3).
-  if (false) {
+  // Re-enabled, card 4807e9b2: setupGromzoAgents() is now built in web/app.js.
   it('the rows show refused and unprotected; the list shows the unreadable ratchet', () => {
     expect(app).toContain("if (row.protection === 'refused' || row.protection === 'unprotected') {")
     expect(app).toContain("prot.textContent = t('gromzo.agents.prot.' + row.protection)")
@@ -94,7 +83,6 @@ describe('the panel: badges and the fail-closed banner', () => {
     expect(body.slice(body.indexOf('} catch {'))).toContain("showProtBanner('gromzo.agents.prot.unavailable')")
     expect(readFileSync(join(ROOT, 'web', 'index.html'), 'utf-8')).toContain('<p class="mobile-login-warn gromzo-agent-state is-error" id="gromzoAgentsRatchet" role="alert" hidden></p>\n          <ul class="gromzo-agent-list" id="gromzoAgentList">')
   })
-  }
   it('every protection key exists in HU and EN, with no dash characters', () => {
     for (const lang of ['hu', 'en']) {
       const src = readFileSync(join(ROOT, 'web', 'lang', `${lang}.js`), 'utf-8')

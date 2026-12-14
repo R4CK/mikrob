@@ -50867,6 +50867,75 @@ spared, non-ancestor still signaled) and a live 60s-survival measurement (pid 95
 
 **Hivatkozás:** kártya 11036429.
 
+## 2026-12-13: card 4807e9b2 -- Gromzo agents panel frontend (upstream port)
+
+**Döntés:** a `setupGromzoAgents()` JS panel a `web/app.js`-be bekerült, kinyerve az upstream
+tipp commitból (`6a8f7d254`, ezt a fork maga nevezte meg a korábbi strip-commit `68a43b1e1`
+üzenetében mint a leválasztás előtti forrás). A backend (`src/web/routes/gromzo.ts`) és minden
+i18n kulcs (`gromzo.agents.main.*`, `gromzo.agents.prot.*`, HU+EN) már megvolt egy korábbi,
+elárvult porttól -- csak a JS wiring hiányzott. Az upstream natív `confirm()` hívásai
+(switchOn/switchOff/restartMain) `confirmDialog()`-ra cserélve (kártya 1535f7f9 konvenciója: a
+natív `confirm()` blokkolja a tabot és nem tud danger/primary megkülönböztetést hordozni); az
+upstream később bevezetett per-action `confirm_on_title`/`confirm_on_ok` i18n kulcsai
+(`dd1ff05c5`) sosem landoltak ebben a forkban, ezért a generikus `common.confirm`/`common.ok`
+kulcsok állnak helyettük -- ezek bevezetése külön i18n-kártya, nem ennek a wiring-kártyának a
+hatóköre.
+**Miért:** a panel 4 teszt-esete (`main-gromzo.test.ts`, `gromzo-protection-doctor.test.ts`,
+`gromzo-owner-qr-bridge-text.test.ts`) `if (false)`-ba volt parkolva az `e3639e67` batch-merge
+óta; a kártya ezeket oldja fel. A Rule 13 touch-target rés (`.gromzo-agent-row .btn-compact`
+36px-en, `@media (pointer: coarse)` override nélkül) ugyanitt javítva (44px coarse-pointer alatt).
+**Mért:** `npx vitest run` a 3 érintett teszt-fájlra -- 53/53 zöld (0 piros, 0 maradék
+`if (false)` a grep szerint). A teljes, Gromzo/CSP/confirm-dialog-ot érintő 18 teszt-fájl --
+479/479 zöld. `npx tsc --noEmit -p .` tiszta (üres kimenet). `npx eslint` a kártya saját
+fájljaira (web/app.js, web/app-device-keys.js, a három teszt-fájl) tiszta (1 warning, nem a
+kártya diffjéből, lásd lent).
+**Ismert korlát:** a kártya "Kész, ha" pontja böngésző-walkthrough-ot (HU+EN, asztali+390px,
+screenshotokkal) kér. Ez NEM történt meg: a worktree saját, második dashboard-példányának
+indítása (`WEB_PORT` a worktree saját `.env`-jével 3422-re állítva) ismételten önmagát
+leállította induláskor (`acquirePortLock`/`listOwnProcessesMatching` a saját npx/tsx
+gyermek-folyamatát "previous instance"-ként azonosítja és SIGTERM-eli, majd maga is leáll --
+megerősítve: a megosztott 3420-as fő dashboard és más ügynökök worktree-i nem érintettek, az
+`argvBelongsToThisInstall` PROJECT_ROOT-alapú szűrése miatt). Ez a marveen telepítés egy
+mechanikai hibája, nem ennek a kártyának a hatóköre -- jelezve MikroB-nak.
+**Ki döntött:** fron-ted (self-advance, rule 11 -- nincs szabad döntési pont, csak a meglévő
+backend/i18n/markup wiring-ja).
+**Hivatkozás:** kártya 4807e9b2, backend3 FINDING msg 31552, e3639e67 batch 23, upstream
+`6a8f7d254`, strip-commit `68a43b1e1`.
+
+## 2026-12-13: card 4807e9b2 merge round -- origin/develop (c2b15b4d1) merged into card/4807e9b2
+
+**Döntés:** merged origin/develop into card/4807e9b2 per MikroB's instruction (msg_id:34030), so
+the gate re-runs once on the sha that actually lands. Base was 215f4ade9; develop moved to
+c2b15b4d15fe312beb06788dfde172f4eb89c559 after card d9425eee landed (merge 2cc95b692). Only
+DECISIONS.md conflicted (same tail-append pattern as the other merge rounds this cycle): kept
+develop's content byte-for-byte, appended this card's own entry at the tail, verified with a
+Python byte-prefix check against origin/develop:DECISIONS.md, result True. web/style.css,
+package.json, web/app-ideas.js and src/__tests__/confirm-dialog.test.ts merged automatically,
+untouched by hand (d9425eee's own files did not overlap this card's delta).
+
+**Ki döntött:** fron-ted (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 4807e9b2, MikroB msg_id:34030.
+Gate-SHA: see REVIEW comment on card 4807e9b2 for the exact tip (this entry is written before
+the final test/push round, so the tip sha is not yet known at commit time).
+
+## 2026-12-14: card 4807e9b2 merge round 2 -- origin/develop (10a07a3d6) merged into card/4807e9b2
+
+**Döntés:** merged origin/develop into card/4807e9b2 per MikroB's instruction (msg_id:34201), so
+the gate re-runs once on the sha that actually lands. Base was 6975cdf59; develop moved to
+10a07a3d6b3abc37f1aa0b36b22c2fd2cd0a5ae1b after card 11036429 landed (merge d780fa095). Only
+DECISIONS.md conflicted (same tail-append pattern as the prior merge round): kept develop's
+11036429 entry ahead of this card's own entries, appended this entry at the tail, verified with a
+Python byte-prefix check against origin/develop:DECISIONS.md, result True. No other file
+conflicted.
+
+**Ki döntött:** fron-ted (merge-conflict resolution per MikroB's explicit instruction, no new
+product decision).
+
+**Hivatkozás:** kártya 4807e9b2, MikroB msg_id:34201.
+Gate-SHA: see REVIEW comment on card 4807e9b2 for the exact tip (this entry is written before
+the final test/push round, so the tip sha is not yet known at commit time).
 ## 2026-12-13: a7af3fe5 subtask 1 -- fleetBaseRulesBlock/renderFleetBaseRules authored from our own CLAUDE.md core
 
 **MEGFIGYELÉS:** Upstream's agent-scaffold.ts (fetched this session, upstream/develop @ 00113df82)

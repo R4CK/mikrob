@@ -1363,8 +1363,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
 
 // === Gromzo card: the link status (GROMZOOWNERQR1030) ===
 // The card keeps the link status line; restored on this fork's own merge (card e3639e67) -- the agent-pick panel
-// (GROMZOAGENTPICK1101, setupGromzoAgents) is NOT restored here, it has no failing test and is a separate,
-// untested gap (see the FINDING sent for it).
+// (GROMZOAGENTPICK1101, setupGromzoAgents) is restored below, card 4807e9b2.
 ;(function setupGromzoCard() {
   const card = document.getElementById('gromzoCard')
   if (!card) return
@@ -1392,6 +1391,378 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
     }
   }
   window.loadGromzoCard = loadStatus
+})()
+
+// === Gromzo card: the agents panel (GROMZOAGENTPICK1101) -- ported from upstream 6a8f7d254,
+// card 4807e9b2. confirm() calls replaced with this fork's confirmDialog (card 1535f7f9's
+// convention: a native confirm() blocks the tab and cannot carry a danger/primary distinction);
+// the generic common.confirm/common.ok keys stand in for upstream's later per-action
+// confirm_on_title/confirm_on_ok keys (dd1ff05c5), which never landed in this fork's i18n. ===
+;(function setupGromzoAgents() {
+  const listEl = document.getElementById('gromzoAgentList')
+  const errEl = document.getElementById('gromzoAgentsError')
+  // MXDAGENTSOCKID1106: mxd could not read its protection state, so it counts every agent as protected (Samu 71344 (1)).
+  const ratchetEl = document.getElementById('gromzoAgentsRatchet')
+  if (!listEl || !errEl) return
+  const POLL_MS = 6000
+  // slug -> { kind: 'pending'|'busy'|'error'|'restarting', text?, until? } (this page's view only)
+  const local = new Map()
+  let rows = []
+  let pollTimer = null
+  // GROMZONAMETAKEN1106: the name the agent gets on Gromzo. A row shows a name field once the controller refused its
+  // name (at the switch-on or at the approval). The codes that mean "pick another name", never "try again later".
+  const NAME_CODES = ['name_taken', 'reserved_name', 'bad_name', 'bad_display_name', 'mixed_script']
+  const nameDraft = new Map() // slug -> what the owner typed (survives the list's re-renders)
+  const nameAsk = new Set() // slugs whose last switch-on came back with a name code
+
+  function agentErr(code) {
+    // The controller says name_taken for a taken AND a reserved name: one sentence that asks for another name.
+    if (code === 'name_taken') code = 'reserved_name'
+    for (const key of ['gromzo.agents.err.' + code, 'gromzo.err.' + code]) {
+      const s = t(key)
+      if (s !== key) return s
+    }
+    return t('gromzo.agents.err.generic', { code })
+  }
+
+  async function codeOf(r) {
+    let code = 'http_' + r.status
+    try { const b = await r.json(); code = String(b.code || b.error || code) } catch { /* keep the HTTP code */ }
+    return code
+  }
+
+  function showError(msg) {
+    errEl.textContent = msg
+    errEl.hidden = !msg
+  }
+
+  // GROMZOMAINAGENT1106: the main agent's own launch side (the server's mainLaunch), after the shared
+  // local/pending states. "running" is observed (the running session was started with the plugin), not
+  // assumed from the switch.
+  function mainStateOf(row) {
+    switch (row.mainLaunch) {
+      case 'running': return { cls: 'is-on', text: t('gromzo.agents.main.running') }
+      case 'restart_waiting': return { cls: 'is-pending', text: t(row.gromzo ? 'gromzo.agents.main.restart_waiting_on' : 'gromzo.agents.main.restart_waiting_off') }
+      case 'waiting_mxd': return { cls: 'is-pending', text: t('gromzo.agents.main.waiting_mxd') }
+      case 'held': return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+      case 'marketplace_failed': return { cls: 'is-error', text: t('gromzo.agents.main.marketplace_failed') }
+      case 'env_failed': return { cls: 'is-error', text: t('gromzo.agents.main.env_failed') }
+      case 'restart_failed': return { cls: 'is-error', text: t('gromzo.agents.main.restart_failed') }
+      case 'on_unknown': return { cls: 'is-on', text: t('gromzo.agents.state.on') }
+      default: return row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.main.off') }
+    }
+  }
+
+  function stateOf(row) {
+    const l = local.get(row.slug)
+    if (l && l.kind === 'busy') return { cls: '', text: t('gromzo.agents.state.busy') }
+    if (l && l.kind === 'restarting') return { cls: 'is-on', text: t('gromzo.agents.state.restarting') }
+    if (l && l.kind === 'error') return { cls: 'is-error', text: l.text }
+    const until = (l && l.kind === 'pending' && l.until) || row.pendingUntil
+    if (until && until > Date.now()) {
+      const min = Math.max(1, Math.ceil((until - Date.now()) / 60000))
+      return { cls: 'is-pending', text: t('gromzo.agents.state.pending', { min }) }
+    }
+    if (row.held) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+    if (row.main) return mainStateOf(row)
+    return row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.state.off') }
+  }
+
+  // Not on a held row: mxd asks for a held agent again only under the name it lists (marveen-mxd main.rs is_held), so a
+  // new name there could not take effect (Dani 71877).
+  function nameFieldShown(row, pending) {
+    return !pending && !row.gromzo && !row.held && nameAsk.has(row.slug)
+  }
+
+  function nameFor(row) {
+    return nameDraft.has(row.slug) ? nameDraft.get(row.slug) : (row.gromzoName || row.name || row.slug)
+  }
+
+  function render() {
+    // A re-render (the poll, a reload) must not take the name field from under the owner's typing.
+    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.gromzoName : undefined
+    const sel = focused !== undefined ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null
+    listEl.replaceChildren()
+    for (const row of rows) {
+      const li = document.createElement('li')
+      li.className = 'gromzo-agent-row'
+      const main = document.createElement('div')
+      main.className = 'gromzo-agent-main'
+      const name = document.createElement('span')
+      name.className = 'gromzo-agent-name'
+      name.textContent = row.name || row.slug
+      const st = stateOf(row)
+      const state = document.createElement('span')
+      state.className = 'gromzo-agent-state' + (st.cls ? ' ' + st.cls : '')
+      state.textContent = st.text
+      state.setAttribute('aria-live', 'polite')
+      main.append(name, state)
+      // The agent's picture on Gromzo (Samu 64526): say up front what would stop it (too large, not PNG/JPEG, ...).
+      if (!row.main && row.avatarProblem) {
+        const pic = document.createElement('span')
+        pic.className = 'gromzo-agent-state is-warn'
+        pic.textContent = t('gromzo.agents.avatar.' + row.avatarProblem)
+        main.append(pic)
+      }
+      // MXDAGENTSOCKID1106: the agent's agent.sock protection. Refused: its plugin sends no token for a protected
+      // agent; unprotected: running for 10 minutes without a token yet. Protected shows nothing.
+      if (row.protection === 'refused' || row.protection === 'unprotected') {
+        const prot = document.createElement('span')
+        prot.className = 'gromzo-agent-state ' + (row.protection === 'refused' ? 'is-error' : 'is-warn')
+        prot.textContent = t('gromzo.agents.prot.' + row.protection)
+        main.append(prot)
+      }
+      // The main agent: switching it on or off restarts the main conversation, so the row says so up front.
+      if (row.main) {
+        const note = document.createElement('span')
+        note.className = 'gromzo-agent-state gromzo-agent-note'
+        note.textContent = t('gromzo.agents.main.note')
+        main.append(note)
+      }
+      li.append(main)
+      {
+        const l = local.get(row.slug)
+        const pending = (l && l.kind === 'pending') || (row.pendingUntil && row.pendingUntil > Date.now())
+        const disabled = !!pending || !!(l && (l.kind === 'busy' || l.kind === 'restarting'))
+        if (nameFieldShown(row, pending)) {
+          const field = document.createElement('label')
+          field.className = 'gromzo-agent-namefield'
+          const cap = document.createElement('span')
+          cap.textContent = t('gromzo.agents.name.label')
+          const input = document.createElement('input')
+          input.type = 'text'
+          input.className = 'input'
+          input.maxLength = 64
+          input.autocomplete = 'off'
+          input.spellcheck = false
+          input.value = nameFor(row)
+          input.disabled = disabled
+          input.dataset.gromzoName = row.slug
+          input.addEventListener('input', () => nameDraft.set(row.slug, input.value))
+          input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !input.disabled) { e.preventDefault(); switchOn(row) } })
+          field.append(cap, input)
+          main.append(field)
+        }
+        const label = row.name || row.slug
+        const mk = (on, primary, textKey) => {
+          const b = document.createElement('button')
+          b.className = primary ? 'btn-primary btn-compact' : 'btn-secondary btn-compact'
+          b.textContent = t(textKey)
+          b.setAttribute('aria-label', t(on ? 'gromzo.agents.aria.on' : 'gromzo.agents.aria.off', { name: label }))
+          b.disabled = disabled
+          b.addEventListener('click', () => (on ? switchOn(row) : switchOff(row)))
+          return b
+        }
+        const actions = document.createElement('div')
+        actions.className = 'gromzo-agent-actions'
+        // A held agent: mxd lists it but its last start held it back; ask for a new approval, or take it off.
+        if (row.main && row.mainLaunch === 'restart_waiting' && !pending) {
+          const b = document.createElement('button')
+          b.className = 'btn-primary btn-compact'
+          b.textContent = t('gromzo.agents.main.btn_restart')
+          b.disabled = disabled
+          b.addEventListener('click', () => restartMain(row))
+          actions.append(b)
+        }
+        if (row.held) actions.append(mk(true, true, 'gromzo.agents.btn.reapprove'))
+        // A held sub-agent always gets the switch-off, flag on or not (Dani 71938): mxd lists it, the switch-off is its
+        // agent_remove, and it is the way to another name the held sentence names.
+        if (row.gromzo || (row.held && !row.main)) actions.append(mk(false, false, 'gromzo.agents.btn.off'))
+        else if (!row.held) actions.append(mk(true, true, 'gromzo.agents.btn.on'))
+        li.append(actions)
+      }
+      listEl.append(li)
+    }
+    if (focused !== undefined) {
+      const again = [...listEl.querySelectorAll('input[data-gromzo-name]')].find((x) => x.dataset.gromzoName === focused)
+      if (again && !again.disabled) { again.focus(); if (sel) try { again.setSelectionRange(sel[0], sel[1]) } catch { /* not a text field */ } }
+    }
+  }
+
+  // GROMZOAGENTPICK1101 (Bridge): the Bridge's device key authenticates every call, but an owner
+  // action needs the owner's password login as well (a session cookie next to the key). The login
+  // button opens the dashboard's own login overlay; the logout button ends that session (the
+  // Bridge has no other way to: its Settings show the device, not the session).
+  // Shown AHEAD of any click (the card's first list load answers owner_session_required), as a notice,
+  // not an error: the owner learns up front that the password login is the missing step (Samu 64431 (3)).
+  const ownerInfo = document.getElementById('gromzoOwnerInfo')
+  const loginBtn = document.getElementById('gromzoLoginBtn')
+  const logoutBtn = document.getElementById('gromzoLogoutBtn')
+  window.gromzoOwnerLogin = (needed) => { if (ownerInfo) ownerInfo.hidden = !needed }
+  if (loginBtn) loginBtn.addEventListener('click', () => { if (typeof window.mvShowLogin === 'function') window.mvShowLogin({ cancellable: true }) })
+  if (logoutBtn) logoutBtn.addEventListener('click', async () => {
+    try { await fetch('/api/auth/logout', { method: 'POST' }) } catch { /* ignore */ }
+    window.location.reload()
+  })
+  async function showLogoutIfDevice() {
+    if (!logoutBtn) return
+    try {
+      const s = await (await fetch('/api/auth/status', { cache: 'no-store' })).json()
+      logoutBtn.hidden = s.method !== 'device'
+    } catch { logoutBtn.hidden = true }
+  }
+
+  // The protection banner: the fail-closed ratchet, or (Samu 71546) the state not available after a failed load.
+  function showProtBanner(key) {
+    if (!ratchetEl) return
+    ratchetEl.textContent = key ? t(key) : ''
+    ratchetEl.hidden = !key
+  }
+
+  async function loadAgents() {
+    showError('')
+    // Dani 71532 (1): a failed reload must not leave the last answer's "every agent protected" banner standing.
+    showProtBanner(null)
+    try {
+      const r = await fetch('/api/gromzo/agents', { cache: 'no-store' })
+      if (!r.ok) {
+        const code = await codeOf(r)
+        rows = []; render()
+        window.gromzoOwnerLogin(code === 'owner_session_required')
+        if (code !== 'owner_session_required') {
+          showError(agentErr(code))
+          showProtBanner('gromzo.agents.prot.unavailable')
+        }
+        if (logoutBtn) logoutBtn.hidden = true
+        return
+      }
+      window.gromzoOwnerLogin(false)
+      void showLogoutIfDevice()
+      const body = await r.json()
+      rows = body.agents || []
+      showProtBanner(body.ratchetUnreadable === true ? 'gromzo.agents.prot.ratchet_unreadable' : null)
+      for (const row of rows) if (row.pendingUntil && row.pendingUntil > Date.now() && !local.has(row.slug)) local.set(row.slug, { kind: 'pending', until: row.pendingUntil })
+      render()
+      ensurePolling()
+    } catch {
+      rows = []; render(); showError(agentErr('network'))
+      showProtBanner('gromzo.agents.prot.unavailable')
+    }
+  }
+
+  async function post(slug, action, body) {
+    return fetch('/api/gromzo/agents/' + encodeURIComponent(slug) + '/' + action, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : '{}', cache: 'no-store',
+    })
+  }
+
+  // A name code: the row keeps (or gets) its name field, prefilled with the name just refused, and says why.
+  function nameRefused(row, code, tried) {
+    nameAsk.add(row.slug)
+    if (!nameDraft.has(row.slug) && tried) nameDraft.set(row.slug, tried)
+    // A held sub-agent has no name field (mxd asks for it again only under its listed name): its way to another name is
+    // switching it off (agent_remove), then on again. The main agent's switch-off does not remove it from mxd, so it
+    // keeps the general sentence (Dani 71903).
+    const text = row.held && !row.main && code === 'name_taken' ? t('gromzo.agents.err.name_taken_held') : agentErr(code)
+    local.set(row.slug, { kind: 'error', text })
+  }
+
+  async function switchOn(row) {
+    if (row.main) {
+      const confirmed = await confirmDialog({ title: t('common.confirm'), message: t('gromzo.agents.main.confirm_on'), okLabel: t('common.ok') })
+      if (!confirmed) return
+    }
+    const withName = nameFieldShown(row, false)
+    const name = withName ? nameFor(row).trim() : ''
+    local.set(row.slug, { kind: 'busy' }); render()
+    try {
+      const r = await post(row.slug, 'enable', withName ? { name } : null)
+      if (!r.ok) {
+        const code = await codeOf(r)
+        if (NAME_CODES.includes(code)) nameRefused(row, code, name || row.gromzoName || row.name)
+        else local.set(row.slug, { kind: 'error', text: agentErr(code) })
+        render(); return
+      }
+      nameAsk.delete(row.slug)
+      const b = await r.json()
+      if (b.state === 'pending') local.set(row.slug, { kind: 'pending', until: Date.now() + (Number(b.expires_in) || 600) * 1000 })
+      else local.delete(row.slug)
+      await loadAgents()
+    } catch {
+      local.set(row.slug, { kind: 'error', text: agentErr('network') }); render()
+    }
+  }
+
+  async function switchOff(row) {
+    const confirmed = await confirmDialog({
+      title: t('common.confirm'),
+      message: t(row.main ? 'gromzo.agents.main.confirm_off' : 'gromzo.agents.confirm_off', { name: row.name || row.slug }),
+      okLabel: t('common.ok'),
+      danger: !row.main,
+    })
+    if (!confirmed) return
+    local.set(row.slug, { kind: 'busy' }); render()
+    try {
+      const r = await post(row.slug, 'disable')
+      if (!r.ok) { local.set(row.slug, { kind: 'error', text: agentErr(await codeOf(r)) }); render(); return }
+      local.set(row.slug, { kind: 'restarting' })
+      await loadAgents()
+      setTimeout(() => { if (local.get(row.slug)?.kind === 'restarting') { local.delete(row.slug); loadAgents() } }, 15000)
+    } catch {
+      local.set(row.slug, { kind: 'error', text: agentErr('network') }); render()
+    }
+  }
+
+  // GROMZOMAINAGENT1106: the main conversation's restart, when the pane was busy at the switch. The server
+  // asks the pane gate again; a busy pane keeps the row on "waiting", never forced.
+  async function restartMain(row) {
+    const confirmed = await confirmDialog({ title: t('common.confirm'), message: t('gromzo.agents.main.confirm_restart'), okLabel: t('common.ok') })
+    if (!confirmed) return
+    local.set(row.slug, { kind: 'busy' }); render()
+    try {
+      const r = await post(row.slug, 'restart')
+      if (!r.ok) { local.set(row.slug, { kind: 'error', text: agentErr(await codeOf(r)) }); render(); return }
+      const b = await r.json()
+      local.delete(row.slug)
+      if (b.state === 'restart_waiting') local.set(row.slug, { kind: 'error', text: t('gromzo.agents.main.still_busy') })
+      await loadAgents()
+    } catch {
+      local.set(row.slug, { kind: 'error', text: agentErr('network') }); render()
+    }
+  }
+
+  async function pollOnce() {
+    const slugs = [...local].filter(([, l]) => l.kind === 'pending').map(([s]) => s)
+    if (!slugs.length || document.hidden) { stopPolling(); return }
+    for (const slug of slugs) {
+      try {
+        const r = await post(slug, 'consent')
+        if (!r.ok) {
+          let code = 'http_' + r.status
+          let added = ''
+          try { const e = await r.json(); code = String(e.code || e.error || code); added = typeof e.added_slug === 'string' ? e.added_slug : '' } catch { /* keep the HTTP code */ }
+          // mxd reloading or a transient refusal: keep waiting; a gone consent ends the wait.
+          if (code === 'no_pending') local.delete(slug)
+          // The approval belonged to another agent and mxd added THAT one (its switch here stays off).
+          else if (code === 'consent_mismatch' && added) local.set(slug, { kind: 'error', text: t('gromzo.agents.err.consent_mismatch_added', { slug: added }) })
+          // The controller checks the name again when the approval is used (a member may have taken it meanwhile).
+          else if (NAME_CODES.includes(code)) { const row = rows.find((x) => x.slug === slug); if (row) nameRefused(row, code, nameFor(row)); else local.set(slug, { kind: 'error', text: agentErr(code) }) }
+          else if (!['not_running', 'timeout', 'rate_limited', 'too_soon', 'unavailable', 'io'].includes(code)) local.set(slug, { kind: 'error', text: agentErr(code) })
+          continue
+        }
+        const b = await r.json()
+        if (b.state === 'pending') continue
+        if (b.state === 'added' || b.state === 'on') {
+          local.set(slug, { kind: 'restarting' })
+          setTimeout(() => { if (local.get(slug)?.kind === 'restarting') { local.delete(slug); loadAgents() } }, 15000)
+        } else {
+          local.set(slug, { kind: 'error', text: t('gromzo.agents.result.' + b.state) })
+        }
+      } catch { /* network blip: the next round asks again */ }
+    }
+    await loadAgents()
+  }
+
+  function ensurePolling() {
+    const any = [...local.values()].some((l) => l.kind === 'pending')
+    if (any && !pollTimer) pollTimer = setInterval(pollOnce, POLL_MS)
+    if (!any) stopPolling()
+  }
+  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null } }
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ensurePolling() })
+  window.addEventListener('pagehide', stopPolling)
+  window.loadGromzoAgents = loadAgents
 })()
 
 // VIDEOREVIEW1002: reveal the sidebar link to the review page only when the
