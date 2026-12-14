@@ -117,38 +117,46 @@ describe('attachment buttons clear the 44px touch target under coarse pointer (J
 describe('attachment list/upload race guard (J-3): a stale response must not win', () => {
   it('switching idea while a load is in flight: the stale response is dropped, the new one renders', async () => {
     // Exercise the actual guarded loadIdeaAttachments with a minimal document + a controllable
-    // fetch, mirroring confirm-dialog.test.ts's own new Function(...) harness pattern. ideaDetailId
-    // is injected as a getter so the test can flip "the open idea" exactly like the real global does.
+    // fetch, mirroring confirm-dialog.test.ts's own new Function(...) harness pattern. The sliced
+    // source reads the bare global `ideaDetailId` (not a parameter), and a `new Function(...)`
+    // body's only non-local scope is the real global object -- so the live, mutable binding the
+    // guard needs is a globalThis property, not a captured closure variable (which a Function body
+    // can never see) or a one-shot getter param (which the source never calls).
     let listHtml = ''
     const document = {
       getElementById: (elId: string) => (elId === 'ideaAttachmentsList' ? { set innerHTML(v: string) { listHtml = v } } : null),
     }
-    let ideaDetailId = 'A'
+    const globalIdea = globalThis as unknown as { ideaDetailId?: string }
+    globalIdea.ideaDetailId = 'A'
     const renderCalls: Attachment[][] = []
     const renderIdeaAttachments = (a: Attachment[]) => { renderCalls.push(a); listHtml = JSON.stringify(a) }
     const t = (k: string) => k
-    type Resolver = (v: { ok: boolean; json: () => Promise<{ attachments: Attachment[] }> }) => void
+    type Resolver = (attachments: Attachment[]) => void
     const pending: Record<string, Resolver> = {}
     const fetchStub = (url: string) => new Promise<{ ok: boolean; json: () => Promise<{ attachments: Attachment[] }> }>((resolve) => {
       const id = decodeURIComponent(url.split('/ideas/')[1].split('/attachments')[0])
-      pending[id] = resolve
+      pending[id] = (attachments) => resolve({ ok: true, json: () => Promise.resolve({ attachments }) })
     })
     const SRC = between(APP_IDEAS, 'let ideaAttachmentsLoadId = 0', '\n}\n')
-    const loadIdeaAttachments = new Function(
-      'document', 'fetch', 't', 'renderIdeaAttachments', 'getIdeaDetailId',
-      `${SRC}\n}\nreturn loadIdeaAttachments`,
-    )(document, fetchStub, t, renderIdeaAttachments, () => ideaDetailId) as (id: string) => Promise<void>
+    try {
+      const loadIdeaAttachments = new Function(
+        'document', 'fetch', 't', 'renderIdeaAttachments',
+        `${SRC}\n}\nreturn loadIdeaAttachments`,
+      )(document, fetchStub, t, renderIdeaAttachments) as (id: string) => Promise<void>
 
-    const first = loadIdeaAttachments('A') // starts for A, does not resolve yet
-    ideaDetailId = 'B' // owner switches idea before A's response arrives
-    const second = loadIdeaAttachments('B')
-    pending.B([{ ...BASE, id: 'b-1' }]) // B resolves first (fast/cached)
-    await second
-    pending.A([{ ...BASE, id: 'a-1' }]) // A's stale response arrives after the switch
-    await first
+      const first = loadIdeaAttachments('A') // starts for A, does not resolve yet
+      globalIdea.ideaDetailId = 'B' // owner switches idea before A's response arrives
+      const second = loadIdeaAttachments('B')
+      pending.B([{ ...BASE, id: 'b-1' }]) // B resolves first (fast/cached)
+      await second
+      pending.A([{ ...BASE, id: 'a-1' }]) // A's stale response arrives after the switch
+      await first
 
-    expect(renderCalls).toEqual([[{ ...BASE, id: 'b-1' }]]) // A's late render never happened
-    expect(listHtml).toBe(JSON.stringify([{ ...BASE, id: 'b-1' }]))
+      expect(renderCalls).toEqual([[{ ...BASE, id: 'b-1' }]]) // A's late render never happened
+      expect(listHtml).toBe(JSON.stringify([{ ...BASE, id: 'b-1' }]))
+    } finally {
+      delete globalIdea.ideaDetailId
+    }
   })
 
   it('the upload loop captures the idea once: switching mid-upload stops it from targeting the new idea', () => {
