@@ -51,7 +51,9 @@ function render(attachments: Attachment[]): string {
     } : null),
   }
   const t = (key: string) => key
-  const fn = new Function('document', 't', `${ESCAPE_HTML}\n${FORMAT_SIZE}\n${RENDER}\nreturn renderIdeaAttachments`)(document, t) as (a: Attachment[]) => void
+  // between() excludes the trailing '\n}\n' of each slice (see helper above), so each function's
+  // closing brace must be re-added before concatenating the next one.
+  const fn = new Function('document', 't', `${ESCAPE_HTML}\n}\n${FORMAT_SIZE}\n}\n${RENDER}\n}\nreturn renderIdeaAttachments`)(document, t) as (a: Attachment[]) => void
   fn(attachments)
   return listHtml
 }
