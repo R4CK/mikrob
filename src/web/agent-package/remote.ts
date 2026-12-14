@@ -1,12 +1,10 @@
 // Agent package remote (MIOAGENTINSTALL1114, PR-I2; plan 5, 5.2, 6, 6.4, 6.5), ported for card
-// 1a1bb34f. READ-SIDE ONLY this landing: redeem (device-link credential) and catalog (browse).
-// The package `download` call and its binary delivery-bytes read are NOT ported here -- our
-// fork's bounded-read helper (federation/http.ts readBoundedBody) decodes to a UTF-8 string,
-// which is correct for the JSON bodies redeem/catalog return but wrong for a binary package
-// delivery; a raw-bytes-safe adapter is a real gap the install path (card a7af3fe5) has to solve,
-// not invented speculatively here. No route in this landing calls anything outside this file's
-// exports, so nothing here fires unless AGENT_CATALOG_ENABLED is on (config-registry.ts) AND the
-// owner has connected a credential.
+// 1a1bb34f (redeem, catalog) and card a7af3fe5 subtask 5b (download). The download call reuses
+// this module's own raw-bytes reader (readBoundedBytes below) instead of the shared
+// federation/http.ts readBoundedBody: that shared helper decodes to a UTF-8 string, which is
+// correct for the JSON bodies redeem/catalog return but would corrupt a binary package delivery.
+// No route calls anything outside this file's exports, so nothing here fires unless
+// AGENT_CATALOG_ENABLED is on (config-registry.ts) AND the owner has connected a credential.
 //
 // The credential (the mdt_ device token) never leaves this module: no exported function returns
 // it or takes it as a parameter, and only this module reads the file. A parse error of the redeem
@@ -23,7 +21,7 @@ import { STORE_DIR } from '../../config.js'
 import { logger } from '../../logger.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
 import { PeerResponseTooLargeError } from '../federation/http.js'
-import { SLUG_RE, VERSION_RE } from './verify.js'
+import { MAX_DELIVERY_BYTES, SLUG_RE, VERSION_RE } from './verify.js'
 
 /**
  * The publishing side's origin (MIOAGENTORIGIN1203: the host is decided, api.marveen.io). A bare https origin, no
@@ -42,6 +40,7 @@ export const ERROR_BODY_MAX_BYTES = 4 * 1024
 
 const REDEEM_PATH = '/functions/v1/device-link-redeem'
 const CATALOG_PATH = '/functions/v1/agent-packages'
+const DOWNLOAD_PATH = '/functions/v1/agent-package-download'
 
 const CREDENTIAL_FILE = 'agent-package-credential.json'
 const TOKEN_RE = /^mdt_[A-Za-z0-9_-]{43}$/
@@ -72,11 +71,16 @@ export type RedeemResult =
 
 export type CatalogResult = { ok: true; catalog: Record<string, unknown> } | { ok: false; refusal: Refusal }
 
+/** The delivery document's bytes (contract 4.3), read with the MAX_DELIVERY_BYTES bound; nothing in them is checked here. */
+export type DownloadResult = { ok: true; bytes: Uint8Array } | { ok: false; refusal: Refusal }
+
 export interface Remote {
   /** POST device-link-redeem with a normalized code; on success the credential file is (over)written. */
   redeem(code: string, deps: CallDeps): Promise<RedeemResult>
   /** GET agent-packages with the stored credential. */
   catalog(deps: CallDeps): Promise<CatalogResult>
+  /** POST agent-package-download for `slug`, with X-Marveen-Version: `ownVersion` and the stored credential. */
+  download(slug: string, ownVersion: string, deps: CallDeps): Promise<DownloadResult>
   /** False when the origin is not a usable https origin (every call answers not_configured). */
   configured(): boolean
   /** The usable https origin, or null (MIOAGENTB4-1122: the dashboard loads a package picture from here only). */
@@ -405,12 +409,27 @@ async function catalogAt(origin: string | null, deps: CallDeps): Promise<Catalog
   return { ok: true, catalog: body }
 }
 
+async function downloadAt(origin: string | null, slug: string, ownVersion: string, deps: CallDeps): Promise<DownloadResult> {
+  const c = loadCredential()
+  if (c === null) return { ok: false, refusal: { status: 409, body: { error: 'not_connected' } } }
+  if (origin === null) return { ok: false, refusal: transportRefusal('package', 'not_configured') }
+  const x = await exchange(origin + DOWNLOAD_PATH, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${c.token}`, 'content-type': 'application/json', 'x-marveen-version': ownVersion },
+    body: JSON.stringify({ slug }),
+  }, REQUEST_TIMEOUT_MS, MAX_DELIVERY_BYTES, deps)
+  if (!x.ok) return { ok: false, refusal: transportRefusal('package', x.reason) }
+  if (x.status !== 200) return { ok: false, refusal: refusalFor('package', x.status, x.headers, parseJson(x.bytes)) }
+  return { ok: true, bytes: new Uint8Array(x.bytes) }
+}
+
 /** A Remote bound to `origin`. Only an https origin with nothing after it is used; any other answers not_configured. */
 export function makeRemote(origin: string): Remote {
   const o = checkedOrigin(origin)
   return {
     redeem: (code, deps) => redeemAt(o, code, deps),
     catalog: (deps) => catalogAt(o, deps),
+    download: (slug, ownVersion, deps) => downloadAt(o, slug, ownVersion, deps),
     configured: () => o !== null,
     origin: () => o,
   }
