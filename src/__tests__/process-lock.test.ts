@@ -31,6 +31,8 @@ interface MockOptions {
   portHolders?: Record<number, number[]>
   /** signal-probe override so tests can simulate EPERM etc. */
   signalOverride?: ProcessLockContext['signal']
+  /** PIDs treated as ancestors of currentPid (npx/tsx supervisor chain). */
+  ancestorPids?: number[]
 }
 
 // Default project root shared by currentPid and any MockProc that doesn't
@@ -64,10 +66,12 @@ function makeCtx(options: MockOptions): {
     return 'sent'
   }
   const selfProjectRoot = options.selfProjectRoot === undefined ? SELF_ROOT : options.selfProjectRoot
+  const ancestorPids = new Set(options.ancestorPids ?? [])
   const ctx: ProcessLockContext = {
     currentPid,
     uid,
     selfProjectRoot,
+    isOwnAncestor: (pid: number) => ancestorPids.has(pid),
     getProcessCwd: (pid: number) => {
       const p = table.get(pid)
       if (!p) return null
@@ -294,6 +298,69 @@ describe('findOwnBinaryMatches', () => {
       ]
       const { ctx } = makeCtx({ selfProjectRoot: '/home/user/marveen-worktrees/branch-a', procs })
       expect(findOwnBinaryMatches(/dist\/index\.js/, ctx)).toEqual([300])
+    })
+  })
+
+  // Regression for card 11036429: `npx tsx src/index.ts` runs the real
+  // dashboard as a CHILD of a supervisor chain (npx -> sh -> the tsx CLI)
+  // that is own-UID, a node process, runs from the exact same worktree cwd,
+  // and whose argv ends in "src/index.ts" -- matching DASHBOARD_BINARY_PATTERN
+  // exactly like a genuine predecessor would. Reproduced live: acquirePortLock
+  // SIGTERMed the tsx CLI parent on its own first run, which tore down the
+  // freshly-started dashboard itself as collateral. The fix excludes the
+  // process's own ancestor chain from the victim list, the same way
+  // currentPid itself is excluded. Removing the `isOwnAncestor` check in
+  // filterOwnNodeCandidates turns this red.
+  describe('own-ancestor exclusion (card 11036429 fix)', () => {
+    it('excludes an own-ancestor pid even when uid/cmd/pattern/cwd all match a genuine predecessor', () => {
+      const procs: MockProc[] = [
+        // The tsx CLI supervisor that launched us: own UID, node, matching
+        // argv, same cwd -- everything a real predecessor would also have.
+        { pid: 150, uid: 501, cmd: 'node', args: 'node .bin/tsx src/index.ts', alive: true, cwd: SELF_ROOT },
+      ]
+      const { ctx } = makeCtx({ currentPid: 100, procs, ancestorPids: [150] })
+      expect(findOwnBinaryMatches(/(?:^|[\s/])(?:dist\/index\.js|src\/index\.ts)(?:\s|$)/, ctx)).toEqual([])
+    })
+
+    it('still matches a genuine predecessor with the SAME shape that is NOT an ancestor', () => {
+      const procs: MockProc[] = [
+        { pid: 150, uid: 501, cmd: 'node', args: 'node .bin/tsx src/index.ts', alive: true, cwd: SELF_ROOT },
+      ]
+      // Same process shape as above, but this time it is NOT in our ancestor
+      // chain (ancestorPids empty) -- a real stale predecessor, still reclaimed.
+      const { ctx } = makeCtx({ currentPid: 100, procs, ancestorPids: [] })
+      expect(findOwnBinaryMatches(/(?:^|[\s/])(?:dist\/index\.js|src\/index\.ts)(?:\s|$)/, ctx)).toEqual([150])
+    })
+
+    it('excludes an own-ancestor pid from findOwnNodeHolders (byPort) as well', () => {
+      const procs: MockProc[] = [
+        { pid: 150, uid: 501, cmd: 'node', alive: true },
+      ]
+      const { ctx } = makeCtx({ currentPid: 100, procs, portHolders: { 3420: [150] }, ancestorPids: [150] })
+      expect(findOwnNodeHolders(3420, ctx)).toEqual([])
+    })
+
+    it('acquirePortLock never signals an own-ancestor pid, even though it matches binaryPattern', async () => {
+      const procs: MockProc[] = [
+        { pid: 150, uid: 501, cmd: 'node', args: 'node .bin/tsx src/index.ts', alive: true, cwd: SELF_ROOT },
+        // A genuine stale predecessor on the port, NOT an ancestor -- must
+        // still be taken over, proving the fix doesn't disable reclaim.
+        { pid: 200, uid: 501, cmd: 'node', alive: true },
+      ]
+      const { ctx, signalCalls } = makeCtx({
+        currentPid: 100,
+        procs,
+        ancestorPids: [150],
+        portHolders: { 3420: [200] },
+      })
+      await acquirePortLock(3420, ctx, {
+        binaryPattern: /(?:^|[\s/])(?:dist\/index\.js|src\/index\.ts)(?:\s|$)/,
+        graceMs: 10,
+        postKillDrainMs: 0,
+      })
+      const signaledPids = new Set(signalCalls.map(c => c.pid))
+      expect(signaledPids.has(150)).toBe(false)
+      expect(signaledPids.has(200)).toBe(true)
     })
   })
 })
