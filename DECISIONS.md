@@ -51014,3 +51014,42 @@ weakening, in the REVIEW comment).
 
 **Hivatkozás:** kártya f206006f.
 Gate-SHA: abd29b31aed734baaf0a46b2ffd08c07800f9ba6
+
+## 2026-12-14 -- fullstack: graphify pipx drift 0.9.125 -> 0.9.130, bump recommended (card 404fdaf7)
+
+git-repo-watcher flagged graphify (PyPI graphifyy) 5 releases behind. Due diligence: all 5
+release bodies read in full via the GitHub Releases API (routine extractor-accuracy/incremental/
+performance fixes across Java/Go/Python/Kotlin/TypeScript/C-C++/SQL/JS/Markdown, a new terse
+file:line lookup CLI subcommand set in v0.9.127); keyword hits (deprecat/licens/security) were
+both false positives on manual read (a Java @Deprecated annotation name, a README LICENSE-badge
+wording fix). requires_dist identical between 0.9.125 and 0.9.130 -- zero new dependencies.
+GitHub Security Advisories API (not just OSV): only the 2 already-known advisories exist for the
+whole repo (GHSA-pcc4-rvhr-2pr8, GHSA-g6c9-j4vm-mwq4), both fixed well below this range -- zero
+new advisories since the 2026-12-03 review. OSV: 0 hits for both versions. License unchanged
+Apache-2.0. Live-caller check unchanged from the 2026-12-03 review: graphify is not part of the
+retired kg-backfill/kg-solution-lookup system (Peti 15014), still used by marveen-land.sh/
+mopsion-land.sh, local-llm-rag.sh and offload-dispatch.sh/graphify-resolve.py.
+
+v0.9.130 was released under 24h before this review (2026-12-13T21:51Z vs review date
+2026-12-14); flagged explicitly for the gate since no formal minimumReleaseAge/cooldown policy is
+recorded anywhere in this repo for this package, rather than silently bumping past it. The
+standing default (Peti 15144) is bump-to-latest with the gates deciding, matching this package's
+prior 3 bumps (0.9.31->0.9.35->0.9.67->0.9.125), all done the same way without a fixed cooldown.
+
+Pin updated in store/watched-repos.json + registry note appended with the full due-diligence
+trail. `pipx install --force graphifyy==0.9.130` executed; `pipx list` confirms 0.9.130. The raw
+~/.local/bin/graphify(-mcp) bypass shims pipx force-install recreates were removed again
+immediately (same side effect as every prior bump, card 7fdb09b's bypass-refuse control).
+`store/graphify.sh build /home/neon/marveen` green (incremental, 0 diff -- none of these 5
+releases' extractor changes touch a file type present in this repo). `graphify-resolve.py` smoke
+test on a known symbol (land_one) resolves correctly.
+
+**Mért:** pipx list -> graphifyy 0.9.130; store/graphify.sh build exit 0; graphify-resolve.py
+--text "land_one" -> land_one() (correct resolution, not empty/error).
+
+**Ki döntött:** fullstack (MikroB dispatch msg 34575: bump/hold recommendation as a REVIEW, pin
+change in own worktree, gate before landing -- the decision itself, bump vs hold, is mine per the
+card's own due-diligence scope).
+
+**Hivatkozás:** kártya 404fdaf7, REVIEW comment 45556.
+Gate-SHA: bf64fd216 (card/404fdaf7 branch, not yet landed to origin/develop)
