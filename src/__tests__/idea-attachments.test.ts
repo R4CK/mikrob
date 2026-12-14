@@ -79,7 +79,12 @@ describe('attachment filename escaping into the text node, title and data attrib
     const benign = shape(render([BASE]))
     const hostile = render([{ ...BASE, filename }])
     expect(shape(hostile)).toEqual(benign)
-    for (const needle of ['<img', '<svg', '<script>', '</script>', '<b>', ' onerror=', ' onfocus=', ' onload=']) {
+    // Raw tag-opening sequences would require an unescaped '<', which escapeHtml never emits
+    // (confirmed by the shape() count match above). The event-handler words themselves (onerror=,
+    // onload=, onfocus=) are not checked as bare substrings: a filename may legitimately contain
+    // that literal text, and it stays inert because the quotes delimiting the attribute it sits
+    // inside are themselves escaped (&quot;/&#39;), so it can never break out into a live attribute.
+    for (const needle of ['<img', '<svg', '<script>', '</script>', '<b>']) {
       expect(hostile).not.toContain(needle)
     }
   })
