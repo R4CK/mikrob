@@ -7,7 +7,7 @@
 // that exact sequence for the package installer, calling the same already-exported functions
 // routes/agents.ts calls; routes/agents.ts itself is unmodified. A future upstream sync on
 // install.ts/agent-create.ts should re-check this seam against any change to writeAgentBase.
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, dirname, isAbsolute, relative, sep } from 'node:path'
 import { logger } from '../../logger.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
@@ -19,7 +19,7 @@ import {
   AVATAR_PATH_RE, TEXT_PATH_RE, isForbiddenCodePoint, scanManifestText, scanPackageText, MANIFEST_TEXT_MAX_CHARS, type VerifiedPackage,
 } from './verify.js'
 import {
-  PACKAGE_SHELL_PREFIX_TEXT, agentsBaseDir, dirIdentityOf, hasLaunchTrace, installingDir, manifestPathOf, markerPathOf,
+  PACKAGE_SHELL_PREFIX_TEXT, agentsBaseDir, dirIdentityOf, hasLaunchTrace, installingDir, leftoversDir, manifestPathOf, markerPathOf,
   writeHiddenList, type MarkerContent,
 } from './marker.js'
 
@@ -94,6 +94,144 @@ function removeMarker(name: string): void {
   } catch (err) {
     if ((err as { code?: unknown } | null)?.code !== 'ENOENT') throw err
   }
+}
+
+// ---------------------------------------------------------------------------
+// Time stamps and owner notices
+// ---------------------------------------------------------------------------
+
+/** `YYYYMMDDTHHMMSSmmmZ`, UTC. */
+export function stampOf(d: Date): string {
+  return d.toISOString().replace(/[-:]/g, '').replace('.', '')
+}
+
+/** `base`, or `base-2`, `base-3`, ... when it is taken. */
+function freePath(base: string, suffix = ''): string {
+  let p = base + suffix
+  for (let i = 2; existsSync(p) || isLink(p); i++) p = `${base}-${i}${suffix}`
+  return p
+}
+
+function isLink(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+export type PendingNoticeKind =
+  | 'set_aside' | 'set_aside_failed' | 'orphan_marker' | 'bad_marker' | 'marker_blocked'
+  | 'fallback_refused' | 'fallback_scan_finding' | 'start_scan_finding'
+
+export function pendingNoticesDir(): string {
+  return join(leftoversDir(), 'pending-notices')
+}
+
+/**
+ * A notice the owner must see is first written to a file, and only sent later
+ * (flushPendingPackageNotices), so it is not lost when the alert path is not up yet or the send fails.
+ */
+export function writePendingNotice(kind: PendingNoticeKind, name: string, path: string, now: Date): void {
+  try {
+    mkdirSync(pendingNoticesDir(), { recursive: true, mode: 0o700 })
+    const file = freePath(join(pendingNoticesDir(), `${stampOf(now)}-${name}`), '.json')
+    atomicWriteFileSync(file, JSON.stringify({ kind, name, path, at: now.toISOString() }) + '\n', { mode: 0o600 })
+  } catch (err) {
+    logger.error({ err, kind, name, path }, 'agent package owner notice could not be stored')
+  }
+}
+
+/** The owner-facing text of a notice. No at-sign after white space (names are slugs, paths are ours). */
+export function noticeText(n: { kind: string; name: string; path: string }): string {
+  switch (n.kind) {
+    case 'set_aside':
+      return `Agent package install of "${n.name}" was interrupted. The unfinished folder was moved aside to ${n.path}. Nothing of yours was in it; install the package again.`
+    case 'set_aside_failed':
+      return `Agent package install of "${n.name}" failed, and its unfinished folder could not be moved aside: ${n.path}. The name stays blocked until the folder is removed; the next server start tries again.`
+    case 'orphan_marker':
+      return `Agent package "${n.name}": a leftover install marker was removed. The install had finished: the agent is ready to use, nothing needs to be deleted or installed again. Folder: ${n.path}`
+    case 'bad_marker':
+      return `Agent package installer: a malformed install marker was moved aside to ${n.path}. No agent folder was touched.`
+    case 'marker_blocked':
+      return `Agent package installer: ${n.path} is not a regular file, so it was left alone, and installing "${n.name}" stays blocked until it is removed.`
+    case 'fallback_refused':
+      return `Agent "${n.name}" could not be started from its fallback folder: its package files are missing or its shell is broken (${n.path}). Start it again from the dashboard to see the reason.`
+    case 'fallback_scan_finding':
+      return `Agent "${n.name}" started from its fallback folder, and its combined instructions contain text the package rules would refuse. The agent is running; check its PACKAGE.md and LOCAL.md (${n.path}).`
+    case 'start_scan_finding':
+      return `Agent "${n.name}" started, and its combined instructions contain text the package rules would refuse. The agent is running; check its PACKAGE.md and LOCAL.md (${n.path}).`
+    default:
+      return `Agent package installer notice for "${n.name}": ${n.path}`
+  }
+}
+
+/**
+ * Sends every stored notice with `send` (the owner alert path), and removes a notice file ONLY
+ * after its send succeeded. A failed send leaves it for the next run. Returns how many were sent.
+ */
+export async function flushPendingPackageNotices(send: (text: string) => Promise<boolean>): Promise<number> {
+  let files: string[]
+  try {
+    files = readdirSync(pendingNoticesDir()).filter((f) => f.endsWith('.json')).sort()
+  } catch {
+    return 0
+  }
+  let sent = 0
+  for (const f of files) {
+    const p = join(pendingNoticesDir(), f)
+    let n: { kind: string; name: string; path: string }
+    try {
+      if (!lstatSync(p).isFile()) continue
+      const v = JSON.parse(readFileSync(p, 'utf8')) as { kind?: unknown; name?: unknown; path?: unknown }
+      if (typeof v.kind !== 'string' || typeof v.name !== 'string' || typeof v.path !== 'string') continue
+      n = v as { kind: string; name: string; path: string }
+    } catch {
+      continue
+    }
+    let ok = false
+    try {
+      ok = await send(noticeText(n))
+    } catch {
+      ok = false
+    }
+    if (!ok) continue
+    try {
+      unlinkSync(p)
+      sent++
+    } catch (err) {
+      logger.warn({ err, file: p }, 'agent package owner notice sent but its file could not be removed')
+    }
+  }
+  return sent
+}
+
+// ---------------------------------------------------------------------------
+// Setting a folder aside
+// ---------------------------------------------------------------------------
+
+/**
+ * Moves `agents/<name>` aside with ONE rename (atomic: never half moved) to
+ * store/agent-package-leftovers/, THEN removes the marker, and stores an owner notice either way.
+ * Returns the new path, or null when the rename failed (the marker then stays: the folder stays
+ * hidden and unstartable, and the next try comes at the next request or server start).
+ */
+export function setAside(name: string, now: Date): string | null {
+  const dir = join(agentsBaseDir(), name)
+  let target: string
+  try {
+    mkdirSync(leftoversDir(), { recursive: true, mode: 0o700 })
+    target = freePath(join(leftoversDir(), `${name}.${stampOf(now)}`))
+    renameSync(dir, target)
+  } catch (err) {
+    logger.error({ err, name, dir }, 'agent package: the unfinished install folder could not be moved aside')
+    writePendingNotice('set_aside_failed', name, dir, now)
+    return null
+  }
+  removeMarker(name)
+  logger.warn({ name, from: dir, to: target }, 'agent package: an unfinished install folder was moved aside')
+  writePendingNotice('set_aside', name, target, now)
+  return target
 }
 
 // ---------------------------------------------------------------------------
@@ -288,12 +426,10 @@ export const BODY_STEPS: ReadonlyArray<(c: InstallContext) => void> = Object.fre
 
 /**
  * The install block, synchronous. Never deletes a non-empty folder: a failure after the folder was
- * created and filled sets it aside (setAside, a later piece of subtask 4/5 -- not yet ported; a
- * BODY_STEPS failure here currently only logs and returns `failed`, same disposition the route
- * must still surface, but the folder is NOT yet moved aside -- tracked as a FINDING). The hidden
- * list (marker.ts's writeHiddenList) is rewritten after step 1 and at the end, so the name is
- * hidden from the roster for the whole duration the marker counts, matching the card's own scope
- * line ("while the marker COUNTS, the name is hidden from the roster").
+ * created and filled sets it aside (setAside) instead of leaving it in place. The hidden list
+ * (marker.ts's writeHiddenList) is rewritten after step 1 and at the end, so the name is hidden
+ * from the roster for the whole duration the marker counts, matching the card's own scope line
+ * ("while the marker COUNTS, the name is hidden from the roster").
  */
 export function runInstallBlock(c: InstallContext): InstallBlockResult {
   try {
@@ -335,10 +471,8 @@ function runAfterMarker(c: InstallContext): InstallBlockResult {
   try {
     for (const step of BODY_STEPS) step(c)
   } catch (err) {
-    // Upstream sets the unfinished folder aside here (setAside) instead of leaving it in place.
-    // Not yet ported (FINDING, kanban comment pending) -- tracked separately from this step's own
-    // correctness, since setAside needs its own leftovers-dir plumbing and owner-notice wiring.
-    logger.error({ err, name: c.name }, 'agent package install failed; the unfinished folder is left in place pending setAside (not yet ported)')
+    logger.error({ err, name: c.name }, 'agent package install failed; the unfinished folder is set aside')
+    setAside(c.name, c.now)
     return { ok: false, kind: 'failed' }
   }
   try {

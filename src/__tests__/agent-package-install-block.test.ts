@@ -28,7 +28,8 @@ const {
   payloadPathToDisk, writeLocalIfAbsent, packageShellText, manifestRecordText, step1WriteMarker,
   step2Mkdir, step3Identity, step3bShell, step4Base, step5Files, step6Local, step7Manifest,
   step7bRoster, step8Commit, runInstallBlock, agentDirOf, ownerDisplayName, displayNameOf,
-  packageDiskFiles, mkdirInsideAgentDir,
+  packageDiskFiles, mkdirInsideAgentDir, stampOf, setAside, pendingNoticesDir, writePendingNotice,
+  noticeText, flushPendingPackageNotices,
 } = await import('../web/agent-package/install.js')
 const { verifyDelivery } = await import('../web/agent-package/verify.js')
 const { markerPathOf, installMarkerState } = await import('../web/agent-package/marker.js')
@@ -288,5 +289,122 @@ describe('runInstallBlock', () => {
     const result = runInstallBlock(c)
     expect(result).toEqual({ ok: false, kind: 'dir_exists' })
     expect(existsSync(markerPathOf(c.name))).toBe(false)
+  })
+
+  it('a BODY_STEPS failure sets the unfinished folder aside instead of leaving it in place', () => {
+    // step4Base (writeInstalledAgentBase -> writeAgentModel) validates the model id for real and
+    // throws InvalidModelIdError on a shell-unsafe value -- a genuine BODY_STEPS failure, not a mock.
+    const c = freshContext({ model: 'not a valid model; rm -rf /' })
+    const result = runInstallBlock(c)
+    expect(result).toEqual({ ok: false, kind: 'failed' })
+    expect(existsSync(agentDirOf(c.name))).toBe(false)
+    expect(existsSync(markerPathOf(c.name))).toBe(false)
+  })
+})
+
+describe('stampOf', () => {
+  it('formats as YYYYMMDDTHHMMSSmmmZ', () => {
+    expect(stampOf(new Date('2026-12-14T09:02:03.456Z'))).toBe('20261214T090203456Z')
+  })
+})
+
+describe('setAside', () => {
+  it('moves the agent folder into leftovers/ and removes the marker', () => {
+    const c = freshContext()
+    step1WriteMarker(c)
+    step2Mkdir(c)
+    step3Identity(c)
+    writeFileSync(join(agentDirOf(c.name), 'marker-file.txt'), 'leftover content\n')
+    const target = setAside(c.name, c.now)
+    expect(target).not.toBeNull()
+    expect(existsSync(agentDirOf(c.name))).toBe(false)
+    expect(existsSync(join(target!, 'marker-file.txt'))).toBe(true)
+    expect(existsSync(markerPathOf(c.name))).toBe(false)
+  })
+
+  it('writes a set_aside pending notice', () => {
+    const c = freshContext()
+    step1WriteMarker(c)
+    step2Mkdir(c)
+    step3Identity(c)
+    setAside(c.name, c.now)
+    const files = require('node:fs').readdirSync(pendingNoticesDir()) as string[]
+    expect(files.length).toBe(1)
+    const notice = JSON.parse(readFileSync(join(pendingNoticesDir(), files[0]), 'utf8')) as { kind: string; name: string }
+    expect(notice.kind).toBe('set_aside')
+    expect(notice.name).toBe(c.name)
+  })
+
+  it('returns null and writes a set_aside_failed notice when the rename itself fails', () => {
+    const c = freshContext({ name: 'no-such-agent-dir' })
+    // No marker/dir created at all -- renameSync(agents/no-such-agent-dir, ...) must fail (ENOENT).
+    const target = setAside(c.name, c.now)
+    expect(target).toBeNull()
+    const files = require('node:fs').readdirSync(pendingNoticesDir()) as string[]
+    const notice = JSON.parse(readFileSync(join(pendingNoticesDir(), files[0]), 'utf8')) as { kind: string }
+    expect(notice.kind).toBe('set_aside_failed')
+  })
+})
+
+describe('writePendingNotice / pendingNoticesDir', () => {
+  it('writes a notice file under pendingNoticesDir(), never colliding on a repeat stamp', () => {
+    const now = new Date('2026-12-14T00:00:00.000Z')
+    writePendingNotice('bad_marker', 'agentx', '/some/marker/path', now)
+    writePendingNotice('bad_marker', 'agentx', '/some/marker/path', now)
+    const files = require('node:fs').readdirSync(pendingNoticesDir()) as string[]
+    expect(files).toHaveLength(2)
+  })
+})
+
+describe('noticeText', () => {
+  it('renders every known notice kind with the path always interpolated', () => {
+    const kinds = ['set_aside', 'set_aside_failed', 'orphan_marker', 'bad_marker', 'marker_blocked', 'fallback_refused', 'fallback_scan_finding', 'start_scan_finding']
+    for (const kind of kinds) {
+      const text = noticeText({ kind, name: 'myagent', path: '/some/path' })
+      expect(text).toContain('/some/path')
+    }
+  })
+
+  it('interpolates the name for the kinds whose text names the agent', () => {
+    // bad_marker and marker_blocked (install.ts's own text, ported verbatim) only name the path for
+    // bad_marker -- no agent name is known yet when a marker is malformed before it names one.
+    const named = ['set_aside', 'set_aside_failed', 'orphan_marker', 'marker_blocked', 'fallback_refused', 'fallback_scan_finding', 'start_scan_finding']
+    for (const kind of named) {
+      expect(noticeText({ kind, name: 'myagent', path: '/some/path' })).toContain('myagent')
+    }
+  })
+
+  it('falls back to a generic text for an unknown kind', () => {
+    expect(noticeText({ kind: 'something_else', name: 'myagent', path: '/p' })).toContain('myagent')
+  })
+})
+
+describe('flushPendingPackageNotices', () => {
+  it('sends every stored notice and removes its file only on success', async () => {
+    const c = freshContext()
+    step1WriteMarker(c); step2Mkdir(c); step3Identity(c)
+    setAside(c.name, c.now)
+    const sent: string[] = []
+    const count = await flushPendingPackageNotices(async (text) => { sent.push(text); return true })
+    expect(count).toBe(1)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(c.name)
+    const remaining = require('node:fs').readdirSync(pendingNoticesDir()) as string[]
+    expect(remaining).toHaveLength(0)
+  })
+
+  it('leaves the notice file in place when send fails', async () => {
+    const c = freshContext()
+    step1WriteMarker(c); step2Mkdir(c); step3Identity(c)
+    setAside(c.name, c.now)
+    const count = await flushPendingPackageNotices(async () => false)
+    expect(count).toBe(0)
+    const remaining = require('node:fs').readdirSync(pendingNoticesDir()) as string[]
+    expect(remaining).toHaveLength(1)
+  })
+
+  it('returns 0 without throwing when there is no pending-notices directory yet', async () => {
+    const count = await flushPendingPackageNotices(async () => true)
+    expect(count).toBe(0)
   })
 })
