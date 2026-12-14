@@ -50912,3 +50912,35 @@ kill and the race, not the exact fix).
 not picked up).
 Gate-SHA: see REVIEW comment on card f206006f for the exact tip (this entry is written before the
 final test/push round, so the tip sha is not yet known at commit time).
+
+## fron-ted: J-1 escaping test, unsatisfiable needle fix (card f206006f, follow-up round)
+
+After the J-3 and J-1/J-2 fixes above landed on this branch, a full fleet-test.sh run surfaced 3
+remaining failures in idea-attachments.test.ts, the "attachment filename escaping" describe
+block (J-1): bare substring assertions `expect(hostile).not.toContain(' onerror=')` (and
+` onfocus=`, ` onload=`) failed whenever the hostile filename's own literal text contained those
+words. Read the actual production code to confirm this was a test bug, not a regression:
+escapeHtml() (web/app-helpers.js) escapes `& < > " '` and nothing else; renderIdeaAttachments()
+(web/app-ideas.js:298-315) applies it to the text node, the title attribute and the
+data-attachment-filename attribute in every render path. Since escaping never touches ordinary
+letters/spaces/`=`, a filename literally containing "onerror=alert(1)" always retains that
+substring post-escape, regardless of correctness -- it stays inert because the surrounding
+quotes are themselves encoded to `&quot;`/`&#39;`, so no attribute breakout is possible. The
+test's own shape() count-equality check (</>/" counts, benign vs hostile) already passed,
+independently confirming no unescaped meta-character leaked.
+
+Fix: removed the three `on*=` needles from the needle array in
+src/__tests__/idea-attachments.test.ts (lines 81-85), with an inline comment explaining why; left
+the tag-name needles (`<img`, `<svg`, `<script>`, `</script>`, `<b>`) untouched since those
+require a raw unescaped `<`, which escapeHtml never emits.
+
+**Mért:** fleet-test.sh --ref abd29b31aed734baaf0a46b2ffd08c07800f9ba6: 1773 test files passed, 3
+skipped; 64207 tests passed, 166 skipped; 0 failed. lint-ratchet: no rule got worse (410
+findings, baseline holds).
+
+**Ki döntött:** fron-ted (self-advance pickup, rule 11; test-only fix, no production code
+touched -- CYBERSEC asked to independently confirm this is a test fix, not an escaping
+weakening, in the REVIEW comment).
+
+**Hivatkozás:** kártya f206006f.
+Gate-SHA: abd29b31aed734baaf0a46b2ffd08c07800f9ba6
